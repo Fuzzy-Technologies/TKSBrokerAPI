@@ -10,11 +10,50 @@ on:
     branches:
       - 'release-*'
       - master
-  workflow_dispatch:  # Manual runs allowed.
+  workflow_dispatch:
+    inputs:
+      sandbox_accounts:
+        description: Run only read-only T-Invest sandbox acceptance
+        type: boolean
+        default: false
 
 jobs:
 
+  sandbox-accounts:
+    if: github.event_name == 'workflow_dispatch' && inputs.sandbox_accounts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install .
+      - name: Read sandbox instruments and accounts
+        working-directory: ${{ runner.temp }}
+        env:
+          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+          REQUESTS_CA_BUNDLE: ${{ github.workspace }}/docs/certs/russian-trusted-root-ca.pem
+        run: |
+          test -n "$TKS_API_TOKEN" || { echo 'Set the TKS_SANDBOX_TOKEN Actions secret.'; exit 1; }
+          openssl x509 -in "$REQUESTS_CA_BUNDLE" -outform DER | sha256sum | grep -Fx 'd26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31  -'
+          python - <<'PYTHON'
+          from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+          client = TinkoffBrokerServer(token=None, sandbox=True)
+          accounts = client.RequestAccounts().get("accounts")
+          instruments = sum(len(group) for group in client.iList.values())
+          if not isinstance(accounts, list) or not instruments:
+              raise SystemExit("Sandbox did not return both an account list and an instrument catalog.")
+          print(f"Sandbox returned {len(accounts)} accounts and {instruments} instruments.")
+          PYTHON
+
   pre_build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.sandbox_accounts
     name: 🔧 Pre-Building Environment
     runs-on: ubuntu-latest
     strategy:
@@ -175,7 +214,7 @@ jobs:
     name: 🚀 Publishing to PyPI
     needs: building
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.sandbox_accounts
     strategy:
       matrix:
         python-version: ["3.13"]
@@ -240,7 +279,7 @@ jobs:
     name: 🐳 Build & Push Docker Image
     needs: [publish, building]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.sandbox_accounts
     steps:
       - name: Checkout Repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

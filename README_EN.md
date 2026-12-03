@@ -300,6 +300,8 @@ The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 
 
 For a sandbox session, set `TKS_API_TOKEN` to a Sandbox token and run `tksbrokerapi --sandbox --accounts`. The client obtains account IDs from T-Invest. In Python, use `TinkoffBrokerServer(token=None, sandbox=True).RequestAccounts()`. The sandbox stores its instrument cache in `dump.sandbox.json`. The default production cache is `dump.json`. [T-Invest REST endpoints](https://developer.tbank.ru/invest/intro/developer/protocols/)
 
+On a clean Python installation that reports `CERTIFICATE_VERIFY_FAILED`, download the Russian Trusted Root CA from T-Bank's certificate instructions or use the verified PEM under `docs/certs/`. Set `REQUESTS_CA_BUNDLE` to its absolute path for the broker process, then run `tksbrokerapi --sandbox --accounts`. The SHA-256 fingerprint of the DER certificate is `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [T-Bank certificate instructions](https://www.tbank.ru/bank/help/certificates/)
+
 The TINKOFF INVEST API service uses a token for authentication. A token is a set of characters that encodes information about the owner, access rights, and other information required for authorization in the service. The token must be passed to the server with every network request.
 
 The TKSBrokerAPI module takes care of all the work with tokens. There are three options for setting a user token:
