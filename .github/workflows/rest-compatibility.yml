@@ -36,3 +36,37 @@ jobs:
         with:
           name: tksbrokerapi-1.x-wheel
           path: ${{ runner.temp }}/wheels/*.whl
+      - name: Check sandbox authentication boundary from a hosted runner
+        if: matrix.python == '3.13' && github.event.action == 'opened'
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import requests
+          from unittest.mock import patch
+          from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+          cache = Path("probe-catalog.json")
+          cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+          client = TinkoffBrokerServer(token="invalid-public-connectivity-probe", sandbox=True, defaultCache=str(cache))
+          client.retry = 0
+          client.timeout = 15
+          send = requests.Session.send
+
+          def Observe(session, request, **kwargs):
+              try:
+                  response = send(session, request, **kwargs)
+              except requests.RequestException as error:
+                  print(type(error).__name__, str(error)[:240])
+                  raise
+              print("GetAccounts HTTP", response.status_code, "content type", response.headers.get("content-type"))
+              return response
+
+          with patch.object(requests.Session, "send", Observe):
+              reply = client.RequestAccounts()
+          print("Broker error code:", reply.get("code"))
+          if str(reply.get("code")) != "16":
+              raise SystemExit("Bank authentication response was not established")
+          PY
