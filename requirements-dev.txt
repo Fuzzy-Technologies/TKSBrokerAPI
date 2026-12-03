@@ -5,6 +5,7 @@
 -r requirements.txt
 
 # Build requirements:
+build >= 1.2, < 2  # MIT License
 wheel >= 0.36.0  # MIT License
 twine >= 5.0  # MIT License
 

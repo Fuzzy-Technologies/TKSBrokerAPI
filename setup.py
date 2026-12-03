@@ -52,7 +52,7 @@ with open("requirements.txt", "r", encoding="utf-8") as f:
 
 # Configure setuptools for the TKSBrokerAPI project:
 setup(
-    python_requires=">=3.9",  # Minimum supported Python version.
+    python_requires=">=3.12,<3.14",  # The legacy chart stack supports these Python minors.
 
     name="tksbrokerapi",
 
