@@ -95,9 +95,12 @@ import threading
 from time import sleep, monotonic
 from uuid import uuid4
 from argparse import ArgumentParser
+from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from collections import defaultdict
 from importlib.metadata import version
+from importlib.resources import files
 from multiprocessing import cpu_count
 
 # Third-party library imports:
@@ -143,6 +146,18 @@ uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerA
 
 CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
+
+
+@lru_cache(maxsize=1)
+def _BankTrustDirectory() -> TemporaryDirectory:
+    """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
+
+    directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
+    default_roots = Path(requests.certs.where()).read_bytes()
+    bank_root = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
+    Path(directory.name, "ca.pem").write_bytes(default_roots + b"\n" + bank_root)
+
+    return directory
 
 
 class RateLimiter:
@@ -692,6 +707,15 @@ class TinkoffBrokerServer:
         if isinstance(requestBody, dict):
             requestBody = json.dumps(requestBody)
 
+        request_options = {}
+
+        if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
+            request_options["allow_redirects"] = False
+
+            if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
+                trust_directory = _BankTrustDirectory()
+                request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
+
         if self.moreDebug:
             uLogger.debug("Request parameters:")
             uLogger.debug("    - REST API URL: {}".format(url))
@@ -724,10 +748,10 @@ class TinkoffBrokerServer:
                 try:
                     # try to send REST-request:
                     if reqType == "GET":
-                        response = requests.get(url, headers=self.headers, data=requestBody, timeout=self.timeout)
+                        response = requests.get(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
 
                     if reqType == "POST":
-                        response = requests.post(url, headers=self.headers, data=requestBody, timeout=self.timeout)
+                        response = requests.post(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
 
                 except requests.exceptions.RequestException as e:
                     # catch expected connection/request exceptions:

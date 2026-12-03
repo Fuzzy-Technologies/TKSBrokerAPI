@@ -1,6 +1,8 @@
 """Exercise the 1.x T-Invest contract at the prepared HTTP request boundary."""
 
+import hashlib
 import json
+import ssl
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -19,6 +21,8 @@ def rest_client(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_API_TOKEN", "test-token")
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
 
 
 def Reply(request, status, payload):
@@ -163,3 +167,41 @@ def test_NoLegacyServiceDomainInRuntime():
     paths = [path.name for path in package.rglob("*.py") if legacy_host in path.read_text(encoding="utf-8")]
 
     assert not paths, f"Runtime modules still reference the retired endpoint: {paths}"
+
+
+def test_TLSRootsAreScopedAndUserOverridesWin(rest_client, monkeypatch):
+    """Use the verified root only for the official API and preserve explicit trust configuration."""
+
+    cache = Path("cached.json")
+    cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    client = broker.TinkoffBrokerServer(token=None, defaultCache=str(cache), sandbox=True)
+    observed = []
+
+    def Send(session, request, **kwargs):
+        """Record the TLS options after Requests has resolved its environment."""
+
+        observed.append((kwargs["verify"], kwargs["allow_redirects"]))
+
+        return Reply(request, 200, {"accounts": []})
+
+    monkeypatch.setattr(requests.Session, "send", Send)
+    client.RequestAccounts()
+    bundled_root = Path(broker.__file__).with_name("certs") / "russian-trusted-root-ca.pem"
+    root = ssl.PEM_cert_to_DER_cert(bundled_root.read_text(encoding="ascii"))
+    fingerprint = "d26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31"
+    assert hashlib.sha256(root).hexdigest() == fingerprint, "The bundled T-Invest trust anchor has changed"
+    bundle, redirects = observed.pop()
+    data = Path(bundle).read_bytes()
+    assert bundled_root.read_bytes() in data, "The official bank CA is missing"
+    assert Path(requests.certs.where()).read_bytes() in data, "The standard CA bundle must be preserved"
+    assert redirects is False, "Broker trust must not be forwarded to a redirect target"
+
+    for variable in ("CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"):
+        with monkeypatch.context() as environment:
+            environment.setenv(variable, "/operator/certificates.pem")
+            client.RequestAccounts()
+            assert observed.pop() == ("/operator/certificates.pem", False), "Explicit CA overrides must win"
+
+    client.server = "https://sandbox-invest-public-api.tbank.ru.example.org/rest"
+    client.RequestAccounts()
+    assert observed.pop() == (True, True), "Custom hosts must use standard Requests trust and redirect behavior"

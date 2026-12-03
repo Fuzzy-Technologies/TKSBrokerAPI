@@ -37,10 +37,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
-          REQUESTS_CA_BUNDLE: ${{ github.workspace }}/docs/certs/russian-trusted-root-ca.pem
         run: |
           test -n "$TKS_API_TOKEN" || { echo 'Set the TKS_SANDBOX_TOKEN Actions secret.'; exit 1; }
-          openssl x509 -in "$REQUESTS_CA_BUNDLE" -outform DER | sha256sum | grep -Fx 'd26d2d0231b7c39f92cc738512ba54103519e4405d68b5bd703e9788ca8ecf31  -'
           python - <<'PYTHON'
           from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
 
@@ -74,7 +72,7 @@ jobs:
           python --version
 
       - name: Cache Python packages
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
@@ -119,7 +117,7 @@ jobs:
           python --version
 
       - name: Restore Python packages cache
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
@@ -166,7 +164,7 @@ jobs:
           python --version
 
       - name: Restore Python packages cache
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
@@ -233,7 +231,7 @@ jobs:
           python --version
 
       - name: Restore Python packages cache
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}

@@ -300,7 +300,7 @@ tksbrokerapi --version
 
 Для песочницы задайте `TKS_API_TOKEN` с токеном типа Sandbox и выполните `tksbrokerapi --sandbox --accounts`. Клиент сам запросит идентификаторы счетов. В Python вызовите `TinkoffBrokerServer(token=None, sandbox=True).RequestAccounts()`. Кэш инструментов песочницы сохраняется в `dump.sandbox.json`, биржевого контура — в `dump.json`. [Адреса REST API Т-Инвестиций](https://developer.tbank.ru/invest/intro/developer/protocols/)
 
-Если чистая установка Python сообщает `CERTIFICATE_VERIFY_FAILED`, скачайте корневой сертификат Russian Trusted Root CA по инструкции Т-Банка или возьмите проверенный PEM из `docs/certs/`. Укажите абсолютный путь к нему в `REQUESTS_CA_BUNDLE` для процесса брокерского клиента и выполните `tksbrokerapi --sandbox --accounts`. Отпечаток SHA-256 сертификата в формате DER — `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [Инструкция Т-Банка](https://www.tbank.ru/bank/help/certificates/)
+Для двух официальных REST-адресов Т-Инвестиций клиент использует стандартные доверенные сертификаты Requests и корневой сертификат НУЦ Минцифры России. Если задать собственный набор через `REQUESTS_CA_BUNDLE` или `CURL_CA_BUNDLE`, он получит приоритет. Отпечаток SHA-256 включённого корневого сертификата в формате DER — `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [Инструкция Т-Банка](https://www.tbank.ru/bank/help/certificates/)
 
 Сервис TINKOFF INVEST API использует для аутентификации токен. Токен — это набор символов, в котором зашифрованы данные о владельце, правах доступ и прочая информация, необходимая для авторизации в сервисе. Токен необходимо передавать на сервер с каждым сетевым запросом.
 
