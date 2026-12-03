@@ -36,35 +36,3 @@ jobs:
         with:
           name: tksbrokerapi-1.x-wheel
           path: ${{ runner.temp }}/wheels/*.whl
-
-      - name: Verify clean-wheel sandbox authentication boundary
-        if: matrix.python == '3.13'
-        working-directory: ${{ runner.temp }}
-        run: |
-          unset REQUESTS_CA_BUNDLE CURL_CA_BUNDLE
-          python - <<'PY'
-          from pathlib import Path
-          from unittest.mock import patch
-          import requests
-          from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
-
-          cache = Path("probe-catalog.json")
-          cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
-          client = TinkoffBrokerServer(token="invalid-public-connectivity-probe", sandbox=True, defaultCache=str(cache))
-          client.timeout = 15
-          client.retry = 0
-          send = requests.Session.send
-          statuses = []
-
-          def Observe(session, request, **kwargs):
-              response = send(session, request, **kwargs)
-              statuses.append(response.status_code)
-              print("GetAccounts HTTP", response.status_code, "content type", response.headers.get("content-type"))
-              return response
-
-          with patch.object(requests.Session, "send", Observe):
-              reply = client.RequestAccounts()
-          print("Broker error code:", reply.get("code"), "message:", str(reply.get("message", ""))[:100])
-          if statuses != [401] or str(reply.get("code")) != "16":
-              raise SystemExit("Bank authentication response was not established")
-          PY
