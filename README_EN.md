@@ -298,6 +298,8 @@ In the first case, the tool will be available in the console through the `tksbro
 
 ### Token
 
+For a sandbox session, set `TKS_API_TOKEN` to a Sandbox token and run `tksbrokerapi --sandbox --accounts`. The client obtains account IDs from T-Invest. In Python, use `TinkoffBrokerServer(token=None, sandbox=True).RequestAccounts()`. The sandbox stores its instrument cache in `dump.sandbox.json`. The default production cache is `dump.json`. [T-Invest REST endpoints](https://developer.tbank.ru/invest/intro/developer/protocols/)
+
 The TINKOFF INVEST API service uses a token for authentication. A token is a set of characters that encodes information about the owner, access rights, and other information required for authorization in the service. The token must be passed to the server with every network request.
 
 The TKSBrokerAPI module takes care of all the work with tokens. There are three options for setting a user token:
@@ -306,7 +308,7 @@ The TKSBrokerAPI module takes care of all the work with tokens. There are three 
 - either specify `token` when initializing the class in a Python script: [`TKSBrokerAPI.TinkoffBrokerServer(token="your_token_here", ...)`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
 - or you can pre-set a special variable in the user environment: `TKS_API_TOKEN=your_token_here`.
 
-❗ **Working with the TINKOFF INVEST API without creating and using a token is not possible**. Before you start working with the TKSBrokerAPI module, please open the [brokerage account in Tinkoff Investments](https://tinkoff.ru/sl/AaX1Et1omnH), and then select the type of token you need and create it as indicated [in official documentation](https://tinkoff.github.io/investAPI/token/).
+❗ **Working with the TINKOFF INVEST API without creating and using a token is not possible**. Before you start working with the TKSBrokerAPI module, please open the [brokerage account in Tinkoff Investments](https://tinkoff.ru/sl/AaX1Et1omnH), and then select the type of token you need and create it as indicated [in official documentation](https://developer.tbank.ru/invest/intro/intro/token).
 
 ❗ **Important note:** never share your tokens with anyone, don't use them in examples, and don't save them in public code. Anyone can use the token, but all transactions with the broker will be displayed on your behalf. If you want to use your tokens for automation in CI/CD systems, then be sure to use hidden environment variables ([example](https://docs.travis-ci.com/user/environment-variables/#defining-variables-in-repository-settings) of setting "hidden variables" for Travis CI, and [example](https://docs.gitlab.com/ee/ci/variables/#protected-cicd-variables) of setting "protected variables" for GitLab CI).
 

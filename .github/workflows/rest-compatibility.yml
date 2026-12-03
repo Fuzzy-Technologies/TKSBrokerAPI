@@ -1,0 +1,38 @@
+name: T-Invest REST compatibility
+
+on:
+  pull_request:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  installed-client:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install distribution and test dependencies
+        run: |
+          python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
+          python -m pip install "$RUNNER_TEMP"/wheels/*.whl pytest pytest-socket
+          python -m pip check
+      - name: Run installed CLI and offline regression suite
+        run: |
+          cd "$RUNNER_TEMP"
+          tksbrokerapi --version
+          tksbrokerapi --help | grep -F -- --sandbox
+          cp -r "$GITHUB_WORKSPACE/tests" .
+          python -m pytest -q --disable-socket tests
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: matrix.python == '3.13'
+        with:
+          name: tksbrokerapi-1.x-wheel
+          path: ${{ runner.temp }}/wheels/*.whl
