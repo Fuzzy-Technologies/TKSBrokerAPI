@@ -93,15 +93,20 @@ import json
 import traceback as tb
 import threading
 from time import sleep, monotonic
+from uuid import uuid4
 from argparse import ArgumentParser
+from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from collections import defaultdict
 from importlib.metadata import version
+from importlib.resources import files
 from multiprocessing import cpu_count
 
 # Third-party library imports:
 import numpy as np
 import requests
+from dateutil.parser import isoparse
 from dateutil.tz import tzlocal
 from mako.template import Template  # Mako Templates for Python (https://www.makotemplates.org/). Mako is a template library provides simple syntax and maximum performance.
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -141,6 +146,18 @@ uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerA
 
 CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
+
+
+@lru_cache(maxsize=1)
+def _BankTrustDirectory() -> TemporaryDirectory:
+    """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
+
+    directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
+    default_roots = Path(requests.certs.where()).read_bytes()
+    bank_root = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
+    Path(directory.name, "ca.pem").write_bytes(default_roots + b"\n" + bank_root)
+
+    return directory
 
 
 class RateLimiter:
@@ -255,9 +272,10 @@ class TinkoffBrokerServer:
 
     Examples to work with API: https://tinkoff.github.io/investAPI/swagger-ui/
 
-    About `token`: https://tinkoff.github.io/investAPI/token/
+    About `token`: https://developer.tbank.ru/invest/intro/intro/token
     """
-    def __init__(self, token: str, accountId: str = None, useCache: bool = True, defaultCache: str = "dump.json", moreDebug: bool = False) -> None:
+    def __init__(self, token: str, accountId: str = None, useCache: bool = True, defaultCache: Optional[str] = None,
+                 moreDebug: bool = False, *, sandbox: bool = False) -> None:
         """
         Main class init.
 
@@ -267,7 +285,8 @@ class TinkoffBrokerServer:
         :param useCache: use default cache file with raw data to use instead of `iList`.
                          `True` by default. Cache is auto-update if new day has come.
                          If you don't want to use cache and always updates raw data then set `useCache=False`.
-        :param defaultCache: path to default cache file. `dump.json` by default.
+        :param defaultCache: instrument cache path. Defaults to `dump.json` in production and `dump.sandbox.json` in the sandbox.
+        :param sandbox: use the T-Invest sandbox for every request, including initial instrument downloads.
         :param moreDebug: if `True`, enables detailed debug-level logging for API requests, data processing,
                           history segmentation, and other internal stages. Useful for development and diagnostics.
                           `False` by default.
@@ -282,10 +301,10 @@ class TinkoffBrokerServer:
             try:
                 self.token = r"{}".format(os.environ["TKS_API_TOKEN"])
                 if self.moreDebug:
-                    uLogger.debug("Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/")
+                    uLogger.debug("Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
 
             except KeyError:
-                uLogger.error("❌ Missing `--token` command-line argument or environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/")
+                uLogger.error("❌ Missing `--token` command-line argument or environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
                 raise Exception("Token required")
 
         else:
@@ -300,6 +319,7 @@ class TinkoffBrokerServer:
                     uLogger.debug("Main account ID [{}] set up from environment variable `TKS_ACCOUNT_ID`".format(self.accountId))
 
             except KeyError:
+                self.accountId = None
                 uLogger.debug("⚠️ `--account-id` key or environment variable `TKS_ACCOUNT_ID` is not defined. Some operations may be unavailable (overview, trading, etc).")
 
         else:
@@ -349,8 +369,8 @@ class TinkoffBrokerServer:
         See also: `GetCurrentPrices()`.
         """
 
-        self.server = r"https://invest-public-api.tinkoff.ru/rest"
-        """Tinkoff REST API server for real trade operations. Default: https://invest-public-api.tinkoff.ru/rest
+        self.server = TKS_SANDBOX_REST_URL if sandbox else TKS_PRODUCTION_REST_URL
+        """T-Invest REST base URL selected before the first request. Production is the default.
 
         See also: API method https://tinkoff.github.io/investAPI/#tinkoff-invest-api_1 and `SendAPIRequest()`.
         """
@@ -517,7 +537,8 @@ class TinkoffBrokerServer:
         See also: `OverviewAccounts()`, `RequestAccounts()`.
         """
 
-        self.iListDumpFile = "dump.json" if defaultCache is None or not isinstance(defaultCache, str) or not defaultCache else defaultCache
+        default_cache_name = "dump.sandbox.json" if sandbox else "dump.json"
+        self.iListDumpFile = defaultCache if isinstance(defaultCache, str) and defaultCache else default_cache_name
         """Filename where raw data about shares, currencies, bonds, etfs and futures will be stored. Default: `dump.json`.
 
         Pandas dataframe with raw instruments data also will be stored to default file `dump.xlsx`.
@@ -683,6 +704,18 @@ class TinkoffBrokerServer:
 
         requestBody = self.body if _internalBody is None else _internalBody
 
+        if isinstance(requestBody, dict):
+            requestBody = json.dumps(requestBody)
+
+        request_options = {}
+
+        if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
+            request_options["allow_redirects"] = False
+
+            if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
+                trust_directory = _BankTrustDirectory()
+                request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
+
         if self.moreDebug:
             uLogger.debug("Request parameters:")
             uLogger.debug("    - REST API URL: {}".format(url))
@@ -705,7 +738,7 @@ class TinkoffBrokerServer:
             errMsg = ""
             currentPause = self.pause  # initial pause
 
-            while not response and counter <= self.retry:
+            while response is None and counter <= self.retry:
                 # Use methodName override if provided, else extract from URL:
                 if not methodName:
                     methodName = url.split("/")[-1].split("?")[0]  # method name in `TKS_METHOD_LIMITS`
@@ -715,10 +748,10 @@ class TinkoffBrokerServer:
                 try:
                     # try to send REST-request:
                     if reqType == "GET":
-                        response = requests.get(url, headers=self.headers, data=requestBody, timeout=self.timeout)
+                        response = requests.get(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
 
                     if reqType == "POST":
-                        response = requests.post(url, headers=self.headers, data=requestBody, timeout=self.timeout)
+                        response = requests.post(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
 
                 except requests.exceptions.RequestException as e:
                     # catch expected connection/request exceptions:
@@ -728,25 +761,24 @@ class TinkoffBrokerServer:
                     # catch any unexpected exception (safety net):
                     uLogger.debug("💥 Unexpected exception occurred during broker request: {}".format(e))
 
-                finally:
-                    # always check: if no valid response received, increment counter and retry after a pause
-                    if not response:
-                        counter += 1  # increase retry counter
 
-                        if counter > self.retry:
-                            uLogger.debug("💥 Maximum retry limit ({}) exceeded without success.".format(self.retry))
+                if response is None:
+                    counter += 1  # increase retry counter
 
-                            return responseJSON  # explicitly exit the method
+                    if counter > self.retry:
+                        uLogger.debug("💥 Maximum retry limit ({}) exceeded without success.".format(self.retry))
 
-                        uLogger.debug("🔄 Retry {}/{} after {} sec...".format(counter, self.retry, currentPause))
+                        return responseJSON  # explicitly exit the method
 
-                        sleep(currentPause)  # wait before the next retry
+                    uLogger.debug("🔄 Retry {}/{} after {} sec...".format(counter, self.retry, currentPause))
 
-                        currentPause = min(currentPause * 2, 30)  # exponentially increase wait time but limit maximum pause
+                    sleep(currentPause)  # wait before the next retry
 
-                        continue  # next retry attempt
+                    currentPause = min(currentPause * 2, 30)  # exponentially increase wait time but limit maximum pause
 
-                if self.moreDebug and response:
+                    continue  # next retry attempt
+
+                if self.moreDebug:
                     uLogger.debug("Response:")
                     uLogger.debug("    - status code: {}".format(response.status_code))
                     uLogger.debug("    - reason: {}".format(response.reason))
@@ -754,13 +786,13 @@ class TinkoffBrokerServer:
                     uLogger.debug("    - headers:\n{}".format(response.headers))
 
                 # check rate limit headers: https://tinkoff.github.io/investAPI/grpc/#kreya
-                if response and response.headers and response.headers.get("x-ratelimit-remaining") == "0":
+                if response.headers.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in response.headers:
                     rateLimitWait = int(response.headers["x-ratelimit-reset"])
 
                     self.rateLimiter.HandleServerRateLimit(methodName, rateLimitWait)  # wait if broker returns rate limit
 
                 # handling 4xx client errors: https://en.wikipedia.org/wiki/List_of_HTTP_status_codes
-                if response and 400 <= response.status_code < 500:
+                if 400 <= response.status_code < 500:
                     bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
                     msg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
 
@@ -788,7 +820,7 @@ class TinkoffBrokerServer:
                     counter = self.retry + 1  # do not retry for 4xx errors
 
                 # handling 5xx server errors:
-                if response and 500 <= response.status_code < 600:
+                if 500 <= response.status_code < 600:
                     bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
                     errMsg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
 
@@ -816,10 +848,10 @@ class TinkoffBrokerServer:
 
                         currentPause = min(currentPause * 2, 60)  # limit the maximum backoff to 60 seconds
 
-            if response:
+            if response is not None:
                 responseJSON = self._ParseJSON(rawData=response.text)
 
-            if errMsg:
+            elif errMsg:
                 uLogger.error("❌ Server returned a non-OK status! See full debug log. Error codes: https://tinkoff.github.io/investAPI/errors/")
                 uLogger.error(f"    - Error message: {errMsg}")
 
@@ -844,7 +876,7 @@ class TinkoffBrokerServer:
                 uLogger.debug("Requesting [{}] list. Please wait...".format(iType))
 
             # all instruments have the same body in API v2 requests:
-            self.body = str({"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"})  # Enum: [INSTRUMENT_STATUS_UNSPECIFIED, INSTRUMENT_STATUS_BASE, INSTRUMENT_STATUS_ALL]
+            self.body = json.dumps({"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"})  # Enum: [INSTRUMENT_STATUS_UNSPECIFIED, INSTRUMENT_STATUS_BASE, INSTRUMENT_STATUS_ALL]
             instrumentURL = self.server + r"/tinkoff.public.invest.api.contract.v1.InstrumentsService/{}".format(iType)
             result = self.SendAPIRequest(instrumentURL, reqType="POST").get("instruments", [])
 
@@ -1442,7 +1474,7 @@ class TinkoffBrokerServer:
 
             # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetOrderBook
             priceURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook"
-            self.body = str({"figi": self._figi, "depth": self.depth})
+            self.body = json.dumps({"instrumentId": self._figi, "depth": self.depth})
             pricesResponse = self.SendAPIRequest(priceURL, reqType="POST")  # Response fields: https://tinkoff.github.io/investAPI/marketdata/#getorderbookresponse
 
             if pricesResponse and not ("code" in pricesResponse.keys() or "message" in pricesResponse.keys() or "description" in pricesResponse.keys()):
@@ -1825,7 +1857,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting trading status, FIGI: [{}]. Please wait...".format(self._figi))
 
-        self.body = str({"figi": self._figi, "instrumentId": self._figi})
+        self.body = json.dumps({"instrumentId": self._figi})
         tradingStatusURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetTradingStatus"
         tradingStatus = self.SendAPIRequest(tradingStatusURL, reqType="POST")
 
@@ -1851,7 +1883,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting user's portfolio. Please wait...")
 
-        self.body = str({"accountId": self.accountId})
+        self.body = json.dumps({"accountId": self.accountId})
         portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetPortfolio"
         rawPortfolio = self.SendAPIRequest(portfolioURL, reqType="POST")
 
@@ -1877,7 +1909,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting open positions in currencies and instruments. Please wait...")
 
-        self.body = str({"accountId": self.accountId})
+        self.body = json.dumps({"accountId": self.accountId})
         positionsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetPositions"
         rawPositions = self.SendAPIRequest(positionsURL, reqType="POST")
 
@@ -1903,7 +1935,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting pending limit orders. Please wait...")
 
-        self.body = str({"accountId": self.accountId})
+        self.body = json.dumps({"accountId": self.accountId})
         ordersURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrders"
         rawResponse = self.SendAPIRequest(ordersURL, reqType="POST")
 
@@ -1936,7 +1968,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting stop orders. Please wait...")
 
-        self.body = str({"accountId": self.accountId})
+        self.body = json.dumps({"accountId": self.accountId})
         stopOrdersURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/GetStopOrders"
         rawResponse = self.SendAPIRequest(stopOrdersURL, reqType="POST")
 
@@ -2805,7 +2837,7 @@ class TinkoffBrokerServer:
 
         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetOperations
         dealsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
-        self.body = str({"accountId": self.accountId, "from": startDate, "to": endDate})
+        self.body = json.dumps({"accountId": self.accountId, "from": startDate, "to": endDate})
         ops = self.SendAPIRequest(dealsURL, reqType="POST")["operations"]  # list of dict: operations returns by broker
         customStat = {}  # custom statistics in additional to responseJSON
 
@@ -3051,8 +3083,8 @@ class TinkoffBrokerServer:
         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetCandles
         historyURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetCandles"
 
-        reqBody = str({
-            "figi": self._figi,
+        reqBody = json.dumps({
+            "instrumentId": self._figi,
             "from": blockStart.strftime(TKS_DATE_TIME_FORMAT),
             "to": blockEnd.strftime(TKS_DATE_TIME_FORMAT),
             "interval": TKS_CANDLE_INTERVALS[interval][0]
@@ -3451,8 +3483,9 @@ class TinkoffBrokerServer:
         )
 
         openTradeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
-        self.body = str({
-            "figi": self._figi,
+        self.body = json.dumps({
+            "instrumentId": self._figi,
+            "orderId": str(uuid4()),
             "quantity": str(lots),
             "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
             "accountId": str(self.accountId),
@@ -3678,8 +3711,9 @@ class TinkoffBrokerServer:
             )
 
             openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
-            self.body = str({
-                "figi": self._figi,
+            self.body = json.dumps({
+                "instrumentId": self._figi,
+                "orderId": str(uuid4()),
                 "quantity": str(lots),
                 "price": FloatToNano(targetPrice),
                 "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
@@ -3729,7 +3763,8 @@ class TinkoffBrokerServer:
             stopOrderType = "STOP_ORDER_TYPE_STOP_LOSS" if stopType == "SL" else "STOP_ORDER_TYPE_TAKE_PROFIT" if stopType == "TP" else "STOP_ORDER_TYPE_STOP_LIMIT"
 
             body = {
-                "figi": self._figi,
+                "instrumentId": self._figi,
+                "orderId": str(uuid4()),
                 "quantity": str(lots),
                 "price": FloatToNano(limitPrice),
                 "stopPrice": FloatToNano(targetPrice),
@@ -3742,7 +3777,7 @@ class TinkoffBrokerServer:
             if expDateUTC:
                 body["expireDate"] = expDateUTC
 
-            self.body = str(body)
+            self.body = json.dumps(body)
             response = self.SendAPIRequest(openOrderURL, reqType="POST")
 
             if "stopOrderId" in response.keys():
@@ -3887,7 +3922,7 @@ class TinkoffBrokerServer:
                             uLogger.debug("Cancelling pending order with ID: [{}]. Please wait...".format(orderID))
 
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_CancelOrder
-                        self.body = str({"accountId": self.accountId, "orderId": orderID})
+                        self.body = json.dumps({"accountId": self.accountId, "orderId": orderID})
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
                         responseJSON = self.SendAPIRequest(closeURL, reqType="POST")
 
@@ -3908,7 +3943,7 @@ class TinkoffBrokerServer:
                             uLogger.debug("Cancelling stop order with ID: [{}]. Please wait...".format(orderID))
 
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/StopOrdersService/StopOrdersService_CancelStopOrder
-                        self.body = str({"accountId": self.accountId, "stopOrderId": orderID})
+                        self.body = json.dumps({"accountId": self.accountId, "stopOrderId": orderID})
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
                         responseJSON = self.SendAPIRequest(closeURL, reqType="POST")
 
@@ -4436,7 +4471,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting funds for withdrawal. Please wait...")
 
-        self.body = str({"accountId": self.accountId})
+        self.body = json.dumps({"accountId": self.accountId})
         portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetWithdrawLimits"
         rawLimits = self.SendAPIRequest(portfolioURL, reqType="POST")
 
@@ -4550,7 +4585,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting brokerage accounts of current user detected by its token. Please wait...")
 
-        self.body = str({})
+        self.body = json.dumps({})
         portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetAccounts"
         rawAccounts = self.SendAPIRequest(portfolioURL, reqType="POST")
 
@@ -4576,7 +4611,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting common user information. Please wait...")
 
-        self.body = str({})
+        self.body = json.dumps({})
         portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetInfo"
         rawUserInfo = self.SendAPIRequest(portfolioURL, reqType="POST")
 
@@ -4615,7 +4650,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting margin calculation for accountId [{}]. Please wait...".format(accountId))
 
-        self.body = str({"accountId": accountId})
+        self.body = json.dumps({"accountId": accountId})
         portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetMarginAttributes"
         rawMargin = self.SendAPIRequest(portfolioURL, reqType="POST")
 
@@ -4647,7 +4682,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting limits of current tariff. Please wait...")
 
-        self.body = str({})
+        self.body = json.dumps({})
         portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetUserTariff"
         rawTariffLimits = self.SendAPIRequest(portfolioURL, reqType="POST")
 
@@ -4690,7 +4725,7 @@ class TinkoffBrokerServer:
                 "ticker: [{}], ".format(iJSON["ticker"]) if "ticker" in iJSON.keys() else "", self._figi, startDate, endDate,
             ))
 
-        self.body = str({"figi": iJSON["figi"], "from": startDate, "to": endDate})
+        self.body = json.dumps({"instrumentId": iJSON["figi"], "from": startDate, "to": endDate})
         calendarURL = self.server + r"/tinkoff.public.invest.api.contract.v1.InstrumentsService/GetBondCoupons"
         calendar = self.SendAPIRequest(calendarURL, reqType="POST")
 
@@ -5048,15 +5083,18 @@ class TinkoffBrokerServer:
         """
         rawAccounts = self.RequestAccounts()  # Raw responses with accounts
 
+        if not isinstance(rawAccounts.get("accounts"), list):
+            raise RuntimeError(rawAccounts.get("message") or "GetAccounts returned no account list")
+
         # This is an array of dict with user accounts, its `accountId`s and some parsed data:
         accounts = {
             item["id"]: {
-                "type": TKS_ACCOUNT_TYPES[item["type"]],
+                "type": TKS_ACCOUNT_TYPES.get(item["type"], item["type"]),
                 "name": item["name"],
-                "status": TKS_ACCOUNT_STATUSES[item["status"]],
-                "opened": datetime.strptime(item["openedDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                "closed": datetime.strptime(item["closedDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if item["closedDate"] != "1970-01-01T00:00:00Z" else "—",
-                "access": TKS_ACCESS_LEVELS[item["accessLevel"]],
+                "status": TKS_ACCOUNT_STATUSES.get(item["status"], item["status"]),
+                "opened": isoparse(item["openedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
+                "closed": isoparse(item["closedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if item.get("closedDate") and item["closedDate"] != "1970-01-01T00:00:00Z" else "—",
+                "access": TKS_ACCESS_LEVELS.get(item["accessLevel"], item["accessLevel"]),
             } for item in rawAccounts["accounts"]
         }
 
@@ -5298,11 +5336,12 @@ def _HistoryAutoUpdaterWrapper(task: dict) -> None:
         token = kwargs.pop("token", "")
         accountId = kwargs.pop("accountId", None)
         useCache = kwargs.pop("useCache", True)
+        sandbox = kwargs.pop("sandbox", False)
         outputDir = kwargs.pop("outputDir", None) or "./history"
         filename = f"{ticker}_{kwargs['interval']}.csv"
 
         # Init class for updating history with Tinkoff Broker:
-        historyUpdater = TinkoffBrokerServer(token, accountId, useCache)
+        historyUpdater = TinkoffBrokerServer(token, accountId, useCache, sandbox=sandbox)
 
         historyUpdater.ticker = ticker
         historyUpdater.historyFile = str(Path(outputDir) / filename)
@@ -5412,7 +5451,8 @@ def ParseArgs():
     # --- options:
 
     parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
-    parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://tinkoff.github.io/investAPI/token/")
+    parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox for all requests (requires a Sandbox token).")
+    parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://developer.tbank.ru/invest/intro/intro/token")
     parser.add_argument("--account-id", type=str, default=None, help="Option: string with an user numeric account ID in Tinkoff Broker. It can be found in any broker's reports (see the contract number). Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.")
 
     parser.add_argument("--ticker", "-t", type=str, help="Option: instrument's ticker, e.g. `IBM`, `YNDX`, `GOOGL` etc. Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR`.")
@@ -5542,6 +5582,7 @@ def Main(**kwargs):
                 token=args.token,
                 accountId=args.account_id,
                 useCache=not args.no_cache,
+                sandbox=args.sandbox,
             )
 
             if args.tag is not None:
@@ -5589,6 +5630,7 @@ def Main(**kwargs):
                     token=args.token,
                     accountId=args.account_id,
                     useCache=not args.no_cache,
+                    sandbox=args.sandbox,
                     interval=args.interval,
                     onlyMissing=args.only_missing,
                     csvSep=args.csv_sep,

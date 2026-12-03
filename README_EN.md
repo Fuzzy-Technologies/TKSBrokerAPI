@@ -292,11 +292,15 @@ You can also use the TKSBrokerAPI module by downloading it directly from [reposi
 
 In the first case, the tool will be available in the console through the `tksbrokerapi` command, and in the second case, you will have to run it as a Python script, through `python TKSBrokerAPI.py` from the source directory.
 
-❗ **Important note:** TKSBrokerAPI module was tested for `python >= 3.9`. Earlier versions will have bugs. Further, all examples are written for the case when TKSBrokerAPI is installed via PyPI in `python == 3.9`.
+The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 1.4.93 for the original charts.
 
 ## Auth
 
 ### Token
+
+For a sandbox session, set `TKS_API_TOKEN` to a Sandbox token and run `tksbrokerapi --sandbox --accounts`. The client obtains account IDs from T-Invest. In Python, use `TinkoffBrokerServer(token=None, sandbox=True).RequestAccounts()`. The sandbox stores its instrument cache in `dump.sandbox.json`. The default production cache is `dump.json`. [T-Invest REST endpoints](https://developer.tbank.ru/invest/intro/developer/protocols/)
+
+For requests to the two official T-Invest REST hosts, the client combines the standard Requests trust roots with the Russian Trusted Root CA distributed by the Russian government. A custom `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` takes precedence. The SHA-256 fingerprint of the bundled root (DER) is `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [T-Bank certificate instructions](https://www.tbank.ru/bank/help/certificates/)
 
 The TINKOFF INVEST API service uses a token for authentication. A token is a set of characters that encodes information about the owner, access rights, and other information required for authorization in the service. The token must be passed to the server with every network request.
 
@@ -306,7 +310,7 @@ The TKSBrokerAPI module takes care of all the work with tokens. There are three 
 - either specify `token` when initializing the class in a Python script: [`TKSBrokerAPI.TinkoffBrokerServer(token="your_token_here", ...)`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
 - or you can pre-set a special variable in the user environment: `TKS_API_TOKEN=your_token_here`.
 
-❗ **Working with the TINKOFF INVEST API without creating and using a token is not possible**. Before you start working with the TKSBrokerAPI module, please open the [brokerage account in Tinkoff Investments](https://tinkoff.ru/sl/AaX1Et1omnH), and then select the type of token you need and create it as indicated [in official documentation](https://tinkoff.github.io/investAPI/token/).
+❗ **Working with the TINKOFF INVEST API without creating and using a token is not possible**. Before you start working with the TKSBrokerAPI module, please open the [brokerage account in Tinkoff Investments](https://tinkoff.ru/sl/AaX1Et1omnH), and then select the type of token you need and create it as indicated [in official documentation](https://developer.tbank.ru/invest/intro/intro/token).
 
 ❗ **Important note:** never share your tokens with anyone, don't use them in examples, and don't save them in public code. Anyone can use the token, but all transactions with the broker will be displayed on your behalf. If you want to use your tokens for automation in CI/CD systems, then be sure to use hidden environment variables ([example](https://docs.travis-ci.com/user/environment-variables/#defining-variables-in-repository-settings) of setting "hidden variables" for Travis CI, and [example](https://docs.gitlab.com/ee/ci/variables/#protected-cicd-variables) of setting "protected variables" for GitLab CI).
 

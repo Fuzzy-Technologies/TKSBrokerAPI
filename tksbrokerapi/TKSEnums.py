@@ -32,6 +32,9 @@ Module **TKSEnums** contains a lot of constants from enums sections of Tinkoff O
 # limitations under the License.
 
 
+TKS_PRODUCTION_REST_URL = "https://invest-public-api.tbank.ru/rest"
+TKS_SANDBOX_REST_URL = "https://sandbox-invest-public-api.tbank.ru/rest"
+
 TKS_METHOD_LIMITS = {
     # Default
     "default": 50,  # Default fallback for unknown or uncategorized endpoints
