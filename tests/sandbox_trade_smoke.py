@@ -1,10 +1,18 @@
 """Opt-in acceptance test against the T-Invest sandbox, using the installed wheel."""
 import logging
+import re
 import time
 from decimal import Decimal
 from uuid import uuid4
 
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+
+def broker_error(receipt):
+    # Report the bank's public error identifiers without logging account or order identifiers.
+    message = str(receipt.get("message", ""))
+    codes = re.findall(r"(?<![A-Za-z0-9-])(?:[0-9]{5}|[A-Z][0-9]{1,4})(?![A-Za-z0-9-])", message, re.I)
+    return f"gRPC {receipt.get('code')}, T-Invest {','.join(codes) or 'unspecified'}"
 
 
 def rpc(client, method, **body):
@@ -26,19 +34,44 @@ def account_ids(client):
 
 
 def exercise_order(client):
-    client.ticker = "SBER"
-    instrument = client.SearchByTicker(requestPrice=True)
+    client.figi = "BBG004730N88"  # SBER ordinary shares on MOEX
+    instrument = client.SearchByFIGI(requestPrice=True)
     quote = instrument["currentPrice"]
     reference = Decimal(str(quote.get("lastPrice") or quote.get("closePrice") or 0))
     tick = Decimal(str(instrument["step"]))
     if reference <= 0 or tick <= 0:
         raise RuntimeError("No reference price or price increment for SBER")
+    trading = rpc(client, "MarketDataService/GetTradingStatus", instrumentId=instrument["figi"])
+    print(f"SBER: session={trading.get('tradingStatus')}, limit={trading.get('limitOrderAvailableFlag')}, "
+          f"reference={reference}, tick={tick}.", flush=True)
+
+    def verify_stop():
+        price = float(((reference * Decimal("1.02")) // tick) * tick)
+        receipt = client.BuyStop(lots=1, targetPrice=price)
+        if not receipt.get("stopOrderId"):
+            raise RuntimeError(f"BuyStop rejected: {broker_error(receipt)}")
+        stop_id = receipt["stopOrderId"]
+        if not any(row["stopOrderId"] == stop_id for row in client.RequestStopOrders()):
+            raise RuntimeError("New stop order not listed")
+        client.CloseOrders([stop_id], allOrdersIDs=[], allStopOrdersIDs=[stop_id])
+        rows = rpc(client, "StopOrdersService/GetStopOrders", accountId=client.accountId)["stopOrders"]
+        if any(row["stopOrderId"] == stop_id for row in rows):
+            raise RuntimeError("Stop order still active after cancellation")
+        print("BuyStop: one lot accepted, listed and cancelled.", flush=True)
+
+    stop_error = None
+    try:
+        verify_stop()
+    except (RuntimeError, KeyError) as error:
+        stop_error = error
+        print(f"Stop-order check: {error}", flush=True)
+
     floor = Decimal(str(quote.get("limitDown") or 0))
     target = max(reference * Decimal("0.99"), floor + tick)
     target = (target // tick) * tick
     receipt = client.BuyLimit(lots=1, targetPrice=float(target))
     if not receipt.get("orderId"):
-        raise RuntimeError(f"BuyLimit returned no order ID (broker code {receipt.get('code')})")
+        raise RuntimeError(f"BuyLimit rejected: {broker_error(receipt)}")
     order_id = receipt["orderId"]
     print("BuyLimit: broker accepted one lot.", flush=True)
 
@@ -54,6 +87,8 @@ def exercise_order(client):
         executed = int(result["lotsExecuted"])
         if (status, executed) in {("EXECUTION_REPORT_STATUS_CANCELLED", 0), ("EXECUTION_REPORT_STATUS_FILL", 1)}:
             print(f"GetOrderState: {status}, executed lots: {executed}.", flush=True)
+            if stop_error:
+                raise stop_error
             return
         time.sleep(1)
     raise RuntimeError(f"Unexpected final order state: {status}, executed lots: {executed}")
