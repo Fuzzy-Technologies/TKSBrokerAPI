@@ -17,10 +17,15 @@ on:
         type: boolean
         default: false
 
+      sandbox_trade:
+        description: Test trading on a new temporary sandbox account
+        type: boolean
+        default: false
+
 jobs:
 
   sandbox-accounts:
-    if: github.event_name == 'workflow_dispatch' && inputs.sandbox_accounts
+    if: github.event_name == 'workflow_dispatch' && (inputs.sandbox_accounts || inputs.sandbox_trade)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -32,7 +37,10 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.13'
-      - run: python -m pip install .
+      - name: Install candidate wheel
+        run: |
+          python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
+          python -m pip install "$RUNNER_TEMP"/wheels/*.whl
       - name: Read sandbox instruments and accounts
         working-directory: ${{ runner.temp }}
         env:
@@ -49,9 +57,15 @@ jobs:
               raise SystemExit("Sandbox did not return both an account list and an instrument catalog.")
           print(f"Sandbox returned {len(accounts)} accounts and {instruments} instruments.")
           PYTHON
+      - name: Trade on a temporary sandbox account
+        if: inputs.sandbox_trade
+        working-directory: ${{ runner.temp }}
+        env:
+          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+        run: python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py"
 
   pre_build:
-    if: github.event_name != 'workflow_dispatch' || !inputs.sandbox_accounts
+    if: github.event_name != 'workflow_dispatch' || !(inputs.sandbox_accounts || inputs.sandbox_trade)
     name: 🔧 Pre-Building Environment
     runs-on: ubuntu-latest
     strategy:
@@ -212,7 +226,7 @@ jobs:
     name: 🚀 Publishing to PyPI
     needs: building
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && !inputs.sandbox_accounts
+    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
     strategy:
       matrix:
         python-version: ["3.13"]
@@ -277,7 +291,7 @@ jobs:
     name: 🐳 Build & Push Docker Image
     needs: [publish, building]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && !inputs.sandbox_accounts
+    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
     steps:
       - name: Checkout Repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
