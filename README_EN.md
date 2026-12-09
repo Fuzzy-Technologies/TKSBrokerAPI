@@ -38,6 +38,7 @@
 2. [Setup](#Setup)
 3. [Auth](#Auth)
    - [Token](#Token)
+   - [Sandbox](#sandbox)
    - [User account ID](#User-account-ID)
 4. [Reference](#Reference)
 5. [Usage examples](#Usage-examples)
@@ -292,13 +293,11 @@ You can also use the TKSBrokerAPI module by downloading it directly from [reposi
 
 In the first case, the tool will be available in the console through the `tksbrokerapi` command, and in the second case, you will have to run it as a Python script, through `python TKSBrokerAPI.py` from the source directory.
 
-The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 1.4.93 for the original charts.
+The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 1.x (1.4.93 or later) for the original charts.
 
 ## Auth
 
 ### Token
-
-For a sandbox session, set `TKS_API_TOKEN` to a Sandbox token and run `tksbrokerapi --sandbox --accounts`. The client obtains account IDs from T-Invest. In Python, use `TinkoffBrokerServer(token=None, sandbox=True).RequestAccounts()`. The sandbox stores its instrument cache in `dump.sandbox.json`. The default production cache is `dump.json`. [T-Invest REST endpoints](https://developer.tbank.ru/invest/intro/developer/protocols/)
 
 For requests to the two official T-Invest REST hosts, the client combines the standard Requests trust roots with the Russian Trusted Root CA distributed by the Russian government. A custom `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` takes precedence. The SHA-256 fingerprint of the bundled root (DER) is `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [T-Bank certificate instructions](https://www.tbank.ru/bank/help/certificates/)
 
@@ -314,6 +313,25 @@ The TKSBrokerAPI module takes care of all the work with tokens. There are three 
 
 ❗ **Important note:** never share your tokens with anyone, don't use them in examples, and don't save them in public code. Anyone can use the token, but all transactions with the broker will be displayed on your behalf. If you want to use your tokens for automation in CI/CD systems, then be sure to use hidden environment variables ([example](https://docs.travis-ci.com/user/environment-variables/#defining-variables-in-repository-settings) of setting "hidden variables" for Travis CI, and [example](https://docs.gitlab.com/ee/ci/variables/#protected-cicd-variables) of setting "protected variables" for GitLab CI).
 
+### Sandbox
+
+The CLI connects to production by default. Add `--sandbox` to **each** sandbox command. Set `TKS_API_TOKEN` to a Sandbox token. In this repository, GitHub Actions maps the secret `TKS_SANDBOX_TOKEN` to that variable for the sandbox job.
+
+```console
+tksbrokerapi --sandbox --accounts
+```
+
+This command lists virtual accounts without requiring an account ID. An empty list means the sandbox has no open account yet. Open one with `SandboxService/OpenSandboxAccount` and add virtual funds with `SandboxPayIn`. Use the returned sandbox account ID with `--account-id` for portfolio and order commands. [T-Invest sandbox service](https://developer.tbank.ru/invest/api/sandbox-service)
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+client = TinkoffBrokerServer(token=None, sandbox=True)
+accounts = client.RequestAccounts()["accounts"]
+```
+
+The client uses `dump.sandbox.json` for the sandbox instrument catalog and `dump.json` for production. [T-Invest REST endpoints](https://developer.tbank.ru/invest/intro/developer/protocols/)
+
 ### User account ID
 
 The second important parameter for the operation of TKSBrokerAPI is the user's account ID. It is not mandatory, but without specifying it, it will be impossible to perform many operations through the API (view a portfolio on a brokerage account, perform trading operations, view withdrawal limits and many others).
@@ -324,7 +342,7 @@ But the easiest way is to use the `--user-info` key and TKSBrokerAPI will show y
 
 There are three options for setting the user account ID:
 
-- when calling `tksbrokerapi` in the console, specify the key: `--account-id your_id_number"`;
+- when calling `tksbrokerapi` in the console, specify the key: `--account-id your_id_number`;
 - either specify `accountId` when initializing the class in a Python script: [`TKSBrokerAPI.TinkoffBrokerServer(token="...", accountId=your_id_number, ...)`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
 - or you can pre-set a special variable in the user environment: `TKS_ACCOUNT_ID=your_id_number`.
 
@@ -360,6 +378,7 @@ Explore [usage examples](#Usage-examples).
 | Option                          | Description                                                                   | Example                         |
 |---------------------------------|-------------------------------------------------------------------------------|---------------------------------|
 | `--token TOKEN`                 | API token. If not provided, uses env `TKS_API_TOKEN`.                         | `--token abc123`                |
+| `--sandbox` | Use the T-Invest sandbox for this command. Requires a Sandbox token. | `--sandbox --accounts` |
 | `--account-id ACCOUNT_ID`       | Account ID. Can be taken from broker reports and set to env `TKS_ACCOUNT_ID`. | `--account-id 123456789`        |
 | `--ticker TICKER`, `-t TICKER`  | Ticker name, e.g. `GAZP`, `SBER`, `USD`.                                      | `--ticker YNDX`                 |
 | `--figi FIGI`, `-f FIGI`        | Instrument FIGI code.                                                         | `--figi BBG000TJ6F42`           |
@@ -452,6 +471,8 @@ tksbrokerapi [optional keys and parameters] [one action]
 ❗ To execute most commands, you must each time specify your token through the `--token` key and the account ID through the `--account-id` key, or set them once with the `TKS_API_TOKEN` and `TKS_ACCOUNT_ID` environment variables (see section ["Auth"](#Auth)).
 
 *Note: in the examples below, the access token and account ID were pre-set via the `TKS_API_TOKEN` and `TKS_ACCOUNT_ID` environment variables, so the `--token` and `--account-id` keys do not appear in the logs.*
+
+Historical console transcripts below show the service addresses in use when recorded. For the sandbox, add `--sandbox` to every command.
 
 #### Local cache
 

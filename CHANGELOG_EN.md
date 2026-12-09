@@ -13,6 +13,13 @@
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
+### 1.6 maintenance patch — unreleased
+
+- Restored the production REST connection to T-Invest on `invest-public-api.tbank.ru` with certificate verification. Custom Requests CA bundles take precedence.
+- Added sandbox selection in the CLI (`--sandbox`) and Python (`sandbox=True`), including the first catalog download and a separate instrument cache. List virtual accounts with `tksbrokerapi --sandbox --accounts`.
+- Updated order requests to send the instrument ID and reuse the order UUID on transport retries. Fixed JSON request serialization and handling of broker errors and accounts without a closing date.
+- Retained legacy charts with PriceGenerator 1.x on Python 3.12 and 3.13.
+
 ### [release-1.6 (2025-05-20)](https://github.com/Tim55667757/TKSBrokerAPI/releases/tag/release-1.6) — released
 
 ##### Digest
