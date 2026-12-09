@@ -38,6 +38,25 @@ def account_ids(client):
     return {account["id"] for account in rpc(client, "UsersService/GetAccounts")["accounts"]}
 
 
+def market_round_trip(client, instrument):
+    """Check both legacy market methods against broker-confirmed fills."""
+    trading = rpc(client, "MarketDataService/GetTradingStatus", instrumentId=instrument["figi"])
+    if not trading.get("marketOrderAvailableFlag"):
+        raise RuntimeError("Instrument is currently unavailable for market orders")
+    for submit in (client.Buy, client.Sell):
+        receipt = submit(lots=1)
+        if not receipt.get("orderId"):
+            raise RuntimeError(f"{submit.__name__} rejected: {broker_error(receipt)}")
+        for attempt in range(10):
+            state = rpc(client, "OrdersService/GetOrderState", accountId=client.accountId, orderId=receipt["orderId"])
+            if state["executionReportStatus"] == "EXECUTION_REPORT_STATUS_FILL" and int(state["lotsExecuted"]) == 1:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"{submit.__name__} did not fill one lot")
+        print(f"{submit.__name__}: broker confirmed one filled lot.", flush=True)
+
+
 def exercise_order(client):
     client.figi = "BBG004730N88"  # SBER ordinary shares on MOEX
     instrument = client.SearchByFIGI(requestPrice=True)
@@ -119,6 +138,7 @@ def exercise_order(client):
         executed = int(result["lotsExecuted"])
         if (status, executed) in {("EXECUTION_REPORT_STATUS_CANCELLED", 0), ("EXECUTION_REPORT_STATUS_FILL", 1)}:
             print(f"GetOrderState: {status}, executed lots: {executed}.", flush=True)
+            market_round_trip(client, instrument)
             if stop_error:
                 raise stop_error
             return

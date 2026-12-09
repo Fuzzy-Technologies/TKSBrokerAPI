@@ -57,6 +57,9 @@ jobs:
               raise SystemExit("Sandbox did not return both an account list and an instrument catalog.")
           print(f"Sandbox returned {len(accounts)} accounts and {instruments} instruments.")
           PYTHON
+          tksbrokerapi --sandbox --accounts --output sandbox-accounts.md > sandbox-cli.log
+          test -s sandbox-accounts.md
+          echo "Installed CLI generated its sandbox account report."
       - name: Trade on a temporary sandbox account
         if: inputs.sandbox_trade
         working-directory: ${{ runner.temp }}
