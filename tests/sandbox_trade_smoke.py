@@ -11,8 +11,13 @@ from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
 def broker_error(receipt):
     # Report the bank's public error identifiers without logging account or order identifiers.
     message = str(receipt.get("message", ""))
-    codes = re.findall(r"(?<![A-Za-z0-9-])(?:[0-9]{5}|[A-Z][0-9]{1,4})(?![A-Za-z0-9-])", message, re.I)
-    return f"gRPC {receipt.get('code')}, T-Invest {','.join(codes) or 'unspecified'}"
+    description = str(receipt.get("description", ""))
+    codes = re.findall(r"(?<![A-Za-z0-9-])(?:[0-9]{5}|[A-Z][0-9]{1,4})(?![A-Za-z0-9-])",
+                       f"{message} {description}", re.I)
+    # Error prose can contain identifiers. Keep short alphabetic words only.
+    words = re.findall(r"(?<![\w-])[A-Za-z]{2,18}(?![\w-])", message)
+    return f"gRPC {receipt.get('code')}, T-Invest {','.join(codes) or 'unspecified'} ({' '.join(words[:20])})"
+
 
 
 def rpc(client, method, **body):
@@ -65,6 +70,33 @@ def exercise_order(client):
     except (RuntimeError, KeyError) as error:
         stop_error = error
         print(f"Stop-order check: {error}", flush=True)
+
+    if not trading.get("limitOrderAvailableFlag"):
+        # Some instruments may be tradeable outside the primary MOEX session.
+        shares = [item for item in client.iList["Shares"].values()
+                  if item.get("currency") == "rub" and item.get("apiTradeAvailableFlag")
+                  and item.get("buyAvailableFlag") and item.get("lot", 0) > 0]
+        available = set()
+        for start in range(0, len(shares), 100):
+            ids = [item["uid"] for item in shares[start:start + 100]]
+            statuses = rpc(client, "MarketDataService/GetTradingStatuses", instrumentId=ids)
+            available.update(row["instrumentUid"] for row in statuses["tradingStatuses"]
+                             if row.get("limitOrderAvailableFlag") and row.get("apiTradeAvailableFlag"))
+        print(f"RUB shares flagged for limit orders: {len(available)} of {len(shares)}.", flush=True)
+        for item in shares:
+            if item["uid"] not in available:
+                continue
+            client.ticker = item["ticker"]
+            candidate = client.SearchByTicker(requestPrice=True)
+            candidate_quote = candidate["currentPrice"]
+            candidate_reference = Decimal(str(candidate_quote.get("lastPrice") or candidate_quote.get("closePrice") or 0))
+            candidate_tick = Decimal(str(candidate["step"]))
+            if 0 < candidate_reference * item["lot"] < 90000 and 0 < candidate_tick < candidate_reference:
+                instrument, quote, reference, tick = candidate, candidate_quote, candidate_reference, candidate_tick
+                print(f"Testing one sandbox lot of {item['ticker']}.", flush=True)
+                break
+        else:
+            client.ticker = "SBER"
 
     floor = Decimal(str(quote.get("limitDown") or 0))
     target = max(reference * Decimal("0.99"), floor + tick)
