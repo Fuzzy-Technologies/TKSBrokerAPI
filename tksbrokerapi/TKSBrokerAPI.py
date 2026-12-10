@@ -98,7 +98,7 @@ from argparse import ArgumentParser
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from collections import defaultdict
+from collections import Counter, defaultdict
 from importlib.metadata import version
 from importlib.resources import files
 from multiprocessing import cpu_count
@@ -2180,15 +2180,25 @@ class TinkoffBrokerServer:
 
         # how many volumes of instruments (by FIGI) are blocked:
         positionLimits = view["raw"]["positions"]
+        portfolio_rows = Counter(row["figi"] for row in portfolioResponse["positions"])
+        single_complete_limit = {}
+        tradable_reservations = defaultdict(int)
         freeBalances = defaultdict(int)
         for section in ("securities", "futures"):
             for item in positionLimits.get(section, []):
                 figi = item["figi"]
+                single_complete_limit[figi] = (
+                    figi not in single_complete_limit and "blocked" in item and "balance" in item
+                    and not item.get("exchangeBlocked")
+                )
                 blocked = abs(int(item.get("blocked", 0)))
 
                 if blocked:
                     reservations = view["stat"]["blockedInstruments"]
                     reservations[figi] = reservations.get(figi, 0) + blocked
+
+                    if not item.get("exchangeBlocked"):
+                        tradable_reservations[figi] += blocked
 
                 if item.get("exchangeBlocked") or "balance" in item:
                     freeBalances[figi] += 0 if item.get("exchangeBlocked") else int(item["balance"])
@@ -2265,16 +2275,33 @@ class TinkoffBrokerServer:
                     lots = volume / instrument["lot"]
 
                 direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long
-                # GetPositions.blocked and GetPortfolio.blockedLots count securities.
-                # GetOrders reports lots and can describe the same reservation.
+                figi = item["figi"]
                 lotSize = instrument["lot"]
-                reservedUnits = max(blocked, abs(_OptionalQuotation(item, "blockedLots") or 0))
+                balance = freeBalances.get(figi)
+                portfolio_blocked = abs(_OptionalQuotation(item, "blockedLots") or 0)
                 exitDirection = "ORDER_DIRECTION_SELL" if lots >= 0 else "ORDER_DIRECTION_BUY"
-                reservedUnits = max(reservedUnits, pendingLots[(item["figi"], exitDirection)] * lotSize)
-                freeUnits = max(0, abs(volume) - reservedUnits)
+                pending = pendingLots[(figi, exitDirection)]
+                position_blocked = tradable_reservations[figi] if item["instrumentType"] != "currency" else blocked
+                reserved_units = position_blocked
 
-                if item["figi"] in freeBalances:
-                    balance = freeBalances[item["figi"]]
+                if item["instrumentType"] in ("share", "bond", "etf", "futures") and lotSize > 1:
+                    # Standard balances and reservations are in securities. Some snapshots use lots.
+                    # Only increase a balance when a single matching position reconciles in lots.
+                    total = abs(balance) + position_blocked if balance is not None else None
+
+                    if total != abs(volume):
+                        reserved_units = position_blocked * lotSize
+
+                        if (total == abs(lots) and lots * lotSize == volume and balance * volume > 0
+                                and portfolio_rows[figi] == 1 and single_complete_limit.get(figi)
+                                and portfolio_blocked in (0, position_blocked, reserved_units)
+                                and pending in (0, position_blocked)):
+                            balance *= lotSize
+
+                reserved_units = max(reserved_units, portfolio_blocked, pending * lotSize)
+                freeUnits = max(0, abs(volume) - reserved_units)
+
+                if balance is not None:
                     freeUnits = min(freeUnits, max(0, balance if lots >= 0 else -balance))
 
                 availableLots = max(0, int(min(abs(lots), freeUnits / lotSize)))
@@ -3704,14 +3731,12 @@ class TinkoffBrokerServer:
 
                     tradeLots = instrument.get("availableLots")
                     if tradeLots is None:
-                        # Overview snapshots produced by earlier releases have no availableLots.
-                        lots = abs(instrument["lots"])
-                        volume = abs(instrument["volume"])
-                        tradeLots = int(lots * max(0, volume - abs(instrument["blocked"])) / volume) if volume else 0
+                        # Historical caller-supplied snapshots use the original lot-based close contract.
+                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
 
                     if tradeLots > 0:
                         if instrument["blocked"] > 0:
-                            uLogger.info(f"ℹ️ {instrument['blocked']} units are blocked for instrument [{self._ticker}]. Only [{tradeLots}] lots available to close the position.")
+                            uLogger.info(f"ℹ️ Reservation reported for [{self._ticker}]. Only [{tradeLots}] lots available to close the position.")
 
                         # if direction is "Long" then we need sell, if direction is "Short" then we need buy:
                         self._ticker = ""  # Trade must resolve this exact portfolio FIGI.

@@ -107,70 +107,186 @@ def RunMatrix(client, rpc):
     def Money(value):
         return Decimal(value["units"]) + Decimal(value.get("nano", 0)) / Decimal(10**9)
 
-    def Positions():
+    def Positions(instrument=None):
+        instrument = security if instrument is None else instrument
         rows = rpc(client, "OperationsService/GetPortfolio", accountId=account)["positions"]
         units = sum(
             Decimal(row["quantity"]["units"]) + Decimal(row["quantity"].get("nano", 0)) / 10**9
-            for row in rows if row["figi"] == figi
+            for row in rows if row["figi"] == instrument["figi"]
         )
-        return units / security["lot"]
+        return units / instrument["lot"]
 
-    def Change(args, delta):
-        before = Positions()
-        CLI("-t", "sber", *args)
+    def Change(args, delta, instrument=None):
+        instrument = security if instrument is None else instrument
+        before = Positions(instrument)
+        CLI("-f", instrument["figi"], *args)
         for _ in range(8):
-            if Positions() == before + delta:
+            if Positions(instrument) == before + delta:
                 return
             time.sleep(0.5)
         raise AssertionError("unexpected position change")
 
-    def ReservedPosition():
+    def ReservedPosition(instrument, limit, check_contract=False):
         """Close the free lot, leave the reserved lot alone, then cancel and close the rest."""
 
-        assert Positions() == 0 and not Active(), "reservation scenario needs a flat account"
-        Change(["--buy", "2"], 2)
-        CLI("-t", "SBER", "--sell-limit", "1", high)
+        position_figi = instrument["figi"]
+        lot_size = instrument["lot"]
+        representations = {field: {"securities", "lots"} for field in ("balance", "blocked", "blockedLots")}
+
+        def Snapshot(stage, total, reserved):
+            """Check REST wire types, counts and one consistent unit convention across all stages."""
+
+            raw_positions = rpc(client, "OperationsService/GetPositions", accountId=account)
+            raw_portfolio = rpc(client, "OperationsService/GetPortfolio", accountId=account)
+            records = [item for item in raw_positions.get("securities", []) if item["figi"] == position_figi]
+            holdings = [item for item in raw_portfolio["positions"] if item["figi"] == position_figi]
+            assert len(records) <= 1 and len(holdings) <= 1, "unexpected duplicate positions in fresh account"
+            wallet = records[0] if records else {}
+            holding = holdings[0] if holdings else {}
+            quantity = holding.get("quantity")
+            blocked_qty = holding.get("blockedLots")
+            notes.append(f"RESERVATION_CONTRACT {stage} lotSize={lot_size} quantity={quantity!r} "
+                         f"balance={wallet.get('balance')!r} blocked={wallet.get('blocked')!r} blockedLots={blocked_qty!r}")
+            if not total and not wallet and not holding:
+                return
+            if holding:
+                assert isinstance(quantity, dict) and type(quantity.get("units")) is str
+                assert type(quantity.get("nano")) is int and Money(quantity) == total * lot_size
+                assert isinstance(blocked_qty, dict) and type(blocked_qty.get("units")) is str
+                assert type(blocked_qty.get("nano")) is int
+            else:
+                assert total == 0, "missing open portfolio position"
+            if wallet:
+                assert type(wallet.get("balance")) is str and type(wallet.get("blocked")) is str
+            else:
+                assert total == 0, "missing open position from GetPositions"
+            values = {}
+            if wallet:
+                values.update(balance=(int(wallet["balance"]), total - reserved), blocked=(int(wallet["blocked"]), reserved))
+            if holding:
+                values["blockedLots"] = (Money(blocked_qty), reserved)
+            for field, (value, expected) in values.items():
+                matches = {basis for basis, size in (("lots", 1), ("securities", lot_size)) if value == expected * size}
+                representations[field].intersection_update(matches)
+                assert representations[field], f"{stage}: {field} changed unit convention or has an inconsistent count"
+
+        assert Positions(instrument) == 0 and not Active(), "reservation scenario needs a flat account"
+        if check_contract:
+            Snapshot("flat-before", 0, 0)
+        Change(["--buy", "2"], 2, instrument)
+        if check_contract:
+            Snapshot("bought", 2, 0)
+        CLI("-f", position_figi, "--sell-limit", "1", limit)
         orders = Active()
         assert len(orders) == 1, "passive sell was not listed"
         order_id = orders.pop()
         try:
             order = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id)
+            assert order["figi"] == position_figi
             assert order["direction"] == "ORDER_DIRECTION_SELL"
             assert int(order["lotsRequested"]) == 1 and int(order.get("lotsExecuted", 0)) == 0
 
             raw = rpc(client, "OperationsService/GetPositions", accountId=account)
-            records = [item for item in raw.get("securities", []) if item["figi"] == figi]
+            records = [item for item in raw.get("securities", []) if item["figi"] == position_figi]
             assert records, "purchased security absent from GetPositions"
             blocked = sum(int(item.get("blocked", 0)) for item in records)
             reported_units = blocked if any("blocked" in item for item in records) else None
             portfolio = rpc(client, "OperationsService/GetPortfolio", accountId=account)
-            position = next(row for row in portfolio["positions"] if row["figi"] == figi)
+            position = next(row for row in portfolio["positions"] if row["figi"] == position_figi)
             blocked_lots = position.get("blockedLots")
-            notes.append(f"lotSize={security['lot']} GetPositions.blocked={reported_units} GetPortfolio.blockedLots={blocked_lots}")
+            balances = [item.get("balance") for item in records]
+            notes.append(
+                f"ticker={instrument['ticker']} lotSize={instrument['lot']} requested={order['lotsRequested']} "
+                f"executed={order.get('lotsExecuted', 0)} "
+                f"GetPortfolio.quantity={Money(position['quantity'])} GetPositions.balance={balances} "
+                f"GetPositions.blocked={reported_units} GetPortfolio.blockedLots={blocked_lots}"
+            )
+            assert Money(position["quantity"]) == 2 * instrument["lot"], "incorrect quantity before partial close"
             notes.append("broker reported reservation" if blocked or (blocked_lots and Money(blocked_lots)) else
                          "active order seen; broker reported no positive reservation")
 
-            before_close = len(calls)
-            Change(["--close-trade"], -1)
-            submitted = [body for method, _, body in calls[before_close:] if method == "PostOrder"]
-            assert len(submitted) == 1 and int(submitted[0]["lotsRequested"]) == 1
-            assert order_id in Active(), "partial close removed the original passive sell"
+            if check_contract:
+                Snapshot("reserved", 2, 1)
 
             before_close = len(calls)
-            CLI("--close-trades", "SBER")
+            Change(["--close-trade"], -1, instrument)
+            submitted = [body for method, _, body in calls[before_close:] if method == "PostOrder"]
+            assert len(submitted) == 1 and int(submitted[0]["lotsRequested"]) == 1
+            fill = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=submitted[0]["orderId"])
+            assert fill["figi"] == position_figi and int(fill.get("lotsExecuted", 0)) == 1
+            assert order_id in Active(), "partial close removed the original passive sell"
+            notes.append(f"partial close filled {fill['lotsExecuted']} lot; {instrument['lot']} securities remain")
+            if check_contract:
+                Snapshot("partial-close", 1, 1)
+
+            before_close = len(calls)
+            CLI("--close-trades", position_figi)
             assert all(method != "PostOrder" for method, _, _ in calls[before_close:]), "fully reserved close sent an order"
-            assert Positions() == 1 and order_id in Active()
-            CLI("-t", "SBER", "--close-all")
+            assert Positions(instrument) == 1 and order_id in Active()
+            if check_contract:
+                CLI("--close-order", order_id)
+                cancelled = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id)
+                assert cancelled["executionReportStatus"] == "EXECUTION_REPORT_STATUS_CANCELLED"
+                assert int(cancelled["lotsRequested"]) == 1 and int(cancelled["lotsExecuted"]) == 0
+                Snapshot("released", 1, 0)
+            CLI("-f", position_figi, "--close-all")
             for _ in range(10):
-                if Positions() == 0 and order_id not in Active():
+                if Positions(instrument) == 0 and order_id not in Active():
                     break
                 time.sleep(.5)
             else:
                 raise AssertionError("cancel-and-close did not flatten the position")
+            if check_contract:
+                Snapshot("flat-after", 0, 0)
+                assert all(len(bases) == 1 for bases in representations.values())
+                notes.append("RESERVATION_CONTRACT signature=" + ",".join(
+                    f"{field}:{next(iter(bases))}" for field, bases in representations.items()))
             notes.append("free lot closed; repeated close submitted zero orders; cancel-and-close flattened")
         finally:
             if order_id in Active():
                 CLI("--close-order", order_id)
+
+    def ReserveMultipleUnitsPerLot():
+        """Select an affordable RUB instrument with multiple units per lot and executable quotes."""
+
+        preferred = ("GAZP", "MTSS", "MOEX", "ALRS", "NLMK", "AFKS", "SNGS", "VTBR")
+        rank = {ticker: index for index, ticker in enumerate(preferred)}
+        candidates = [
+            row for group in ("Shares", "Etfs") for row in client.iList[group].values()
+            if row.get("currency") == "rub" and row.get("lot", 0) > 1
+            and row.get("apiTradeAvailableFlag") and row.get("buyAvailableFlag") and row.get("sellAvailableFlag")
+            and row.get("uid") and row.get("figi") and row.get("minPriceIncrement")
+        ]
+        candidates.sort(key=lambda row: rank.get(row["ticker"], len(rank)))
+        for start in range(0, len(candidates), 100):
+            group = candidates[start:start + 100]
+            response = rpc(client, "MarketDataService/GetTradingStatuses", instrumentId=[row["uid"] for row in group])
+            available = {
+                item["instrumentUid"] for item in response["tradingStatuses"] if item.get("apiTradeAvailableFlag")
+                and item.get("marketOrderAvailableFlag") and item.get("limitOrderAvailableFlag")
+            }
+            for row in group:
+                if row["uid"] not in available:
+                    continue
+                quote = rpc(client, "MarketDataService/GetOrderBook", instrumentId=row["uid"], depth=1)
+                if not quote.get("bids") or not quote.get("asks"):
+                    continue
+                bid, ask = quote["bids"][0], quote["asks"][0]
+                if int(bid["quantity"]) < 2 or int(ask["quantity"]) < 2:
+                    continue
+                ask_price, bid_price = Money(ask["price"]), Money(bid["price"])
+                tick = Money(row["minPriceIncrement"])
+                if not (0 < tick <= bid_price <= ask_price and ask_price * row["lot"] * 2 < 80000):
+                    continue
+                target = ((ask_price * Decimal("1.02") // tick) + 1) * tick
+                if quote.get("limitUp") and Money(quote["limitUp"]) > 0:
+                    target = min(target, (Money(quote["limitUp"]) // tick) * tick)
+                if target <= ask_price + tick:
+                    continue
+                ReservedPosition(row, str(target), check_contract=True)
+                return
+
+        raise AssertionError(f"No affordable multi-unit lot had two-sided depth among {len(candidates)} candidates")
 
     def Pending(args, stop, cancel):
         before = Active(stop)
@@ -276,7 +392,8 @@ def RunMatrix(client, rpc):
         price = Decimal(str(security["currentPrice"]["lastPrice"]))
         tick = Decimal(str(security["step"]))
         low, high = [str((price * k // tick) * tick) for k in (Decimal(".99"), Decimal("1.01"))]
-        Check("blocked-partial-full-and-release", ReservedPosition)
+        Check("blocked-partial-full-and-release", lambda: ReservedPosition(security, high))
+        Check("blocked-multiple-units-per-lot", ReserveMultipleUnitsPerLot)
         for label, args, delta in [
             ("buy", ["--buy", "1"], 1), ("sell", ["--sell", "1"], -1),
             ("trade-buy", ["--trade", "Buy", "1"], 1),

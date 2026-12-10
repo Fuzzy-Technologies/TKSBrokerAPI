@@ -250,7 +250,19 @@ def test_OverviewOptionalPositionData(rest_client, monkeypatch, fields, expected
 
 @pytest.mark.parametrize(("quantity", "blocked", "balance", "flags", "orders", "expected"), [
     (20, 0, 20, {}, [], 2),
+    (20, 0, 2, {}, [], 2),
+    (20, None, 2, {}, [], 0),
+    (20, 0, 2, {"exchangeBlocked": True}, [], 0),
+    (20, 0, 2, {}, [("SELL", 1, 0)], 0),
     (20, 10, 10, {}, [], 1),
+    (20, 1, 1, {}, [], 1),
+    (50, 3, 2, {"quantityLots": {"units": "5"}}, [], 2),
+    (-50, 3, -2, {}, [("BUY", 3, 0)], 2),
+    (50, 3, 30, {}, [], 2),
+    (50, 3, None, {}, [], 2),
+    (50, 3, 2, {"blockedLots": {"units": "7"}}, [], 0),
+    (50, 3, 2, {}, [("SELL", 1, 0)], 0),
+    (50, 3, 2, {"quantityLots": {"units": "4"}}, [], 0),
     (20, 1, 19, {}, [], 1),
     (20, 11, 9, {}, [], 0),
     (20, 20, 0, {}, [], 0),
@@ -283,6 +295,12 @@ def test_ReservedPositionClose(rest_client, monkeypatch, quantity, blocked, bala
     limits = {"securities": [{"figi": figi, "blocked": str(blocked), "balance": str(balance),
                               "exchangeBlocked": flags.get("exchangeBlocked", False)}],
               "limitsLoadingInProgress": flags.get("limitsLoadingInProgress", False)}
+    if balance is None:
+        limits["securities"][0].pop("balance")
+
+    if blocked is None:
+        limits["securities"][0].pop("blocked")
+
     pending = [{"figi": figi, "direction": "ORDER_DIRECTION_" + side, "lotsRequested": str(requested),
                 "lotsExecuted": str(filled), "orderId": str(i), "orderType": "ORDER_TYPE_LIMIT",
                 "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderDate": "2026-01-01T10:00:00Z",
@@ -295,7 +313,7 @@ def test_ReservedPositionClose(rest_client, monkeypatch, quantity, blocked, bala
     monkeypatch.setattr(client, "GetUniqueFIGIs", lambda names: [figi])
     view = client.Overview()
     share = view["stat"]["Shares"][0]
-    assert share["blocked"] == blocked
+    assert share["blocked"] == (blocked or 0)
     assert share["availableLots"] == expected
     with patch.object(client, "Trade") as trade:
         client.CloseTrades(["DEMO"], view)
@@ -305,17 +323,74 @@ def test_ReservedPositionClose(rest_client, monkeypatch, quantity, blocked, bala
             trade.assert_not_called()
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy):
+@pytest.mark.parametrize(("legacy_blocked", "expected"), [(None, 1), (1, 4), (3, 2), (5, 0)])
+def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy_blocked, expected):
     """Pick the tradable custody row and keep the units of older Overview snapshots."""
 
     client = object.__new__(broker.TinkoffBrokerServer)
     client.moreDebug = False
     share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 10}
     portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}
-    portfolio["stat"]["Shares"] = [share] if legacy else [
+    portfolio["stat"]["Shares"] = [dict(share, lots=5, volume=50, blocked=legacy_blocked)] if legacy_blocked is not None else [
         dict(share, availableLots=0), dict(share, availableLots=1),
     ]
     with patch.object(client, "GetUniqueFIGIs", return_value=["FIGI"]), patch.object(client, "Trade") as trade:
         client.CloseTrades(["DEMO"], portfolio)
-        trade.assert_called_once_with(operation="Sell", lots=1)
+        if expected:
+            trade.assert_called_once_with(operation="Sell", lots=expected)
+
+        else:
+            trade.assert_not_called()
+
+
+def test_CloseAfterCancellationAndSeparateCustody(rest_client, monkeypatch):
+    """Use released lots after cancellation and keep frozen custody separate from tradable reserves."""
+
+    figi = "TEST-FIGI"
+    money = {"currency": "rub", "units": "1", "nano": 0}
+    instrument = {"ticker": "DEMO", "figi": figi, "lot": 10, "currency": "rub", "step": 0.01,
+                  "currentPrice": {"buy": [], "sell": []}}
+    Path("cached.json").write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    client = broker.TinkoffBrokerServer(None, accountId="paper", defaultCache="cached.json")
+    position = {"figi": figi, "quantity": dict(money, units="20"), "instrumentType": "share", "currentPrice": money}
+    portfolio = {key: money for key in (
+        "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds", "totalAmountEtf", "totalAmountFutures",
+    )}
+    portfolio["positions"] = [position]
+    limits = {"securities": [{"figi": figi, "balance": "1", "blocked": "1"}]}
+    orders = [{"orderId": "working", "figi": figi, "direction": "ORDER_DIRECTION_SELL", "lotsRequested": "1",
+               "lotsExecuted": "0", "orderType": "ORDER_TYPE_LIMIT", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+               "orderDate": "2026-01-01T10:00:00Z", "initialSecurityPrice": money, "currency": "rub"}]
+    monkeypatch.setattr(client, "RequestPortfolio", lambda: portfolio)
+    monkeypatch.setattr(client, "RequestPositions", lambda: limits)
+    monkeypatch.setattr(client, "RequestPendingOrders", lambda: orders)
+    monkeypatch.setattr(client, "RequestStopOrders", list)
+    monkeypatch.setattr(client, "SearchByFIGI", lambda **kwargs: instrument)
+    monkeypatch.setattr(client, "GetUniqueFIGIs", lambda names: [figi])
+
+    def Cancel(orderIDs, **kwargs):
+        """Simulate the broker releasing the reserved lot."""
+
+        assert orderIDs == ["working"]
+        orders.clear()
+        limits["securities"][0].update(balance="2", blocked="0")
+
+    monkeypatch.setattr(client, "CloseOrders", Cancel)
+    assert client.Overview()["stat"]["Shares"][0]["availableLots"] == 1
+
+    with patch.object(client, "Trade") as trade:
+        client.CloseAllByFIGI(figi)
+        trade.assert_called_once_with(operation="Sell", lots=2)
+
+    portfolio["positions"].append(dict(position, blocked=True))
+    limits["securities"] = [
+        {"figi": figi, "balance": "0", "blocked": "20", "exchangeBlocked": True},
+        {"figi": figi, "balance": "20", "blocked": "0", "exchangeBlocked": False},
+    ]
+    snapshot = client.Overview()
+    assert snapshot["stat"]["blockedInstruments"][figi] == 20
+    assert [r["availableLots"] for r in snapshot["stat"]["Shares"]] == [2, 0]
+
+    with patch.object(client, "Trade") as trade:
+        client.CloseTrades([figi], snapshot)
+        trade.assert_called_once_with(operation="Sell", lots=2)
