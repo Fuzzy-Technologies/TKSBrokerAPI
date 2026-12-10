@@ -2,7 +2,7 @@ name: T-Invest sandbox heartbeat
 
 on:
   schedule:
-    - cron: '17 6 * * *' # 09:17 Moscow time
+    - cron: '17 6,18 * * *' # 09:17 and 21:17 Moscow time
   workflow_dispatch:
 
 permissions: {}
@@ -19,19 +19,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/sandbox-alive.yml/dispatches" -f ref=develop
-
-  ping:
-    if: github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Verify sandbox account access
-        env:
-          TKS_SANDBOX_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
-        run: python3 -I .github/scripts/sandbox_alive.py
