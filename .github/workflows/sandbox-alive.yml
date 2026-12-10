@@ -1,0 +1,21 @@
+name: T-Invest sandbox heartbeat
+
+on:
+  schedule:
+    - cron: '17 6,18 * * *' # 09:17 and 21:17 Moscow time
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dispatch-develop:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Start the heartbeat on develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/sandbox-alive.yml/dispatches" -f ref=develop
