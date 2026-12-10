@@ -1,17 +1,50 @@
 # TKSBrokerAPI — список релизных изменений
 
-*[Нечёткие технологии](https://fuzzy-technologies.github.io/)*<br>
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a><br>
+*[Нечёткие технологии](https://fuzzy-technologies.com/)*<br>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo.png" alt="TKSBrokerAPI-Logo" width="780" /></a><br>
 **T**echnologies · **K**nowledge · **S**cience
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
-* 🇺🇸 [Релиз-ноты на английском (see release notes in english here)](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
-  * 💡 [Все запланированные релизы и вошедшие в них фичи](https://github.com/Tim55667757/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
-  * 📂 [Все открытые задачи в беклоге](https://github.com/Tim55667757/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
-* 📚 [Документация и примеры](https://tim55667757.github.io/TKSBrokerAPI)
+* 🇺🇸 [Релиз-ноты на английском (see release notes in english here)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
+  * 💡 [Все запланированные релизы и вошедшие в них фичи](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
+  * 📂 [Все открытые задачи в беклоге](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
+* 📚 [Документация и примеры](https://fuzzy-technologies.com/TKSBrokerAPI/)
 * 🎁 Поддержать проект: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+
+### [TKSBrokerAPI v1.6.284](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.284)
+
+[PyPI v1.6.284](https://pypi.org/project/tksbrokerapi/1.6.284/) · [Docker 1.6.284](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.284)
+
+
+##### Дайджест
+
+Восстановлено подключение TKSBrokerAPI 1.6 к REST API Т-Инвестиций на домене `tbank.ru`. Для работы в песочнице добавлен ключ `--sandbox`. Команда `tksbrokerapi --sandbox --accounts` показывает виртуальные счета и работает без заранее известного ID счёта.
+
+В Python тот же режим выбирается при создании `TinkoffBrokerServer(token=None, sandbox=True)`. Каталог инструментов песочницы хранится отдельно. Привычные графики PriceGenerator 1.x сохранены для пользователей Python 3.12 и 3.13.
+
+В песочнице проверен 51 сценарий: исполнение рыночных заявок, лимитные и стоп-заявки, отчёты по портфелю, данные по облигациям и торговые примеры. На опубликованной dev-сборке также выполнены оба блокнота с фильтром Хампеля.
+
+##### Новая функциональность
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Добавлен выбор песочницы из CLI и Python. Режим действует с первого запроса, включая загрузку инструментов. По умолчанию клиент подключается к боевому серверу.
+
+##### Улучшения
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Обновлены адреса REST API и проверка сертификатов двух официальных серверов. Пользовательский набор доверенных сертификатов Requests имеет приоритет.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) В заявке передаётся идентификатор инструмента. При повторной отправке одной заявки после сетевого сбоя клиент использует тот же UUID.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Установка пакета и команды CLI проверяются на Python 3.12 и 3.13. Исходные графики строятся с помощью PriceGenerator 1.x.
+
+##### Баг-фиксы
+
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Исправлены сериализация тела запроса в JSON, обработка ответов брокера с HTTP-ошибкой и чтение открытых счетов без даты закрытия.
+* [#162](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/162) Учтены валютные позиции с пустым типом инструмента и позиции без поля `quantityLots`.
+* [#164](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/164) Исправлен разбор типа `futures` при формировании отчёта о портфеле.
+* [e06caca](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/commit/e06caca5c4317291dd24be54b106d875c0daa40b) При выводе календаря выплат по облигациям на экран клиент больше не создаёт лишний XLSX-файл.
+
+* Команда `--close-trade` сохраняет действующие заявки на продажу и закрывает только свободные лоты. Из пяти лотов GAZP с двумя зарезервированными в песочнице продались три. Повторный вызов не отправил новую заявку. Команда `--close-all` для того же инструмента отменяет его заявки и затем закрывает позицию.
+* Отчёты по портфелю обрабатывают ответы песочницы без необязательных полей цены. В описании PyPI исправлены ссылки на логотип проекта и справочник API.
 
 ### [release-1.6 (2025-05-20)](https://github.com/Tim55667757/TKSBrokerAPI/releases/tag/release-1.6) — опубликована
 

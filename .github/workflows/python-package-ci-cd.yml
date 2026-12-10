@@ -10,22 +10,76 @@ on:
     branches:
       - 'release-*'
       - master
-  workflow_dispatch:  # Manual runs allowed.
+  workflow_dispatch:
+    inputs:
+      sandbox_accounts:
+        description: Run only read-only T-Invest sandbox acceptance
+        type: boolean
+        default: false
+
+      sandbox_trade:
+        description: Test trading on a new temporary sandbox account
+        type: boolean
+        default: false
 
 jobs:
 
+  sandbox-accounts:
+    if: github.event_name == 'workflow_dispatch' && (inputs.sandbox_accounts || inputs.sandbox_trade)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13'
+      - name: Install candidate wheel
+        run: |
+          python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
+          python -m pip install "$RUNNER_TEMP"/wheels/*.whl
+      - name: Read sandbox instruments and accounts
+        working-directory: ${{ runner.temp }}
+        env:
+          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+        run: |
+          test -n "$TKS_API_TOKEN" || { echo 'Set the TKS_SANDBOX_TOKEN Actions secret.'; exit 1; }
+          python - <<'PYTHON'
+          from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+          client = TinkoffBrokerServer(token=None, sandbox=True)
+          accounts = client.RequestAccounts().get("accounts")
+          instruments = sum(len(group) for group in client.iList.values())
+          if not isinstance(accounts, list) or not instruments:
+              raise SystemExit("Sandbox did not return both an account list and an instrument catalog.")
+          print(f"Sandbox returned {len(accounts)} accounts and {instruments} instruments.")
+          PYTHON
+          tksbrokerapi --sandbox --accounts --output sandbox-accounts.md > sandbox-cli.log
+          test -s sandbox-accounts.md
+          echo "Installed CLI generated its sandbox account report."
+      - name: Trade on a temporary sandbox account
+        if: inputs.sandbox_trade
+        working-directory: ${{ runner.temp }}
+        env:
+          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+        run: python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py"
+
   pre_build:
+    if: github.event_name != 'workflow_dispatch' || !(inputs.sandbox_accounts || inputs.sandbox_trade)
     name: 🔧 Pre-Building Environment
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.9"]
+        python-version: ["3.13"]
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - name: Setup Python 3.9
-        uses: actions/setup-python@v4
+      - name: Setup Python 3.13
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -35,7 +89,7 @@ jobs:
           python --version
 
       - name: Cache Python packages
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
@@ -64,13 +118,13 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/tksbrokerapi:${{ github.workspace }}/tests
     strategy:
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.12", "3.13"]
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Setup Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -80,7 +134,7 @@ jobs:
           python --version
 
       - name: Restore Python packages cache
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
@@ -114,12 +168,12 @@ jobs:
       version: ${{ steps.setver.outputs.version }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - name: Setup Python 3.9
-        uses: actions/setup-python@v4
+      - name: Setup Python 3.13
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
-          python-version: 3.9
+          python-version: "3.13"
 
       - name: Check Python Version
         run: |
@@ -127,7 +181,7 @@ jobs:
           python --version
 
       - name: Restore Python packages cache
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
@@ -148,12 +202,7 @@ jobs:
       - name: Build Package
         run: |
           echo 📦 Building distribution...
-          python setup.py sdist bdist_wheel
-
-      - name: Build Universal Wheel
-        run: |
-          echo 🌍 Building universal wheel...
-          python setup.py bdist_wheel --universal
+          python -m build --sdist --wheel
 
       - name: Test Package Installation
         run: |
@@ -180,16 +229,16 @@ jobs:
     name: 🚀 Publishing to PyPI
     needs: building
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
     strategy:
       matrix:
-        python-version: ["3.9"]
+        python-version: ["3.13"]
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - name: Setup Python 3.9
-        uses: actions/setup-python@v4
+      - name: Setup Python 3.13
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -199,7 +248,7 @@ jobs:
           python --version
 
       - name: Restore Python packages cache
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
@@ -245,10 +294,10 @@ jobs:
     name: 🐳 Build & Push Docker Image
     needs: [publish, building]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Log in to DockerHub
         uses: docker/login-action@v3

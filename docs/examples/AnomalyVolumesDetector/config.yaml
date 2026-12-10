@@ -1,5 +1,7 @@
 # This is config file for **Anomaly Volumes Detector** scenario, worked on TKSBrokerAPI platform.
 
+sandbox: true  # Set false only when explicitly choosing a production account.
+
 logfileVerbosity: 10  # Log level for TKSBrokerAPI.log, DEBUG (10) recommended by default for script debugging.
 consoleVerbosity: 20  # Log level for the console, INFO (20) recommended by default.
 
@@ -34,14 +36,14 @@ tickers:
 
 # --- Russian shares:
 
-- YNDX  # rub: Yandex
+- YDEX  # rub: Yandex
 - VKCO  # rub: VKontakte
 - GAZP  # rub: Gazprom
 - MTSS  # rub: MTS
 - PIKK  # rub: PIK
 - ROSN  # rub: Rosneft
 - SBER  # rub: Sberbank
-- TCSG  # rub: TCS Group (Tinkoff bank)
+- LKOH  # rub: Lukoil
 
 # --- Russian Tinkoff ETFs:
 
