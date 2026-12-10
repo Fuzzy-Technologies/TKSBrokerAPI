@@ -39,20 +39,20 @@ Main steps:
 
 All parameters for order grid are configured in two configuration files: [`config.yaml`](./config.yaml) and [`secrets.yaml`](./secrets.yaml), which must be present next to the script [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). All configuration parameters are commented in detail. In fact, the parameters are the same as the command parameters for opening orders using the TKSBrokerAPI platform, only they are applied at once to many specified instruments. See also: "[How to parametrize and open a pending limit or stop order using the TKSBrokerAPI platform](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order)".
 
-The script works with `python >= 3.9`, and dependencies from [`requirements.txt`](./requirements.txt) must also be installed. Steps to start on a new server:
+Use Python 3.12 or 3.13. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
 
 ```commandline
 git clone https://github.com/Tim55667757/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
-git checkout -f develop
+git checkout develop
 git pull
 cd ./docs/examples/OrdersGridSetter
-python3 -m pip install -r requirements.txt
+python3 -m pip install ../../.. -r requirements.txt
 python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 ```
 
-If you're using default names `config.yaml` and `secrets.yaml`, then they can be omitted in `python3 OrdersGridSetter.py` command.
+If you're using default names `config.yaml` and `secrets.yaml`, then they can be omitted in `python3 TKSOrdersGridSetter.py` command.
 
 ### Auth
 
@@ -165,20 +165,20 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 Все параметры для сетки ордеров настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и [`secrets.yaml`](./secrets.yaml), которые должны присутствовать рядом со скриптом [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). Все параметры конфигурации подробно прокомментированы. По сути, параметры такие же, как и параметры команды для открытия ордеров с помощью платформы TKSBrokerAPI, только они применяются сразу для множества заданных инструментов. Смотрите также: "[Как параметризовать и открыть отложенный лимит или стоп-ордер с помощью платформы TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order)".
 
-Скрипт работает с `python >= 3.9`, а также должны быть установлены зависимости из [`requirements.txt`](./requirements.txt). Шаги для запуска на новом сервере:
+Используйте Python 3.12 или 3.13. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
 
 ```commandline
 git clone https://github.com/Tim55667757/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
-git checkout -f develop
+git checkout develop
 git pull
 cd ./docs/examples/OrdersGridSetter
-python3 -m pip install -r requirements.txt
+python3 -m pip install ../../.. -r requirements.txt
 python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 ```
 
-Если используются дефолтные файлы конфигурации `config.yaml` и `secrets.yaml`, то в команде `python3 TKSAVDetector.py` их можно не указывать.
+Если используются дефолтные файлы конфигурации `config.yaml` и `secrets.yaml`, то в команде `python3 TKSOrdersGridSetter.py` их можно не указывать.
 
 ### Авторизация
 

@@ -323,6 +323,8 @@ tksbrokerapi --sandbox --accounts
 
 This command lists virtual accounts without requiring an account ID. An empty list means the sandbox has no open account yet. Open one with `SandboxService/OpenSandboxAccount` and add virtual funds with `SandboxPayIn`. Use the returned sandbox account ID with `--account-id` for portfolio and order commands. [T-Invest sandbox service](https://developer.tbank.ru/invest/api/sandbox-service)
 
+In position rows returned by `Overview()`, `blocked` is a quantity of securities or currency units. `availableLots` is the whole-lot quantity available to close at snapshot time. If the broker omits the FIFO price, `average` is `None` and the report shows `n/a`. The trading examples default to the sandbox.
+
 ```python
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
 

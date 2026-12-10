@@ -120,7 +120,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         TKSBrokerAPI api-doc: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__
         """
-        super().__init__(token=kwargs["userToken"], accountId=kwargs["userAccount"])  # Initialize main `__init__()` of `TinkoffBrokerServer()` class.
+        super().__init__(token=kwargs["userToken"], accountId=kwargs["userAccount"], sandbox=kwargs.get("sandbox", True))  # Initialize main `__init__()` of `TinkoffBrokerServer()` class.
         self.userName = kwargs["userName"]  # Additional identifier for user.
         self.comment = kwargs["comment"]  # Additional comment in log.
 
@@ -484,6 +484,9 @@ def ConfigDecorator(func):
         userData = yaml.safe_load(open(kwargs["secrets"], encoding="UTF-8"))  # Loading config file with user secrets.
         params.update(userData)  # Merging main parameters and secrets.
 
+        if not isinstance(params.get("sandbox", True), bool):
+            raise ValueError("sandbox must be a YAML boolean (true or false)")
+
         uLogger.level = 10  # Log level for TKSBrokerAPI, DEBUG (10) recommended by default.
         uLogger.handlers[0].level = params["consoleVerbosity"]  # Console log level, INFO (20) recommended by default.
         uLogger.handlers[1].level = params["logfileVerbosity"]  # TKSBrokerAPI.log file log level, DEBUG (10) recommended by default.
@@ -609,7 +612,8 @@ def TradeManager(**kwargs) -> None:
 
     # Trade Reporter initialization. It also updates the instruments cache once.
     # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer
-    reporter = TinkoffBrokerServer(token=kwargs["userToken"], accountId=kwargs["userAccount"])
+    sandbox = kwargs.get("sandbox", True)
+    reporter = TinkoffBrokerServer(token=kwargs["userToken"], accountId=kwargs["userAccount"], sandbox=sandbox)
 
     # Gets the user's portfolio once before start iteration throw all instruments.
     # This is a dictionary with some sections: `{"raw": {...}, "stat": {...}, "analytics": {...}}`
@@ -631,6 +635,7 @@ def TradeManager(**kwargs) -> None:
                 "trader": TradeScenario(
                     userToken=kwargs["userToken"],
                     userAccount=kwargs["userAccount"],
+                    sandbox=sandbox,
                     userName=kwargs["userName"],
                     comment=kwargs["comment"],
                     pipelineId=i + 1,

@@ -1,0 +1,171 @@
+"""Regression checks for the 1.x CLI, order receipts and instrument workbook."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from openpyxl import load_workbook
+
+from tksbrokerapi import TKSBrokerAPI as broker
+
+
+@pytest.fixture
+def sandbox_cli(monkeypatch, tmp_path):
+    """Run the normal console entry point with a local catalog and synthetic broker receipts."""
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
+    monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
+    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "currency": "rub", "currentPrice": {"lastPrice": 100}}
+    catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
+    catalog["Shares"]["DEMO"] = {**instrument, "nominal": {"units": "1", "nano": 500000000}}
+    Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda *args, **kwargs: instrument)
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "GetCurrentPrices", lambda *args, **kwargs: {"closePrice": 100, "lastPrice": 100})
+    submitted = []
+    responses = []
+
+    def Send(client, url, **kwargs):
+        """Capture each synthetic order in submission order."""
+
+        assert url.startswith("https://sandbox-invest-public-api.tbank.ru/rest/")
+        submitted.append((url.rsplit("/", 1)[-1], json.loads(client.body)))
+
+        return responses.pop(0)
+
+    def Run(*args):
+        """Return the process exit code of the parsed CLI command."""
+
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--ticker", "DEMO", *args])
+
+        with pytest.raises(SystemExit) as result:
+            broker.Main()
+
+        return result.value.code
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", Send)
+
+    return Run, submitted, responses
+
+
+@pytest.mark.parametrize("args", [
+    ["--trade"], ["--buy", "1", "2", "3", "4", "5"], ["--sell", "1", "2", "3", "4", "5"],
+    ["--order"], ["--buy-stop", "1", "10", "10", "TP", "Undefined", "extra"], ["--sell-stop"],
+    ["--load-history", "missing.csv"], ["--load-history", "missing.csv", "--render-chart", "ni"],
+])
+def test_InvalidInputNeverSucceeds(sandbox_cli, args):
+    """Malformed commands and unavailable inputs fail before any order is sent."""
+
+    run, submitted, _ = sandbox_cli
+    assert run(*args) != 0
+    assert not submitted
+
+
+@pytest.mark.parametrize(("args", "receipt", "success"), [
+    (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
+    (["--buy", "0"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
+    (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
+    (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
+    (["--buy-limit", "1", "128"], {"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
+    (["--sell-limit", "1", "90"], {"orderId": "cancelled", "executionReportStatus": "EXECUTION_REPORT_STATUS_CANCELLED"}, False),
+    (["--buy-stop", "1", "128"], {"stopOrderId": "stop"}, True),
+    (["--sell-stop", "1", "90"], {"orderId": "wrong-id-type"}, False),
+    (["--order", "Buy", "Limit", "1", "110"], {}, False),
+])
+def test_CliReflectsBrokerAcknowledgement(sandbox_cli, args, receipt, success):
+    """Read the actual order receipt and preserve the one-lot market default."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append(receipt)
+    assert (run(*args) == 0) is success
+    assert len(submitted) == 1
+    assert submitted[0][1]["quantity"] == "1"
+
+
+def test_PartialFillAndRejectedProtection(sandbox_cli):
+    """Place protection only for the confirmed fill and still try SL if TP fails."""
+
+    run, submitted, responses = sandbox_cli
+    responses.extend([
+        {"orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
+        {"code": 3, "message": "declined"},
+        {"stopOrderId": "accepted-sl"},
+    ])
+    assert run("--buy", "3", "105", "95") != 0
+    assert [request["quantity"] for _, request in submitted] == ["3", "1", "1"]
+    assert [request["stopOrderType"] for _, request in submitted[1:]] == [
+        "STOP_ORDER_TYPE_TAKE_PROFIT", "STOP_ORDER_TYPE_STOP_LOSS",
+    ]
+
+
+def test_ExportCatalogWorkbook(sandbox_cli):
+    """Read the workbook back and verify the per-type sheets and a converted quotation."""
+
+    run, _, _ = sandbox_cli
+    assert run("--list-xlsx") == 0
+    book = load_workbook("dump.sandbox.xlsx", read_only=True)
+
+    try:
+        assert book.sheetnames == list(broker.TKS_INSTRUMENTS)
+        headers, record = book["Shares"].values
+        assert record[0] == "DEMO"
+        assert record[headers.index("nominal")] == 1.5
+
+    finally:
+        book.close()
+
+
+def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
+    """Close and protect the GOLD ETF without selling the share with the same ticker."""
+
+    monkeypatch.chdir(tmp_path)
+    share = "BBG000BB07P9"
+    etf = "BBG00V9V16J8"
+    catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
+    catalog["Shares"]["GOLD"] = {"ticker": "GOLD", "figi": share, "currency": "usd"}
+    catalog["Etfs"]["GOLD"] = {"ticker": "GOLD", "figi": etf, "currency": "rub"}
+    Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
+    client = broker.TinkoffBrokerServer("synthetic", accountId="example", sandbox=True)
+    monkeypatch.setattr(client, "GetCurrentPrices", lambda **kwargs: {"closePrice": 100, "lastPrice": 100})
+    calls = []
+
+    def Send(url, **kwargs):
+        """Capture actual order identities and return a complete simulated fill."""
+
+        request = json.loads(client.body)
+        method = url.rsplit("/", 1)[-1]
+        calls.append((method, request))
+
+        if method == "PostStopOrder":
+            return {"stopOrderId": "stop"}
+
+        if method in ("CancelOrder", "CancelStopOrder"):
+            return {"time": "2026-01-01T10:00:00Z"}
+
+        return {"orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+
+    monkeypatch.setattr(client, "SendAPIRequest", Send)
+    stats = {key: [] for key in broker.TKS_INSTRUMENTS}
+    position = {"ticker": "GOLD", "direction": "Long", "lots": 1, "volume": 1, "blocked": 0, "availableLots": 1}
+    stats["Shares"] = [dict(position, figi=share)]
+    stats["Etfs"] = [dict(position, figi=etf)]
+    client.CloseAllTrades("Etfs", {"stat": stats})
+    assert [(m, request["instrumentId"]) for m, request in calls] == [("PostOrder", etf)]
+    assert client.ticker == "GOLD" and client.figi == etf
+    calls.clear()
+    client.ticker = ""
+    client.figi = etf
+    client.Buy(lots=1, tp=110, sl=90)
+    assert [(m, request["instrumentId"]) for m, request in calls] == [
+        ("PostOrder", etf), ("PostStopOrder", etf), ("PostStopOrder", etf),
+    ]
+    assert client.ticker == "GOLD" and client.figi == etf
+    calls.clear()
+    stats["orders"] = [dict(position, figi=i, orderID=i) for i in (share, etf)]
+    stats["stopOrders"] = []
+    monkeypatch.setattr(client, "Overview", lambda **kwargs: {"stat": stats})
+    client.CloseAllByTicker("GOLD")
+    assert [(m, r.get("instrumentId") or r["orderId"]) for m, r in calls] == [
+        ("CancelOrder", share), ("PostOrder", share),
+    ]

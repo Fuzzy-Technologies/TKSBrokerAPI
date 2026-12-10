@@ -18,7 +18,7 @@ The actions will be the following:
 
 - request the client's current portfolio and determining funds available for trading;
 - request for a Depth of Market with a depth of 20 for the selected instruments, e.g. shares with the tickers
-  `YNDX`, `IBM` and `GOOGLE`;
+  `SBER`, `LKOH`, `GAZP`;
 - if the instrument was not purchased earlier, then checking:
   - if the reserve of funds (free cash) in the currency of the instrument more than 5% of the total value
     of all instruments in this currency, then check:
@@ -50,7 +50,7 @@ https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md#Пример-�
 Действия будут следующие:
 
 - запросить текущий портфель клиента и определить доступные для торговли средства;
-- запросить стакан цен с глубиной 20 для выбранных инструментов, например, акции с тикерами `YNDX`, `IBM` and `GOOGLE`;
+- запросить стакан цен с глубиной 20 для выбранных инструментов, например, акции с тикерами `SBER`, `LKOH`, `GAZP`;
 - если инструмент ранее ещё не был куплен, то проверить:
   - если резерв денежных средств (свободный кеш) в валюте инструмента больше, чем 5% от общей стоимости всех
     инструментов в этой валюте, то проверить:
@@ -97,7 +97,7 @@ from tksbrokerapi.TKSEnums import TKS_PRINT_DATE_TIME_FORMAT
 class TradeScenario(TinkoffBrokerServer):
     """This class describe methods with trading logic."""
 
-    def __init__(self, userToken: str, userAccount: str = None) -> None:
+    def __init__(self, userToken: str, userAccount: str = None, *, sandbox: bool = True) -> None:
         """
         Trade scenario init and parametrize.
 
@@ -106,7 +106,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         See TKSBrokerAPI api-doc: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__
         """
-        super().__init__(token=userToken, accountId=userAccount)  # call parent initialize section `__init__()`
+        super().__init__(token=userToken, accountId=userAccount, sandbox=sandbox)  # call parent initialize section `__init__()`
 
         # Additional trade variables for current scenario:
         self.tickers = []  # You can define the list of instruments in any way: by enumeration directly or as a result of a filtering function according to some analytic algorithm
@@ -252,7 +252,11 @@ class TradeScenario(TinkoffBrokerServer):
 
         self._iData = self.GetInstrumentFromPortfolio(self._portfolio)  # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetInstrumentFromPortfolio
 
-        self._lotsToSell = self._iData["volume"] - self._iData["blocked"]  # not blocked lots of current instrument, available for trading
+        self._lotsToSell = self._iData["availableLots"]
+
+        if self._iData["direction"] != "Long" or self._lotsToSell < 1:
+            return False
+
         self._averagePrice = self._iData["average"]  # average price by all lots
         if not self._averagePrice:
             uLogger.info("Skipping profit-based sale: FIFO price is unavailable or zero.")
@@ -389,12 +393,13 @@ def Trade():
     """
     # --- Main trader object init:
     trader = TradeScenario(
+        sandbox=True,  # Use a sandbox token and a virtual account.
         userToken="",  # Attention! Set your token here or use environment variable `TKS_API_TOKEN`
         userAccount="",  # Attention! Set your accountId here or use environment variable `TKS_ACCOUNT_ID`
     )
 
     # --- Set here any parameters you need for trading:
-    trader.tickers = ["YNDX", "IBM", "GAZP"]  # You can define the list of instruments in any way: by enumeration directly or as a result of a filtering function according to some analytic algorithm
+    trader.tickers = ["SBER", "LKOH", "GAZP"]  # You can define the list of instruments in any way: by enumeration directly or as a result of a filtering function according to some analytic algorithm
     trader.reserve = 0.05  # We reserve some money when open positions, 5% by default
     trader.lots = 1  # Minimum lots to buy or sell
     trader.tpStopDiff = 0.03  # 3% TP by default for stop-orders

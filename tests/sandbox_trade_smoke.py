@@ -1,9 +1,11 @@
 """Opt-in acceptance test against the T-Invest sandbox, using the installed wheel."""
 import logging
 import re
+import runpy
 import subprocess
 import time
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
@@ -223,6 +225,8 @@ def main():
             raise RuntimeError("Portfolio did not show the virtual deposit")
         print("Temporary sandbox account opened. Portfolio confirmed 100000 virtual RUB.", flush=True)
         exercise_order(client)
+        matrix_path = Path(__file__).with_name("sandbox_matrix.py")
+        runpy.run_path(str(matrix_path))["RunMatrix"](client, rpc)
     finally:
         rpc(client, "SandboxService/CloseSandboxAccount", accountId=temporary_id)
         if temporary_id in account_ids(client):
