@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import re
 import runpy
 import sys
 import time
@@ -22,6 +23,8 @@ def RunMatrix(client, rpc):
     root = Path(__file__).resolve().parents[1] / "docs/examples"
     calls = []
     results = []
+    notes = []
+    traces = []
     send = requests.Session.send
 
     def Send(session, request, **kwargs):
@@ -36,6 +39,8 @@ def RunMatrix(client, rpc):
 
     def Check(label, action):
         calls.clear()
+        notes.clear()
+        traces.clear()
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 action()
@@ -49,10 +54,17 @@ def RunMatrix(client, rpc):
             note = str(error)[:150] if isinstance(error, AssertionError) else ""
             status = f"FAIL {type(error).__name__} {Path(frame.filename).name}:{frame.lineno} {note}"
         results.append((label, status))
-        print(f"CASE {label} | {status}", flush=True)
+        print(f"CASE {label} | {status} {notes} {traces[-2:]}", flush=True)
 
     def CLI(*args, expected=0):
-        with patch.object(sys, "argv", ["tksbrokerapi", "--sandbox", *map(str, args)]):
+        def Diagnostic(message, *unused, **kwargs):
+            if not isinstance(message, str) or "Traceback (most recent call last)" not in message:
+                return
+            locations = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+[.]py)", line (\d+)', message)
+            keys = re.findall(r"KeyError: '([a-zA-Z_]{1,40})'", message)
+            typ = re.findall(r"(?m)^([a-zA-Z_]+Error):", message)
+            traces.append((locations[-2:], typ[-1:], keys[-1:]))
+        with patch.object(api.uLogger, "debug", Diagnostic), patch.object(sys, "argv", ["tksbrokerapi", "--sandbox", *map(str, args)]):
             try:
                 api.Main()
             except SystemExit as ex:
@@ -137,7 +149,7 @@ def RunMatrix(client, rpc):
                 runpy.run_path(str(root / name), run_name="__main__")
             else:
                 strategy = runpy.run_path(str(root / name))["TradeScenario"](
-                    userToken="", userAccount=account, userName="QA", comment="", botToken="", chatId="")
+                    userToken="", userAccount=account, userName="QA", comment="", botToken="", chatId="", pipelineId=1)
                 strategy.count = 2
                 result = strategy.Run(["SBER"])
                 assert len(result) == 1 and result[0]["result"] not in ("failure", "error"), "scenario result failure/error"
@@ -178,6 +190,54 @@ def RunMatrix(client, rpc):
             ("buy-limit-cross", ["--buy-limit", "1", high], 1),
         ]:
             Check(label, lambda: Change(args, delta))
+        def Money(value):
+            return Decimal(value["units"]) + Decimal(value.get("nano", 0)) / Decimal(10**9)
+
+        def Crossing(direction):
+            bound = Decimal(high if direction == "buy" else low)
+            CLI("-t", "SBER", "--" + direction + "-limit", "1", str(bound))
+            order = next(body for method, _, body in calls if method == "PostOrder")
+            for _ in range(12):
+                state = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order["orderId"])
+                if state["executionReportStatus"] == "EXECUTION_REPORT_STATUS_FILL":
+                    break
+                time.sleep(0.5)
+            assert int(state["lotsExecuted"]) == 1
+            prices = [Money(stage["price"]) for stage in state.get("stages", [])]
+            if not prices:
+                prices = [Money(state["executedOrderPrice"])]
+            notes.append(f"lots=1 limit={bound} executions={prices}")
+            assert all(0 < price <= bound if direction == "buy" else price >= bound for price in prices), "fill outside limit"
+
+        Check("buy-limit-price", lambda: Crossing("buy"))
+        Check("sell-limit-price", lambda: Crossing("sell"))
+
+        def ZeroLots():
+            before = Positions()
+            CLI("-t", "SBER", "--buy", "0")
+            after = Positions()
+            notes.append(f"specified=0 positionDelta={after-before}")
+            assert after == before, "zero lots traded"
+
+        Check("zero-lots", ZeroLots)
+
+        def Trigger():
+            before = Positions()
+            CLI("-t", "SBER", "--buy-stop", "1", low, "0", "SL")
+            stop = next(body["stopOrderId"] for method, _, body in calls if method=="PostStopOrder")
+            for _ in range(15):
+                if Positions() == before + 1:
+                    assert stop not in Active(True)
+                    notes.append("positionDelta=1 and stop left active list")
+                    return
+                time.sleep(1)
+            if stop in Active(True):
+                CLI("--cancel-order", stop)
+                assert stop not in Active(True)
+                notes.append("accepted; still pending at observation deadline; cancellation verified")
+            raise AssertionError("trigger not confirmed within observation window")
+
+        Check("marketable-buy-stop", Trigger)
         for label, args, stop, cancel in [
             ("buy-limit", ["--buy-limit", "1", low], False, "--close-order"),
             ("sell-limit", ["--sell-limit", "1", high], False, "--cancel-orders"),
@@ -196,6 +256,28 @@ def RunMatrix(client, rpc):
             raise AssertionError("position remains")
         for label, args in [("close-trade", ["-f", figi, "--close-trade"]), ("close-trades", ["--close-trades", "SBER"]), ("close-all", ["--close-all", "shares", "orders"])]:
             Check(label, lambda: Close(args))
+        def GridLive():
+            name = "OrdersGridSetter/TKSOrdersGridSetter.py"
+            initialize = api.TinkoffBrokerServer.__init__
+            def Init(self, *args, **kwargs):
+                kwargs["sandbox"] = True
+                initialize(self, *args, **kwargs)
+                assert self.accountId == account
+            with patch.object(api.TinkoffBrokerServer, "__init__", Init):
+                strategy = runpy.run_path(str(root / name))["TradeScenario"](userToken="", userAccount=account, userName="QA", comment="", pipelineId=1)
+                strategy.count = 2
+                strategy.testMode = False
+                before = Active()
+                result = strategy.Run(["SBER"])
+                added = Active() - before
+                try:
+                    assert result[0]["result"] == "success" and len(added) == 2, "grid was not posted as two pending orders"
+                finally:
+                    if added:
+                        CLI("--close-orders", *added)
+                        assert not (added & Active())
+
+        Check("grid-2-live-cancel", GridLive)
         for name in ["scenario1.py", "scenario1a.py", "OrdersGridSetter/TKSOrdersGridSetter.py", "AnomalyVolumesDetector/TKSAVDetector.py"]:
             Check(name, lambda: Example(name))
     failed = sum(status != "PASS" for _, status in results)
