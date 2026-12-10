@@ -199,6 +199,10 @@ for ticker in TICKERS_LIST_FOR_TRADING:
             # Calculating available lots for sell, average price and current price of instrument:
             lotsToSell = iData["volume"] - iData["blocked"]  # not blocked lots of current instrument, available for trading
             averagePrice = iData["average"]  # average price by all lots
+            if not averagePrice:
+                uLogger.info("Skipping profit-based sale: FIFO price is unavailable or zero.")
+                continue
+
             curPriceToSell = ordersBook["sell"][0]["price"]  # 1st price in the list of buyers orders is the actual price that you can sell
 
             # Calculating price to close position without waiting for the take profit:

@@ -205,3 +205,44 @@ def test_TLSRootsAreScopedAndUserOverridesWin(rest_client, monkeypatch):
     client.server = "https://sandbox-invest-public-api.tbank.ru.example.org/rest"
     client.RequestAccounts()
     assert observed.pop() == (True, True), "Custom hosts must use standard Requests trust and redirect behavior"
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, (None, None, None)),
+        ({"averagePositionPrice": {"units": "99"}, "expectedYield": {"units": "4"}}, (None, 4., None)),
+        ({"averagePositionPriceFifo": {"units": "2"}, "expectedYield": {"nano": 500000000}}, (2., .5, 1.25)),
+        ({"averagePositionPriceFifo": {"units": "0"}, "expectedYield": {"units": "0"}}, (0., 0., 0.)),
+    ],
+)
+def test_OverviewOptionalPositionData(rest_client, monkeypatch, fields, expected):
+    """Keep unknown FIFO distinct from zero and calculate lots from the actual lot size."""
+
+    cache = Path("cached.json")
+    instrument = {"figi": "TEST-FIGI", "ticker": "DEMO", "lot": 10, "currency": "rub", "step": .01}
+    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    client = broker.TinkoffBrokerServer(token=None, accountId="test-id", defaultCache=str(cache))
+    money = {"currency": "rub", "units": "0", "nano": 0}
+    portfolio = {field: money for field in (
+        "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds", "totalAmountEtf", "totalAmountFutures",
+    )}
+    portfolio["positions"] = [{
+        "figi": "TEST-FIGI", "instrumentType": "share", "quantity": {"units": "20", "nano": 0},
+        "currentPrice": dict(money, units="3"), **fields,
+    }]
+    monkeypatch.setattr(client, "RequestPortfolio", lambda: portfolio)
+    monkeypatch.setattr(client, "RequestPositions", dict)
+    monkeypatch.setattr(client, "RequestPendingOrders", list)
+    monkeypatch.setattr(client, "RequestStopOrders", list)
+    monkeypatch.setattr(client, "SearchByFIGI", lambda **kwargs: instrument)
+
+    view = client.Overview(details="positions", onlyFiles=True)
+    share = view["stat"]["Shares"][0]
+    assert (share["average"], share["profit"], share["percentProfit"]) == expected, "Optional valuation changed"
+    assert share["lots"] == 2 and share["volume"] == 20, "Securities were mistaken for lots"
+    assert share["cost"] == 60., "Missing FIFO must not remove current market value"
+
+    if expected[0] is None:
+        row = next(line for line in Path(client.overviewPositionsFile).read_text().splitlines() if "TEST-FIGI" in line)
+        assert row.split("|")[5].strip() == "n/a", "Missing FIFO must be visible as unavailable"

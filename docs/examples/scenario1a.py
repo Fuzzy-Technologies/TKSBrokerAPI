@@ -254,11 +254,17 @@ class TradeScenario(TinkoffBrokerServer):
 
         self._lotsToSell = self._iData["volume"] - self._iData["blocked"]  # not blocked lots of current instrument, available for trading
         self._averagePrice = self._iData["average"]  # average price by all lots
+        if not self._averagePrice:
+            uLogger.info("Skipping profit-based sale: FIFO price is unavailable or zero.")
+            return False
+
         self._curPriceToSell = self._ordersBook["sell"][0]["price"]  # 1st price in the list of buyers orders is the actual price that you can sell
 
         self._curProfit = (self._curPriceToSell - self._averagePrice) / self._averagePrice  # changes between current price and average price of instrument
         target = self._curPriceToSell * (1 + self.tolerance)  # enough price target to sell
         self._targetLimit = ceil(target / self._iData["step"]) * self._iData["step"]  # real target + tolerance for placing pending limit order
+
+        return True
 
     def _OpenSellMarketPosition(self):
         """Opening sell market order if enough profit."""
@@ -329,8 +335,8 @@ class TradeScenario(TinkoffBrokerServer):
                 #     limit order with all volumes 0.1% higher than the current price so that the position is closed
                 #     with a profit with a high probability during the current session.
 
-                self._CalculateDataForCloseRules()
-                self._Step4()
+                if self._CalculateDataForCloseRules():
+                    self._Step4()
 
     def Run(self):
         """Trade iterations runner."""

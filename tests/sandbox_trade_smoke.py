@@ -1,6 +1,7 @@
 """Opt-in acceptance test against the T-Invest sandbox, using the installed wheel."""
 import logging
 import re
+import subprocess
 import time
 from decimal import Decimal
 from uuid import uuid4
@@ -55,6 +56,61 @@ def market_round_trip(client, instrument):
         else:
             raise RuntimeError(f"{submit.__name__} did not fill one lot")
         print(f"{submit.__name__}: broker confirmed one filled lot.", flush=True)
+
+
+def VerifyPortfolioClose(client, instrument):
+    """Read a funded position from the installed CLI and verify that closing it flattens the account."""
+
+    figi = instrument["figi"]
+    account_id = client.accountId
+    client.figi = figi
+    receipt = client.Buy(lots=1)
+
+    if not receipt.get("orderId"):
+        raise RuntimeError(f"Portfolio test purchase rejected: {broker_error(receipt)}")
+
+    def Quantity():
+        """Read the number of securities directly from the sandbox portfolio."""
+
+        positions = rpc(client, "OperationsService/GetPortfolio", accountId=account_id)["positions"]
+
+        for position in positions:
+            if position["figi"] == figi:
+                quantity = position["quantity"]
+
+                return Decimal(quantity["units"]) + Decimal(quantity.get("nano", 0)) / 10**9
+
+        return Decimal(0)
+
+    for _ in range(10):
+        if Quantity() > 0:
+            break
+        time.sleep(1)
+
+    else:
+        raise RuntimeError("Sandbox portfolio never showed the purchased position")
+
+    for action in (
+        "--overview", "--overview-digest", "--overview-positions", "--overview-orders",
+        "--overview-analytics", "--overview-calendar", "--close-trade",
+    ):
+        result = subprocess.run(
+            ["tksbrokerapi", "--sandbox", "--account-id", account_id, "--figi", figi, action],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+        )
+
+        if result.returncode:
+            raise RuntimeError(f"Portfolio CLI {action} failed with exit code {result.returncode}")
+
+    for _ in range(10):
+        if Quantity() == 0:
+            print("Portfolio reports completed and the sandbox confirmed zero securities after --close-trade.", flush=True)
+
+            return
+
+        time.sleep(1)
+
+    raise RuntimeError("Sandbox position remained open after the CLI close command")
 
 
 def exercise_order(client):
@@ -139,6 +195,7 @@ def exercise_order(client):
         if (status, executed) in {("EXECUTION_REPORT_STATUS_CANCELLED", 0), ("EXECUTION_REPORT_STATUS_FILL", 1)}:
             print(f"GetOrderState: {status}, executed lots: {executed}.", flush=True)
             market_round_trip(client, instrument)
+            VerifyPortfolioClose(client, instrument)
             if stop_error:
                 raise stop_error
             return

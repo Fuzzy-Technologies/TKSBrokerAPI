@@ -160,6 +160,17 @@ def _BankTrustDirectory() -> TemporaryDirectory:
     return directory
 
 
+def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
+    """Read an optional REST quotation, preserving the difference between missing and zero."""
+
+    value = record.get(field)
+
+    if value is None:
+        return None
+
+    return NanoToFloat(value.get("units", 0), value.get("nano", 0))
+
+
 class RateLimiter:
     def __init__(self, methodLimits: dict[str, int]):
         """
@@ -2005,7 +2016,8 @@ class TinkoffBrokerServer:
         - `calendar` — shows only the bonds calendar section (if these are present in portfolio).
         :param onlyFiles: if `True`, then does not show the Markdown table in the console but only generates report files.
 
-        :return: dictionary with a client's raw portfolio and some statistics.
+        :return: raw portfolio and statistics. A position has `None` for unavailable FIFO average,
+            expected profit, or profit percentage when either input is missing.
         """
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
@@ -2200,17 +2212,26 @@ class TinkoffBrokerServer:
                     blocked = 0
 
                 volume = NanoToFloat(item["quantity"]["units"], item["quantity"]["nano"])  # available volume of instrument
-                lots = NanoToFloat(item["quantityLots"]["units"], item["quantityLots"]["nano"]) if "quantityLots" in item else volume  # available volume in lots of instrument
+                lots = _OptionalQuotation(item, "quantityLots")
+
+                if lots is None:
+                    lots = volume / instrument["lot"]
+
                 direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long
                 curPrice = NanoToFloat(item["currentPrice"]["units"], item["currentPrice"]["nano"])  # current instrument's price
-                average = NanoToFloat(item["averagePositionPriceFifo"]["units"], item["averagePositionPriceFifo"]["nano"])  # current average position price
-                profit = NanoToFloat(item["expectedYield"]["units"], item["expectedYield"]["nano"])  # expected profit at current moment
+                average = _OptionalQuotation(item, "averagePositionPriceFifo")
+                profit = _OptionalQuotation(item, "expectedYield")
                 currency = instrument["currency"] if (item["instrumentType"] == "share" or item["instrumentType"] == "etf" or item["instrumentType"] == "futures") else instrument["nominal"]["currency"]  # currency name rub, usd, eur etc.
                 cost = curPrice * volume if "currentNkd" not in item.keys() else (curPrice + NanoToFloat(item["currentNkd"]["units"], item["currentNkd"]["nano"])) * volume  # current cost of all volume of instrument in basic asset
                 baseCurrencyName = item["currentPrice"]["currency"]  # name of base currency (rub)
                 countryName = "[{}] {}".format(instrument["countryOfRisk"], instrument["countryOfRiskName"]) if "countryOfRisk" in instrument.keys() and "countryOfRiskName" in instrument.keys() and instrument["countryOfRisk"] and instrument["countryOfRiskName"] else unknownCountryName
                 costRUB = cost if item["instrumentType"] in ("currency", "") else cost * view["raw"]["currenciesCurrentPrices"][currency]["currentPrice"]  # cost in rubles
                 percentCostRUB = 100 * costRUB / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.  # instrument's part in percent of full portfolio cost
+
+                percent_profit = None
+
+                if average is not None and profit is not None:
+                    percent_profit = 100 * profit / (average * volume) if average and volume else 0.
 
                 statData = {
                     "figi": item["figi"],  # FIGI from REST API "GetPortfolio" method
@@ -2227,7 +2248,7 @@ class TinkoffBrokerServer:
                     "costRUB": costRUB,  # cost of instrument in ruble
                     "percentCostRUB": percentCostRUB,  # instrument's part in percent of full portfolio cost in RUB
                     "profit": profit,  # expected profit at current moment
-                    "percentProfit": 100 * profit / (average * volume) if average != 0 and volume != 0 else 0,  # expected percents of profit at current moment for this instrument
+                    "percentProfit": percent_profit,  # expected percents of profit at current moment for this instrument
                     "sector": instrument["sector"] if "sector" in instrument.keys() and instrument["sector"] else "other",
                     "name": instrument["name"] if "name" in instrument.keys() else "",  # human-readable names of instruments
                     "isoCurrencyName": instrument["isoCurrencyName"] if "isoCurrencyName" in instrument.keys() else "",  # ISO name for currencies only
@@ -2535,6 +2556,14 @@ class TinkoffBrokerServer:
                     ]
 
                 def _InfoStr(data: dict, isCurr: bool = False) -> str:
+                    profit_text = "n/a"
+
+                    if data["profit"] is not None:
+                        profit = data["profit"]
+                        percent = data["percentProfit"]
+                        percent_text = "n/a" if percent is None else f"{'+' if percent > 0 else ''}{percent:.2f}%"
+                        profit_text = f"{'+' if profit > 0 else ''}{profit:.2f} {data['currency']} ({percent_text})"
+
                     return "| {:<27} | {:>31} | {:<8} | {:>12} | {:>12} | {:>19} | {:<28} |\n".format(
                         "{} [{}]".format(data["ticker"], data["figi"]),
                         "{:.2f} ({:.2f}) {}".format(
@@ -2547,14 +2576,9 @@ class TinkoffBrokerServer:
                         ),
                         "—" if isCurr else "{:.4f}".format(data["lots"]).rstrip("0").rstrip("."),
                         "{:.2f} {}".format(data["currentPrice"], data["baseCurrencyName"]) if data["currentPrice"] > 0 else "n/a",
-                        "{:.2f} {}".format(data["average"], data["baseCurrencyName"]) if data["average"] > 0 else "n/a",
+                        "{:.2f} {}".format(data["average"], data["baseCurrencyName"]) if data["average"] is not None and data["average"] > 0 else "n/a",
                         "{:.2f} {}".format(data["cost"], data["baseCurrencyName"]),
-                        "{}{:.2f} {} ({}{:.2f}%)".format(
-                            "+" if data["profit"] > 0 else "",
-                            data["profit"], data["currency"],
-                            "+" if data["percentProfit"] > 0 else "",
-                            data["percentProfit"],
-                        ),
+                        profit_text,
                     )
 
                 # --- Show currencies section:
@@ -2601,7 +2625,8 @@ class TinkoffBrokerServer:
                     info.extend(_SplitStr(CostRUB=view["stat"]["futuresCostRUB"], typeStr="⏳ **Futures:**"))
 
                     for item in view["stat"]["Futures"]:
-                        item["percentProfit"] /= 10  # little hack for futures profit calculation
+                        if item["percentProfit"] is not None:
+                            item["percentProfit"] /= 10  # little hack for futures profit calculation
                         info.append(_InfoStr(item))
 
                 else:
@@ -3596,7 +3621,7 @@ class TinkoffBrokerServer:
                         ", blocked [{}]".format(instrument["blocked"]) if instrument["blocked"] > 0 else "",
                     ))
 
-                    tradeLots = abs(instrument["lots"]) - instrument["blocked"]  # available volumes in lots for close operation
+                    tradeLots = int(abs(instrument["lots"]) - instrument["blocked"])  # submit whole lots only
 
                     if tradeLots > 0:
                         if instrument["blocked"] > 0:
