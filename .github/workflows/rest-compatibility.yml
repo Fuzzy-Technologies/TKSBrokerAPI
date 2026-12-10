@@ -9,15 +9,27 @@ permissions:
 
 jobs:
   installed-client:
+    name: installed-client (${{ matrix.python }})${{ matrix.support == 'exploratory' && ' (exploratory)' || '' }}
     runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.support == 'exploratory' }}
     strategy:
+      fail-fast: false
       matrix:
-        python: ['3.12', '3.13']
+        include:
+          - {python: '3.12', support: required}
+          - {python: '3.13', support: required}
+          - {python: '3.14', support: exploratory}
+          - {python: '3.15', support: exploratory}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: ${{ matrix.python }}
+      - name: Check legacy chart dependencies on the candidate runtime
+        if: matrix.support == 'exploratory'
+        run: |
+          python -VV
+          python -m pip install --dry-run --only-binary=numpy,pandas,numba,llvmlite -r requirements.txt
       - name: Install distribution and test dependencies
         run: |
           python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
