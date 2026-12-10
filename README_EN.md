@@ -4,7 +4,7 @@
 <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a><br>
 **T**echnologies · **K**nowledge · **S**cience
 
-**[TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI)** is the trading platform for automation and simplifying the implementation of trading scenarios, as well as working with [Tinkoff Invest API](https://tinkoff.ru/sl/AaX1Et1omnH) server via the REST protocol. The TKSBrokerAPI platform may be used in two ways: from the console, it has a rich keys and commands, or you can use it as Python module with `python import`. TKSBrokerAPI allows you to automate routine trading operations and implement your trading scenarios, or just receive the necessary information from the broker. It is easy enough to integrate into various CI/CD automation systems.
+**[TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI)** is the trading platform for automation and simplifying the implementation of trading scenarios, as well as working with [Tinkoff Invest API](https://tinkoff.ru/sl/AaX1Et1omnH) server via the REST protocol. TKSBrokerAPI supports three ways to work with T-Invest. Use the CLI to inspect a portfolio and manage orders. Use `TinkoffBrokerServer` in Python to read data and call the same operations. To build a trading bot, start with the [step-by-step strategy](docs/examples/scenario1.py) or its [class-based version](docs/examples/scenario1a.py). These scripts can also run in a CI/CD pipeline.
 
 **CI/CD Status**
 
@@ -293,7 +293,7 @@ You can also use the TKSBrokerAPI module by downloading it directly from [reposi
 
 In the first case, the tool will be available in the console through the `tksbrokerapi` command, and in the second case, you will have to run it as a Python script, through `python TKSBrokerAPI.py` from the source directory.
 
-The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 1.x (1.4.93 or later) for the original charts.
+The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 1.x (1.4.93 or later) for the original charts. [1.6 patch digest](CHANGELOG_EN.md#release-16-patch1--unreleased)
 
 ## Auth
 
