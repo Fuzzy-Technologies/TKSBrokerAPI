@@ -13,6 +13,33 @@
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
+### [release-1.6-patch1](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) — unreleased
+
+##### Digest
+
+TKSBrokerAPI 1.6 connects to the T-Invest REST API on the `tbank.ru` domain. Select the sandbox with `--sandbox`. The command `tksbrokerapi --sandbox --accounts` lists virtual accounts without requiring an account ID.
+
+Python callers select the same mode with `TinkoffBrokerServer(token=None, sandbox=True)`. The sandbox maintains its own instrument catalog cache. Users on Python 3.12 and 3.13 can continue to render the original PriceGenerator 1.x charts.
+
+Sandbox checks covered retrieving a portfolio and placing and cancelling a one-lot stop order. This patch also includes fixes made after release-1.6 for currency and futures positions and the bond payment calendar.
+
+##### New features
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Select the sandbox from the CLI or Python. The setting applies from the first request, including the instrument download. The client connects to production by default.
+
+##### Improvements
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Updated the REST URLs and certificate verification for the two official hosts. A custom Requests trust bundle takes precedence.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Orders carry the instrument ID. When a transport failure triggers a retry, the client reuses the order UUID.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Package installation and CLI commands are tested on Python 3.12 and 3.13. The original charts use PriceGenerator 1.x.
+
+##### Bug fixes
+
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Fixed JSON request serialization, handling of broker HTTP errors and reading open accounts without a closing date.
+* [#162](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/162) Handle currency positions with an empty instrument type and positions without `quantityLots`.
+* [#164](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/164) Handle the `futures` instrument type when building the portfolio report.
+* [e06caca](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/commit/e06caca5c4317291dd24be54b106d875c0daa40b) Displaying the bond payment calendar no longer writes an extra XLSX file.
+
 ### [release-1.6 (2025-05-20)](https://github.com/Tim55667757/TKSBrokerAPI/releases/tag/release-1.6) — released
 
 ##### Digest

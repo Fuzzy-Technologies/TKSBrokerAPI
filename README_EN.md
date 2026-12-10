@@ -4,7 +4,7 @@
 <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a><br>
 **T**echnologies · **K**nowledge · **S**cience
 
-**[TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI)** is the trading platform for automation and simplifying the implementation of trading scenarios, as well as working with [Tinkoff Invest API](https://tinkoff.ru/sl/AaX1Et1omnH) server via the REST protocol. The TKSBrokerAPI platform may be used in two ways: from the console, it has a rich keys and commands, or you can use it as Python module with `python import`. TKSBrokerAPI allows you to automate routine trading operations and implement your trading scenarios, or just receive the necessary information from the broker. It is easy enough to integrate into various CI/CD automation systems.
+**[TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI)** is the trading platform for automation and simplifying the implementation of trading scenarios, as well as working with [Tinkoff Invest API](https://tinkoff.ru/sl/AaX1Et1omnH) server via the REST protocol. TKSBrokerAPI supports three ways to work with T-Invest. Use the CLI to inspect a portfolio and manage orders. Use `TinkoffBrokerServer` in Python to read data and call the same operations. To build a trading bot, start with the [step-by-step strategy](docs/examples/scenario1.py) or its [class-based version](docs/examples/scenario1a.py). These scripts can also run in a CI/CD pipeline.
 
 **CI/CD Status**
 
@@ -38,6 +38,7 @@
 2. [Setup](#Setup)
 3. [Auth](#Auth)
    - [Token](#Token)
+   - [Sandbox](#sandbox)
    - [User account ID](#User-account-ID)
 4. [Reference](#Reference)
 5. [Usage examples](#Usage-examples)
@@ -292,11 +293,13 @@ You can also use the TKSBrokerAPI module by downloading it directly from [reposi
 
 In the first case, the tool will be available in the console through the `tksbrokerapi` command, and in the second case, you will have to run it as a Python script, through `python TKSBrokerAPI.py` from the source directory.
 
-❗ **Important note:** TKSBrokerAPI module was tested for `python >= 3.9`. Earlier versions will have bugs. Further, all examples are written for the case when TKSBrokerAPI is installed via PyPI in `python == 3.9`.
+The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 1.x (1.4.93 or later) for the original charts. [1.6 patch digest](CHANGELOG_EN.md#release-16-patch1--unreleased)
 
 ## Auth
 
 ### Token
+
+For requests to the two official T-Invest REST hosts, the client combines the standard Requests trust roots with the Russian Trusted Root CA distributed by the Russian government. A custom `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` takes precedence. The SHA-256 fingerprint of the bundled root (DER) is `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [T-Bank certificate instructions](https://www.tbank.ru/bank/help/certificates/)
 
 The TINKOFF INVEST API service uses a token for authentication. A token is a set of characters that encodes information about the owner, access rights, and other information required for authorization in the service. The token must be passed to the server with every network request.
 
@@ -306,9 +309,30 @@ The TKSBrokerAPI module takes care of all the work with tokens. There are three 
 - either specify `token` when initializing the class in a Python script: [`TKSBrokerAPI.TinkoffBrokerServer(token="your_token_here", ...)`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
 - or you can pre-set a special variable in the user environment: `TKS_API_TOKEN=your_token_here`.
 
-❗ **Working with the TINKOFF INVEST API without creating and using a token is not possible**. Before you start working with the TKSBrokerAPI module, please open the [brokerage account in Tinkoff Investments](https://tinkoff.ru/sl/AaX1Et1omnH), and then select the type of token you need and create it as indicated [in official documentation](https://tinkoff.github.io/investAPI/token/).
+❗ **Working with the TINKOFF INVEST API without creating and using a token is not possible**. Before you start working with the TKSBrokerAPI module, please open the [brokerage account in Tinkoff Investments](https://tinkoff.ru/sl/AaX1Et1omnH), and then select the type of token you need and create it as indicated [in official documentation](https://developer.tbank.ru/invest/intro/intro/token).
 
 ❗ **Important note:** never share your tokens with anyone, don't use them in examples, and don't save them in public code. Anyone can use the token, but all transactions with the broker will be displayed on your behalf. If you want to use your tokens for automation in CI/CD systems, then be sure to use hidden environment variables ([example](https://docs.travis-ci.com/user/environment-variables/#defining-variables-in-repository-settings) of setting "hidden variables" for Travis CI, and [example](https://docs.gitlab.com/ee/ci/variables/#protected-cicd-variables) of setting "protected variables" for GitLab CI).
+
+### Sandbox
+
+The CLI connects to production by default. Add `--sandbox` to **each** sandbox command. Set `TKS_API_TOKEN` to a Sandbox token. In this repository, GitHub Actions maps the secret `TKS_SANDBOX_TOKEN` to that variable for the sandbox job.
+
+```console
+tksbrokerapi --sandbox --accounts
+```
+
+This command lists virtual accounts without requiring an account ID. An empty list means the sandbox has no open account yet. Open one with `SandboxService/OpenSandboxAccount` and add virtual funds with `SandboxPayIn`. Use the returned sandbox account ID with `--account-id` for portfolio and order commands. [T-Invest sandbox service](https://developer.tbank.ru/invest/api/sandbox-service)
+
+In position rows returned by `Overview()`, `blocked` retains the numeric reservation reported by the broker. `availableLots` is the whole-lot quantity available to close at snapshot time. If the broker omits the FIFO price, `average` is `None` and the report shows `n/a`. The trading examples default to the sandbox.
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+client = TinkoffBrokerServer(token=None, sandbox=True)
+accounts = client.RequestAccounts()["accounts"]
+```
+
+The client uses `dump.sandbox.json` for the sandbox instrument catalog and `dump.json` for production. [T-Invest REST endpoints](https://developer.tbank.ru/invest/intro/developer/protocols/)
 
 ### User account ID
 
@@ -320,7 +344,7 @@ But the easiest way is to use the `--user-info` key and TKSBrokerAPI will show y
 
 There are three options for setting the user account ID:
 
-- when calling `tksbrokerapi` in the console, specify the key: `--account-id your_id_number"`;
+- when calling `tksbrokerapi` in the console, specify the key: `--account-id your_id_number`;
 - either specify `accountId` when initializing the class in a Python script: [`TKSBrokerAPI.TinkoffBrokerServer(token="...", accountId=your_id_number, ...)`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
 - or you can pre-set a special variable in the user environment: `TKS_ACCOUNT_ID=your_id_number`.
 
@@ -356,6 +380,7 @@ Explore [usage examples](#Usage-examples).
 | Option                          | Description                                                                   | Example                         |
 |---------------------------------|-------------------------------------------------------------------------------|---------------------------------|
 | `--token TOKEN`                 | API token. If not provided, uses env `TKS_API_TOKEN`.                         | `--token abc123`                |
+| `--sandbox` | Use the T-Invest sandbox for this command. Requires a Sandbox token. | `--sandbox --accounts` |
 | `--account-id ACCOUNT_ID`       | Account ID. Can be taken from broker reports and set to env `TKS_ACCOUNT_ID`. | `--account-id 123456789`        |
 | `--ticker TICKER`, `-t TICKER`  | Ticker name, e.g. `GAZP`, `SBER`, `USD`.                                      | `--ticker YNDX`                 |
 | `--figi FIGI`, `-f FIGI`        | Instrument FIGI code.                                                         | `--figi BBG000TJ6F42`           |
@@ -448,6 +473,8 @@ tksbrokerapi [optional keys and parameters] [one action]
 ❗ To execute most commands, you must each time specify your token through the `--token` key and the account ID through the `--account-id` key, or set them once with the `TKS_API_TOKEN` and `TKS_ACCOUNT_ID` environment variables (see section ["Auth"](#Auth)).
 
 *Note: in the examples below, the access token and account ID were pre-set via the `TKS_API_TOKEN` and `TKS_ACCOUNT_ID` environment variables, so the `--token` and `--account-id` keys do not appear in the logs.*
+
+Historical console transcripts below show the service addresses in use when recorded. For the sandbox, add `--sandbox` to every command.
 
 #### Local cache
 

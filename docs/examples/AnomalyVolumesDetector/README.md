@@ -69,16 +69,16 @@ Main steps:
 
 All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and [`secrets.yaml`](./secrets.yaml), which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py). 
 
-The script works with `python >= 3.9`, and dependencies from [`requirements.txt`](./requirements.txt) must also be installed. Steps to start on a new server:
+Use Python 3.12 or 3.13. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
 
 ```commandline
 git clone https://github.com/Tim55667757/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
-git checkout -f develop
+git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
-python3 -m pip install -r requirements.txt
+python3 -m pip install ../../.. -r requirements.txt
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 
@@ -206,16 +206,16 @@ How you can find Chat ID for `chatId` variable:
 
 Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и [`secrets.yaml`](./secrets.yaml), которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py). 
 
-Скрипт работает с `python >= 3.9`, а также должны быть установлены зависимости из [`requirements.txt`](./requirements.txt). Шаги для запуска на новом сервере:
+Используйте Python 3.12 или 3.13. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
 
 ```commandline
 git clone https://github.com/Tim55667757/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
-git checkout -f develop
+git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
-python3 -m pip install -r requirements.txt
+python3 -m pip install ../../.. -r requirements.txt
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 

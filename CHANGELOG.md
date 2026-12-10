@@ -13,6 +13,33 @@
 * 🎁 Поддержать проект: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
+### [release-1.6-patch1](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) — готовится к выпуску
+
+##### Дайджест
+
+Восстановлено подключение TKSBrokerAPI 1.6 к REST API Т-Инвестиций на домене `tbank.ru`. Для работы в песочнице добавлен ключ `--sandbox`. Команда `tksbrokerapi --sandbox --accounts` показывает виртуальные счета и работает без заранее известного ID счёта.
+
+В Python тот же режим выбирается при создании `TinkoffBrokerServer(token=None, sandbox=True)`. Каталог инструментов песочницы хранится отдельно. Привычные графики PriceGenerator 1.x сохранены для пользователей Python 3.12 и 3.13.
+
+В песочнице проверены получение портфеля, выставление и отмена стоп-заявки на один лот. В патч также вошли накопленные после release-1.6 исправления валютных и фьючерсных позиций и вывода календаря выплат по облигациям.
+
+##### Новая функциональность
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Добавлен выбор песочницы из CLI и Python. Режим действует с первого запроса, включая загрузку инструментов. По умолчанию клиент подключается к боевому серверу.
+
+##### Улучшения
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Обновлены адреса REST API и проверка сертификатов двух официальных серверов. Пользовательский набор доверенных сертификатов Requests имеет приоритет.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) В заявке передаётся идентификатор инструмента. При повторной отправке одной заявки после сетевого сбоя клиент использует тот же UUID.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Установка пакета и команды CLI проверяются на Python 3.12 и 3.13. Исходные графики строятся с помощью PriceGenerator 1.x.
+
+##### Баг-фиксы
+
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Исправлены сериализация тела запроса в JSON, обработка ответов брокера с HTTP-ошибкой и чтение открытых счетов без даты закрытия.
+* [#162](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/162) Учтены валютные позиции с пустым типом инструмента и позиции без поля `quantityLots`.
+* [#164](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/164) Исправлен разбор типа `futures` при формировании отчёта о портфеле.
+* [e06caca](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/commit/e06caca5c4317291dd24be54b106d875c0daa40b) При выводе календаря выплат по облигациям на экран клиент больше не создаёт лишний XLSX-файл.
+
 ### [release-1.6 (2025-05-20)](https://github.com/Tim55667757/TKSBrokerAPI/releases/tag/release-1.6) — опубликована
 
 ##### Дайджест
