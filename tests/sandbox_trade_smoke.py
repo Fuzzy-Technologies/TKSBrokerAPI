@@ -165,7 +165,9 @@ def main():
         if int(portfolio["totalAmountPortfolio"]["units"]) != 100000:
             raise RuntimeError("Portfolio did not show the virtual deposit")
         print("Temporary sandbox account opened. Portfolio confirmed 100000 virtual RUB.", flush=True)
-        exercise_order(client)
+        import runpy
+        from pathlib import Path
+        runpy.run_path(str(Path(__file__).with_name("sandbox_matrix.py")))["RunMatrix"](client, rpc)
     finally:
         rpc(client, "SandboxService/CloseSandboxAccount", accountId=temporary_id)
         if temporary_id in account_ids(client):
