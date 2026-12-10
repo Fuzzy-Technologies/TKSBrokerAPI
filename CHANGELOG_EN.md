@@ -1,17 +1,50 @@
 # TKSBrokerAPI — Release notes
 
-*By [Fuzzy Technologies](https://fuzzy-technologies.github.io/)*<br>
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a><br>
+*By [Fuzzy Technologies](https://fuzzy-technologies.com/)*<br>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo.png" alt="TKSBrokerAPI-Logo" width="780" /></a><br>
 **T**echnologies · **K**nowledge · **S**cience
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
-* 🇷🇺 [See release notes in russian here (релиз-ноты на русском)](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/CHANGELOG.md)
-  * 💡 [All planned releases and features](https://github.com/Tim55667757/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
-  * 📂 [All open tasks in the backlog](https://github.com/Tim55667757/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
-* 📚 [Documentation and examples](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md)
+* 🇷🇺 [See release notes in russian here (релиз-ноты на русском)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
+  * 💡 [All planned releases and features](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
+  * 📂 [All open tasks in the backlog](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
+* 📚 [Documentation and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README_EN.md)
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+
+### [TKSBrokerAPI v1.6.284](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.284)
+
+[PyPI v1.6.284](https://pypi.org/project/tksbrokerapi/1.6.284/) · [Docker 1.6.284](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.284)
+
+
+##### Digest
+
+TKSBrokerAPI 1.6 connects to the T-Invest REST API on the `tbank.ru` domain. Select the sandbox with `--sandbox`. The command `tksbrokerapi --sandbox --accounts` lists virtual accounts without requiring an account ID.
+
+Python callers select the same mode with `TinkoffBrokerServer(token=None, sandbox=True)`. The sandbox maintains its own instrument catalog cache. Users on Python 3.12 and 3.13 can continue to render the original PriceGenerator 1.x charts.
+
+The sandbox acceptance suite covers 51 scenarios, including market fills, limit and stop orders, portfolio reports, bond data and trading examples. Both Hampel notebooks were also exercised on the published development wheel.
+
+##### New features
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Select the sandbox from the CLI or Python. The setting applies from the first request, including the instrument download. The client connects to production by default.
+
+##### Improvements
+
+* [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Updated the REST URLs and certificate verification for the two official hosts. A custom Requests trust bundle takes precedence.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Orders carry the instrument ID. When a transport failure triggers a retry, the client reuses the order UUID.
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Package installation and CLI commands are tested on Python 3.12 and 3.13. The original charts use PriceGenerator 1.x.
+
+##### Bug fixes
+
+* [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Fixed JSON request serialization, handling of broker HTTP errors and reading open accounts without a closing date.
+* [#162](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/162) Handle currency positions with an empty instrument type and positions without `quantityLots`.
+* [#164](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/164) Handle the `futures` instrument type when building the portfolio report.
+* [e06caca](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/commit/e06caca5c4317291dd24be54b106d875c0daa40b) Displaying the bond payment calendar no longer writes an extra XLSX file.
+
+* Closing a position with `--close-trade` preserves active sell orders and closes only available lots. With five GAZP lots held and two reserved, the sandbox confirmed a sale of three. Repeating the command sent no new order. For the same instrument, `--close-all` cancels its pending orders and then closes the remaining position.
+* Portfolio reports handle missing optional price fields in sandbox responses. PyPI now links to the current project logo and API reference.
 
 ### [release-1.6 (2025-05-20)](https://github.com/Tim55667757/TKSBrokerAPI/releases/tag/release-1.6) — released
 

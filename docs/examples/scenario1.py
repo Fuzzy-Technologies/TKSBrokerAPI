@@ -9,7 +9,7 @@ The actions will be the following:
 
 - request the client's current portfolio and determining funds available for trading;
 - request for a Depth of Market with a depth of 20 for the selected instruments, e.g. shares with the tickers
-  `YNDX`, `IBM` and `GOOGLE`;
+  `SBER`, `LKOH`, `GAZP`;
 - if the instrument was not purchased earlier, then checking:
   - if the reserve of funds (free cash) in the currency of the instrument more than 5% of the total value
     of all instruments in this currency, then check:
@@ -33,7 +33,7 @@ https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md#Пример-�
 Действия будут следующие:
 
 - запросить текущий портфель клиента и определить доступные для торговли средства;
-- запросить стакан цен с глубиной 20 для выбранных инструментов, например, акции с тикерами `YNDX`, `IBM` and `GOOGLE`;
+- запросить стакан цен с глубиной 20 для выбранных инструментов, например, акции с тикерами `SBER`, `LKOH`, `GAZP`;
 - если инструмент ранее ещё не был куплен, то проверить:
   - если резерв денежных средств (свободный кеш) в валюте инструмента больше, чем 5% от общей стоимости всех
     инструментов в этой валюте, то проверить:
@@ -86,7 +86,7 @@ uLogger.debug("Trading scenario started at: [{}] UTC, it is [{}] local time".for
 ))
 
 # Set here any constants you need for trading:
-TICKERS_LIST_FOR_TRADING = ["YNDX", "IBM", "GOOGL"]  # You can define the list of instruments in any way: by enumeration directly or as a result of a filtering function according to some analytic algorithm
+TICKERS_LIST_FOR_TRADING = ["SBER", "LKOH", "GAZP"]  # You can define the list of instruments in any way: by enumeration directly or as a result of a filtering function according to some analytic algorithm
 RESERVED_MONEY = 0.05  # We reserve some money when open positions, 5% by default
 LOTS = 1  # Minimum lots to buy or sell
 TP_STOP_DIFF = 0.03  # 3% TP by default for stop-orders
@@ -97,6 +97,7 @@ VOLUME_DIFF = 0.1  # Enough volumes difference to open position, 10% by default
 
 # Main trader object init, TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__
 trader = TinkoffBrokerServer(
+    sandbox=True,  # Use a sandbox token and a virtual account.
     token="",  # Attention! Set your token here or use environment variable `TKS_API_TOKEN`
     accountId="",  # Attention! Set your accountId here or use environment variable `TKS_ACCOUNT_ID`
 )
@@ -197,8 +198,16 @@ for ticker in TICKERS_LIST_FOR_TRADING:
             iData = trader.GetInstrumentFromPortfolio(portfolio)  # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetInstrumentFromPortfolio
 
             # Calculating available lots for sell, average price and current price of instrument:
-            lotsToSell = iData["volume"] - iData["blocked"]  # not blocked lots of current instrument, available for trading
+            lotsToSell = iData["availableLots"]
+
+            if iData["direction"] != "Long" or lotsToSell < 1:
+                continue
+
             averagePrice = iData["average"]  # average price by all lots
+            if not averagePrice:
+                uLogger.info("Skipping profit-based sale: FIFO price is unavailable or zero.")
+                continue
+
             curPriceToSell = ordersBook["sell"][0]["price"]  # 1st price in the list of buyers orders is the actual price that you can sell
 
             # Calculating price to close position without waiting for the take profit:

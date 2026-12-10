@@ -493,7 +493,7 @@ dependencies, correlations, make predictions and suggest hypothesis.</li>
                 <section id="packageDir">
                     <div class="attr variable">
             <span class="name">packageDir</span>        =
-<span class="default_value">&#39;D:\\work\\projects\\TKSBrokerAPI&#39;</span>
+<span class="default_value">$PWD</span>
 
         
     </div>
@@ -517,7 +517,7 @@ dependencies, correlations, make predictions and suggest hypothesis.</li>
                 <section id="CPU_COUNT">
                     <div class="attr variable">
             <span class="name">CPU_COUNT</span>        =
-<span class="default_value">20</span>
+<span class="default_value">9</span>
 
         
     </div>
@@ -529,7 +529,7 @@ dependencies, correlations, make predictions and suggest hypothesis.</li>
                 <section id="CPU_USAGES">
                     <div class="attr variable">
             <span class="name">CPU_USAGES</span>        =
-<span class="default_value">19</span>
+<span class="default_value">8</span>
 
         
     </div>
@@ -693,14 +693,14 @@ dependencies, correlations, make predictions and suggest hypothesis.</li>
 
 <p>Examples to work with API: <a href="https://tinkoff.github.io/investAPI/swagger-ui/">https://tinkoff.github.io/investAPI/swagger-ui/</a></p>
 
-<p>About <code>token</code>: <a href="https://tinkoff.github.io/investAPI/token/">https://tinkoff.github.io/investAPI/token/</a></p>
+<p>About <code>token</code>: <a href="https://developer.tbank.ru/invest/intro/intro/token">https://developer.tbank.ru/invest/intro/intro/token</a></p>
 </div>
 
 
                             <div id="TinkoffBrokerServer.__init__" class="classattr">
                                 <div class="attr function">
             
-        <span class="name">TinkoffBrokerServer</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="n">token</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">accountId</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">useCache</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>,</span><span class="param">	<span class="n">defaultCache</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;dump.json&#39;</span>,</span><span class="param">	<span class="n">moreDebug</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span></span>)</span>
+        <span class="name">TinkoffBrokerServer</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="n">token</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">accountId</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">useCache</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>,</span><span class="param">	<span class="n">defaultCache</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">moreDebug</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">sandbox</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span></span>)</span>
 
         
     </div>
@@ -717,7 +717,8 @@ Also, this variable can be set from environment variable <code>TKS_ACCOUNT_ID</c
 <li><strong>useCache</strong>:  use default cache file with raw data to use instead of <code><a href="#TinkoffBrokerServer.iList">iList</a></code>.
 <code>True</code> by default. Cache is auto-update if new day has come.
 If you don't want to use cache and always updates raw data then set <code>useCache=False</code>.</li>
-<li><strong>defaultCache</strong>:  path to default cache file. <code>dump.json</code> by default.</li>
+<li><strong>defaultCache</strong>:  instrument cache path. Defaults to <code>dump.json</code> in production and <code>dump.sandbox.json</code> in the sandbox.</li>
+<li><strong>sandbox</strong>:  use the T-Invest sandbox for every request, including initial instrument downloads.</li>
 <li><strong>moreDebug</strong>:  if <code>True</code>, enables detailed debug-level logging for API requests, data processing,
 history segmentation, and other internal stages. Useful for development and diagnostics.
 <code>False</code> by default.</li>
@@ -827,7 +828,7 @@ history segmentation, and other internal stages. Useful for development and diag
     </div>
     <a class="headerlink" href="#TinkoffBrokerServer.server"></a>
     
-            <div class="docstring"><p>Tinkoff REST API server for real trade operations. Default: <a href="https://invest-public-api.tinkoff.ru/rest">https://invest-public-api.tinkoff.ru/rest</a></p>
+            <div class="docstring"><p>T-Invest REST base URL selected before the first request. Production is the default.</p>
 
 <p>See also: API method <a href="https://tinkoff.github.io/investAPI/#tinkoff-invest-api_1">https://tinkoff.github.io/investAPI/#tinkoff-invest-api_1</a> and <code><a href="#TinkoffBrokerServer.SendAPIRequest">SendAPIRequest()</a></code>.</p>
 </div>
@@ -1300,7 +1301,7 @@ More tickers aliases here: <code>TKSEnums.TKS_TICKER_ALIASES</code>.</p>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">SendAPIRequest</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">url</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">reqType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;GET&#39;</span>,</span><span class="param">	<span class="n">methodName</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">_internalBody</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">dict</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="n">NoneType</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">SendAPIRequest</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">url</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">reqType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'GET'</span>,</span><span class="param">	<span class="n">methodName</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">_internalBody</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">dict</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="n">NoneType</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -1831,7 +1832,7 @@ One item is dict returned by <code>SearchByTicker(requestPrice=True)</code> or b
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">Overview</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="n">show</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>, </span><span class="param"><span class="n">details</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;full&#39;</span>, </span><span class="param"><span class="n">onlyFiles</span><span class="o">=</span><span class="kc">False</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">Overview</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="n">show</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>, </span><span class="param"><span class="n">details</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'full'</span>, </span><span class="param"><span class="n">onlyFiles</span><span class="o">=</span><span class="kc">False</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -1909,7 +1910,7 @@ Shows some statistical data of closed positions.</p>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">History</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">start</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">end</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">interval</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;hour&#39;</span>,</span><span class="param">	<span class="n">onlyMissing</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>,</span><span class="param">	<span class="n">csvSep</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;,&#39;</span>,</span><span class="param">	<span class="n">show</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span></span><span class="return-annotation">) -> <span class="n">pandas</span><span class="o">.</span><span class="n">core</span><span class="o">.</span><span class="n">frame</span><span class="o">.</span><span class="n">DataFrame</span>:</span></span>
+        <span class="name">History</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">start</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">end</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">interval</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'hour'</span>,</span><span class="param">	<span class="n">onlyMissing</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>,</span><span class="param">	<span class="n">csvSep</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">','</span>,</span><span class="param">	<span class="n">show</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span></span><span class="return-annotation">) -> <span class="n">pandas</span><span class="o">.</span><span class="n">core</span><span class="o">.</span><span class="n">frame</span><span class="o">.</span><span class="n">DataFrame</span>:</span></span>
 
         
     </div>
@@ -2016,7 +2017,7 @@ html-file prints to console. False by default, to avoid issues with <code>permis
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">Trade</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">operation</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="n">tp</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">sl</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Undefined&#39;</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">Trade</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">operation</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="n">tp</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">sl</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Undefined'</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -2051,7 +2052,7 @@ it is a string with format <code>%Y-%m-%d %H:%M:%S</code>.</li>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">Buy</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="n">tp</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">sl</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Undefined&#39;</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">Buy</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="n">tp</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">sl</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Undefined'</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -2085,7 +2086,7 @@ String has a format like this: <code>%Y-%m-%d %H:%M:%S</code>.</li>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">Sell</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="n">tp</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">sl</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Undefined&#39;</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">Sell</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="n">tp</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">sl</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Undefined'</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -2165,7 +2166,7 @@ This avoids unnecessary downloading data from the server.</li>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">Order</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">operation</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">orderType</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span>,</span><span class="param">	<span class="n">targetPrice</span><span class="p">:</span> <span class="nb">float</span>,</span><span class="param">	<span class="n">limitPrice</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">stopType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Limit&#39;</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Undefined&#39;</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">Order</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">operation</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">orderType</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span>,</span><span class="param">	<span class="n">targetPrice</span><span class="p">:</span> <span class="nb">float</span>,</span><span class="param">	<span class="n">limitPrice</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">stopType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Limit'</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Undefined'</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -2248,7 +2249,7 @@ See also: <code><a href="#TinkoffBrokerServer.Order">Order()</a></code> docstrin
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">BuyStop</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span>,</span><span class="param">	<span class="n">targetPrice</span><span class="p">:</span> <span class="nb">float</span>,</span><span class="param">	<span class="n">limitPrice</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">stopType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Limit&#39;</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Undefined&#39;</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">BuyStop</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span>,</span><span class="param">	<span class="n">targetPrice</span><span class="p">:</span> <span class="nb">float</span>,</span><span class="param">	<span class="n">limitPrice</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">stopType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Limit'</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Undefined'</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -2317,7 +2318,7 @@ See also: <code><a href="#TinkoffBrokerServer.Order">Order()</a></code> docstrin
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">SellStop</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span>,</span><span class="param">	<span class="n">targetPrice</span><span class="p">:</span> <span class="nb">float</span>,</span><span class="param">	<span class="n">limitPrice</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">stopType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Limit&#39;</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;Undefined&#39;</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
+        <span class="name">SellStop</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">lots</span><span class="p">:</span> <span class="nb">int</span>,</span><span class="param">	<span class="n">targetPrice</span><span class="p">:</span> <span class="nb">float</span>,</span><span class="param">	<span class="n">limitPrice</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.0</span>,</span><span class="param">	<span class="n">stopType</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Limit'</span>,</span><span class="param">	<span class="n">expDate</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'Undefined'</span></span><span class="return-annotation">) -> <span class="nb">dict</span>:</span></span>
 
         
     </div>
@@ -3093,7 +3094,7 @@ otherwise save to file <code><a href="#TinkoffBrokerServer.calendarFile">calenda
                     <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">HistoryAutoUpdater</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="n">tickersList</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">list</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span>,</span><span class="param">	<span class="n">dateStart</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;-3&#39;</span>,</span><span class="param">	<span class="n">outputDir</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">crontabExpr</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">&#39;*/5 10-23 * * 1-5&#39;</span>,</span><span class="param">	<span class="n">waitAfterIteration</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">60</span>,</span><span class="param">	<span class="n">waitNext</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="o">**</span><span class="n">kwargs</span></span><span class="return-annotation">) -> <span class="kc">None</span>:</span></span>
+        <span class="name">HistoryAutoUpdater</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="n">tickersList</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">list</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span>,</span><span class="param">	<span class="n">dateStart</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'-3'</span>,</span><span class="param">	<span class="n">outputDir</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">crontabExpr</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s1">'*/5 10-23 * * 1-5'</span>,</span><span class="param">	<span class="n">waitAfterIteration</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">60</span>,</span><span class="param">	<span class="n">waitNext</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>,</span><span class="param">	<span class="o">**</span><span class="n">kwargs</span></span><span class="return-annotation">) -> <span class="kc">None</span>:</span></span>
 
         
     </div>

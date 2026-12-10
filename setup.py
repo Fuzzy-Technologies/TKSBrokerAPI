@@ -52,26 +52,26 @@ with open("requirements.txt", "r", encoding="utf-8") as f:
 
 # Configure setuptools for the TKSBrokerAPI project:
 setup(
-    python_requires=">=3.9",  # Minimum supported Python version.
+    python_requires=">=3.12,<3.14",  # The legacy chart stack supports these Python minors.
 
     name="tksbrokerapi",
 
     version=moduleVer,  # Include the dynamically generated version.
 
-    description="TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions.",
+    description="Python library and command-line client for the T-Invest REST API, with production and sandbox support.",
 
     long_description=(
         "![TKSBrokerAPI Logo]"
-        "(https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true)\n\n"
-        "*By [Fuzzy Technologies](https://fuzzy-technologies.github.io/)*\n\n\n"
-        "🇺🇸 📚 **English Documentation:**\n\n"
-        "• Full README with examples: [README_EN.md](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md)\n\n"
-        "• API Reference: [TKSBrokerAPI module docs](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n\n"
-        "• Cumulative Release Notes: [CHANGELOG_EN.md](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/CHANGELOG_EN.md)\n\n\n"
-        "🇷🇺 📚 **Документация на русском:**\n\n"
-        "• Подробное описание и примеры: [README.md](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md)\n\n"
-        "• Документация на модуль: [TKSBrokerAPI module docs](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n\n\n"
-        "• Накопительные релиз-ноты: [CHANGELOG.md](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/CHANGELOG.md)\n"
+        "(https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo.png)\n\n"
+        "*By [Fuzzy Technologies](https://fuzzy-technologies.com/)*\n\n"
+        "**English documentation**\n\n"
+        "- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README_EN.md)\n"
+        "- [API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n"
+        "- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)\n\n"
+        "**Документация на русском**\n\n"
+        "- [README и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)\n"
+        "- [Справочник API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n"
+        "- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)\n"
     ),
 
     long_description_content_type="text/markdown",
@@ -84,9 +84,9 @@ setup(
 
     author_email="tim55667757@gmail.com",
 
-    url="https://github.com/Tim55667757/TKSBrokerAPI/",
+    url="https://github.com/Fuzzy-Technologies/TKSBrokerAPI",
 
-    download_url="https://github.com/Tim55667757/TKSBrokerAPI.git",
+    download_url="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases",
 
     entry_points={"console_scripts": ["tksbrokerapi=tksbrokerapi.TKSBrokerAPI:Main"]},
 

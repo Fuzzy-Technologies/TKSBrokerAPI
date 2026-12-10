@@ -6,7 +6,7 @@ numpy >= 1.23.5  # BSD-3-Clause License
 scipy >= 1.13.1  # BSD-3-Clause License
 numba >= 0.59.1  # BSD-2-Clause License
 llvmlite >= 0.42.0  # BSD-2-Clause License
-pandas >= 2.2.3  # MIT License
+pandas >= 2.2.3, < 3  # MIT License
 
 # Service utilities:
 requests >= 2.32.0  # Apache-2.0 License
@@ -16,5 +16,5 @@ python-dateutil >= 2.8.1  # Apache-2.0 License
 pycron >= 3.0.0  # MIT License
 
 # Project packages:
-PriceGenerator >= 1.4.93  # Apache-2.0 License
+PriceGenerator >= 1.4.93, < 2  # Apache-2.0 License
 FuzzyRoutines >= 1.0.3  # MIT License
