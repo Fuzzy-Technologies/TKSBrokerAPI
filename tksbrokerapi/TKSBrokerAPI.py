@@ -2283,22 +2283,37 @@ class TinkoffBrokerServer:
                 pending = pendingLots[(figi, exitDirection)]
                 position_blocked = tradable_reservations[figi] if item["instrumentType"] != "currency" else blocked
                 reserved_units = position_blocked
+                confirmed_units = None
 
                 if item["instrumentType"] in ("share", "bond", "etf", "futures") and lotSize > 1:
                     # Standard balances and reservations are in securities. Some snapshots use lots.
                     # Only increase a balance when a single matching position reconciles in lots.
                     total = abs(balance) + position_blocked if balance is not None else None
 
-                    if total != abs(volume):
+                    single_position = portfolio_rows[figi] == 1 and single_complete_limit.get(figi)
+
+                    if total == abs(volume):
+                        if single_position and balance * volume >= 0:
+                            confirmed_units = position_blocked
+
+                    else:
                         reserved_units = position_blocked * lotSize
 
                         if (total == abs(lots) and lots * lotSize == volume and balance * volume > 0
-                                and portfolio_rows[figi] == 1 and single_complete_limit.get(figi)
+                                and single_position
                                 and portfolio_blocked in (0, position_blocked, reserved_units)
                                 and pending in (0, position_blocked)):
                             balance *= lotSize
+                            confirmed_units = reserved_units
 
-                reserved_units = max(reserved_units, portfolio_blocked, pending * lotSize)
+                # GetPortfolio.blockedLots was observed in lots in the sandbox. Older unit-form
+                # values require independent confirmation before reducing the reservation.
+                portfolio_units = portfolio_blocked * lotSize
+
+                if portfolio_blocked and portfolio_blocked in (confirmed_units, pending * lotSize):
+                    portfolio_units = portfolio_blocked
+
+                reserved_units = max(reserved_units, portfolio_units, pending * lotSize)
                 freeUnits = max(0, abs(volume) - reserved_units)
 
                 if balance is not None:

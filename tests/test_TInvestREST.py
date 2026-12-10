@@ -270,7 +270,14 @@ def test_OverviewOptionalPositionData(rest_client, monkeypatch, fields, expected
     (0, 0, 0, {}, [], 0),
     (-20, 10, -10, {}, [], 1),
     (20, 0, 20, {"blocked": True}, [], 0),
-    (20, 0, 20, {"blockedLots": {"units": "10"}}, [], 1),
+    # Captured sandbox shapes: the portfolio counts lots, positions count shares.
+    (20, 10, 10, {"blockedLots": {"units": "1"}}, [("SELL", 1, 0)], 1),
+    (10, 0, 10, {"blockedLots": {"units": "0"}}, [("SELL", 1, 0)], 0),
+    (50, 0, 50, {"blockedLots": {"units": "3"}}, [], 2),
+    # Legacy unit-form needs an independent matching reservation.
+    (20, 10, 10, {"blockedLots": {"units": "10"}}, [], 1),
+    (20, 0, 20, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 1),
+    (20, 0, 20, {"blockedLots": {"units": "10"}}, [], 0),
     (20, 10, 10, {}, [("SELL", 2, 1)], 1),
     (20, 0, 20, {}, [("SELL", 1, 0), ("BUY", 3, 0)], 1),
     (-20, 0, -20, {}, [("BUY", 2, 0)], 0),
