@@ -12,9 +12,13 @@ ENV PYTHONUNBUFFERED=1
 WORKDIR /opt/app
 
 ARG TKS_BUILD_VERSION
+# Optional wheel filename in the build context for checking a candidate before publication.
+ARG TKS_WHEEL
 
 # Build docker image with the current version uploaded to PyPI, or use latest if local build
-RUN if [ -z "$TKS_BUILD_VERSION" ]; then \
+RUN --mount=type=bind,target=/build if [ -n "$TKS_WHEEL" ]; then \
+      pip install --no-cache-dir "/build/$TKS_WHEEL"; \
+    elif [ -z "$TKS_BUILD_VERSION" ]; then \
       echo "📦 Installing latest TKSBrokerAPI from PyPI..." && \
       pip install --no-cache-dir --pre tksbrokerapi; \
     else \

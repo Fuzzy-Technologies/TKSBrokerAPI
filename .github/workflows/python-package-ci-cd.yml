@@ -209,6 +209,9 @@ jobs:
           echo 📦 Testing distribution...
           pip install ./dist/*.tar.gz
 
+      - name: Test the wheel in the release container before publication
+        run: bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
+
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -307,15 +310,18 @@ jobs:
 
       - name: Build & Push Docker Image
         run: |
-          echo 🐳 Building Docker image with TKSBrokerAPI==${{ needs.building.outputs.version }}
-          docker build \
-            --build-arg TKS_BUILD_VERSION=${{ needs.building.outputs.version }} \
-            -f deploy/Dockerfile \
-            -t tim55667757/tksbrokerapi:latest \
-            -t tim55667757/tksbrokerapi:${{ needs.building.outputs.version }} \
-            .
-          docker push tim55667757/tksbrokerapi:latest
-          docker push tim55667757/tksbrokerapi:${{ needs.building.outputs.version }}
+          image="tim55667757/tksbrokerapi"
+          version="${{ needs.building.outputs.version }}"
+          docker build --build-arg TKS_BUILD_VERSION="$version" -f deploy/Dockerfile -t "$image:$version" .
+          bash .github/scripts/check_docker_cli.sh "$image:$version" "$version"
+          docker push "$image:$version"
+          docker image rm "$image:$version"
+          docker pull "$image:$version"
+          bash .github/scripts/check_docker_cli.sh "$image:$version" "$version"
+          if [[ "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF" == refs/heads/release-* ]]; then
+            docker tag "$image:$version" "$image:latest"
+            docker push "$image:latest"
+          fi
 
       - name: Docker Build Completed
         run: echo ✅ DOCKER IMAGE published successfully!
