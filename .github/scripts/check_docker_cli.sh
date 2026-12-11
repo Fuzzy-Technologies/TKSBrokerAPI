@@ -24,6 +24,10 @@ for option in version help; do
     test ! -s "$output/$option.err"
 done
 cat "$output/version"
-grep -Fqx "⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v$version" "$output/version"
+printf '⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v%s\n\nTechnologies · Knowledge · Science\n' "$version" >"$output/expected"
+diff -u "$output/expected" "$output/version"
+if grep -E 'SyntaxWarning:|Traceback \(most recent call last\):' "$output/help"; then
+    exit 1
+fi
 grep -Fq -- '--sandbox' "$output/help"
 echo "Fresh containers passed --version and --help with empty stderr."
