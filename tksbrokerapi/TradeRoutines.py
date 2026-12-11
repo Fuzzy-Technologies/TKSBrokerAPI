@@ -102,7 +102,7 @@ See also:
 
 Default rules for opening positions:
 
-| Risk \ Reach | Min   | Low   | Med   | High  | Max   |
+| Risk \\ Reach | Min   | Low   | Med   | High  | Max   |
 |--------------|-------|-------|-------|-------|-------|
 | Min          | False | False | True  | True  | True  |
 | Low          | False | False | True  | True  | True  |
@@ -131,7 +131,7 @@ See also: `CanClose()` method.
 
 Default rules for closing positions:
 
-| Risk \ Reach | Min   | Low   | Med   | High  | Max   |
+| Risk \\ Reach | Min   | Low   | Med   | High  | Max   |
 |--------------|-------|-------|-------|-------|-------|
 | Min          | False | False | False | False | False |
 | Low          | False | False | False | False | False |

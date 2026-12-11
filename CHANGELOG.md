@@ -13,9 +13,9 @@
 * 🎁 Поддержать проект: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
-### [TKSBrokerAPI v1.6.284](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.284)
+### [TKSBrokerAPI v1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287)
 
-[PyPI v1.6.284](https://pypi.org/project/tksbrokerapi/1.6.284/) · [Docker 1.6.284](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.284)
+[PyPI v1.6.287](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker 1.6.287](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287)
 
 
 ##### Дайджест
@@ -37,6 +37,8 @@
 * [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Установка пакета и команды CLI проверяются на Python 3.12 и 3.13. Исходные графики строятся с помощью PriceGenerator 1.x.
 
 ##### Баг-фиксы
+
+* [#265](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/265) Исправлены оба предупреждения `SyntaxWarning` при запуске Docker-контейнера на Python 3.13. CI проверяет `--version` и `--help` в новых контейнерах до публикации и после скачивания образа по тегу версии. У dev-сборок отдельный Docker-тег. Стабильный образ доступен по тегу `latest`.
 
 * [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Исправлены сериализация тела запроса в JSON, обработка ответов брокера с HTTP-ошибкой и чтение открытых счетов без даты закрытия.
 * [#162](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/162) Учтены валютные позиции с пустым типом инструмента и позиции без поля `quantityLots`.

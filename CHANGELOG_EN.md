@@ -13,9 +13,9 @@
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
-### [TKSBrokerAPI v1.6.284](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.284)
+### [TKSBrokerAPI v1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287)
 
-[PyPI v1.6.284](https://pypi.org/project/tksbrokerapi/1.6.284/) · [Docker 1.6.284](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.284)
+[PyPI v1.6.287](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker 1.6.287](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287)
 
 
 ##### Digest
@@ -37,6 +37,8 @@ The sandbox acceptance suite covers 51 scenarios, including market fills, limit 
 * [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Package installation and CLI commands are tested on Python 3.12 and 3.13. The original charts use PriceGenerator 1.x.
 
 ##### Bug fixes
+
+* [#265](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/265) Fixed both Python 3.13 `SyntaxWarning` messages emitted when starting the Docker CLI. CI runs `--version` and `--help` in fresh containers before publication and after pulling the versioned image. Development builds use a separate Docker tag. The stable image is available as `latest`.
 
 * [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Fixed JSON request serialization, handling of broker HTTP errors and reading open accounts without a closing date.
 * [#162](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/162) Handle currency positions with an empty instrument type and positions without `quantityLots`.

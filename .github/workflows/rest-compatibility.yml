@@ -44,6 +44,10 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/tests" .
           python -m pytest -q --disable-socket tests
 
+      - name: Test the wheel in the release container before publication
+        if: matrix.python == '3.13'
+        run: bash .github/scripts/check_docker_cli.sh --wheel "$RUNNER_TEMP"/wheels/*.whl
+
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: matrix.python == '3.13'
         with:
