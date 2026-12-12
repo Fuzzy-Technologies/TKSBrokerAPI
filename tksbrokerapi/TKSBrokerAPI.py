@@ -16,12 +16,12 @@ TKSBrokerAPI allows you to automate routine trading operations and implement you
 the necessary information from the broker. It is easy enough to integrate into various CI/CD automation systems.
 
 See also:
-- **Open account for trading:** https://tinkoff.ru/sl/AaX1Et1omnH
+- [Open a brokerage account](https://www.tbank.ru/invest/account/)
 - **TKSBrokerAPI Platform documentation:** https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 - **CLI examples:** https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Usage-examples
 - **Used constants are in the TKSEnums module:** https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html
-- **About Tinkoff Invest API:** https://tinkoff.github.io/investAPI/
-- **Tinkoff Invest API documentation:** https://tinkoff.github.io/investAPI/swagger-ui/
+- [T-Invest API](https://developer.tbank.ru/invest/intro/intro/)
+- [T-Invest REST API documentation](https://developer.tbank.ru/invest/intro/developer/protocols/restapi)
 - **How to implement trading scenario in Python:** https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Module-import
 
 [Using the TKSBrokerAPI Platform](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Module-import),
@@ -29,7 +29,7 @@ you can implement any trading scenario in Python. Many system used for making tr
 (technical analysis, neural networks, parsing reports or tracking other traders’ transactions), but you still need
 to perform trading operations: place orders, open and close transactions. The `TKSBrokerAPI` module will act as an
 intermediary between the code with the trading logic and services infrastructure of the Tinkoff Investments broker,
-as well as perform routine tasks on your behalf in [brokerage account](https://tinkoff.ru/sl/AaX1Et1omnH).
+as well as handle routine tasks in your brokerage account.
 
 <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-flow.png?raw=true" alt="TKSBrokerAPI-flow" width="780" /></a>
 
@@ -46,7 +46,7 @@ server, for their future analysis in any analytical tool convenient for you. To 
 module provide the ability to extend and save data in classic formats: XLSX and CSV (for analysis in spreadsheet editors),
 Markdown (for readability), and Pandas DataFrame (for data scientists and stock analysts).
 
-The "raw" data can be anything that [can be obtained](https://tinkoff.github.io/investAPI/swagger-ui/) from the broker's
+The "raw" data can be anything that [can be obtained](https://developer.tbank.ru/invest/intro/developer/protocols/restapi) from the broker's
 server. After extends, this data can be used to build, for example, a [consolidated payment calendar](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Build-a-bond-payment-calendar)
 for bonds and calculate their [coupon and current yields](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Get-extended-bonds-data),
 or you can generate analytics about the status of the user's portfolio and the [distribution of assets](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Get-the-current-portfolio-and-asset-allocation-statistics)

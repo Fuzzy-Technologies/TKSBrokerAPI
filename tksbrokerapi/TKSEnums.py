@@ -12,9 +12,9 @@ Module **TKSEnums** contains a lot of constants from enums sections of Tinkoff O
 
 - **TKSBrokerAPI module documentation:** https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 - **TKSBrokerAPI CLI examples:** https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md
-- **About Tinkoff Invest API:** https://tinkoff.github.io/investAPI/
-- **Tinkoff Invest API documentation:** https://tinkoff.github.io/investAPI/swagger-ui/
-- **Open account for trading:** https://tinkoff.ru/sl/AaX1Et1omnH
+- [T-Invest API](https://developer.tbank.ru/invest/intro/intro/)
+- [T-Invest REST API documentation](https://developer.tbank.ru/invest/intro/developer/protocols/restapi)
+- [Open a brokerage account](https://www.tbank.ru/invest/account/)
 """
 
 # Copyright (c) 2025 Gilmillin Timur Mansurovich
