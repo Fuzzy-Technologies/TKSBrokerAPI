@@ -1,7 +1,8 @@
+![TKSBrokerAPI — платформа для автоматизации торговли на бирже](docs/media/TKSBrokerAPI-Logo-neon.png)
+
 # TKSBrokerAPI — платформа для автоматизации торговли на бирже 
 
 *[Нечёткие технологии](https://fuzzy-technologies.github.io/)*<br>
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a><br>
 **Т**ехнологии · **З**нания · **Н**аука
 
 **[TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI)** — это платформа для упрощения автоматизации торговых сценариев на Python и работы с [Tinkoff Invest API](https://tinkoff.ru/sl/AaX1Et1omnH) сервером через REST-протокол. Платформа объединяет три способа работы с Т-Инвестициями. Из консоли можно посмотреть портфель и управлять заявками. В своём Python-коде можно запрашивать данные и вызывать те же операции через `TinkoffBrokerServer`. Для торгового робота начните с [пошагового сценария](docs/examples/scenario1.py) или его [варианта с классом стратегии](docs/examples/scenario1a.py). Сценарии можно запускать из конвейера CI/CD.
