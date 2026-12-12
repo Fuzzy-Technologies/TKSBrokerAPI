@@ -419,12 +419,12 @@ the necessary information from the broker. It is easy enough to integrate into v
 <p>See also:</p>
 
 <ul>
-<li><strong>Open account for trading:</strong> <a href="https://tinkoff.ru/sl/AaX1Et1omnH">https://tinkoff.ru/sl/AaX1Et1omnH</a></li>
+<li><a href="https://www.tbank.ru/invest/account/">Open a brokerage account</a></li>
 <li><strong>TKSBrokerAPI Platform documentation:</strong> <a href="https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html">https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html</a></li>
 <li><strong>CLI examples:</strong> <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Usage-examples">https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Usage-examples</a></li>
 <li><strong>Used constants are in the TKSEnums module:</strong> <a href="https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html">https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html</a></li>
-<li><strong>About Tinkoff Invest API:</strong> <a href="https://tinkoff.github.io/investAPI/">https://tinkoff.github.io/investAPI/</a></li>
-<li><strong>Tinkoff Invest API documentation:</strong> <a href="https://tinkoff.github.io/investAPI/swagger-ui/">https://tinkoff.github.io/investAPI/swagger-ui/</a></li>
+<li><a href="https://developer.tbank.ru/invest/intro/intro/">T-Invest API</a></li>
+<li><a href="https://developer.tbank.ru/invest/intro/developer/protocols/restapi">T-Invest REST API documentation</a></li>
 <li><strong>How to implement trading scenario in Python:</strong> <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Module-import">https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Module-import</a></li>
 </ul>
 
@@ -433,7 +433,7 @@ you can implement any trading scenario in Python. Many system used for making tr
 (technical analysis, neural networks, parsing reports or tracking other traders’ transactions), but you still need
 to perform trading operations: place orders, open and close transactions. The <code>TKSBrokerAPI</code> module will act as an
 intermediary between the code with the trading logic and services infrastructure of the Tinkoff Investments broker,
-as well as perform routine tasks on your behalf in <a href="https://tinkoff.ru/sl/AaX1Et1omnH">brokerage account</a>.</p>
+as well as handle routine tasks in your brokerage account.</p>
 
 <p><a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-flow.png?raw=true" alt="TKSBrokerAPI-flow" width="780" /></a></p>
 
@@ -453,7 +453,7 @@ server, for their future analysis in any analytical tool convenient for you. To 
 module provide the ability to extend and save data in classic formats: XLSX and CSV (for analysis in spreadsheet editors),
 Markdown (for readability), and Pandas DataFrame (for data scientists and stock analysts).</p>
 
-<p>The "raw" data can be anything that <a href="https://tinkoff.github.io/investAPI/swagger-ui/">can be obtained</a> from the broker's
+<p>The "raw" data can be anything that <a href="https://developer.tbank.ru/invest/intro/developer/protocols/restapi">can be obtained</a> from the broker's
 server. After extends, this data can be used to build, for example, a <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Build-a-bond-payment-calendar">consolidated payment calendar</a>
 for bonds and calculate their <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Get-extended-bonds-data">coupon and current yields</a>,
 or you can generate analytics about the status of the user's portfolio and the <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Get-the-current-portfolio-and-asset-allocation-statistics">distribution of assets</a>
