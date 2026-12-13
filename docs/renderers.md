@@ -35,9 +35,11 @@ by spreadsheet software. The codec's separate `format="csv"` profile
 preserves the full machine-readable envelope.
 
 `Render` returns the result in memory. `Save` writes to the supplied path
-after rendering and replaces any previous contents. XLSX values beyond the
-cell text limit raise an error before writing. Workbook timestamps are
-omitted to make repeated exports comparable.
+after rendering and replaces any previous contents. Display tables show
+control characters, surrogate code points, U+FFFE and U+FFFF as visible
+escapes. XLSX cells over 32,767 UTF-16 code units after escaping raise an
+error before writing. Workbook timestamps are omitted to make repeated
+exports comparable.
 
 Call `reports.Register("custom", adapter)` with a function that takes the
 same projection and returns text or bytes. Registration is local to one

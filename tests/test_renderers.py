@@ -7,6 +7,7 @@ from decimal import Decimal
 from io import BytesIO, StringIO
 from pathlib import Path
 from typing import NamedTuple, cast
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 import pytest
@@ -138,3 +139,50 @@ def test_ExplicitSave(tmp_path: Path) -> None:
         registry.Save(_SAMPLE, "unsupported", path)
 
     assert path.read_text(encoding="utf-8") == expected, "a failed render truncated the existing report"
+
+
+def test_XlsxEscapesEveryForbiddenXMLCharacter() -> None:
+    """Read back all XML 1.0 exclusions, including controls embedded in nested cell values."""
+
+    registry = Renderers(_Codec)
+    forbidden = (*range(9), 11, 12, *range(14, 32), *range(0xD800, 0xE000), 0xFFFE, 0xFFFF)
+    raw = "".join(chr(point) for point in forbidden)
+    visible = "".join(f"\\x{point:02x}" if point < 32 else f"\\u{point:04x}" for point in forbidden)
+    sample = Sample("holdings", {
+        "nested": ({"message": f"begin{raw}end"},),
+        "boundary": "\ud7ff\ue000\ufffd\U00010000\U0001f4c8",
+        "key\uffff": "kept",
+    })
+    binary = cast(bytes, registry.Render(sample, "xlsx"))
+
+    with ZipFile(BytesIO(binary)) as package:
+        for name in package.namelist():
+            if name.endswith((".xml", ".rels")):
+                ElementTree.fromstring(package.read(name))
+
+    sheet = load_workbook(BytesIO(binary)).active
+    assert sheet is not None, "A workbook with escaped characters lost its sheet."
+    table = {row[0]: row[1] for row in sheet.values}
+    assert table["nested[0].message"] == f"begin{visible}end", "The spreadsheet omitted or corrupted an invalid code point."
+    assert table["boundary"] == sample.data["boundary"], "Valid Unicode next to the forbidden ranges was changed."
+    assert table["['key\\uffff']"] == "kept", "A forbidden code point in a field name corrupted its value."
+    csv_table = dict(csv.reader(StringIO(cast(str, registry.Render(sample, "csv")))))
+    assert csv_table == table, "Spreadsheet and CSV views escaped the same projection differently."
+
+
+def test_XlsxLimitAppliesAfterEscaping(tmp_path: Path) -> None:
+    """Enforce the final UTF-16 size before a report can overwrite an existing workbook."""
+
+    registry = Renderers(_Codec)
+    path = tmp_path / "report.xlsx"
+    limit = "\U0001f4c8" * 16383 + "x"
+    registry.Save(Sample("holdings", {"text": limit}), "xlsx", path)
+    original = path.read_bytes()
+    sheet = load_workbook(BytesIO(original)).active
+    assert sheet is not None and sheet["B2"].value == limit, "Text at the UTF-16 limit did not round-trip."
+
+    for oversized in (limit + "x", "\ufffe" * 5462):
+        with pytest.raises(ValueError, match="XLSX text limit"):
+            registry.Save(Sample("holdings", {"text": oversized}), "xlsx", path)
+
+        assert path.read_bytes() == original, "An oversized cell damaged the previous workbook."

@@ -43,7 +43,7 @@ type _Table = tuple[tuple[str, str], ...]
 
 
 def _Text(value: object) -> str:
-    """Keep terminal commands and embedded line breaks out of a display row."""
+    """Make control codes and characters forbidden in worksheet XML visible as escapes."""
 
     if value is None:
         return "null"
@@ -52,7 +52,9 @@ def _Text(value: object) -> str:
         return value.isoformat()
 
     return "".join(
-        char if unicodedata.category(char) not in {"Cc", "Cf", "Zl", "Zp"} else ascii(char)[1:-1]
+        ascii(char)[1:-1]
+        if char in "\ufffe\uffff" or unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else char
         for char in str(value)
     )
 
