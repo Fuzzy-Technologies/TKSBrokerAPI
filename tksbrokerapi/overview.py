@@ -31,6 +31,17 @@ def _Identity(value: object) -> str:
     return value
 
 
+def _Currency(value: object) -> str:
+    """Validate the original denomination before any case mapping can merge identities."""
+
+    code = _Identity(value)
+
+    if not code.isascii() or not code.isprintable() or " " in code:
+        raise ValueError("currency must be an ASCII code")
+
+    return code
+
+
 def _Amount(value: object) -> Decimal:
     """Accept an exact finite value without converting a binary float."""
 
@@ -77,7 +88,10 @@ class ValuedHolding:
         for key in (self.source_id, self.instrument_id, self.asset):
             _Identity(key)
 
-        for code in (self.currency, self.country, self.sector):
+        if self.currency is not None:
+            _Currency(self.currency)
+
+        for code in (self.country, self.sector):
             if code is not None:
                 _Identity(code)
 
@@ -130,7 +144,7 @@ def Totals(positions: Sequence[ValuedHolding], nav: Decimal, base_currency: str)
     known = _Sum(row.value for row in positions if row.value is not None)
 
     return {
-        "base_currency": _Identity(base_currency),
+        "base_currency": _Currency(base_currency),
         "nav": _Amount(nav),
         "known_value": known,
         "complete": known == nav and all(row.value is not None for row in positions),

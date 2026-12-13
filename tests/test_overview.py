@@ -232,3 +232,16 @@ def test_UnknownValuesAndUnobservedBlocksRemainDistinct() -> None:
 
     with pytest.raises(ValueError, match="finite Decimal"):
         QueryOverview(source | {"nav": 100.0}, Result)
+
+
+@pytest.mark.parametrize("code", ["u\u017fd", "\u212aZT", "U\u0405D", "U S D"])
+def test_RejectAmbiguousCurrenciesBeforeUppercasing(code: str) -> None:
+    """Reject deceptive source codes before they can merge into another currency bucket."""
+
+    row = Position("U", code, 1, 60, None)
+
+    with pytest.raises(ValueError, match="ASCII code"):
+        QueryOverview(Snapshot(60, row), Result)
+
+    with pytest.raises(ValueError, match="ASCII code"):
+        QueryOverview(OffsetSnapshot() | {"base_currency": code}, Result)
