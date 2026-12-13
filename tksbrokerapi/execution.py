@@ -32,7 +32,7 @@ class InstrumentTerms:
 
 @dataclass(frozen=True, slots=True)
 class OrderIntent:
-    """Immutable instruction in lots and native quotation units for one instrument."""
+    """Immutable instruction in positive signed 64-bit lots and native quotation units."""
 
     request_id: str
     instrument_id: str
@@ -78,6 +78,9 @@ def ValidateOrder(order: OrderIntent, terms: InstrumentTerms, now: datetime) -> 
 
     if any(type(value) is not int or value <= 0 for value in (order.lots, order.lot_size, terms.lot_size)):
         raise ValueError("lots and lot size must be positive integers")
+
+    if order.lots > 2**63 - 1:
+        raise ValueError("lots exceed the signed 64-bit order quantity range")
 
     if order.side not in ("buy", "sell") or order.kind not in ("market", "limit", "stop", "stop_limit"):
         raise ValueError("invalid order side or kind")
