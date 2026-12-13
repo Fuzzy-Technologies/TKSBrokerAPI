@@ -70,6 +70,7 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
 
     subprocess.run([python, "-I", "-c", "from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer"], cwd=work, check=True)
     shutil.copytree(ROOT / "tests", work / "tests", ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    shutil.copyfile(Path(__file__).with_name("installed_origin.py"), work / "tests" / "test_installed_origin.py")
     subprocess.run(
         [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],
         cwd=work, check=True,
