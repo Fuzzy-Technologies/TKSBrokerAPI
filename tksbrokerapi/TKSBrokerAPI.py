@@ -1012,7 +1012,7 @@ class TinkoffBrokerServer:
         if self._instrument_cache is not None:
             self.iList = self._instrument_cache.Load(self.Listing)
 
-    def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "") -> tuple:
+    def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "") -> dict:
         """Read identity and order terms without mutating client selection."""
 
         for section in ("Shares", "Currencies", "Bonds", "Etfs", "Futures"):
@@ -1028,9 +1028,15 @@ class TinkoffBrokerServer:
                 # A bond's clean cash tick also depends on its outstanding nominal.
                 fields = ("figi", "ticker", "uid", "isin", "step", "lot", "minPriceIncrement", "currency")
 
-                return tuple(row.get(field) for field in fields) + (section, row.get("nominal") if section == "Bonds" else None)
+                terms = {field: row.get(field) for field in fields}
+                terms["section"] = section
 
-        return ()
+                if section == "Bonds":
+                    terms["nominal"] = row.get("nominal")
+
+                return terms
+
+        return {}
 
     def _TradeInstrument(self) -> dict:
         """Reject a change of identity or sizing terms before or during a quote request."""
@@ -1055,7 +1061,7 @@ class TinkoffBrokerServer:
         if previous is not None and ticker and figi:
             selected = self._CatalogueTerms(self.iList, ticker)
 
-            if selected and selected[0] != figi:
+            if selected and selected["figi"] != figi:
                 raise RuntimeError("Ticker and FIGI do not identify the same instrument")
 
         instrument = self.SearchByTicker(requestPrice=True) if ticker else self.SearchByFIGI(requestPrice=True)
@@ -3798,7 +3804,7 @@ class TinkoffBrokerServer:
                             if snapshot_lot is None and instrument.get("lots") and "volume" in instrument:
                                 snapshot_lot = instrument["volume"] / instrument["lots"]
 
-                            if not current_terms or current_terms[-1] != snapshot_lot:
+                            if not current_terms or current_terms["lot"] != snapshot_lot:
                                 raise RuntimeError("Instrument lot size changed. Please read a new portfolio before closing the position")
 
                         if instrument["blocked"] > 0:

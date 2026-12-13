@@ -259,8 +259,12 @@ def test_RefreshUpdatesDerivedLotsAndKeepsHistoricalUnits(tmp_path, monkeypatch)
     delayed = client.Overview()["stat"]["Shares"][0]
     assert (delayed["lots"], delayed["availableLots"]) == (20, 0), "Stale lot count permitted a close"
     portfolio["positions"][0]["quantityLots"] = dict(amount, units="20")
-    after = client.Overview()["stat"]["Shares"][0]
+    refreshed = client.Overview()
+    after = refreshed["stat"]["Shares"][0]
     assert (after["volume"], after["lots"], after["availableLots"]) == (2_000_000, 20, 10), "Refreshed lot size did not reach sizing"
+    client.Trade = Mock()
+    client.CloseTrades([instrument["figi"]], refreshed)
+    client.Trade.assert_called_once_with(operation="Sell", lots=10)
     reopened = NewClient(path)
     reopened.RequestPortfolio = client.RequestPortfolio
     reopened.RequestPositions = client.RequestPositions
