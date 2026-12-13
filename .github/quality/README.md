@@ -23,9 +23,11 @@ python -I .github/scripts/quality.py audit
 - Strict mypy checks the endpoint and rate-limit contracts in `TKSEnums`,
   the sandbox access script and the quality runner. The sandbox script is only
   analyzed statically. Extend the scope as more typed modules land.
-- Coverage runs the REST, position transport, CLI and rate limiter tests in
-  a temporary copy with sockets disabled. Each critical function has a branch
-  minimum rounded down to five percentage points from the reviewed baseline.
+- Coverage runs the offline suite in a temporary copy with sockets disabled.
+  Like the installed runtime checks, it excludes timing benchmarks named
+  `Performance`. Pytest discovers new transport, retry and trading tests automatically.
+  Each critical function has a branch minimum rounded down to the nearest
+  five percentage points from the reviewed baseline.
   A missing function, zero measured branches or a result below its minimum
   fails the job. Update the targets alongside a refactor that moves them.
 
@@ -33,7 +35,7 @@ python -I .github/scripts/quality.py audit
 | --- | ---: | ---: |
 | `_OptionalQuotation` | 2/2 | 100% |
 | `_OrderAccepted` | 2/2 | 100% |
-| `SendAPIRequest` | 54/70 | 75% |
+| `SendAPIRequest` | 55/70 | 75% |
 | `Trade` | 23/32 | 70% |
 | `Order` | 19/28 | 65% |
 | `CloseTrades` | 14/18 | 75% |

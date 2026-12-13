@@ -112,8 +112,7 @@ def Check() -> None:
 
         subprocess.run(
             [*python, "coverage", "run", "--branch", "--include", CORE,
-             "-m", "pytest", "-q", "--disable-socket", "tests/test_TInvestREST.py",
-             "tests/test_position_transport.py", "tests/test_cli_patch.py", "tests/test_RateLimiter.py"],
+             "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],
             cwd=work, check=True,
         )
         subprocess.run([*python, "coverage", "json", "-o", "coverage.json"], cwd=work, check=True)
