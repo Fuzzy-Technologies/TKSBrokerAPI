@@ -67,7 +67,9 @@ Main steps:
 
 ### Bot launch
 
-All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and [`secrets.yaml`](./secrets.yaml), which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py). 
+Create the local file from [the empty credential template](./secrets.example.yaml) before the first run. The command below uses exclusive creation, so it leaves an existing local file intact. Keep the template free of credentials. The example reads `secrets.yaml` even if you supply credentials through environment variables.
+
+All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and `secrets.yaml`, which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py).
 
 Use Python 3.12 or 3.13. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
 
@@ -79,6 +81,7 @@ git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 
@@ -86,7 +89,7 @@ If you're using default names `config.yaml` and `secrets.yaml`, then they can be
 
 ### Auth
 
-All critical secrets must store locally in [`secrets.yaml`](./secrets.yaml) file. You can define there some parameters:
+Use environment variables or the ignored local `secrets.yaml` file. The following settings are available.
 
 * `userToken` — place here the Tinkoff Investment API token (`t.*****`) or stay it empty and use `TKS_API_TOKEN` environment variable;
 * `userAccount` — place here the `accountId` of Tinkoff Investment broker account or stay it empty and use `TKS_ACCOUNT_ID` environment variable;
@@ -204,7 +207,9 @@ How you can find Chat ID for `chatId` variable:
 
 ### Запуск бота
 
-Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и [`secrets.yaml`](./secrets.yaml), которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py). 
+Перед первым запуском создай локальный файл из [шаблона без ключей](./secrets.example.yaml). Команда ниже сохраняет существующий локальный файл. Оставь шаблон пустым. Пример читает `secrets.yaml`, даже если токен и идентификатор счёта заданы через переменные окружения.
+
+Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и `secrets.yaml`, которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py).
 
 Используйте Python 3.12 или 3.13. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
 
@@ -216,6 +221,7 @@ git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 
@@ -223,7 +229,7 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
 
 ### Авторизация
 
-Все критичные секреты должны храниться локально в файле [`secrets.yaml`](./secrets.yaml). Вы можете определить там некоторые параметры:
+Все критичные секреты должны храниться локально в файле `secrets.yaml`. Вы можете определить там некоторые параметры:
 
 * `userToken` — укажите здесь свой API-токен от Тинькофф Инвестиции (`t.*****`) или оставьте пустую строку и используйте переменную окружения `TKS_API_TOKEN`;
 * `userAccount` — укажите здесь свой `accountId`, это счёт пользователя в Тинькофф Инвестиции, или оставьте пустую строку и используйте переменную окружения `TKS_ACCOUNT_ID`;

@@ -55,6 +55,7 @@
 .env
 .env.*
 !.env.example
+/docs/examples/*/secrets.yaml
 
 # Build outputs and tool caches. The release workflow reads .version.
 /build/
