@@ -501,3 +501,233 @@ def test_CnyShareValuation(tmp_path, monkeypatch, quoted):
     report = Path("check.md").read_text(encoding="utf-8")
     assert "20.00 cny" in report, "The holding vanished from the report"
     assert ("Incomplete allocation" in report) is not quoted
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_CashAtWirePrecision(tmp_path, monkeypatch, fallback):
+    """Keep the one-nano cash balance consistent across legacy fields and the RUB fallback."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, 1, 1),))
+    snapshot = client.RequestPortfolio.return_value
+    money = client.RequestPositions.return_value["money"][0]
+
+    for amount in (snapshot["positions"][0]["quantity"], snapshot["totalAmountCurrencies"],
+                   snapshot["totalAmountPortfolio"], money):
+        amount["nano"] = 1
+
+    if fallback:
+        snapshot["positions"] = []
+
+    report = client.Overview(show=False)
+    stat = report["stat"]
+    assert stat["funds"]["rub"]["total"] == stat["portfolioCostRUB"] == 1.000000001, "Cash lost a nano unit"
+    assert stat["funds"]["rub"]["totalCostRUB"] == stat["availableRUB"] == 1.000000001, "RUB was rounded"
+    assert report["analytics"]["allocationComplete"], "Matching one-nano cash failed reconciliation"
+
+
+@pytest.mark.parametrize("units", [1, 9007199254740993])
+@pytest.mark.parametrize("field", ["totalAmountPortfolio", "totalAmountCurrencies", "quantity", "money"])
+def test_OneNanoDifference(tmp_path, monkeypatch, units, field):
+    """Reject a one-nano difference even where binary floats make both amounts identical."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, units, 1),))
+    snapshot = client.RequestPortfolio.return_value
+
+    if field == "quantity":
+        amount = snapshot["positions"][0]["quantity"]
+
+    elif field == "money":
+        amount = client.RequestPositions.return_value["money"][0]
+
+    else:
+        amount = snapshot[field]
+
+    amount["nano"] = 1
+    assert not client.Overview(show=False)["analytics"]["allocationComplete"], f"{field} lost a one-nano mismatch"
+
+
+def test_ExactCashReservation(tmp_path, monkeypatch):
+    """Subtract split reservations before projecting a large balance to legacy floats."""
+
+    units = 9007199254740993
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, units, 1),))
+    limits = client.RequestPositions.return_value
+    limits["blocked"] = [Amount(units - 1), dict(Amount(0), nano=999999999)]
+    view = client.Overview()
+    funds = view["stat"]["funds"]["rub"]
+    assert funds["free"] == funds["freeCostRUB"] == 1e-9, "Reservation subtraction lost one free nano"
+    total = units * 1_000_000_000
+    assert view["stat"]["fundsNanos"]["rub"] == {"total": total, "blocked": total - 1, "free": 1}
+    assert view["analytics"]["allocationComplete"], "A matching large balance failed reconciliation"
+
+
+def test_NativeCashAndConvertedValuation(tmp_path, monkeypatch):
+    """Distinguish a rounded FX valuation from a mismatch in the original denomination."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 1, 60),), mixed=True)
+    snapshot = client.RequestPortfolio.return_value
+    snapshot["totalAmountPortfolio"]["nano"] = 1
+    snapshot["totalAmountCurrencies"]["nano"] = 1
+    assert client.Overview()["analytics"]["allocationComplete"], "A derived valuation used native cash precision"
+
+    client.RequestPositions.return_value["money"][0]["nano"] = 1
+    assert not client.Overview()["analytics"]["allocationComplete"], "An inconsistent USD balance passed"
+
+
+@pytest.mark.parametrize("partial", ["loading", "blocked", "money", "nav", "quantity"])
+def test_PartialCashEvidence(tmp_path, monkeypatch, partial):
+    """Do not certify partial cash data or invent available lots when reservations are unknown."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, 10, 1),))
+    snapshot = client.RequestPortfolio.return_value
+    limits = client.RequestPositions.return_value
+
+    if partial == "loading":
+        limits["limitsLoadingInProgress"] = True
+
+    elif partial == "blocked":
+        limits["blocked"] = [{"currency": "rub", "units": "8"}]
+
+    elif partial == "money":
+        del limits["money"][0]["nano"]
+
+    elif partial == "quantity":
+        del snapshot["positions"][0]["quantity"]["nano"]
+
+    else:
+        del snapshot["totalAmountPortfolio"]["nano"]
+
+    view = client.Overview()
+    assert not view["analytics"]["allocationComplete"], f"Incomplete {partial} evidence passed"
+
+    if partial in ("blocked", "loading"):
+        assert view["stat"]["funds"]["rub"]["free"] is None, "Missing reservations became free cash"
+        assert view["stat"]["fundsNanos"]["rub"]["blocked"] is None, "Missing reservations became zero"
+        assert not view["stat"]["Currencies"][0]["availableLots"], "Unknown reservations enabled trading"
+
+
+def test_SplitCashAtWirePrecision(tmp_path, monkeypatch):
+    """Two signed custody rows must reconcile before converting the sum to a float."""
+
+    units = 9007199254740993
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, units, 1), ("rub", RUB, -units, 1)))
+    snapshot = client.RequestPortfolio.return_value
+    first, second = snapshot["positions"]
+    first["positionUid"], second["positionUid"] = "A", "B"
+    first["quantity"]["nano"] = 3
+    snapshot["totalAmountPortfolio"]["nano"] = snapshot["totalAmountCurrencies"]["nano"] = 3
+    client.RequestPositions.return_value["money"] = [dict(Amount(0), nano=3)]
+    report = client.Overview()
+    assert report["analytics"]["allocationComplete"], "Signed custody evidence was compared as floats"
+    assert report["stat"]["funds"]["rub"]["total"] == report["stat"]["portfolioCostRUB"] == 3e-9
+    assert report["analytics"]["distrByAssets"]["Ruble"]["cost"] == 3e-9, "Custody aggregation lost native cash"
+
+
+@pytest.mark.parametrize("subtotal", [
+    {"units": "1"}, {"units": "1", "nano": -1}, {"units": "0", "nano": 1_000_000_000},
+    {"units": "9223372036854775808", "nano": 0}, {"units": True, "nano": 0},
+])
+def test_InvalidWireSubtotal(tmp_path, monkeypatch, subtotal):
+    """Reject missing or impossible components of the required currency subtotal."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, 1, 1),))
+    client.RequestPortfolio.return_value["totalAmountCurrencies"] = subtotal
+
+    with pytest.raises(ValueError, match="complete totalAmountCurrencies"):
+        client.Overview()
+
+
+@pytest.mark.parametrize("lot", [1, 10])
+@pytest.mark.parametrize("reservation", ["cash", "lots"])
+def test_CashLotFloorBeforeFloatRounding(tmp_path, monkeypatch, lot, reservation):
+    """One reserved nano below an integral lot boundary must survive a legacy close."""
+
+    units = 100_000_000
+    client = Client(tmp_path, monkeypatch, (("usd", USD, units, 60),))
+    client.iList["Currencies"]["USD"]["lot"] = lot
+    tiny = dict(Amount(0, "usd"), nano=1)
+
+    if reservation == "cash":
+        client.RequestPositions.return_value["blocked"] = [tiny]
+
+    else:
+        client.RequestPortfolio.return_value["positions"][0]["blockedLots"] = tiny
+
+    view = client.Overview()
+    expected = units // lot - 1
+    assert view["stat"]["Currencies"][0]["availableLots"] == expected, "A reserved fraction rounded into a whole lot"
+
+    # Isolate the consumer from catalogue refresh and replace the only submission boundary.
+    client._RefreshInstrumentCatalogue = Mock()
+    client.GetUniqueFIGIs = Mock(return_value=[USD])
+    client.Trade = Mock()
+    client.CloseTrades([USD], portfolio=view)
+    client.Trade.assert_called_once_with(operation="Sell", lots=expected)
+
+
+@pytest.mark.parametrize("blocked", [
+    [Amount(2, "usd ")], [Amount(2, "u\u017fd")], [Amount(2, True)], [None], None,
+])
+def test_InvalidReservationIdentity(tmp_path, monkeypatch, blocked):
+    """An unreadable currency must never turn a reservation into a confirmed zero."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 10, 60),))
+    client.RequestPositions.return_value["blocked"] = blocked
+    view = client.Overview()
+    assert not view["analytics"]["allocationComplete"], "An ambiguous reservation passed reconciliation"
+    assert view["stat"]["fundsNanos"]["usd"]["blocked"] is None, "A missing identity became zero blocked"
+    assert view["stat"]["funds"]["usd"]["free"] is None, "Unverified USD became free cash"
+    assert view["stat"]["Currencies"][0]["availableLots"] == 0, "Missing evidence enabled a close"
+
+
+def test_SeparateSecurityAndCurrencyKeys(tmp_path, monkeypatch):
+    """An unrelated security ID must never lower a cash reservation."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 10, 60),))
+    limits = client.RequestPositions.return_value
+    limits["blocked"] = [Amount(8, "USD")]
+    limits["securities"] = [{"figi": "usd", "blocked": 1}]
+    row = client.Overview()["stat"]["Currencies"][0]
+    assert (row["blocked"], row["availableLots"]) == (8, 2), "A security replaced the USD reservation"
+
+
+@pytest.mark.parametrize("change", ["duplicate", "mismatch"])
+def test_DisputedCashCannotFundAnotherAction(tmp_path, monkeypatch, change):
+    """Suppress available funds and lots without dropping the evidence behind the conflict."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 10, 60),))
+    snapshot = client.RequestPortfolio.return_value
+    limits = client.RequestPositions.return_value
+    limits["blocked"] = [Amount(1, "usd")]
+
+    if change == "duplicate":
+        snapshot["positions"].append(deepcopy(snapshot["positions"][0]))
+        snapshot["totalAmountPortfolio"] = snapshot["totalAmountCurrencies"] = Amount(1200)
+        limits["money"] = [Amount(20, "usd")]
+
+    else:
+        limits["money"] = [Amount(7, "usd")]
+
+    view = client.Overview()
+    stat = view["stat"]
+    assert not view["analytics"]["allocationComplete"], "Disputed evidence reconciled"
+    assert len(stat["Currencies"]) == len(snapshot["positions"]), "A conflicting row disappeared"
+    assert all(row["availableLots"] == 0 for row in stat["Currencies"]), "Disputed currency authorized a close"
+    assert stat["fundsNanos"]["usd"]["free"] is None, "The exact balance masked a conflicting identity"
+    assert stat["funds"]["usd"]["freeCostRUB"] is None, "Disputed funds entered a converted free balance"
+
+
+@pytest.mark.parametrize("mark", [{"currency": "rub"}, {"currency": "rub", "units": "60"}, None, "invalid"])
+def test_PreserveUnpricedCashIdentity(tmp_path, monkeypatch, mark):
+    """Keep typed currency positions and reservations without inventing a partial FX price."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 10, 60),))
+    client.RequestPortfolio.return_value["positions"][0]["currentPrice"] = mark
+    client.RequestPositions.return_value["blocked"] = [Amount(2, "usd")]
+    view = client.Overview(details="positions", onlyFiles=True)
+    row = view["stat"]["Currencies"][0]
+    actual = row["source"], row["currency"], row["volume"], row["blocked"]
+    assert actual == (USD, "usd", 10, 2), "Missing prices changed native USD holdings"
+    assert row["currentPrice"] is None and row["costRUB"] is None, "A partial quote was used to value cash"
+    assert view["stat"]["funds"]["usd"]["freeCostRUB"] is None, "An incomplete quote funded another action"
+    assert not view["analytics"]["allocationComplete"], "An unpriced position appeared fully reconciled"

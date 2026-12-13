@@ -4,6 +4,7 @@ from math import isclose
 
 from tksbrokerapi.TKSEnums import TKS_TICKER_ALIASES
 
+NANOS_PER_UNIT = 1_000_000_000
 RUBLE_FIGI = "RUB000UTSTOM"
 RUBLE_COUNTRY = "[RU] Российская Федерация"
 RUBLE_NAME = "Российский рубль"
@@ -35,6 +36,26 @@ _CASH_TICKER_CODES = {ticker: code.lower() for code, ticker in TKS_TICKER_ALIASE
 _CASH_TICKER_CODES.update({RUBLE_FIGI: "rub", "RUB": "rub"})
 
 
+def _CashNanos(value: object) -> int | None:
+    """Read signed wire billionths without inventing a missing component or passing through float."""
+
+    if not isinstance(value, dict):
+        return None
+
+    units, nano = value.get("units"), value.get("nano")
+
+    if isinstance(units, str) and len(units) <= 20 and units.isascii() and units.removeprefix("-").isdigit():
+        units = int(units)
+
+    if type(units) is not int or not -(2 ** 63) <= units < 2 ** 63:
+        return None
+
+    if type(nano) is not int or abs(nano) >= NANOS_PER_UNIT or units * nano < 0:
+        return None
+
+    return units * NANOS_PER_UNIT + nano
+
+
 def _CurrencyCode(value: str) -> str:
     """Normalize an explicitly named three-letter currency."""
 
@@ -42,6 +63,58 @@ def _CurrencyCode(value: str) -> str:
         return value.lower()
 
     return ""
+
+
+def _CashAmounts(rows: object, *, reserved: bool = False) -> tuple[dict[str, int], bool]:
+    """Collect signed balances or nonnegative reservations by unambiguous wire currency."""
+
+    if not isinstance(rows, list):
+        return {}, False
+
+    amounts: dict[str, int] = {}
+    complete = True
+
+    for row in rows:
+        code = _CurrencyCode(row.get("currency")) if isinstance(row, dict) else ""
+        nanos = _CashNanos(row)
+
+        if not code or nanos is None or (reserved and nanos < 0):
+            complete = False
+            continue
+
+        amounts[code] = amounts.get(code, 0) + nanos
+
+    return amounts, complete
+
+
+def _CashLotLimit(row: dict, units: int, blocked: int, lot: int, pending: int) -> int:
+    """Cap a cash close in whole lots before a float can round away a reservation."""
+
+    if type(lot) is not int or lot <= 0:
+        return 0
+
+    scale = lot * NANOS_PER_UNIT
+    reserved = max(blocked, pending * scale)
+
+    if "blockedLots" in row:
+        locked = _CashNanos(row["blockedLots"])
+
+        if locked is None:
+            return 0
+
+        reserved = max(reserved, abs(locked) * lot)
+
+    limit = max(0, abs(units) - reserved) // scale
+
+    if "quantityLots" in row:
+        lots = _CashNanos(row["quantityLots"])
+
+        if lots is None:
+            return 0
+
+        limit = min(limit, abs(lots) // NANOS_PER_UNIT)
+
+    return limit
 
 
 def _CashInstrument(row: dict, catalogue: dict, cash_codes: set[str]) -> dict:
@@ -119,7 +192,7 @@ def _PortfolioCountry(instrument: dict) -> tuple[str, str]:
     return "", UNKNOWN_COUNTRY
 
 
-def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | None, money_balances: dict) -> None:
+def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, money_nanos: dict) -> None:
     """Group each priced source once per dimension, independently of broker totals."""
 
     stat = view["stat"]
@@ -158,7 +231,9 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
     Bucket(countries, "RU")
     Bucket(countries, "")
     sources = set()
-    cash_units = {}
+    cash_codes = set()
+    rub_groups = (assets["Ruble"], sectors[cash], companies[cash], currencies["rub"], countries["RU"])
+    rub_nanos = stat["fundsNanos"].get("rub", {}).get("total", 0)
 
     for category in categories:
         for row in stat[category]:
@@ -173,9 +248,15 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
             is_cash = category == "Currencies"
 
             if is_cash:
-                cash_units[code] = cash_units.get(code, 0.) + row["volume"]
+                cash_codes.add(code)
 
-            asset = "Ruble" if is_cash and code == "rub" else category
+            # Keep each custody identity, but add their exact native sum only once below.
+            if is_cash and code == "rub":
+                for group in rub_groups:
+                    group["sources"].append(source)
+
+                continue
+
             sector = cash if is_cash else row["sector"]
             company = cash if is_cash else row["name"] or row["ticker"]
             name = quotes.get(code, {}).get("name", row["name"] if is_cash else code.upper())
@@ -184,17 +265,20 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
             if country not in country_labels or country_labels[country] == f"[{country}]":
                 country_labels[country] = row["country"]
 
-            Contribute(assets[asset], source, cost)
+            Contribute(assets[category], source, cost)
             Contribute(Bucket(sectors, sector), source, cost)
             Contribute(Bucket(companies, company, ticker=row["ticker"]), source, cost)
             Contribute(Bucket(currencies, code, name=name), source, cost)
             Contribute(Bucket(countries, country), source, cost)
 
-    if rub_fallback is not None:
-        cash_units["rub"] = rub_fallback
+    if rub_fallback:
+        cash_codes.add("rub")
 
-        for group in (assets["Ruble"], sectors[cash], companies[cash], currencies["rub"], countries["RU"]):
-            Contribute(group, "GetPositions:rub", rub_fallback)
+        for group in rub_groups:
+            group["sources"].append("GetPositions:rub")
+
+    for group in rub_groups:
+        group["cost"] += rub_nanos / NANOS_PER_UNIT
 
     for bucket in assets.values():
         bucket["uniques"] = len(bucket["sources"])
@@ -205,15 +289,31 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
 
     analytics["distrByCountries"] = {country_labels[code]: bucket for code, bucket in countries.items()}
     # Equal RUB amounts can conceal one duplicated source and one omitted denomination.
-    complete = len(sources) == source_count and UNKNOWN_CURRENCY not in cash_units
+    complete = len(sources) == source_count and UNKNOWN_CURRENCY not in cash_codes
 
-    for code, units in money_balances.items():
-        complete = complete and isclose(cash_units.get(code, 0.), units, rel_tol=0., abs_tol=1e-8)
+    for code, nanos in money_nanos.items():
+        held = stat["fundsNanos"][code]["total"] if code in cash_codes else 0
+        complete = complete and held == nanos
 
-    total = sum(bucket["cost"] for bucket in assets.values())
+    # A native quantity is comparable to a RUB subtotal only if there was no FX conversion.
+    headers = view["raw"]["headers"]
+    rub_only = cash_codes <= {"rub"}
 
     for category, field in categories.items():
+        if category == "Currencies" and rub_only:
+            complete = complete and rub_nanos == _CashNanos(headers["totalAmountCurrencies"])
+            continue
+
         amount = assets[category]["cost"] + (assets["Ruble"]["cost"] if category == "Currencies" else 0.)
         complete = complete and isclose(amount, stat[field], rel_tol=0., abs_tol=1e-8)
 
-    analytics["allocationComplete"] = complete and isclose(total, nav, rel_tol=0., abs_tol=1e-8)
+    # Derived marks (including FX and accrued interest) retain the legacy valuation tolerance.
+    if rub_only and source_count == len(stat["Currencies"]):
+        if headers.get("totalAmountPortfolio") is not None:
+            complete = complete and rub_nanos == _CashNanos(headers["totalAmountPortfolio"])
+
+    else:
+        total = sum(bucket["cost"] for bucket in assets.values())
+        complete = complete and isclose(total, nav, rel_tol=0., abs_tol=1e-8)
+
+    analytics["allocationComplete"] = complete

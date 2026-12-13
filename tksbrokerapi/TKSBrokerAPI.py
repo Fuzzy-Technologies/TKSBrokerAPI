@@ -136,7 +136,8 @@ import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
 from tksbrokerapi._portfolio import (
-    RUBLE_FIGI, RUBLE_NAME, UNKNOWN_CURRENCY, _CashInstrument, _PortfolioAllocations, _PortfolioCountry,
+    NANOS_PER_UNIT, RUBLE_FIGI, RUBLE_NAME, UNKNOWN_CURRENCY,
+    _CashAmounts, _CashInstrument, _CashLotLimit, _CashNanos, _CurrencyCode, _PortfolioAllocations, _PortfolioCountry,
 )
 
 
@@ -2051,6 +2052,12 @@ class TinkoffBrokerServer:
             expected profit, profit percentage, or RUB valuation when the required input is missing.
             Each allocation lists its contributing sources. The analytics flag `allocationComplete`
             checks distinct sources, cash quantities, broker categories and total NAV.
+            Native cash reconciles in integer billionths. See stat.fundsNanos for exact total,
+            blocked and free amounts in each currency. Legacy funds fields remain floats.
+            Unknown reservations leave blocked and free amounts unavailable in fundsNanos.
+            Repeated cash identities or conflicting native balances suppress free amounts
+            and available lots. Unpriced currencies retain their source and native units.
+            Converted and accrued valuations retain the absolute RUB tolerance of 1e-8.
         """
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
@@ -2089,6 +2096,7 @@ class TinkoffBrokerServer:
                 "stopOrders": [],  # list of dictionaries of all stop orders and it's parameters
                 "blockedCurrencies": {},  # dict with blocked instruments and currencies, e.g. {"rub": 1291.87, "usd": 6.21}
                 "blockedInstruments": {},  # dict with blocked  by FIGI, e.g. {}
+                "fundsNanos": {},  # exact native amounts before float conversion or FX valuation
                 "funds": {},  # dict with free funds for trading (total - blocked), by all currencies, e.g. {"rub": {"total": 10000.99, "totalCostRUB": 10000.99, "free": 1234.56, "freeCostRUB": 1234.56}, "usd": {"total": 250.55, "totalCostRUB": 15375.80, "free": 125.05, "freeCostRUB": 7687.50}}
             },
             "analytics": {  # --- some analytics of portfolio:
@@ -2136,15 +2144,18 @@ class TinkoffBrokerServer:
             else:
                 continue
 
-        money_balances = defaultdict(float)
-
-        for item in view["raw"]["positions"].get("money", []):
-            money_balances[item["currency"].lower()] += NanoToFloat(item.get("units", 0), item.get("nano", 0))
-
+        money_nanos, cash_complete = _CashAmounts(view["raw"]["positions"].get("money", []))
+        sources = [
+            row.get("positionUid") or row.get("instrumentUid") or row.get("figi") or f"GetPortfolio:{index}"
+            for index, row in enumerate(portfolioResponse["positions"])
+        ]
+        source_counts = Counter(sources)
+        disputed_cash = set()
         cash_instruments = {}
+        cash_nanos = defaultdict(int)
         cash_rates = defaultdict(set)
         currency_catalogue = (self.iList or {}).get("Currencies", {})
-        cash_codes = set(money_balances)
+        cash_codes = set(money_nanos)
 
         # Re-sorting and separating given raw instruments and currencies by type: https://tinkoff.github.io/investAPI/operations/#operation
         # Type of instrument must be only one of supported types in TKS_INSTRUMENTS
@@ -2158,11 +2169,26 @@ class TinkoffBrokerServer:
                     # An untyped security must not turn into a cash holding.
                     continue
 
-                cash_instruments[index] = instrument
                 view["raw"]["Currencies"].append(item)
+                quantity = _CashNanos(item.get("quantity"))
+
+                if quantity is None:
+                    cash_complete = False
+                    continue
+
                 code = instrument["nominal"]["currency"]
-                price = _OptionalQuotation(item, "currentPrice")
-                quote_currency = (item.get("currentPrice") or {}).get("currency", "").lower()
+
+                if source_counts[sources[index]] > 1:
+                    disputed_cash.add(code)
+
+                if code != UNKNOWN_CURRENCY:
+                    cash_nanos[code] += quantity
+
+                mark = item.get("currentPrice")
+                price_nanos = _CashNanos(mark)
+                quote_currency = _CurrencyCode(mark.get("currency")) if isinstance(mark, dict) else ""
+                price = price_nanos / NANOS_PER_UNIT if price_nanos is not None and quote_currency else None
+                cash_instruments[index] = (instrument, quantity, price, quote_currency)
 
                 if code not in ("rub", UNKNOWN_CURRENCY) and price is not None and price > 0 and quote_currency == "rub":
                     cash_rates[code].add((price, instrument["name"]))
@@ -2187,14 +2213,13 @@ class TinkoffBrokerServer:
                 price, name = min(candidates)
                 view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": price}
 
-        # how many volumes of currencies (by ISO currency name) are blocked:
-        for item in view["raw"]["positions"].get("blocked", []):
-            blocked = NanoToFloat(item["units"], item["nano"])
-
-            if blocked > 0:
-                reservations = view["stat"]["blockedCurrencies"]
-                code = item["currency"].lower()
-                reservations[code] = reservations.get(code, 0.) + blocked
+        # Keep conflicting observations visible without exposing either as spendable.
+        disputed_cash.update(code for code in cash_codes & cash_nanos.keys() if money_nanos[code] != cash_nanos[code])
+        blocked_nanos, reservations_known = _CashAmounts(view["raw"]["positions"].get("blocked", []), reserved=True)
+        reservations_known = reservations_known and not view["raw"]["positions"].get("limitsLoadingInProgress")
+        view["stat"]["blockedCurrencies"] = {
+            code: nanos / NANOS_PER_UNIT for code, nanos in blocked_nanos.items() if nanos
+        }
 
         # how many volumes of instruments (by FIGI) are blocked:
         positionLimits = view["raw"]["positions"]
@@ -2226,11 +2251,7 @@ class TinkoffBrokerServer:
             remaining = int(order["lotsRequested"]) - int(order.get("lotsExecuted", 0))
             pendingLots[(order["figi"], order["direction"])] += max(0, remaining)
 
-        allBlocked = dict(view["stat"]["blockedCurrencies"])
-        allBlocked.update(view["stat"]["blockedInstruments"])
-
-        if "rub" in allBlocked.keys():
-            view["stat"]["blockedRUB"] = allBlocked["rub"]  # blocked rubles
+        view["stat"]["blockedRUB"] = view["stat"]["blockedCurrencies"].get("rub", 0.)
 
         # Every amount used as a RUB subtotal or denominator must be in the same currency.
         for field in ("totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds",
@@ -2240,15 +2261,24 @@ class TinkoffBrokerServer:
             if currency and currency.lower() != "rub":
                 raise ValueError(f"Overview requires {field} in RUB")
 
-        view["stat"]["allCurrenciesCostRUB"] = NanoToFloat(portfolioResponse["totalAmountCurrencies"]["units"], portfolioResponse["totalAmountCurrencies"]["nano"])
+        subtotal = _CashNanos(portfolioResponse.get("totalAmountCurrencies"))
+
+        if subtotal is None:
+            raise ValueError("Overview requires a complete totalAmountCurrencies value")
+
+        view["stat"]["allCurrenciesCostRUB"] = subtotal / NANOS_PER_UNIT
         view["stat"]["sharesCostRUB"] = NanoToFloat(portfolioResponse["totalAmountShares"]["units"], portfolioResponse["totalAmountShares"]["nano"])
         view["stat"]["bondsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountBonds"]["units"], portfolioResponse["totalAmountBonds"]["nano"])
         view["stat"]["etfsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountEtf"]["units"], portfolioResponse["totalAmountEtf"]["nano"])
         view["stat"]["futuresCostRUB"] = NanoToFloat(portfolioResponse["totalAmountFutures"]["units"], portfolioResponse["totalAmountFutures"]["nano"])
         # Include reported categories outside the legacy allocation tables in the fallback NAV.
-        reported_nav = _OptionalQuotation(portfolioResponse, "totalAmountPortfolio")
+        reported_nav = _CashNanos(portfolioResponse.get("totalAmountPortfolio"))
+
+        if "totalAmountPortfolio" in portfolioResponse and reported_nav is None:
+            cash_complete = False
+
         extra_totals = [_OptionalQuotation(portfolioResponse, field) or 0. for field in ("totalAmountSp", "totalAmountOptions")]
-        view["stat"]["portfolioCostRUB"] = reported_nav if reported_nav is not None else (
+        view["stat"]["portfolioCostRUB"] = reported_nav / NANOS_PER_UNIT if reported_nav is not None else (
             view["stat"]["allCurrenciesCostRUB"] +
             view["stat"]["sharesCostRUB"] +
             view["stat"]["bondsCostRUB"] +
@@ -2258,17 +2288,18 @@ class TinkoffBrokerServer:
         )
 
         # --- calculating some portfolio statistics:
-        cash_balances = defaultdict(float)
         cash_costs = defaultdict(float)
         nav = view["stat"]["portfolioCostRUB"]
 
         for index, item in enumerate(portfolioResponse["positions"]):
-            instrument = cash_instruments.get(index)
-            is_cash = instrument is not None
+            is_cash = index in cash_instruments
             kind = "currency" if is_cash else item.get("instrumentType")
             figi = item.get("figi", "")
 
-            if not is_cash:
+            if is_cash:
+                instrument, native_nanos, cash_price, quote_currency = cash_instruments[index]
+
+            else:
                 if kind not in ("share", "etf", "bond", "futures"):
                     continue
 
@@ -2282,7 +2313,8 @@ class TinkoffBrokerServer:
 
             if instrument:
                 currency = (instrument["currency"] if kind in ("share", "etf", "futures") else instrument["nominal"]["currency"]).lower()
-                blocked = allBlocked.get(currency if is_cash else figi, 0)
+                blocked = (view["stat"]["blockedCurrencies"].get(currency, 0) if is_cash
+                           else view["stat"]["blockedInstruments"].get(figi, 0))
                 volume = NanoToFloat(item["quantity"]["units"], item["quantity"]["nano"])  # available volume of instrument
                 lots = _OptionalQuotation(item, "quantityLots")
 
@@ -2335,19 +2367,28 @@ class TinkoffBrokerServer:
 
                 availableLots = max(0, int(min(abs(lots), freeUnits / lotSize)))
 
-                if (item.get("blocked") or positionLimits.get("limitsLoadingInProgress")
-                        or (is_cash and (not figi or not instrument["metadataResolved"]))):
+                if item.get("blocked") or positionLimits.get("limitsLoadingInProgress"):
                     availableLots = 0
 
-                curPrice = 1. if is_cash and currency == "rub" else _OptionalQuotation(item, "currentPrice")
+                if is_cash:
+                    if not reservations_known or currency in disputed_cash or not figi or not instrument["metadataResolved"]:
+                        availableLots = 0
+
+                    else:
+                        limit = _CashLotLimit(item, native_nanos, blocked_nanos.get(currency, 0), lotSize, pending)
+                        availableLots = min(availableLots, limit)
+
+                    curPrice = 1. if currency == "rub" else cash_price
+                    baseCurrencyName = "rub" if currency == "rub" else quote_currency
+
+                else:
+                    curPrice = _OptionalQuotation(item, "currentPrice")
+                    baseCurrencyName = (item.get("currentPrice") or {}).get("currency", "").lower()
+
                 average = _OptionalQuotation(item, "averagePositionPriceFifo")
                 profit = _OptionalQuotation(item, "expectedYield")
                 accrued = _OptionalQuotation(item, "currentNkd") or 0.
                 cost = (curPrice + accrued) * volume if curPrice is not None else None
-                baseCurrencyName = (item.get("currentPrice") or {}).get("currency", "").lower()
-
-                if is_cash and currency == "rub":
-                    baseCurrencyName = "rub"
 
                 quotes = view["raw"]["currenciesCurrentPrices"]
                 quote_code = baseCurrencyName or ("" if is_cash else currency)
@@ -2362,7 +2403,7 @@ class TinkoffBrokerServer:
                     percent_profit = 100 * profit / (average * volume) if average and volume else 0.
 
                 statData = {
-                    "source": item.get("positionUid") or item.get("instrumentUid") or figi or f"GetPortfolio:{index}",
+                    "source": sources[index],
                     "countryCode": country_code,
                     "figi": figi,  # FIGI from REST API "GetPortfolio" method
                     "ticker": instrument["ticker"],  # ticker by FIGI
@@ -2393,7 +2434,6 @@ class TinkoffBrokerServer:
                     view["stat"]["Currencies"].append(statData)
 
                     if currency != UNKNOWN_CURRENCY:
-                        cash_balances[currency] += volume
                         previous_cost = cash_costs[currency]
                         cash_costs[currency] = previous_cost + costRUB if previous_cost is not None and costRUB is not None else None
 
@@ -2410,30 +2450,34 @@ class TinkoffBrokerServer:
                     view["stat"]["Futures"].append(statData)
 
         # GetPositions can supply the base cash balance even when GetPortfolio omits its row (#71).
-        rub_fallback = money_balances.get("rub") if "rub" not in cash_balances else None
+        rub_fallback = "rub" not in cash_nanos and "rub" in money_nanos
 
-        if rub_fallback is not None:
-            cash_costs["rub"] = rub_fallback
-
-        # A currency reservation applies to the aggregate balance and is subtracted once.
-        for code, volume in (money_balances | cash_balances).items():
-            blocked = view["stat"]["blockedCurrencies"].get(code, 0.)
-            rate = view["raw"]["currenciesCurrentPrices"].get(code, {}).get("currentPrice")
+        # Deduct one aggregate reservation before projecting to legacy float fields.
+        for code, total in (money_nanos | cash_nanos).items():
+            blocked = blocked_nanos.get(code, 0) if reservations_known else None
+            free = total - blocked if blocked is not None and code not in disputed_cash else None
+            view["stat"]["fundsNanos"][code] = {"total": total, "blocked": blocked, "free": free}
+            volume = total / NANOS_PER_UNIT
+            available = free / NANOS_PER_UNIT if free is not None else None
             total_cost = cash_costs.get(code)
-            free_cost = total_cost
+            free_cost = total_cost if free is not None else None
 
-            if blocked:
-                free_cost = total_cost - blocked * rate if total_cost is not None and rate is not None else None
+            if code == "rub":
+                total_cost, free_cost = volume, available
+
+            elif blocked and free is not None:
+                rate = view["raw"]["currenciesCurrentPrices"].get(code, {}).get("currentPrice")
+                free_cost = total_cost - blocked / NANOS_PER_UNIT * rate if total_cost is not None and rate is not None else None
 
             view["stat"]["funds"][code] = {
-                "total": round(volume, 6),
-                "totalCostRUB": round(total_cost, 6) if total_cost is not None else None,
-                "free": round(volume - blocked, 6),
-                "freeCostRUB": round(free_cost, 6) if free_cost is not None else None,
+                "total": volume,
+                "totalCostRUB": round(total_cost, 6) if code != "rub" and total_cost is not None else total_cost,
+                "free": available,
+                "freeCostRUB": round(free_cost, 6) if code != "rub" and free_cost is not None else free_cost,
             }
 
         # --- total changes in Russian Ruble:
-        view["stat"]["availableRUB"] = round(cash_balances.get("rub", rub_fallback or 0.), 6)
+        view["stat"]["availableRUB"] = view["stat"]["funds"].get("rub", {}).get("total", 0.)
 
         view["stat"]["totalChangesPercentRUB"] = NanoToFloat(view["raw"]["headers"]["expectedYield"]["units"], view["raw"]["headers"]["expectedYield"]["nano"]) if "expectedYield" in view["raw"]["headers"] else 0.
         change_percent = view["stat"]["totalChangesPercentRUB"]
@@ -2558,9 +2602,9 @@ class TinkoffBrokerServer:
                     "expDate": expDate,  # string with expiration order date and time from UTC format (without nanoseconds part)
                 })
 
-        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_balances)
+        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_nanos)
 
-        if any(extra_totals):
+        if not cash_complete or not reservations_known or any(extra_totals):
             view["analytics"]["allocationComplete"] = False
 
         # --- Prepare text statistics overview in human-readable:
