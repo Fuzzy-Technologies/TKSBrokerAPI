@@ -11,7 +11,6 @@ import pytest
 
 from tksbrokerapi import TKSBrokerAPI, TradeRoutines
 
-
 BASELINE = json.loads(
     Path(__file__).with_name("fixtures").joinpath("public_contract_1_6_287.json").read_text(encoding="utf-8")
 )
