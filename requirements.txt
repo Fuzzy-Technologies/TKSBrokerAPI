@@ -1,6 +1,3 @@
-# The package order is critical since pip installs them sequentially.
-# Modifying the order may affect the integration process and lead to potential issues.
-
 # Base requirements:
 numpy >= 1.23.5  # BSD-3-Clause License
 scipy >= 1.13.1  # BSD-3-Clause License
