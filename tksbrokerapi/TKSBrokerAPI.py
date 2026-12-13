@@ -171,6 +171,12 @@ def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
     return NanoToFloat(value.get("units", 0), value.get("nano", 0))
 
 
+def _DiagnosticMethod(method: str) -> str:
+    """Log known RPC names only. Custom endpoint paths may contain credentials."""
+
+    return method if type(method) is str and (method in TKS_METHOD_LIMITS or method in TKS_INSTRUMENTS) else "custom endpoint"
+
+
 class RateLimiter:
     def __init__(self, methodLimits: dict[str, int]):
         """
@@ -210,12 +216,12 @@ class RateLimiter:
             elapsed = now - self.timestamps[methodName]
 
         if self.moreDebug:
-            uLogger.debug(f"[RateLimiter] Checking method='{methodName}': counter={self.counters[methodName]}, elapsed={elapsed:.2f}s, limit={limit}")
+            uLogger.debug(f"[RateLimiter] Checking method='{_DiagnosticMethod(methodName)}': counter={self.counters[methodName]}, elapsed={elapsed:.2f}s, limit={limit}")
 
         # Reset counters if the time window has passed:
         if elapsed > 60.0:
             if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Resetting window for method='{methodName}' after {elapsed:.2f}s.")
+                uLogger.debug(f"[RateLimiter] Resetting window for method='{_DiagnosticMethod(methodName)}' after {elapsed:.2f}s.")
 
             self.counters[methodName] = 0
             self.timestamps[methodName] = now
@@ -228,14 +234,14 @@ class RateLimiter:
 
             if event.is_set():
                 if self.moreDebug:
-                    uLogger.debug(f"[RateLimiter] Method='{methodName}' is waiting on event from another thread...")
+                    uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' is waiting on event from another thread...")
 
                 event.wait()
 
             else:
                 waitTime = max(0.0, 60.0 - elapsed)
 
-                uLogger.debug(f"[RateLimiter] 🔥 Limit reached for method='{methodName}'. Waiting {waitTime:.2f}s...")
+                uLogger.debug(f"[RateLimiter] 🔥 Limit reached for method='{_DiagnosticMethod(methodName)}'. Waiting {waitTime:.2f}s...")
 
                 sleep(waitTime)
 
@@ -254,19 +260,19 @@ class RateLimiter:
         :param methodName: str with the method name.
         :param waitTime: int time in seconds to wait before retrying the request.
         """
-        uLogger.debug(f"[RateLimiter] 🔥 Server-enforced limit for method='{methodName}', waitTime={waitTime}s.")
+        uLogger.debug(f"[RateLimiter] 🔥 Server-enforced limit for method='{_DiagnosticMethod(methodName)}', waitTime={waitTime}s.")
 
         event = self.events[methodName]
 
         if event.is_set():
             if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Method='{methodName}' waiting on event triggered by server limit...")
+                uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' waiting on event triggered by server limit...")
 
             event.wait()
 
         else:
             if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Sleeping {waitTime}s due to server rate limit for method='{methodName}'.")
+                uLogger.debug(f"[RateLimiter] Sleeping {waitTime}s due to server rate limit for method='{_DiagnosticMethod(methodName)}'.")
 
             sleep(waitTime)
 
@@ -275,6 +281,18 @@ class RateLimiter:
 
             event.set()
             event.clear()
+
+
+def _ReportError(method: str, payload: dict) -> RuntimeError:
+    """Describe a failed report without copying untrusted broker fields into an exception."""
+
+    if payload.get("code") == 16:
+        reason = "Authentication token is missing or invalid" if method == "GetAccounts" else "invalid token"
+
+    else:
+        reason = "broker request failed or returned incomplete data"
+
+    return RuntimeError(f"{method}: {reason}")
 
 
 class TinkoffBrokerServer:
@@ -330,7 +348,7 @@ class TinkoffBrokerServer:
             try:
                 self.accountId = r"{}".format(os.environ["TKS_ACCOUNT_ID"])
                 if self.moreDebug:
-                    uLogger.debug("Main account ID [{}] set up from environment variable `TKS_ACCOUNT_ID`".format(self.accountId))
+                    uLogger.debug("Account configured from environment variable `TKS_ACCOUNT_ID`")
 
             except KeyError:
                 self.accountId = None
@@ -339,7 +357,7 @@ class TinkoffBrokerServer:
         else:
             self.accountId = accountId  # highly priority than environment variable 'TKS_ACCOUNT_ID'
             if self.moreDebug:
-                uLogger.debug("Main account ID [{}] set up from class variable `accountId`".format(self.accountId))
+                uLogger.debug("Account configured from class variable `accountId`")
 
         self.version = __version__
         """Current TKSBrokerAPI Platform version: major.minor, but the build number define at the build-server only.
@@ -683,16 +701,10 @@ class TinkoffBrokerServer:
             if not rawData or rawData.strip() in ("", "{}"):
                 return {}
 
-            responseJSON = json.loads(rawData)
+            return json.loads(rawData)
 
-            if self.moreDebug:
-                uLogger.debug("JSON formatted raw body data of response:\n{}".format(json.dumps(responseJSON, indent=4)))
-
-            return responseJSON
-
-        except Exception as e:
-            uLogger.debug(tb.format_exc())
-            uLogger.debug("📭 An empty dict will be returned because an error occurred in `_ParseJSON()` method with comment: {}".format(e))
+        except Exception:
+            uLogger.debug("Invalid JSON in a legacy response. Returning an empty object.")
 
             return {}
 
@@ -730,21 +742,18 @@ class TinkoffBrokerServer:
                 trust_directory = _BankTrustDirectory()
                 request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
 
-        if self.moreDebug:
-            uLogger.debug("Request parameters:")
-            uLogger.debug("    - REST API URL: {}".format(url))
-            uLogger.debug("    - request type: {}".format(reqType))
-            uLogger.debug("    - headers:\n{}".format(str(self.headers).replace(self.token, "*** request token ***")))
-            uLogger.debug("    - body:\n{}".format(requestBody))
-
         rpcMethod = url.split("?", 1)[0].rsplit("/", 1)[-1]
+
+        if self.moreDebug:
+            uLogger.debug("Broker request: %s %s", reqType.upper(), _DiagnosticMethod(rpcMethod))
+
         positionRead = rpcMethod in ("GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders")
         response = None
         responseJSON = {}
         oK = True
         for item in self.exclude:
             if item in url:
-                uLogger.debug("🚫 Operation skipped: ticker or FIGI is in the exclude list: {}".format(str(self.exclude)))
+                uLogger.debug("Operation skipped due to an instrument exclusion.")
 
                 oK = False
                 break
@@ -769,14 +778,15 @@ class TinkoffBrokerServer:
                     if reqType == "POST":
                         response = requests.post(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
 
-                except requests.exceptions.RequestException as e:
-                    # catch expected connection/request exceptions:
-                    uLogger.debug("📡 Request exception occurred while communicating with broker server: {}".format(e))
+                except requests.exceptions.RequestException as error:
+                    status = getattr(error.response, "status_code", None)
+                    if type(status) is int and 100 <= status < 600:
+                        uLogger.debug("Broker request failed (HTTP %s).", status)
+                    else:
+                        uLogger.debug("Broker request failed without a response (%s).", type(error).__name__)
 
-                except Exception as e:
-                    # catch any unexpected exception (safety net):
-                    uLogger.debug("💥 Unexpected exception occurred during broker request: {}".format(e))
-
+                except Exception as error:
+                    uLogger.debug("Broker request failed before a response (%s).", type(error).__name__)
 
                 if response is None:
                     counter += 1  # increase retry counter
@@ -794,12 +804,8 @@ class TinkoffBrokerServer:
 
                     continue  # next retry attempt
 
-                if self.moreDebug:
-                    uLogger.debug("Response:")
-                    uLogger.debug("    - status code: {}".format(response.status_code))
-                    uLogger.debug("    - reason: {}".format(response.reason))
-                    uLogger.debug("    - body length: {}".format(len(response.text)))
-                    uLogger.debug("    - headers:\n{}".format(response.headers))
+                if self.moreDebug or not 200 <= response.status_code < 300:
+                    uLogger.debug("Broker response: HTTP %s", response.status_code)
 
                 # check rate limit headers: https://tinkoff.github.io/investAPI/grpc/#kreya
                 if response.headers.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in response.headers:
@@ -809,51 +815,19 @@ class TinkoffBrokerServer:
 
                 # handling 4xx client errors: https://en.wikipedia.org/wiki/List_of_HTTP_status_codes
                 if 400 <= response.status_code < 500:
-                    bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
-                    msg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
+                    if response.status_code == 401:
+                        uLogger.warning("HTTP 401: Authentication token is missing or invalid.")
 
-                    if self.moreDebug:
-                        uLogger.debug("    - not oK, but do not retry for 4xx errors, {}".format(msg))
+                    elif response.status_code == 403:
+                        uLogger.warning("HTTP 403: Insufficient privileges to perform this operation.")
 
-                    if "code" in response.text and "message" in response.text:
-                        if "Authentication token is missing or invalid" in response.text:
-                            uLogger.warning("⚠️ Authentication token is missing or invalid. Please generate a new token.")
-
-                        elif "Insufficient privileges" in response.text:
-                            uLogger.warning("⚠️ Insufficient privileges to perform this operation. Make sure the token belongs to the correct account.")
-
-                        else:
-                            msgDict = self._ParseJSON(rawData=response.text)
-
-                            if self.moreDebug:
-                                uLogger.debug("HTTP-status code [{}], server message: {}".format(response.status_code, msgDict.get("message", "")))
-
-                    else:
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], raw server response: {}".format(response.status_code, response.text))
-
-                    responseJSON = self._ParseJSON(rawData=response.text)  # parse response for errors
+                    responseJSON = self._ParseJSON(rawData=response.text)
                     counter = self.retry + 1  # do not retry for 4xx errors
 
                 # handling 5xx server errors:
                 if 500 <= response.status_code < 600:
-                    bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
-                    errMsg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
-
-                    if self.moreDebug:
-                        uLogger.debug("    - not oK, {}".format(errMsg))
-
-                    if "code" in response.text and "message" in response.text:
-                        errMsgDict = self._ParseJSON(rawData=response.text)
-
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], error message: {}".format(response.status_code, errMsgDict.get("message", "")))
-
-                    else:
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], raw server response: {}".format(response.status_code, response.text))
-
-                    responseJSON = self._ParseJSON(rawData=response.text)  # parse response for errors
+                    errMsg = f"HTTP {response.status_code}"
+                    responseJSON = self._ParseJSON(rawData=response.text)
                     counter += 1
                     response = None  # clear response to allow retry
 
@@ -1531,7 +1505,7 @@ class TinkoffBrokerServer:
 
             else:
                 if self.moreDebug:
-                    uLogger.debug("Ticker [{}], FIGI [{}], server return an empty or error response! Response body: {}".format(self._ticker, self._figi, pricesResponse))
+                    uLogger.debug("GetOrderBook returned an empty or unsuccessful response.")
 
             if show:
                 if prices["buy"] or prices["sell"]:
@@ -1983,7 +1957,7 @@ class TinkoffBrokerServer:
         else:
             rawOrders = []
             if self.moreDebug:
-                uLogger.debug("No pending limit orders returned! rawResponse = {}".format(rawResponse))
+                uLogger.debug("No pending limit orders returned.")
 
         return rawOrders
 
@@ -2019,7 +1993,7 @@ class TinkoffBrokerServer:
         else:
             rawStopOrders = []
             if self.moreDebug:
-                uLogger.debug("No stop orders returned! rawResponse = {}".format(rawResponse))
+                uLogger.debug("No stop orders returned.")
 
         return rawStopOrders
 
@@ -4754,19 +4728,19 @@ class TinkoffBrokerServer:
                 accountId = self.accountId  # use `self.accountId` (main ID) by default
 
         if self.moreDebug:
-            uLogger.debug("Requesting margin calculation for accountId [{}]. Please wait...".format(accountId))
+            uLogger.debug("Requesting margin calculation. Please wait...")
 
         self.body = json.dumps({"accountId": accountId})
         portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetMarginAttributes"
         rawMargin = self.SendAPIRequest(portfolioURL, reqType="POST")
 
         if rawMargin.get("code") == 3 and "30051" in (str(rawMargin.get("description")), str(rawMargin.get("message"))):
-            uLogger.debug("🚫 Margin status is disabled for current accountId [{}]".format(accountId))
+            uLogger.debug("🚫 Margin status is disabled")
             rawMargin = {}
 
         else:
             if self.moreDebug:
-                uLogger.debug("Records with margin calculation for accountId [{}] successfully received".format(accountId))
+                uLogger.debug("Records with margin calculation successfully received")
 
         return rawMargin
 
@@ -5190,7 +5164,7 @@ class TinkoffBrokerServer:
         rawAccounts = self.RequestAccounts()  # Raw responses with accounts
 
         if not isinstance(rawAccounts.get("accounts"), list):
-            raise RuntimeError(rawAccounts.get("message") or "GetAccounts returned no account list")
+            raise _ReportError("GetAccounts", rawAccounts)
 
         # This is an array of dict with user accounts, its `accountId`s and some parsed data:
         accounts = {
@@ -5270,7 +5244,7 @@ class TinkoffBrokerServer:
 
         for method, response in (("GetInfo", rawUserInfo), ("GetUserTariff", rawTariffLimits)):
             if "code" in response:
-                raise RuntimeError(f"{method}: {response.get('message') or response['code']}")
+                raise _ReportError(method, response)
 
         userInfo = {
             "premium": {True: "Yes", False: "No"}.get(rawUserInfo.get("premStatus"), "n/a"),
@@ -5282,7 +5256,7 @@ class TinkoffBrokerServer:
         margins = {}
         for accountId, margin in rawMargins.items():
             if "code" in margin:
-                raise RuntimeError(f"GetMarginAttributes: {margin.get('message') or margin['code']}")
+                raise _ReportError("GetMarginAttributes", margin)
 
             if margin:
                 currency = margin.get("liquidPortfolio", {}).get("currency")
@@ -6073,9 +6047,10 @@ def Main(**kwargs):
             if trader._order_submission_failed is True:
                 exitCode = 1
 
-    except Exception:
+    except Exception as error:
+        # Configuration and transport exceptions may contain credentials, even without --more.
+        uLogger.debug("CLI operation failed (%s).", type(error).__name__)
         trace = tb.format_exc()
-        uLogger.debug(trace)
 
         for e in ["socket.gaierror", "nodename nor servname provided", "or not known", "NewConnectionError", "[Errno 8]", "Failed to establish a new connection"]:
             if e in trace:
@@ -6103,11 +6078,10 @@ def Main(**kwargs):
         if args.more:
             uLogger.debug("=-" * 50)
 
-        if not kwargs:
-            sys.exit(exitCode)
+    if not kwargs:
+        sys.exit(exitCode)
 
-        else:
-            return exitCode
+    return exitCode
 
 
 if __name__ == "__main__":

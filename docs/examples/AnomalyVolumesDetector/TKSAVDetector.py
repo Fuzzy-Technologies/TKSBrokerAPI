@@ -41,7 +41,6 @@ Bot doesn't contain the real trade operations.
 
 import os
 import sys
-import traceback as tb
 import yaml
 import pycron
 from time import sleep
@@ -112,8 +111,8 @@ class TradeScenario(TinkoffBrokerServer):
         **kwargs** parameters can be:
         * **userToken:** str, Tinkoff Invest API token. Or just use `TKS_API_TOKEN` environment variable.
         * **userAccount:** str, user account ID. Or just use `TKS_ACCOUNT_ID` environment variable.
-        * **userName:** str, user name to identify in log.
-        * **comment:** str, some additional comment to identify in log. Can be empty.
+        * **userName:** str, user label retained for compatibility.
+        * **comment:** str, optional user comment.
         * **pipelineId:** int, number id of the pipeline.
         * **botToken:** str, telegram bot token. Or just use `TKS_BOT_TOKEN` environment variable.
         * **chatId:** int, chat ID with authorized user for sending messages. How to find it, see in README.md.
@@ -122,7 +121,7 @@ class TradeScenario(TinkoffBrokerServer):
         """
         super().__init__(token=kwargs["userToken"], accountId=kwargs["userAccount"], sandbox=kwargs.get("sandbox", True))  # Initialize main `__init__()` of `TinkoffBrokerServer()` class.
         self.userName = kwargs["userName"]  # Additional identifier for user.
-        self.comment = kwargs["comment"]  # Additional comment in log.
+        self.comment = kwargs["comment"]  # Optional user comment.
 
         self.botToken = kwargs["botToken"]  # Telegram bot token. If empty string, then no messages will be sent.
         self.chatId = kwargs["chatId"]  # Telegram Chat ID with authorized user for sending messages.
@@ -273,8 +272,6 @@ class TradeScenario(TinkoffBrokerServer):
             ]
             message = RU_TEMPLATE.format(*aData) if self.msgLanguage == "ru" else EN_TEMPLATE.format(*aData)  # Formatting message.
 
-            uLogger.debug("[{}] Message created:\n{}".format(self._curTicker, message))
-
         else:
             message = ""  # No Buyers nor Sellers anomalies.
 
@@ -287,29 +284,26 @@ class TradeScenario(TinkoffBrokerServer):
         :param msg: str, message to send.
         :return: bool, `True` if message success sent. If an errors occurred or not set value for `botToken`, then returns `False`.
         """
-        success = False
+        if not self.botToken or not msg:
+            return False
 
-        if self.botToken and msg:
-            msgText = r"https://api.telegram.org/bot{}/sendMessage?chat_id={}&parse_mode=Markdown&text=`{}`".format(self.botToken, self.chatId, msg)
+        url = r"https://api.telegram.org/bot{}/sendMessage?chat_id={}&parse_mode=Markdown&text=`{}`".format(self.botToken, self.chatId, msg)
 
-            try:
-                response = loads(get(msgText, timeout=self.timeout).text)
+        try:
+            response = get(url, timeout=self.timeout, allow_redirects=False)
+            result = loads(response.text) if response.status_code == 200 else None
 
-                uLogger.debug("[{}] Raw response from Telegram API-server:\n{}".format(self._curTicker, response))
+        except Exception:  # noqa: BLE001 - transport errors can include the complete credential-bearing URL.
+            uLogger.warning("Telegram delivery could not be confirmed.")
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.warning("[{}] An issue occurred when sending via Telegram API-server! See full debug log. Message: {}".format(self._curTicker, e))
+            return False
 
-                response = {}
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            uLogger.warning(f"Telegram did not confirm delivery (HTTP {response.status_code}).")
 
-            if "ok" in response.keys() and response["ok"]:
-                success = True
+            return False
 
-            else:
-                uLogger.warning("[{}] Telegram API-server returned an error! Message not sent. See full debug log.".format(self._curTicker))
-
-        return success
+        return True
 
     def Steps(self) -> dict:
         """
@@ -382,9 +376,8 @@ class TradeScenario(TinkoffBrokerServer):
             else:
                 result = {"result": "cancel", "message": "Anomalies not found in volumes orders"}
 
-        except Exception as e:
-            uLogger.debug(tb.format_exc())
-            result = {"result": "error", "message": "An error occurred during trade steps execution: {}".format(e)}
+        except Exception as error:
+            result = {"result": "error", "message": f"Trade steps failed ({type(error).__name__})"}
 
         return result
 
@@ -396,13 +389,7 @@ class TradeScenario(TinkoffBrokerServer):
         :param portfolio: This is a dictionary with some sections: `{"raw": {...}, "stat": {...}, "analytics": {...}}`.
         :return: List of dictionaries with trade results for all instruments.
         """
-        tag = "{}{}{}{}{}".format(
-            "[{}] ".format(self._pipelineId) if self._pipelineId and self._pipelineId > 0 else "",
-            "[{}] ".format(self.userName) if self.userName else "",
-            "[{}] ".format(self.accountId) if self.accountId else "",
-            "[{}] ".format(self.comment) if self.comment else "",
-            "[{}] ".format(SCENARIO_ID) if SCENARIO_ID else "",
-        )
+        tag = f"[{SCENARIO_ID}] [pipeline {self._pipelineId}] "
 
         uLogger.debug("{}Processing tickers list: {}".format(tag, instruments))
 
@@ -441,9 +428,8 @@ class TradeScenario(TinkoffBrokerServer):
 
                 uLogger.info("{}[{}] [{}] {}".format(tag, self._curTicker, tradeResults[-1]["result"], tradeResults[-1]["message"]))
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.error("{}An error occurred in Trader: {}".format(tag, e))
+            except Exception as error:
+                uLogger.error(f"{tag}Trader failed ({type(error).__name__})")
                 tradeResults.append({"result": "error", "message": "An error occurred in Trader"})
 
             self.ticker = self._curTicker  # Reload current ticker in base class.
@@ -466,23 +452,35 @@ def _IWrapper(kwargs):
     return IRunner(**kwargs)
 
 
+def _ReadSettings(path: str) -> dict:
+    """Load a single YAML mapping without retaining secret-bearing constructor errors."""
+
+    try:
+        with open(path, encoding="utf-8") as stream:
+            settings = yaml.safe_load(stream)
+
+    except Exception:  # noqa: BLE001 - YAML scalar constructors can raise built-in exceptions containing credentials.
+        settings = None
+
+    # Raise outside the handler so a parser exception cannot appear in the traceback.
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid configuration or credentials file")
+
+    return settings
+
+
 def ConfigDecorator(func):
     """Some technical operations before scenario runs."""
 
     def Wrapper(**kwargs):
         if not os.path.exists(kwargs["config"]):
-            uLogger.error("Config file not found! Check the path: [{}]".format(os.path.abspath(kwargs["config"])))
-
-            raise Exception("Config file not found")
+            raise FileNotFoundError("Config file not found")
 
         if not os.path.exists(kwargs["secrets"]):
-            uLogger.error("User account file not found! Check the path: [{}]".format(os.path.abspath(kwargs["secrets"])))
+            raise FileNotFoundError("User account file not found")
 
-            raise Exception("User account file not found")
-
-        params = yaml.safe_load(open(kwargs["config"], encoding="UTF-8"))  # Loading main config file.
-        userData = yaml.safe_load(open(kwargs["secrets"], encoding="UTF-8"))  # Loading config file with user secrets.
-        params.update(userData)  # Merging main parameters and secrets.
+        params = _ReadSettings(kwargs["config"])
+        params.update(_ReadSettings(kwargs["secrets"]))
 
         if not isinstance(params.get("sandbox", True), bool):
             raise ValueError("sandbox must be a YAML boolean (true or false)")
@@ -535,9 +533,8 @@ def ConfigDecorator(func):
                     try:
                         func(**params)  # Executing trade operations by all instruments at once.
 
-                    except Exception as e:
-                        uLogger.debug(tb.format_exc())
-                        uLogger.error("An error occurred: {}".format(e))
+                    except Exception as error:
+                        uLogger.error(f"Scenario failed ({type(error).__name__})")
                         uLogger.warning("Technical pause {} seconds after failure...".format(params["waitAfterCrash"]))
 
                         sleep(params["waitAfterCrash"])
@@ -567,9 +564,8 @@ def ConfigDecorator(func):
             try:
                 func(**params)  # Executing trade operations by all instruments at once only one time.
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.error("An error occurred: {}".format(e))
+            except Exception as error:
+                uLogger.error(f"Scenario failed ({type(error).__name__})")
 
     return Wrapper
 
@@ -593,7 +589,7 @@ def TradeManager(**kwargs) -> None:
 
     After loading configurations the `@ConfigDecorator` push to the `TradeManager()` next parameters:
     - **kwargs:** dict with all parameters and secrets from YAML-files:
-      - **userName:** str, user name for identification in log;
+      - **userName:** str, user label retained for compatibility;
       - **userAccount:** str, `accountId`, also it can set up from `TKS_ACCOUNT_ID` environment variable;
       - **userToken:** str, api-token, also it can set up from `TKS_API_TOKEN` environment variable;
       - **comment:** str, some comment for the user account, can be empty;
@@ -601,12 +597,7 @@ def TradeManager(**kwargs) -> None:
     """
     # --- Section of operations performed before the main trading iteration --------------------------------------------
 
-    tag = "{}{}{}{}".format(
-        "[{}] ".format(kwargs["userName"]) if kwargs["userName"] else "",
-        "[{}] ".format(kwargs["userAccount"]) if kwargs["userAccount"] else "",
-        "[{}] ".format(kwargs["comment"]) if kwargs["comment"] else "",
-        "[{}] ".format(SCENARIO_ID) if SCENARIO_ID else "",
-    )
+    tag = f"[{SCENARIO_ID}] "
 
     uLogger.info(">>> Scenario runs: {}".format(tag))
 
@@ -677,6 +668,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         uLogger.warning("TradeManager interrupted by user")
 
-    except BaseException as eMsg:
-        uLogger.debug(tb.format_exc())
-        uLogger.error("TradeManager error: {}".format(eMsg))
+    except Exception as error:
+        uLogger.error(f"TradeManager failed ({type(error).__name__}). Check the configuration and credentials.")
