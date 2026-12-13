@@ -168,8 +168,13 @@ def QueryDeals(deals: Iterable[Deal]) -> Projection:
     seen: set[str] = set()
 
     for deal in deals:
-        if not isinstance(deal.source_id, str) or not deal.source_id.strip() or deal.source_id in seen:
-            raise ValueError("deals require unique source identities within the query")
+        if (
+            not isinstance(deal.source_id, str)
+            or not deal.source_id
+            or deal.source_id != deal.source_id.strip()
+            or deal.source_id in seen
+        ):
+            raise ValueError("deals require unique source identities without surrounding whitespace")
 
         if not isinstance(deal.kind, DealKind) or not isinstance(deal.posted, bool):
             raise TypeError("a deal requires a normalized kind and explicit posting status")
@@ -177,12 +182,20 @@ def QueryDeals(deals: Iterable[Deal]) -> Projection:
         seen.add(deal.source_id)
         payment = deal.payment
         amount = payment.amount if payment is not None else None
-        currency = payment.currency.lower() if payment is not None else None
+        code = payment.currency if payment is not None else None
 
         if payment is not None and (
-            not isinstance(amount, Decimal) or not amount.is_finite() or not currency or currency.strip() != currency
+            not isinstance(amount, Decimal)
+            or not amount.is_finite()
+            or not isinstance(code, str)
+            or not code
+            or not code.isascii()
+            or not code.isprintable()
+            or " " in code
         ):
             raise ValueError("a payment requires an exact amount and currency")
+
+        currency = code.lower() if code is not None else None
 
         if deal.posted:
             if amount is None or currency is None:

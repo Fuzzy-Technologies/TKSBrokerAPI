@@ -150,3 +150,21 @@ def test_UnstableValuesAreRejectedBeforeDispatch() -> None:
 
     with pytest.raises(ValueError, match="keys"):
         Projection("history", {"row": {"$unknown": "invalid"}})
+
+
+@pytest.mark.parametrize("variant", ["fee ", " fee", "fee\t", "fee\u00a0"])
+def test_AmbiguousFeeIdentityCannotDoubleCharge(variant: str) -> None:
+    """Reject padded identifiers instead of counting a second copy of the charge."""
+
+    first = Deal("fee", DealKind.BROKER_FEE, PaymentFixture(Decimal(-1)), True)
+    duplicate = Deal(variant, DealKind.BROKER_FEE, first.payment, True)
+
+    with pytest.raises(ValueError, match="whitespace"):
+        QueryDeals((first, duplicate))
+
+
+def test_ValidateCurrencyBeforeCaseConversion() -> None:
+    """A Kelvin sign must never merge with an ASCII currency code after lowercasing."""
+
+    with pytest.raises(ValueError, match="currency"):
+        QueryDeals((Deal("fee", DealKind.BROKER_FEE, PaymentFixture(Decimal(-1), "\u212aZT"), True),))
