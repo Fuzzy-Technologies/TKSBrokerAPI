@@ -12,7 +12,14 @@ from tksbrokerapi.connectors.tinvest.quotations import (
     EncodeOrderPrice,
     EncodeQuotation,
 )
-from tksbrokerapi.domain.money import FxRate, Money, Quotation, TickRounding
+from tksbrokerapi.domain.money import (
+    CleanBondValue,
+    FxRate,
+    Money,
+    OrderCharges,
+    Quotation,
+    TickRounding,
+)
 
 
 @pytest.mark.parametrize(
@@ -265,3 +272,56 @@ def test_RejectInvalidCurrencyRates(base, quote, rate):
 
     with pytest.raises(ValueError, match="FX rate"):
         FxRate(base, quote, rate)
+
+
+@pytest.mark.parametrize("rounding", [TickRounding.FLOOR, TickRounding.NEAREST_EVEN])
+def test_PositivePriceCannotRoundToZero(rounding):
+    """Keep mathematical rounding separate from order admissibility."""
+
+    quote = Quotation("1e-5", "RUB")
+    tick = Quotation("0.01", "RUB")
+    assert quote.RoundToTick(tick, rounding=rounding).value == 0
+
+    with pytest.raises(ValueError, match="cannot be zero"):
+        EncodeOrderPrice(quote, tick=tick, rounding=rounding)
+
+
+@pytest.mark.parametrize("posted", [None, Money("0.12", "rub"), Money(0, "RUB")])
+def test_CleanBondAndOrderCharges(posted):
+    """Separate an estimate of 13 kopecks from a 12-kopeck charge or confirmed zero."""
+
+    estimate = Money("0.13", "RUB")
+    accrued = Money("7.49", "RUB")
+    charges = OrderCharges(estimated_fee=estimate, posted_fee=posted, accrued_interest=accrued)
+
+    with localcontext() as context:
+        context.prec = 2
+        context.traps[Inexact] = True
+        clean = CleanBondValue(Quotation("97.5125", "percent"), Money("800", "rub"), units=3)
+
+    assert clean == Money("2340.30", "RUB")
+    assert charges.accrued_interest == accrued
+    assert charges.estimated_fee == estimate
+    assert charges.posted_fee == posted
+
+
+@pytest.mark.parametrize(("quote", "nominal", "units"), [
+    (Quotation(97, "RUB"), Money(800, "rub"), 1),
+    (Quotation(97, "percent"), Money(0, "rub"), 1),
+    (Quotation(97, "percent"), Money(800, "rub"), True),
+])
+def test_InvalidBondTerms(quote, nominal, units):
+    """Require the quote convention, actual outstanding face value and bond count."""
+
+    with pytest.raises(ValueError):
+        CleanBondValue(quote, nominal, units=units)
+
+
+def test_InvalidCharges():
+    """Reject implicit currency conversion and signed cash movements as order costs."""
+
+    with pytest.raises(ValueError, match="currency"):
+        OrderCharges(estimated_fee=Money("0.13", "rub"), posted_fee=Money("0.12", "usd"))
+
+    with pytest.raises(ValueError, match="non-negative"):
+        OrderCharges(posted_fee=Money("-0.12", "rub"))

@@ -192,3 +192,52 @@ class FxRate:
             raise ValueError("money currency must match the FX rate base currency")
 
         return Money(_ExactProduct(money.amount, self.rate), self.quote_currency)
+
+
+@dataclass(frozen=True, slots=True)
+class OrderCharges:
+    """Unsigned costs for a single order, kept separate from clean consideration.
+
+    Missing posted evidence is None. A posted zero is final and never falls
+    back to the estimate. Interest can be denominated separately from fees.
+    """
+
+    estimated_fee: Money | None = None
+    posted_fee: Money | None = None
+    accrued_interest: Money | None = None
+
+    def __post_init__(self) -> None:
+        """Reject ambiguous costs and inconsistent currencies across fee revisions."""
+
+        for amount in (self.estimated_fee, self.posted_fee, self.accrued_interest):
+            if amount is not None and (not isinstance(amount, Money) or amount.amount < 0):
+                raise ValueError("order charges must be non-negative money values")
+
+        if (
+            self.estimated_fee is not None
+            and self.posted_fee is not None
+            and self.estimated_fee.currency != self.posted_fee.currency
+        ):
+            raise ValueError("estimated and posted fees must use the same currency")
+
+
+def CleanBondValue(quote: Quotation, nominal: Money, *, units: int = 1) -> Money:
+    """Convert a percent-of-face quote into clean consideration for individual bonds.
+
+    Nominal is the outstanding face value per bond at execution. The caller
+    supplies bond count after converting lots. No interest or fees are added.
+    """
+
+    if not isinstance(quote, Quotation) or quote.unit != "percent" or quote.value <= 0:
+        raise ValueError("bond price must be a positive percent quotation")
+
+    if not isinstance(nominal, Money) or nominal.amount <= 0:
+        raise ValueError("bond nominal must be positive money")
+
+    if type(units) is not int or units <= 0:
+        raise ValueError("bond units must be a positive integer")
+
+    fraction = _ExactProduct(quote.value, Decimal("0.01"))
+    per_bond = _ExactProduct(nominal.amount, fraction)
+
+    return Money(_ExactProduct(per_bond, Decimal(units)), nominal.currency)

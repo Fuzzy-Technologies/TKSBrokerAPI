@@ -96,7 +96,12 @@ def EncodeOrderPrice(
 
     EncodeQuotation(tick)
 
-    return EncodeQuotation(quotation.RoundToTick(tick, rounding=rounding))
+    price = quotation.RoundToTick(tick, rounding=rounding)
+
+    if price.value.is_zero():
+        raise ValueError("order price cannot be zero after tick rounding")
+
+    return EncodeQuotation(price)
 
 
 def DecodeMoney(payload: Mapping[str, object]) -> Money:

@@ -1,0 +1,166 @@
+"""Inspect final order requests at the Requests adapter without any network I/O."""
+
+import json
+import sys
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+import requests
+
+from tksbrokerapi import TKSBrokerAPI as broker
+
+
+@pytest.fixture
+def recorded_orders(monkeypatch, tmp_path):
+    """Provide one sandbox instrument, a CLI runner and a recording HTTP adapter."""
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TKS_API_TOKEN", "synthetic-token")
+    monkeypatch.setenv("TKS_ACCOUNT_ID", "synthetic-account")
+    instrument = {
+        "ticker": "DEMO",
+        "figi": "TEST-FIGI",
+        "currency": "rub",
+        "minPriceIncrement": {"units": "0", "nano": 10_000},
+        "step": 0.01,  # Deliberately stale. The native increment must take precedence.
+    }
+    catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
+    catalog["Shares"]["DEMO"] = instrument
+    Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda *args, **kwargs: instrument)
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByFIGI", lambda *args, **kwargs: instrument)
+    submitted = []
+
+    def Record(adapter, request, **kwargs):
+        """Collect the serialized payload and acknowledge precisely one synthetic fill."""
+
+        assert request.method == "POST"
+        assert urlsplit(request.url).netloc == "sandbox-invest-public-api.tbank.ru"
+        method = request.url.rsplit("/", 1)[-1]
+        assert method in {"PostOrder", "PostStopOrder"}
+        submitted.append((method, json.loads(request.body)))
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = 200
+        receipt = {"orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+
+        if method == "PostStopOrder":
+            receipt = {"stopOrderId": "protection"}
+
+        response._content = json.dumps(receipt).encode("utf-8")
+        response._content_consumed = True
+
+        return response
+
+    def Run(*args):
+        """Exercise argument parsing and the production order builder."""
+
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--ticker", "DEMO", *args])
+
+        with pytest.raises(SystemExit) as result:
+            broker.Main()
+
+        return result.value.code
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Record)
+    client = broker.TinkoffBrokerServer(token=None, sandbox=True)
+    client.ticker = "DEMO"
+
+    return client, Run, instrument, submitted
+
+
+@pytest.mark.parametrize("price", [0.00001, Decimal("0.00001"), "1e-5"])
+def test_PythonOrderPayload(recorded_orders, price):
+    """Keep the original legacy float example and exact inputs on the same grid."""
+
+    client, _, _, submitted = recorded_orders
+    client.BuyLimit(1, price)
+    assert len(submitted) == 1
+    assert submitted[0][0] == "PostOrder"
+    assert submitted[0][1]["price"] == {"units": "0", "nano": 10_000}
+
+
+@pytest.mark.parametrize("args", [
+    ["--buy-limit", "1", "0.00001"],
+    ["--sell-limit", "1", "1e-5"],
+    ["--order", "Sell", "Limit", "1", "0.00001"],
+])
+def test_CliOrderPayload(recorded_orders, args):
+    """Inspect an actual CLI order after Requests preparation."""
+
+    _, run, _, submitted = recorded_orders
+    assert run(*args) == 0
+    assert len(submitted) == 1
+    assert submitted[0][1]["price"] == {"units": "0", "nano": 10_000}
+
+
+def test_CliPreservesBothPricesBeyondBinaryPrecision(recorded_orders):
+    """Never pass a decimal string through binary floating point before encoding."""
+
+    _, run, instrument, submitted = recorded_orders
+    instrument["minPriceIncrement"]["nano"] = 1
+    assert run("--buy-stop", "1", "9007199254740993.000000001", "9007199254740993.000000002") == 0
+    assert len(submitted) == 1
+    method, payload = submitted[0]
+    assert method == "PostStopOrder"
+    assert payload["stopPrice"] == {"units": "9007199254740993", "nano": 1}
+    assert payload["price"] == {"units": "9007199254740993", "nano": 2}
+
+
+def test_ProtectiveStopPrices(recorded_orders):
+    """Check that the follow-up order preserves the trigger and limit."""
+
+    _, run, _, submitted = recorded_orders
+    assert run("--buy", "1", "0.00001") == 0
+    assert [method for method, _ in submitted] == ["PostOrder", "PostStopOrder"]
+    assert submitted[1][1]["price"] == submitted[1][1]["stopPrice"] == {"units": "0", "nano": 10_000}
+
+
+@pytest.mark.parametrize("args", [
+    ["--buy-limit", "1", "1e-6"],
+    ["--sell-stop", "1", "0.00001", "1e-10"],
+    ["--order", "Buy", "Stop", "1", "1e-10"],
+    ["--trade", "Buy", "1", "0.00001", "1e-10"],
+    ["--sell", "1", "1e-9999"],
+    ["--buy", "1", "NaN"],
+])
+def test_InvalidPricesPreventSubmission(recorded_orders, args):
+    """Reject off-grid prices before an entry could create unprotected exposure."""
+
+    _, run, _, submitted = recorded_orders
+    assert run(*args) != 0
+    assert submitted == []
+
+
+@pytest.mark.parametrize("value", [True, float("inf"), 0, -0.01, 1e-6, "0.0000100001"])
+def test_InvalidPythonPricesPreventSubmission(recorded_orders, value):
+    """Keep invalid Python inputs away from the order endpoint."""
+
+    client, _, _, submitted = recorded_orders
+
+    with pytest.raises((TypeError, ValueError)):
+        client.BuyLimit(1, value)
+
+    assert submitted == []
+
+
+def test_LegacyStepAndMissingMetadata(recorded_orders):
+    """Use a legacy step when supplied, then enforce wire precision on older catalogs."""
+
+    client, _, instrument, submitted = recorded_orders
+    del instrument["minPriceIncrement"]
+
+    with pytest.raises(ValueError, match="tick grid"):
+        client.BuyLimit(1, 0.00001)
+
+    del instrument["step"]
+
+    with pytest.raises(ValueError):
+        client.BuyLimit(1, "1e-10")
+
+    client.BuyLimit(1, 0.00001)
+    assert len(submitted) == 1
+    assert submitted[0][1]["price"] == {"units": "0", "nano": 10_000}

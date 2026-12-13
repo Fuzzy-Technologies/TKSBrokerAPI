@@ -95,6 +95,7 @@ import threading
 from time import sleep, monotonic
 from uuid import uuid4
 from argparse import ArgumentParser
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -129,6 +130,8 @@ except AttributeError:
 from pricegenerator.PriceGenerator import PriceGenerator, uLogger  # This module has a lot of instruments to work with candles data (https://github.com/Tim55667757/PriceGenerator)
 from pricegenerator.UniLogger import DisableLogger as PGDisLog  # Method for disable log from PriceGenerator
 
+from tksbrokerapi.connectors.tinvest.quotations import DecodeQuotation, EncodeOrderPrice
+from tksbrokerapi.domain.money import Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
 from tksbrokerapi.TradeRoutines import *  # This library contains some methods used by trade scenarios implemented with TKSBrokerAPI Platform
@@ -158,6 +161,33 @@ def _BankTrustDirectory() -> TemporaryDirectory:
     Path(directory.name, "ca.pem").write_bytes(default_roots + b"\n" + bank_root)
 
     return directory
+
+
+def _NativePrice(value: float | Decimal | int | str) -> Quotation:
+    """Preserve decimal text and use the shortest round-trip text for legacy floats."""
+
+    return Quotation(str(value) if isinstance(value, float) else value, "native")
+
+
+def _OrderPrice(value: float | Decimal | int | str, instrument: dict) -> dict[str, str | int]:
+    """Require an exact positive order price without guessing the instrument's currency.
+
+    Prefer the raw tick over a legacy float. Catalogs without tick metadata
+    can only be checked for representability at the wire's nano precision.
+    """
+
+    price = _NativePrice(value)
+
+    if price.value <= 0:
+        raise ValueError("order price must be positive")
+
+    if instrument.get("minPriceIncrement") is not None:
+        tick = DecodeQuotation(instrument["minPriceIncrement"], unit=price.unit)
+
+    else:
+        tick = _NativePrice(instrument.get("step", "1e-9"))
+
+    return EncodeOrderPrice(price, tick=tick, rounding=TickRounding.EXACT)
 
 
 def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
@@ -3606,11 +3636,11 @@ class TinkoffBrokerServer:
             uLogger.warning("⚠️ Invalid trade volume: lots must be a positive integer. Default value [1] will be used.")
             lots = 1
 
-        if tp is None or tp < 0:
-            tp = 0
+        tp = _NativePrice(0 if tp is None else tp).value
+        sl = _NativePrice(0 if sl is None else sl).value
 
-        if sl is None or sl < 0:
-            sl = 0
+        if tp < 0 or sl < 0:
+            raise ValueError("protective prices cannot be negative")
 
         if expDate is None or not expDate:
             expDate = "Undefined"
@@ -3623,10 +3653,15 @@ class TinkoffBrokerServer:
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
 
+        # Validate both protective prices before committing the market entry.
+        for price in (tp, sl):
+            if price > 0:
+                _OrderPrice(price, instrument)
+
         uLogger.debug(
             f"🛒 Opening [{operation}] market order: "
             f"ticker [{self._ticker}], FIGI [{self._figi}], lots [{lots}], "
-            f"TP [{tp:.4f}], SL [{sl:.4f}], "
+            f"TP [{tp}], SL [{sl}], "
             f"expiration date of TP/SL orders [{expDate}]. Please wait..."
         )
 
@@ -3833,11 +3868,13 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Invalid `lots` value! Trade volume must be an integer greater than 0.")
             raise Exception("Incorrect value")
 
-        if targetPrice is None or targetPrice <= 0:
-            uLogger.error("❌ Invalid `targetPrice`! It must be greater than 0 for limit orders.")
-            raise Exception("Incorrect value")
+        targetPrice = _NativePrice(targetPrice).value
+        limitPrice = _NativePrice(0 if limitPrice is None else limitPrice).value
 
-        if limitPrice is None or limitPrice <= 0:
+        if targetPrice <= 0 or limitPrice < 0:
+            raise ValueError("target price must be positive and limit price non-negative")
+
+        if limitPrice == 0:
             limitPrice = targetPrice
 
         if stopType is None or not stopType or stopType not in ("SL", "TP", "Limit"):
@@ -3855,11 +3892,13 @@ class TinkoffBrokerServer:
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
 
+        target_payload = _OrderPrice(targetPrice, instrument)
+
         if orderType == "Limit":
             uLogger.debug(
                 f"📋 Creating pending limit-order: "
                 f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}] "
-                f"and the target price [{targetPrice:.2f} {instrument['currency']}]. Please wait..."
+                f"and the target price [{targetPrice} {instrument['currency']}]. Please wait..."
             )
 
             openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
@@ -3867,7 +3906,7 @@ class TinkoffBrokerServer:
                 "instrumentId": self._figi,
                 "orderId": str(uuid4()),
                 "quantity": str(lots),
-                "price": FloatToNano(targetPrice),
+                "price": target_payload,
                 "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
                 "accountId": str(self.accountId),
                 "orderType": "ORDER_TYPE_LIMIT",  # see: TKS_ORDER_TYPES
@@ -3888,8 +3927,8 @@ class TinkoffBrokerServer:
             uLogger.debug(
                 f"🔔 Creating stop-order: "
                 f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                f"target price [{targetPrice:.2f} {instrument['currency']}], "
-                f"limit price [{limitPrice:.2f} {instrument['currency']}], "
+                f"target price [{targetPrice} {instrument['currency']}], "
+                f"limit price [{limitPrice} {instrument['currency']}], "
                 f"stop-order type [{stopType}] and local expiration date [{expDate}]. Please wait..."
             )
 
@@ -3901,8 +3940,8 @@ class TinkoffBrokerServer:
                 "instrumentId": self._figi,
                 "orderId": str(uuid4()),
                 "quantity": str(lots),
-                "price": FloatToNano(limitPrice),
-                "stopPrice": FloatToNano(targetPrice),
+                "price": _OrderPrice(limitPrice, instrument),
+                "stopPrice": target_payload,
                 "direction": "STOP_ORDER_DIRECTION_BUY" if operation == "Buy" else "STOP_ORDER_DIRECTION_SELL",  # see: TKS_STOP_ORDER_DIRECTIONS
                 "accountId": str(self.accountId),
                 "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE" if expDateUTC else "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",  # see: TKS_STOP_ORDER_EXPIRATION_TYPES
@@ -3919,8 +3958,8 @@ class TinkoffBrokerServer:
                 uLogger.info(
                     f"🔔 Stop-order [{response['stopOrderId']}] was created: "
                     f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                    f"target price [{'{:.4f}'.format(targetPrice).rstrip('0').rstrip('.')} {instrument['currency']}], "
-                    f"limit price [{'{:.4f}'.format(limitPrice).rstrip('0').rstrip('.')} {instrument['currency']}], "
+                    f"target price [{targetPrice} {instrument['currency']}], "
+                    f"limit price [{limitPrice} {instrument['currency']}], "
                     f"stop-order type [{TKS_STOP_ORDER_TYPES[stopOrderType]}] and "
                     f"expiration date [{datetime.strptime(expDateUTC, TKS_DATE_TIME_FORMAT_EXT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if expDateUTC else TKS_STOP_ORDER_EXPIRATION_TYPES['STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED']}] UTC"
                 )
@@ -5616,8 +5655,8 @@ def ParseArgs():
     parser.add_argument("--sell", nargs="*", help="Action: immediately open SELL market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
 
     parser.add_argument("--order", nargs="*", help="Action: universal action to open limit or stop-order in any directions. You must specify 4-7 parameters: [direction `Buy` or `Sell`] [order type `Limit` or `Stop`] [lots] [target price] [maybe for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]]. See examples in readme.")
-    parser.add_argument("--buy-limit", type=float, nargs=2, help="Action: open pending BUY limit-order (below current price). You must specify only 2 parameters: [lots] [target price] to open BUY limit-order. A marketable limit order may fill immediately at its limit price or better.")
-    parser.add_argument("--sell-limit", type=float, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
+    parser.add_argument("--buy-limit", nargs=2, help="Action: open pending BUY limit-order (below current price). You must specify only 2 parameters: [lots] [target price] to open BUY limit-order. A marketable limit order may fill immediately at its limit price or better.")
+    parser.add_argument("--sell-limit", nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
     parser.add_argument("--buy-stop", nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
     parser.add_argument("--sell-stop", nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
     # parser.add_argument("--buy-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending BUY limit-orders (below current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
@@ -5911,8 +5950,8 @@ def Main(**kwargs):
                     trader.Trade(
                         operation=args.trade[0],
                         lots=int(args.trade[1]) if len(args.trade) >= 2 else 1,
-                        tp=float(args.trade[2]) if len(args.trade) >= 3 else 0.,
-                        sl=float(args.trade[3]) if len(args.trade) >= 4 else 0.,
+                        tp=Decimal(args.trade[2]) if len(args.trade) >= 3 else 0.,
+                        sl=Decimal(args.trade[3]) if len(args.trade) >= 4 else 0.,
                         expDate=args.trade[4] if len(args.trade) == 5 else "Undefined",
                     )
 
@@ -5924,8 +5963,8 @@ def Main(**kwargs):
                 if 0 <= len(args.buy) <= 4:
                     trader.Buy(
                         lots=int(args.buy[0]) if len(args.buy) >= 1 else 1,
-                        tp=float(args.buy[1]) if len(args.buy) >= 2 else 0.,
-                        sl=float(args.buy[2]) if len(args.buy) >= 3 else 0.,
+                        tp=Decimal(args.buy[1]) if len(args.buy) >= 2 else 0.,
+                        sl=Decimal(args.buy[2]) if len(args.buy) >= 3 else 0.,
                         expDate=args.buy[3] if len(args.buy) == 4 else "Undefined",
                     )
 
@@ -5937,8 +5976,8 @@ def Main(**kwargs):
                 if 0 <= len(args.sell) <= 4:
                     trader.Sell(
                         lots=int(args.sell[0]) if len(args.sell) >= 1 else 1,
-                        tp=float(args.sell[1]) if len(args.sell) >= 2 else 0.,
-                        sl=float(args.sell[2]) if len(args.sell) >= 3 else 0.,
+                        tp=Decimal(args.sell[1]) if len(args.sell) >= 2 else 0.,
+                        sl=Decimal(args.sell[2]) if len(args.sell) >= 3 else 0.,
                         expDate=args.sell[3] if len(args.sell) == 4 else "Undefined",
                     )
 
@@ -5952,8 +5991,8 @@ def Main(**kwargs):
                         operation=args.order[0],
                         orderType=args.order[1],
                         lots=int(args.order[2]),
-                        targetPrice=float(args.order[3]),
-                        limitPrice=float(args.order[4]) if len(args.order) >= 5 else 0.,
+                        targetPrice=Decimal(args.order[3]),
+                        limitPrice=Decimal(args.order[4]) if len(args.order) >= 5 else 0.,
                         stopType=args.order[5] if len(args.order) >= 6 else "Limit",
                         expDate=args.order[6] if len(args.order) == 7 else "Undefined",
                     )
@@ -5963,17 +6002,17 @@ def Main(**kwargs):
                     exitCode = 1
 
             elif args.buy_limit:
-                trader.BuyLimit(lots=int(args.buy_limit[0]), targetPrice=args.buy_limit[1])
+                trader.BuyLimit(lots=int(args.buy_limit[0]), targetPrice=Decimal(args.buy_limit[1]))
 
             elif args.sell_limit:
-                trader.SellLimit(lots=int(args.sell_limit[0]), targetPrice=args.sell_limit[1])
+                trader.SellLimit(lots=int(args.sell_limit[0]), targetPrice=Decimal(args.sell_limit[1]))
 
             elif args.buy_stop is not None:
                 if 2 <= len(args.buy_stop) <= 5:
                     trader.BuyStop(
                         lots=int(args.buy_stop[0]),
-                        targetPrice=float(args.buy_stop[1]),
-                        limitPrice=float(args.buy_stop[2]) if len(args.buy_stop) >= 3 else 0.,
+                        targetPrice=Decimal(args.buy_stop[1]),
+                        limitPrice=Decimal(args.buy_stop[2]) if len(args.buy_stop) >= 3 else 0.,
                         stopType=args.buy_stop[3] if len(args.buy_stop) >= 4 else "Limit",
                         expDate=args.buy_stop[4] if len(args.buy_stop) == 5 else "Undefined",
                     )
@@ -5986,8 +6025,8 @@ def Main(**kwargs):
                 if 2 <= len(args.sell_stop) <= 5:
                     trader.SellStop(
                         lots=int(args.sell_stop[0]),
-                        targetPrice=float(args.sell_stop[1]),
-                        limitPrice=float(args.sell_stop[2]) if len(args.sell_stop) >= 3 else 0.,
+                        targetPrice=Decimal(args.sell_stop[1]),
+                        limitPrice=Decimal(args.sell_stop[2]) if len(args.sell_stop) >= 3 else 0.,
                         stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
                         expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
                     )
