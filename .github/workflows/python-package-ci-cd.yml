@@ -12,6 +12,15 @@ on:
       - master
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: Request an approved PyPI and Docker Hub release from master
+        type: boolean
+        default: false
+
+      release_sha:
+        description: Full master commit SHA to release (required for publication)
+        type: string
+
       sandbox_accounts:
         description: Run only read-only T-Invest sandbox acceptance
         type: boolean
@@ -22,10 +31,13 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
 
   sandbox-accounts:
-    if: github.event_name == 'workflow_dispatch' && (inputs.sandbox_accounts || inputs.sandbox_trade)
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && (inputs.sandbox_accounts || inputs.sandbox_trade)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -68,15 +80,35 @@ jobs:
         run: python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py"
 
   pre_build:
-    if: github.event_name != 'workflow_dispatch' || !(inputs.sandbox_accounts || inputs.sandbox_trade)
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_release || !(inputs.sandbox_accounts || inputs.sandbox_trade)
     name: 🔧 Pre-Building Environment
     runs-on: ubuntu-latest
     strategy:
       matrix:
         python-version: ["3.13"]
     steps:
+      - name: Verify the selected release commit
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          SANDBOX_REQUESTED: ${{ inputs.sandbox_accounts || inputs.sandbox_trade }}
+        run: |
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo 'Start a new release dispatch to request a new deployment approval.' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REPOSITORY" != Fuzzy-Technologies/TKSBrokerAPI ||
+                "$GITHUB_REF" != refs/heads/master || "$REF_PROTECTED" != true ||
+                "$RELEASE_SHA" != "$GITHUB_SHA" || "$SANDBOX_REQUESTED" != false ]]; then
+            echo 'Select the full SHA of protected master and leave both sandbox options off.' >&2
+            exit 1
+          fi
+
       - name: Checkout Repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Setup Python 3.13
         uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
@@ -122,6 +154,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Setup Python ${{ matrix.python-version }}
         uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
@@ -166,9 +200,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.setver.outputs.version }}
+      package: ${{ steps.package.outputs.artifact-id }}
+      image: ${{ steps.image.outputs.artifact-id }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Setup Python 3.13
         uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
@@ -204,124 +242,156 @@ jobs:
           echo 📦 Building distribution...
           python -m build --sdist --wheel
 
-      - name: Test Package Installation
-        run: |
-          echo 📦 Testing distribution...
-          pip install ./dist/*.tar.gz
-
-      - name: Test the wheel in the release container before publication
-        run: bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
-
-      - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: python-package
-          path: dist/
-
-      - name: Set version from .version
+      - name: Read the built package version
         id: setver
         run: |
-          VERSION=$(cat .version | tr -d '\n')
-          echo "VERSION=$VERSION"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          version=$(cat .version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Building Completed
-        run: echo ✅ BUILDING stage completed successfully!
+      - name: Check distribution metadata and install the source package
+        run: |
+          python -m twine check dist/*
+          python -m pip install ./dist/*.tar.gz
+
+      - name: Test the wheel in the release container
+        run: bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
+
+      - name: Upload the checked Python distributions
+        id: package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: python-package-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Save the checked release image
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        run: docker image save --output "$RUNNER_TEMP/release-image.tar" tksbrokerapi:candidate
+
+      - name: Upload the checked release image
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        id: image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: docker-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-image.tar
+          if-no-files-found: error
 
   publish:
-    name: 🚀 Publishing to PyPI
+    name: Publish approved PyPI and Docker Hub release
     needs: building
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      inputs.publish_release && inputs.release_sha == github.sha &&
+      !inputs.sandbox_accounts && !inputs.sandbox_trade
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
-    strategy:
-      matrix:
-        python-version: ["3.13"]
+    # Configure required reviewers and a master-only deployment policy here.
+    environment: production-release
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Setup Python 3.13
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
-
-      - name: Restore Python packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Install Publish Dependencies
-        run: |
-          echo 🔄 Installing dev dependencies...
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Log Used Dependencies
-        run: |
-          echo 📄 Used packages:
-          pip list
-
-      - name: Download Build Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: python-package
-          path: dist/
-
-      - name: Verify Distribution
-        run: |
-          echo 🗂️ Showing files in dist/
-          ls -l dist/
-          echo 🔍 Verifying package metadata...
-          twine check dist/*
-
-      - name: Publish Package to PyPI
-        run: |
-          echo 🚀 Publishing distribution to PyPI...
-          python -m twine upload --verbose dist/* --skip-existing
+      - name: Require approval for the checked artifacts from the current master SHA
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-
-      - name: Publishing Completed
-        run: echo ✅ PUBLISHING stage completed successfully!
-
-  docker:
-    name: 🐳 Build & Push Docker Image
-    needs: [publish, building]
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Log in to DockerHub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build & Push Docker Image
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_ARTIFACT: ${{ needs.building.outputs.package }}
+          IMAGE_ARTIFACT: ${{ needs.building.outputs.image }}
         run: |
-          image="tim55667757/tksbrokerapi"
-          version="${{ needs.building.outputs.version }}"
-          docker build --build-arg TKS_BUILD_VERSION="$version" -f deploy/Dockerfile -t "$image:$version" .
-          bash .github/scripts/check_docker_cli.sh "$image:$version" "$version"
-          docker push "$image:$version"
-          docker image rm "$image:$version"
-          docker pull "$image:$version"
-          bash .github/scripts/check_docker_cli.sh "$image:$version" "$version"
-          if [[ "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF" == refs/heads/release-* ]]; then
-            docker tag "$image:$version" "$image:latest"
-            docker push "$image:latest"
+          if ! [[ "$PACKAGE_ARTIFACT" =~ ^[0-9]+$ && "$IMAGE_ARTIFACT" =~ ^[0-9]+$ ]]; then
+            echo 'Both checked artifacts must come from the build job.' >&2
+            exit 1
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+              jq -e 'any(.[]; .state == "approved" and .user.type == "User" and
+                any(.environments[]?; .name == "production-release"))' > /dev/null; then
+            echo 'Publication requires a recorded human approval for production-release.' >&2
+            exit 1
+          fi
+          master_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          if [[ "$master_sha" != "$GITHUB_SHA" ]]; then
+            echo 'Master advanced. Dispatch a release for the current master SHA.' >&2
+            exit 1
           fi
 
-      - name: Docker Build Completed
-        run: echo ✅ DOCKER IMAGE published successfully!
+      - name: Checkout the approved revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install Twine
+        run: python -m pip install 'twine>=5.0'
+
+      - name: Download the checked Python distributions
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.building.outputs.package }}
+          path: dist/
+
+      - name: Download the checked release image
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.building.outputs.image }}
+          path: ${{ runner.temp }}/release-image
+
+      - name: Verify the downloaded release artifacts
+        env:
+          RELEASE_VERSION: ${{ needs.building.outputs.version }}
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          shopt -s nullglob
+          wheels=(dist/"tksbrokerapi-$RELEASE_VERSION"-*.whl)
+          distributions=(dist/*)
+          [[ ${#wheels[@]} -eq 1 && ${#distributions[@]} -eq 2 ]]
+          test -f "${wheels[0]}"
+          test -f "dist/tksbrokerapi-$RELEASE_VERSION.tar.gz"
+          python -m twine check "${distributions[@]}"
+          docker image load --input "$RUNNER_TEMP/release-image/release-image.tar"
+          bash .github/scripts/check_docker_cli.sh tksbrokerapi:candidate "$RELEASE_VERSION"
+
+      - name: Verify release credentials and log in to Docker Hub
+        env:
+          PYPI_TOKEN: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
+          DOCKER_USERNAME: ${{ secrets.RELEASE_DOCKERHUB_USERNAME }}
+          DOCKER_TOKEN: ${{ secrets.RELEASE_DOCKERHUB_TOKEN }}
+        run: |
+          test -n "$PYPI_TOKEN" && test -n "$DOCKER_USERNAME" && test -n "$DOCKER_TOKEN" || {
+            echo 'Set all three release credentials in the production-release environment.' >&2
+            exit 1
+          }
+          printf '%s' "$DOCKER_TOKEN" | docker login --username "$DOCKER_USERNAME" --password-stdin
+
+      - name: Publish the checked distributions to PyPI
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
+        run: python -m twine upload --non-interactive dist/*
+
+      - name: Publish the checked image and promote it to latest
+        env:
+          RELEASE_VERSION: ${{ needs.building.outputs.version }}
+        run: |
+          image=tim55667757/tksbrokerapi
+          versioned_image="$image:$RELEASE_VERSION"
+          docker tag tksbrokerapi:candidate "$versioned_image"
+          docker push "$versioned_image"
+          docker image rm "$versioned_image"
+          docker pull "$versioned_image"
+          test "$(docker image inspect --format '{{.Id}}' "$versioned_image")" = \
+               "$(docker image inspect --format '{{.Id}}' tksbrokerapi:candidate)"
+          bash .github/scripts/check_docker_cli.sh "$versioned_image" "$RELEASE_VERSION"
+          docker tag "$versioned_image" "$image:latest"
+          docker push "$image:latest"
