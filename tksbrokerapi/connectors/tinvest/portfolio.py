@@ -10,7 +10,9 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Protocol
+from urllib.parse import unquote, urlsplit
 
+from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.connectors.contract import (
     READ_PORTFOLIO,
     ConnectorSession,
@@ -24,6 +26,10 @@ from tksbrokerapi.connectors.contract import (
 )
 
 _PROVIDER = "t-invest"
+_OFFICIAL_ENDPOINTS = {
+    Environment.LIVE: urlsplit(TKS_PRODUCTION_REST_URL),
+    Environment.SANDBOX: urlsplit(TKS_SANDBOX_REST_URL),
+}
 _PORTFOLIO_ROUTES = {
     Environment.LIVE: "OperationsService/GetPortfolio",
     Environment.SANDBOX: "SandboxService/GetSandboxPortfolio",
@@ -109,6 +115,33 @@ def _NormalizePosition(config: SessionConfig, payload: object) -> PortfolioPosit
     )
 
 
+def _ValidateEndpoint(config: SessionConfig) -> None:
+    """Check official T-Invest origins before the transport factory can resolve credentials."""
+
+    endpoint = urlsplit(config.endpoint)
+
+    if not endpoint.hostname or endpoint.username is not None or "\\" in config.endpoint:
+        raise ValueError("Invalid T-Invest endpoint")
+
+    # Classify DNS aliases before comparing the original authority with its canonical spelling.
+    host = unquote(endpoint.hostname).encode("idna").decode("ascii").lower().rstrip(".")
+
+    if host not in {base.hostname for base in _OFFICIAL_ENDPOINTS.values()}:
+        # The caller owns the trust policy for custom proxies and in-memory test doubles.
+        return
+
+    expected = _OFFICIAL_ENDPOINTS[config.account.environment]
+
+    if (
+        endpoint.scheme != "https"
+        or endpoint.netloc.lower() not in {expected.netloc, f"{expected.netloc}:443"}
+        or endpoint.path.removesuffix("/") != expected.path
+        or "?" in config.endpoint or "#" in config.endpoint
+        or any(character.isspace() for character in config.endpoint)
+    ):
+        raise ValueError("T-Invest endpoint must match the selected environment and official HTTPS REST origin")
+
+
 def OpenTInvestPortfolio(
     config: SessionConfig,
     transport_factory: Callable[[SessionConfig], TInvestPortfolioTransport],
@@ -118,6 +151,7 @@ def OpenTInvestPortfolio(
     if config.account.provider != _PROVIDER:
         raise ValueError(f"T-Invest portfolio requires provider ID {_PROVIDER}")
 
+    _ValidateEndpoint(config)
     route = _PORTFOLIO_ROUTES[config.account.environment]
     url = f"{config.endpoint.rstrip('/')}/tinkoff.public.invest.api.contract.v1.{route}"
     transport = transport_factory(config)

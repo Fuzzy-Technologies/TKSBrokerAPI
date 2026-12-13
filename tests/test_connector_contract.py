@@ -7,6 +7,7 @@ from typing import cast
 
 import pytest
 
+from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.connectors.contract import (
     LIST_ACCOUNTS,
     READ_PORTFOLIO,
@@ -386,3 +387,52 @@ def test_FailuresCloseTransportWithoutFallback() -> None:
     assert len(transport.calls) == 1, "the failed sandbox read was retried or redirected"
     assert "GetSandboxPortfolio" in transport.calls[0][0], "the adapter used a live endpoint"
     assert transport.closed == 1, "exceptional exit leaked or double-closed the transport"
+
+
+@pytest.mark.parametrize(("environment", "endpoint"), [
+    (Environment.SANDBOX, TKS_PRODUCTION_REST_URL),
+    (Environment.LIVE, TKS_SANDBOX_REST_URL),
+    (Environment.LIVE, TKS_SANDBOX_REST_URL.upper().replace("/REST", ":443/rest")),
+    (Environment.SANDBOX, TKS_PRODUCTION_REST_URL.replace("/rest", ":443/rest")),
+    (Environment.SANDBOX, TKS_SANDBOX_REST_URL.replace("https:", "http:")),
+    (Environment.LIVE, TKS_PRODUCTION_REST_URL.replace("https:", "http:")),
+    (Environment.LIVE, TKS_PRODUCTION_REST_URL.replace("/rest", ":8443/rest")),
+    (Environment.SANDBOX, TKS_PRODUCTION_REST_URL.replace("/rest", "./rest")),
+    (Environment.LIVE, TKS_PRODUCTION_REST_URL.replace("://", "://user@")),
+    (Environment.LIVE, TKS_PRODUCTION_REST_URL + "?route=other"),
+    (Environment.LIVE, TKS_PRODUCTION_REST_URL + "/extra"),
+    (Environment.SANDBOX, TKS_PRODUCTION_REST_URL.replace(".", "%2e", 1)),
+    (Environment.SANDBOX, TKS_PRODUCTION_REST_URL.replace(".", "\u3002", 1)),
+    (Environment.LIVE, TKS_PRODUCTION_REST_URL + "\n"),
+])
+def test_RejectOfficialEndpointBeforeAuthentication(environment: Environment, endpoint: str) -> None:
+    """Reject ambiguous or cross-environment origins before any credential or transport access."""
+
+    config = SessionConfig(AccountRef("t-invest", environment, "fixture-account"), endpoint)
+
+    def UnexpectedFactory(selected: SessionConfig) -> FixtureTransport:
+        """Fail on any attempt to resolve credentials for an invalid endpoint."""
+
+        pytest.fail("The transport factory received an invalid endpoint")
+
+    with pytest.raises(ValueError, match="T-Invest endpoint"):
+        OpenTInvestPortfolio(config, UnexpectedFactory)
+
+
+@pytest.mark.parametrize(("environment", "endpoint", "route"), [
+    (Environment.LIVE, TKS_PRODUCTION_REST_URL, "OperationsService/GetPortfolio"),
+    (Environment.SANDBOX, TKS_SANDBOX_REST_URL.upper().replace("/REST", ":443/rest/"),
+     "SandboxService/GetSandboxPortfolio"),
+    (Environment.SANDBOX, "http://fixture.invalid:8123/rest", "SandboxService/GetSandboxPortfolio"),
+])
+def test_PortfolioEndpointBinding(environment: Environment, endpoint: str, route: str) -> None:
+    """Keep legitimate official origins and explicitly configured doubles bound to their own routes."""
+
+    config = SessionConfig(AccountRef("t-invest", environment, "fixture-account"), endpoint)
+    transport = FixtureTransport({"positions": []})
+
+    with OpenTInvestPortfolio(config, lambda _: transport) as session:
+        _ReadHoldings(session)
+
+    expected = f"{endpoint.rstrip('/')}/tinkoff.public.invest.api.contract.v1.{route}"
+    assert transport.calls == [(expected, {"accountId": "fixture-account"})]

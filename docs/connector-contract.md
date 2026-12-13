@@ -56,6 +56,11 @@ for trading. An empty positions tuple is a successful observation.
   REST base URL. The adapter selects one live or sandbox route. Transport
   failures propagate without switching environments. Sandbox account
   management requires a sandbox session.
+- For official T-Invest hosts the adapter checks the environment, HTTPS,
+  default port and REST base path before opening the transport. A custom
+  endpoint is an explicit trust decision by the caller. Verify its ownership,
+  TLS policy and upstream environment before supplying credentials. Reserve
+  cleartext test doubles for isolated fixtures with synthetic data.
 - A T-Invest UID takes priority over FIGI. Additional IDs retain their native
   namespaces. New instrument classes map to `UNKNOWN` and preserve the source
   class. The [shared workflow tests](../tests/test_connector_contract.py)
