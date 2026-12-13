@@ -135,6 +135,12 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi.transport_errors import (
+    ParseRateLimitHeaders,
+    ParseSuccessPayload,
+    TransportError,
+    TransportErrorKind,
+)
 
 
 # --- Common technical parameters:
@@ -679,24 +685,46 @@ class TinkoffBrokerServer:
         :param rawData: this is a string with JSON-formatted text.
         :return: JSON (dictionary), parsed from server response string. If an error occurred, then returns empty dict `{}`.
         """
+
         try:
-            if not rawData or rawData.strip() in ("", "{}"):
-                return {}
+            return json.loads(rawData)
 
-            responseJSON = json.loads(rawData)
-
-            if self.moreDebug:
-                uLogger.debug("JSON formatted raw body data of response:\n{}".format(json.dumps(responseJSON, indent=4)))
-
-            return responseJSON
-
-        except Exception as e:
-            uLogger.debug(tb.format_exc())
-            uLogger.debug("📭 An empty dict will be returned because an error occurred in `_ParseJSON()` method with comment: {}".format(e))
+        except (ValueError, TypeError, RecursionError):
+            uLogger.debug("Invalid JSON in a legacy response. Returning an empty object.")
 
             return {}
 
-    def SendAPIRequest(self, url: str, reqType: str = "GET", methodName: Optional[str] = None, _internalBody: Optional[Union[dict, str]] = None) -> dict:
+    def _SendWithRetry(self, url, send, body, request_options, throttle_method):
+        """Apply the legacy retry budget and preserve the final HTTP response or exception."""
+
+        pause = self.pause
+
+        for attempt in range(max(0, self.retry) + 1):
+            self.rateLimiter.CheckRateLimit(throttle_method)
+
+            try:
+                response = send(url, headers=self.headers, data=body, timeout=self.timeout, **request_options)
+
+            except requests.RequestException as error:
+                if error.response is not None or attempt >= self.retry:
+                    raise
+
+                response = None
+
+            if response is not None and (not 500 <= response.status_code < 600 or attempt >= self.retry):
+                return response
+
+            if attempt < self.retry:
+                uLogger.debug("Retrying broker request in %s seconds", pause)
+                sleep(pause)
+                pause = min(pause * 2, 30 if response is None else 60)
+
+        return None
+
+    def SendAPIRequest(
+        self, url: str, reqType: str = "GET", methodName: Optional[str] = None,
+        _internalBody: Optional[Union[dict, str]] = None, *, strict: bool = False,
+    ) -> dict:
         """
         Send GET or POST request to broker server and receive JSON object.
 
@@ -708,20 +736,36 @@ class TinkoffBrokerServer:
         :param reqType: send "GET" or "POST" request. "GET" by default.
         :param methodName: optional manual override for REST method name (used for throttling).
         :param _internalBody: DO NOT use this variable in your scripts! This is debug variable for internal used only.
-
+        :param strict: require a 2xx JSON object and raise TransportError on failure. Reservation and order
+                       state reads always apply this contract. Other legacy calls preserve their original
+                       failure payloads unless strict is set. Redirects always raise TransportError.
         :return: response JSON (dictionary) from broker.
         """
-        httpMethods = ("GET", "POST")  # allowed http methods
-        if reqType.upper() not in httpMethods:
-            uLogger.error(f"❌ Invalid request type! Allowed HTTP methods are: {', '.join(httpMethods)}.")
-            raise Exception("Incorrect value")
 
-        requestBody = self.body if _internalBody is None else _internalBody
+        send = {"GET": requests.get, "POST": requests.post}.get(reqType.upper())
 
-        if isinstance(requestBody, dict):
-            requestBody = json.dumps(requestBody)
+        if send is None:
+            raise ValueError("Invalid request type. Allowed HTTP methods are GET and POST.")
 
-        request_options = {}
+        # Only known RPCs belong in diagnostics. A custom URL may contain credentials even in its path.
+        rpc_method = url.partition("?")[0].partition("#")[0].rstrip("/").rsplit("/", 1)[-1]
+        mandatory = ("GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders", "GetOrderState")
+        strict_transport = strict or rpc_method in mandatory
+        operation = rpc_method if rpc_method in TKS_METHOD_LIMITS or rpc_method in TKS_INSTRUMENTS or rpc_method in mandatory else None
+        throttle_method = methodName or operation or "default"
+
+        if any(item in url for item in self.exclude):
+            if strict_transport:
+                raise TransportError(TransportErrorKind.EXCLUDED, operation=operation)
+
+            return {}
+
+        body = self.body if _internalBody is None else _internalBody
+
+        if isinstance(body, dict):
+            body = json.dumps(body)
+
+        request_options = {"allow_redirects": False} if strict_transport else {}
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             request_options["allow_redirects"] = False
@@ -731,165 +775,66 @@ class TinkoffBrokerServer:
                 request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
 
         if self.moreDebug:
-            uLogger.debug("Request parameters:")
-            uLogger.debug("    - REST API URL: {}".format(url))
-            uLogger.debug("    - request type: {}".format(reqType))
-            uLogger.debug("    - headers:\n{}".format(str(self.headers).replace(self.token, "*** request token ***")))
-            uLogger.debug("    - body:\n{}".format(requestBody))
+            uLogger.debug("Broker request: %s %s", reqType.upper(), operation or "custom endpoint")
 
-        rpcMethod = url.split("?", 1)[0].rsplit("/", 1)[-1]
-        positionRead = rpcMethod in ("GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders")
-        response = None
-        responseJSON = {}
-        oK = True
-        for item in self.exclude:
-            if item in url:
-                uLogger.debug("🚫 Operation skipped: ticker or FIGI is in the exclude list: {}".format(str(self.exclude)))
+        interrupted = False
 
-                oK = False
-                break
+        try:
+            response = self._SendWithRetry(url, send, body, request_options, throttle_method)
 
-        if oK:
-            counter = 0
-            errMsg = ""
-            currentPause = self.pause  # initial pause
+        except requests.RequestException as error:
+            response = error.response
+            interrupted = True
 
-            while response is None and counter <= self.retry:
-                # Use methodName override if provided, else extract from URL:
-                if not methodName:
-                    methodName = url.split("/")[-1].split("?")[0]  # method name in `TKS_METHOD_LIMITS`
+        except Exception:
+            if strict_transport:
+                raise
 
-                self.rateLimiter.CheckRateLimit(methodName)  # checking rate limits...
+            uLogger.debug("Legacy broker request failed before a response was available.")
 
-                try:
-                    # try to send REST-request:
-                    if reqType == "GET":
-                        response = requests.get(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
+            return {}
 
-                    if reqType == "POST":
-                        response = requests.post(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
+        # Do not chain an exception containing request details to the public diagnostic.
+        if response is None:
+            if strict_transport:
+                raise TransportError(TransportErrorKind.NETWORK, operation=operation)
 
-                except requests.exceptions.RequestException as e:
-                    # catch expected connection/request exceptions:
-                    uLogger.debug("📡 Request exception occurred while communicating with broker server: {}".format(e))
+            return {}
 
-                except Exception as e:
-                    # catch any unexpected exception (safety net):
-                    uLogger.debug("💥 Unexpected exception occurred during broker request: {}".format(e))
+        status = response.status_code
+        rate_limit = ParseRateLimitHeaders(response.headers)
 
+        if self.moreDebug:
+            uLogger.debug("Broker response: HTTP %s", status)
 
-                if response is None:
-                    counter += 1  # increase retry counter
+        if 200 <= status < 300:
+            if interrupted:
+                if strict_transport:
+                    raise TransportError(
+                        TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
+                    )
 
-                    if counter > self.retry:
-                        uLogger.debug("💥 Maximum retry limit ({}) exceeded without success.".format(self.retry))
+                return {}
 
-                        break
+            if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= 60:
+                self.rateLimiter.HandleServerRateLimit(throttle_method, rate_limit.reset_after)
 
-                    uLogger.debug("🔄 Retry {}/{} after {} sec...".format(counter, self.retry, currentPause))
+        if strict_transport or 300 <= status < 400:
+            # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
+            payload = response.content if 200 <= status < 300 else b""
 
-                    sleep(currentPause)  # wait before the next retry
+            return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
 
-                    currentPause = min(currentPause * 2, 30)  # exponentially increase wait time but limit maximum pause
+        if status == 401:
+            uLogger.warning("Authentication token is missing or invalid.")
 
-                    continue  # next retry attempt
+        elif status == 403:
+            uLogger.warning("Insufficient privileges to perform this operation.")
 
-                if self.moreDebug:
-                    uLogger.debug("Response:")
-                    uLogger.debug("    - status code: {}".format(response.status_code))
-                    uLogger.debug("    - reason: {}".format(response.reason))
-                    uLogger.debug("    - body length: {}".format(len(response.text)))
-                    uLogger.debug("    - headers:\n{}".format(response.headers))
+        elif 500 <= status < 600:
+            uLogger.error("Broker returned HTTP %s.", status)
 
-                # check rate limit headers: https://tinkoff.github.io/investAPI/grpc/#kreya
-                if response.headers.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in response.headers:
-                    rateLimitWait = int(response.headers["x-ratelimit-reset"])
-
-                    self.rateLimiter.HandleServerRateLimit(methodName, rateLimitWait)  # wait if broker returns rate limit
-
-                # handling 4xx client errors: https://en.wikipedia.org/wiki/List_of_HTTP_status_codes
-                if 400 <= response.status_code < 500:
-                    bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
-                    msg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
-
-                    if self.moreDebug:
-                        uLogger.debug("    - not oK, but do not retry for 4xx errors, {}".format(msg))
-
-                    if "code" in response.text and "message" in response.text:
-                        if "Authentication token is missing or invalid" in response.text:
-                            uLogger.warning("⚠️ Authentication token is missing or invalid. Please generate a new token.")
-
-                        elif "Insufficient privileges" in response.text:
-                            uLogger.warning("⚠️ Insufficient privileges to perform this operation. Make sure the token belongs to the correct account.")
-
-                        else:
-                            msgDict = self._ParseJSON(rawData=response.text)
-
-                            if self.moreDebug:
-                                uLogger.debug("HTTP-status code [{}], server message: {}".format(response.status_code, msgDict.get("message", "")))
-
-                    else:
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], raw server response: {}".format(response.status_code, response.text))
-
-                    responseJSON = self._ParseJSON(rawData=response.text)  # parse response for errors
-                    counter = self.retry + 1  # do not retry for 4xx errors
-
-                # handling 5xx server errors:
-                if 500 <= response.status_code < 600:
-                    bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
-                    errMsg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
-
-                    if self.moreDebug:
-                        uLogger.debug("    - not oK, {}".format(errMsg))
-
-                    if "code" in response.text and "message" in response.text:
-                        errMsgDict = self._ParseJSON(rawData=response.text)
-
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], error message: {}".format(response.status_code, errMsgDict.get("message", "")))
-
-                    else:
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], raw server response: {}".format(response.status_code, response.text))
-
-                    responseJSON = self._ParseJSON(rawData=response.text)  # parse response for errors
-                    counter += 1
-                    response = None  # clear response to allow retry
-
-                    if counter <= self.retry:
-                        uLogger.debug("🔄 Retry {}/{} after {} sec...".format(counter, self.retry, currentPause))
-
-                        sleep(currentPause)
-
-                        currentPause = min(currentPause * 2, 60)  # limit the maximum backoff to 60 seconds
-
-            if response is not None:
-                if positionRead:
-                    if not 200 <= response.status_code < 300:
-                        raise RuntimeError(f"{rpcMethod} failed with HTTP {response.status_code}")
-
-                    try:
-                        result = json.loads(response.text)
-
-                    except ValueError as error:
-                        raise RuntimeError(f"{rpcMethod} returned invalid JSON") from error
-
-                    if not isinstance(result, dict):
-                        raise RuntimeError(f"{rpcMethod} returned an invalid response")
-
-                    return result
-
-                responseJSON = self._ParseJSON(rawData=response.text)
-
-            elif errMsg:
-                uLogger.error("❌ Server returned a non-OK status! See full debug log. Error codes: https://tinkoff.github.io/investAPI/errors/")
-                uLogger.error(f"    - Error message: {errMsg}")
-
-        if positionRead:
-            raise RuntimeError(f"{rpcMethod} did not return a successful response")
-
-        return responseJSON
+        return self._ParseJSON(rawData=response.text)
 
     def _IUpdater(self, iType: str) -> tuple:
         """
