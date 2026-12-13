@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from fractions import Fraction
-from math import isfinite
+from math import ceil, isfinite
 from threading import Lock
 from time import monotonic, sleep
 
@@ -378,7 +378,8 @@ def ReconcileFee(
 
     The reader is scoped to the same account and must honor the remaining timeout
     passed to it. Only explicit posting evidence can confirm a charge, including
-    zero. A later call can resume after the last accepted observation.
+    zero. A reader can signal inconsistent evidence with ValueError. As with
+    a failed request, a later call can resume after the last accepted observation.
     """
 
     if not isfinite(timeout) or timeout < 0 or not isfinite(interval) or interval <= 0:
@@ -396,11 +397,20 @@ def ReconcileFee(
     if type(revision) is not int or revision < 0:
         return replace(result, fee_status=FeeStatus.UNRESOLVED)
 
-    while (remaining := deadline - clock()) > 0:
+    # Accumulating 0.1-second waits can leave a spurious fraction of a polling slot.
+    # Limit reads independently of elapsed time using the configured decimal durations.
+    max_reads = ceil(Fraction(str(timeout)) / Fraction(str(interval)))
+
+    for _ in range(max_reads):
+        remaining = deadline - clock()
+
+        if remaining <= 0:
+            break
+
         try:
             observation = read(entry.order_id, remaining)
 
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             break
 
         remaining = deadline - clock()

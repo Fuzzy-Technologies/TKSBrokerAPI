@@ -271,6 +271,45 @@ def test_IgnoreMissingInvalidOrUnrelatedFees(observation):
     read.assert_called_once_with("exchange", 1)
 
 
+@pytest.mark.parametrize(("timeout", "interval", "expected"), [
+    (0, 0.1, 0), (1, 0.1, 10), (10, 0.1, 100), (1.01, 0.1, 11),
+])
+def test_FractionalFeeIntervalsRespectReadBudget(timeout, interval, expected):
+    """Round-off near the deadline must not create one extra broker read."""
+
+    clock = Clock()
+    submit = Mock(return_value=FILL)
+    result = ExecutionBatch(submit, clock.Now).Execute(ORDER, TERMS)
+    read = Mock(return_value=None)
+    pending = ReconcileFee(result, read, timeout=timeout, interval=interval, clock=clock.Read, wait=clock.Wait)
+
+    assert read.call_count == expected, "The reader ran outside the configured polling slots"
+    assert clock.seconds == pytest.approx(timeout), "Missing observations overran the deadline"
+    assert pending.fee_status is FeeStatus.UNRESOLVED, "A missing fee was confirmed"
+    assert pending.entry is FILL and pending.fill is FillStatus.FILLED, "Polling changed the confirmed fill"
+    submit.assert_called_once_with(ORDER)
+
+
+def test_ConflictingFeeEvidenceDoesNotInvalidateTheFill():
+    """Resume after a reader rejects inconsistent evidence without replaying the order."""
+
+    clock = Clock()
+    submit = Mock(return_value=FILL)
+    result = ExecutionBatch(submit, clock.Now).Execute(ORDER, TERMS)
+    interim = FeeObservation("exchange", 7, "RUB", None, False)
+    settled = FeeObservation("exchange", 8, "RUB", Decimal("0.22"), True)
+    read = Mock(side_effect=[
+        interim, ValueError("conflicting charge"), replace(settled, revision=6, amount=Decimal("0.20")), settled,
+    ])
+    pending = ReconcileFee(result, read, timeout=5, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert pending.fee_status is FeeStatus.UNRESOLVED and pending.fee == interim, "Conflicting evidence became a charge"
+    assert pending.entry is FILL and pending.fill is FillStatus.FILLED, "A conflict downgraded the fill"
+    final = ReconcileFee(pending, read, timeout=2, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert final.fee == settled and final.fee_status is FeeStatus.CONFIRMED, "The stale charge was accepted"
+    assert read.call_args_list == [call("exchange", seconds) for seconds in (5, 4, 2, 1)], "Unexpected read budget"
+    submit.assert_called_once_with(ORDER)
+
+
 def test_LateResponseAfterDeadlineCannotConfirmFee():
     """Reject a nominally valid update returned after the time budget expired."""
 
