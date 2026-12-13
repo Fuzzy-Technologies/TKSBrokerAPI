@@ -1720,8 +1720,16 @@ def EstimateTargetReachability(
     **kwargs
 ) -> tuple[float, str]:
     """
-    Estimates the probability of reaching a target price using two price series from different timeframes.
-    Implements full methodology: log returns, volatility with Bessel correction, effective drift, z-score,
+    Estimates the probability that the price is at or above the target at the forecast horizon.
+    Each timeframe contributes an upper-tail estimate at its own horizon. Use bar counts that represent
+    the same elapsed time when interpreting the blend as a forecast for one horizon.
+
+    With a target of 105, the path 100 → 106 → 102 touches the target before the horizon and ends below it.
+    The path 100 → 102 → 106 both touches the target and ends above it. For one price process `S`, upper
+    target `K` and horizon `T`, `P(S_T >= K) <= P(there exists t in [0, T] with S_t >= K)`. The blended,
+    optionally confidence-adjusted estimate has no proven lower-bound guarantee for observed touch frequency.
+
+    The method uses log returns, volatility with Bessel correction, effective drift, z-score,
     cumulative probability, Bayesian aggregation, volatility-based weighting, and fuzzy classification.
 
     References:
@@ -1739,7 +1747,7 @@ def EstimateTargetReachability(
     :param seriesLowTF: A close-price series from the lower timeframe.
     :param seriesHighTF: A close-price series from the higher timeframe.
     :param currentPrice: The current price of the asset.
-    :param targetPrice: The target price to be reached or exceeded.
+    :param targetPrice: The price threshold to meet or exceed at the forecast horizon.
     :param horizonLowTF: The forecast horizon in candles for the lower timeframe.
     :param horizonHighTF: The forecast horizon in candles for the higher timeframe.
     :param ddof: Degrees of freedom for volatility estimation (use 2 as per article).
@@ -1747,7 +1755,7 @@ def EstimateTargetReachability(
                             using `HampelCleaner()` (`False` by default). Recommended for real market data where spikes,
                             anomalies, or gaps may distort volatility and probability estimates.
     :param chaosTrust: Trust coefficient based on chaos metric ∈ [0.0, 1.0]. Default is `1.0` (no modification), see also `ChaosConfidence()`.
-    :param phaseTrust: Trust coefficient based on Bollinger-band phase ∈ [0.0, 1.0]. Default is` 1.0` (no modification), see also `PhaseConfidence()`.
+    :param phaseTrust: Trust coefficient based on Bollinger-band phase ∈ [0.0, 1.0]. Default is `1.0` (no modification), see also `PhaseConfidence()`.
     :param kwargs: Optional keyword arguments are forwarded to `HampelCleaner()` if `cleanWithHampel` is `True`.
                    Supported options (with default values):
         - `window` (5): Sliding window size for `HampelCleaner()`.
@@ -1763,9 +1771,10 @@ def EstimateTargetReachability(
         - `medianWindow` (`3`): Window size for `"medianWindow"` strategy.
 
     :return: A tuple `(pFinal, fFinal)`, where:
-        - `pFinal` is a float in range `[0.0, 1.0]` — final adjusted probability of reaching the target,
-           optionally modified by chaos and phase confidence if enabled.
+        - `pFinal` is a float in `[0.0, 1.0]`, blending the two terminal estimates. Set both trust coefficients
+          to `1.0` when applying confidence separately.
         - `fFinal` is a fuzzy label: one of `["Min", "Low", "Med", "High", "Max"]`, based on `pFinal`.
+        - Invalid inputs, unusable statistics or calculation errors return `(0.0, "Min")`.
     """
     try:
         # Convert lists to Pandas Series if needed:

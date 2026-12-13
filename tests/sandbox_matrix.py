@@ -357,7 +357,7 @@ def RunMatrix(client, rpc):
                 return result
 
             with patch.object(scenario["TradeScenario"], "Run", RunAndRecord):
-                scenario["TradeManager"](config=str(config_path), secrets=str(script.with_name("secrets.yaml")))
+                scenario["TradeManager"](config=str(config_path), secrets=str(script.with_name("secrets.example.yaml")))
             assert "TinkoffBrokerServer" in initialized and "TradeScenario" in initialized
             outcomes = {"partial", "cancel"} if script.stem == "TKSAVDetector" else {"success"}
             assert len(worker_results) == 1 and worker_results[0]["result"] in outcomes, "unexpected worker result"
