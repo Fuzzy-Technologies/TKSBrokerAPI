@@ -274,6 +274,20 @@ def test_OverviewOptionalPositionData(rest_client, monkeypatch, fields, expected
     (20, 10, 10, {"blockedLots": {"units": "1"}}, [("SELL", 1, 0)], 1),
     (10, 0, 10, {"blockedLots": {"units": "0"}}, [("SELL", 1, 0)], 0),
     (50, 0, 50, {"blockedLots": {"units": "3"}}, [], 2),
+    # Keep the stricter interpretation when the reported blocked lots fit the holding.
+    (200, 10, 190, {"blockedLots": {"units": "10"}}, [], 10),
+    (200, 0, 200, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 10),
+    (100, 10, 90, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (-200, 10, -190, {"blockedLots": {"units": "10"}}, [("BUY", 1, 0)], 10),
+    (50, 20, 30, {"blockedLots": {"units": "2"}}, [("SELL", 2, 0)], 3),
+    (50, 0, 50, {}, [("SELL", 2, 0)], 3),
+    (20, 0, 20, {}, [("SELL", 2, 0)], 0),
+    # Both quantityLots and the unit holding must rule out a reservation in lots.
+    (100, 10, 90, {"quantityLots": {"units": "9"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (-100, 10, -90, {"quantityLots": {"units": "-9"}, "blockedLots": {"units": "10"}}, [("BUY", 1, 0)], 0),
+    (100, 0, 100, {"quantityLots": {"units": "9"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (50, 10, 40, {"quantityLots": {"units": "10"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (50, 10, 40, {"quantityLots": {"units": "5"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 4),
     # Legacy unit-form needs an independent matching reservation.
     (20, 10, 10, {"blockedLots": {"units": "10"}}, [], 1),
     (20, 0, 20, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 1),

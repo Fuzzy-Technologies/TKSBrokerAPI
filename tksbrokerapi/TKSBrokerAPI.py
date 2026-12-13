@@ -2306,11 +2306,14 @@ class TinkoffBrokerServer:
                             balance *= lotSize
                             confirmed_units = reserved_units
 
-                # GetPortfolio.blockedLots was observed in lots in the sandbox. Older unit-form
-                # values require independent confirmation before reducing the reservation.
+                # Keep the lot reservation whenever it fits the holding. A stale custody
+                # balance or one visible order can coincidentally match the same number in units.
+                # Only fall back to legacy units when lots cannot fit and another source agrees.
                 portfolio_units = portfolio_blocked * lotSize
 
-                if portfolio_blocked and portfolio_blocked in (confirmed_units, pending * lotSize):
+                # A stale quantityLots alone cannot prove that the lot reservation is impossible.
+                if (portfolio_blocked > abs(lots) and portfolio_units > abs(volume)
+                        and portfolio_blocked in (confirmed_units, pending * lotSize)):
                     portfolio_units = portfolio_blocked
 
                 reserved_units = max(reserved_units, portfolio_units, pending * lotSize)
