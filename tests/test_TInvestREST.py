@@ -364,6 +364,24 @@ def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy_blocked, expected):
             trade.assert_not_called()
 
 
+@pytest.mark.parametrize("change", [
+    {"direction": "Short"}, {"direction": "Unknown"}, {"lots": -2}, {"volume": -20}, {"lots": 0},
+    {"availableLots": 0.5}, {"availableLots": True}, {"availableLots": 3}, {"availableLots": None},
+])
+def test_RejectInconsistentCloseSnapshot(change):
+    """Do not reverse a holding or promote an invalid quantity to a one-lot order."""
+
+    client = object.__new__(broker.TinkoffBrokerServer)
+    client.moreDebug = False
+    share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 0, "availableLots": 1}
+    portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}
+    portfolio["stat"]["Shares"] = [dict(share, **change)]
+
+    with patch.object(client, "GetUniqueFIGIs", return_value=["FIGI"]), patch.object(client, "Trade") as trade:
+        client.CloseTrades(["DEMO"], portfolio)
+        trade.assert_not_called()
+
+
 def test_CloseAfterCancellationAndSeparateCustody(rest_client, monkeypatch):
     """Use released lots after cancellation and keep frozen custody separate from tradable reserves."""
 

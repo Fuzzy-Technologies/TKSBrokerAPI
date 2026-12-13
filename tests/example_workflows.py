@@ -60,7 +60,7 @@ def test_TradingExamples(script, monkeypatch):
 
     operations = []
     initialized = []
-    notify = Mock(return_value=Mock(text='{"ok":true}'))
+    notify = Mock(return_value=Mock(status_code=200, text='{"ok":true}'))
     monkeypatch.setattr(requests, "get", notify)
 
     class Simulator:

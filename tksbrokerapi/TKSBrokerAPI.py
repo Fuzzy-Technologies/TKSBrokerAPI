@@ -3736,7 +3736,22 @@ class TinkoffBrokerServer:
                 # The same FIGI can have a separate, depository-blocked portfolio row.
                 matches = [item for item in positions if item["figi"] == figi]
                 if matches:
+                    # Only legacy rows may omit availableLots. Never promote a fractional close to one lot.
+                    if any(type(row.get("availableLots", 0)) is not int or row.get("availableLots", 0) < 0 for row in matches):
+                        uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
+                        continue
+
                     instrument = max(matches, key=lambda item: item.get("availableLots", 0))
+                    lots = instrument.get("lots")
+                    volume = instrument.get("volume", lots)
+
+                    if (not all(type(value) is int or (type(value) is float and np.isfinite(value)) for value in (lots, volume))
+                            or not (lots > 0 and volume > 0 and instrument.get("direction") == "Long"
+                                    or lots < 0 and volume < 0 and instrument.get("direction") == "Short")
+                            or instrument.get("availableLots", 0) > abs(lots)):
+                        uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
+                        continue
+
                     self._ticker = instrument["ticker"]
                     self._figi = instrument["figi"]
 
