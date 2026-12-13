@@ -6,6 +6,7 @@
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+* Release authors classify changes as **Compatible**, **Deprecated** or **Breaking** under the [2.x compatibility policy](docs/compatibility-policy.md).
 * 🇷🇺 [See release notes in russian here (релиз-ноты на русском)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
   * 💡 [All planned releases and features](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
   * 📂 [All open tasks in the backlog](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
