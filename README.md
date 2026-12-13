@@ -4,7 +4,7 @@
 
 **Check your portfolio in the terminal. Automate your strategy in Python.**
 
-[English guide](docs/1.x/README.md) · [Руководство на русском](docs/1.x/README_RU.md) · [Python API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Examples](docs/examples) · [Release notes](CHANGELOG.md) · [История изменений](docs/ru/CHANGELOG.md)
+[English guide](docs/1.x/README.md) · [Python API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Examples](docs/examples) · [Release notes](CHANGELOG.md) | [Руководство на русском](docs/1.x/README_RU.md) · [История изменений](docs/ru/CHANGELOG.md)
 
 TKSBrokerAPI is an open-source trading platform from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.
 
