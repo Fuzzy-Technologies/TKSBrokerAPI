@@ -1588,7 +1588,7 @@ def FastDfa(series: np.ndarray, scale: int = 12) -> float:
 
 def ChaosMeasure(series: np.ndarray, model: str = "hurst") -> float:
     """
-    Dispatches to a selected chaos estimation model.
+    Evaluate only the selected chaos estimator. Unknown models return a neutral 0.5.
 
     :param series: NumPy array of floats.
     :param model: One of the values
@@ -1598,14 +1598,19 @@ def ChaosMeasure(series: np.ndarray, model: str = "hurst") -> float:
 
     :return: Chaos value.
     """
-    dispatch = {
-        "hurst": FastHurst(series),
-        "dfa": FastDfa(series),
-        "sampen": FastSampEn(series),
-    }
 
-    # Return calculations of the selected model or the neutral fallback: 0.5 is an average expected value across supported chaos metrics:
-    return dispatch.get(model.lower(), 0.5)
+    match model.lower():
+        case "hurst":
+            return FastHurst(series)
+
+        case "dfa":
+            return FastDfa(series)
+
+        case "sampen":
+            return FastSampEn(series)
+
+        case _:
+            return 0.5
 
 
 def ChaosConfidence(value: float, model: str) -> float:
