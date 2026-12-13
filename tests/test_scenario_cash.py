@@ -10,7 +10,7 @@ from tksbrokerapi import TKSBrokerAPI as broker
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "examples"
 
-if not EXAMPLES.parent.exists():
+if not EXAMPLES.parent.exists() or (not EXAMPLES.is_dir() and (EXAMPLES.parents[1] / "PKG-INFO").is_file()):
     pytest.skip("Source scenarios are absent from the standalone package test stage", allow_module_level=True)
 
 

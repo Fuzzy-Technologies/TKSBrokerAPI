@@ -2181,6 +2181,20 @@ class TinkoffBrokerServer:
                 if source_counts[sources[index]] > 1:
                     disputed_cash.add(code)
 
+                if "quantityLots" in item:
+                    reported_nanos = _CashNanos(item["quantityLots"])
+
+                    if instrument["metadataResolved"]:
+                        conflict = reported_nanos is None or reported_nanos * instrument["lot"] != quantity
+
+                    else:
+                        # Without a known lot size only opposing signs prove a contradiction.
+                        conflict = reported_nanos is not None and reported_nanos * quantity < 0
+
+                    if conflict:
+                        disputed_cash.add(code)
+                        cash_complete = False
+
                 if code != UNKNOWN_CURRENCY:
                     cash_nanos[code] += quantity
 
@@ -2319,6 +2333,10 @@ class TinkoffBrokerServer:
                 lots = _OptionalQuotation(item, "quantityLots")
 
                 if lots is None:
+                    lots = volume / instrument["lot"]
+
+                # Contradictory lot evidence must not reverse the observed currency holding.
+                if is_cash and currency in disputed_cash:
                     lots = volume / instrument["lot"]
 
                 direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long

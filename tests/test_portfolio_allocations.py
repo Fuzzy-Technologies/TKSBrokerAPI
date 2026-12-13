@@ -731,3 +731,57 @@ def test_PreserveUnpricedCashIdentity(tmp_path, monkeypatch, mark):
     assert row["currentPrice"] is None and row["costRUB"] is None, "A partial quote was used to value cash"
     assert view["stat"]["funds"]["usd"]["freeCostRUB"] is None, "An incomplete quote funded another action"
     assert not view["analytics"]["allocationComplete"], "An unpriced position appeared fully reconciled"
+
+
+@pytest.mark.parametrize(("units", "lot", "lots", "nano", "expected"), [
+    (10, 1, -10, 0, 0), (-10, 1, 10, 0, 0), (10, 1, 9, 0, 0), (10, 1, 11, 0, 0),
+    (100_000_000, 1, 100_000_000, 1, 0), (15, 10, 1, 500_000_000, 1), (-15, 10, -1, -500_000_000, 1),
+])
+def test_CashLotEvidenceBeforeClose(tmp_path, monkeypatch, units, lot, lots, nano, expected):
+    """Require signed native units to match reported lots before allowing a whole-lot close."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, units, 60),))
+    client.iList["Currencies"]["USD"]["lot"] = lot
+    row = client.RequestPortfolio.return_value["positions"][0]
+    row["quantityLots"] = {"units": str(lots), "nano": nano}
+    view = client.Overview()
+    cash = view["stat"]["Currencies"][0]
+    client._RefreshInstrumentCatalogue = Mock()
+    client.GetUniqueFIGIs = Mock(return_value=[USD])
+    client.Trade = Mock()
+    client.CloseTrades([USD], portfolio=view)
+
+    if expected:
+        assert view["analytics"]["allocationComplete"], "Matching fractional lots failed reconciliation"
+        client.Trade.assert_called_once_with(operation="Sell" if units > 0 else "Buy", lots=expected)
+
+    else:
+        client.Trade.assert_not_called()
+        assert not view["analytics"]["allocationComplete"], "Conflicting cash was marked complete"
+        assert view["stat"]["funds"]["usd"]["free"] is None, "Conflicting cash became spendable"
+
+    assert cash["availableLots"] == expected, "Reported lots contradicted the native holding"
+    assert cash["direction"] == ("Long" if units > 0 else "Short"), "Inconsistent lots reversed the holding"
+
+
+@pytest.mark.parametrize(("units", "lots", "consistent"), [(10, -1, False), (-10, 1, False), (10, 1, True), (-10, -1, True)])
+def test_CashLotSignWithoutMetadata(tmp_path, monkeypatch, units, lots, consistent):
+    """Check signs without assuming a lot size for cash missing from the catalogue."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, units, 60),), missing=("usd",))
+    client.RequestPortfolio.return_value["positions"][0]["quantityLots"] = {"units": str(lots), "nano": 0}
+    view = client.Overview()
+    cash = view["stat"]["Currencies"][0]
+    assert not cash["metadataResolved"] and cash["availableLots"] == 0, "Unknown terms permitted a close"
+    assert cash["volume"] == units and cash["direction"] == ("Long" if units > 0 else "Short"), "Cash direction changed"
+    assert view["analytics"]["allocationComplete"] is consistent, "A missing lot size changed the sign check"
+    assert view["stat"]["funds"]["usd"]["free"] == (units if consistent else None), "Unexpected spendable cash"
+    assert view["stat"]["fundsNanos"]["usd"]["free"] == (units * 1_000_000_000 if consistent else None)
+
+    if consistent:
+        assert cash["lots"] == lots, "A fallback lot size replaced the reported lot count"
+
+    client.GetUniqueFIGIs = Mock(return_value=[USD])
+    client.Trade = Mock()
+    client.CloseTrades([USD], portfolio=view)
+    client.Trade.assert_not_called()
