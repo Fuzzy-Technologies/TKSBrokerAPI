@@ -78,6 +78,7 @@ jobs:
           test "$(find dist -mindepth 1 | wc -l)" -eq 2
           printf 'version=%s\ncommit=%s\nrun_id=%s\n' "$version" "$commit" "$GITHUB_RUN_ID" > BUILD.txt
           sha256sum BUILD.txt dist/* > SHA256SUMS
+          cat SHA256SUMS
           printf 'version=%s\ncommit=%s\n' "$version" "$commit" >> "$GITHUB_OUTPUT"
           echo "checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Upload the wheel, source distribution and checksums
@@ -145,7 +146,7 @@ jobs:
       - name: Verify installed distributions and run offline regressions
         run: python -I .github/scripts/check_runtime.py dist
       - name: Exercise examples and assembled connector contracts from the wheel
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
+        if: matrix.os == 'ubuntu-latest'
         run: |
           python -m pip install dist/*.whl pytest pytest-socket PyYAML
           python -m pip check
@@ -153,11 +154,12 @@ jobs:
           cp -R docs/examples "$RUNNER_TEMP/examples/docs/"
           cp --parents docs/migration.md docs/ru/migration.md "$RUNNER_TEMP/examples/"
           mkdir "$RUNNER_TEMP/examples/tests"
-          cp tests/{conftest,example_workflows,contract_tinvest_2x,tinvest_fixtures}.py "$RUNNER_TEMP/examples/tests/"
+          cp tests/{conftest,example_workflows,contract_tinvest_2x,tinvest_fixtures,test_ExampleDiagnostics,test_scenario_cash}.py "$RUNNER_TEMP/examples/tests/"
           cp -R tests/fixtures "$RUNNER_TEMP/examples/tests/"
           cp .github/scripts/installed_origin.py "$RUNNER_TEMP/examples/tests/test_installed_origin.py"
           cd "$RUNNER_TEMP/examples"
-          python -I -m pytest -q --disable-socket tests/test_installed_origin.py tests/example_workflows.py tests/contract_tinvest_2x.py
+          python -I -m pytest -q --disable-socket tests/test_installed_origin.py tests/example_workflows.py \
+            tests/contract_tinvest_2x.py tests/test_ExampleDiagnostics.py tests/test_scenario_cash.py
 
       - name: Build the reference and check user guides against the package
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'

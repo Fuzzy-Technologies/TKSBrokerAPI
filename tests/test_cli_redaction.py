@@ -2,7 +2,9 @@
 
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 import pytest
@@ -234,3 +236,39 @@ def test_LogClosedOnInterrupt(tmp_path):
 
     assert tuple(broker.uLogger.handlers) == handlers
     path.unlink()
+
+
+def test_ConcurrentCommandsKeepSeparateLogs(monkeypatch, tmp_path):
+    """Overlapping calls must retain their own tags, levels and files without changing the host."""
+
+    barrier = Barrier(2)
+    original = broker.uLog.streamHandler
+    before = (original.level, original.formatter, tuple(broker.uLogger.handlers))
+
+    def Report(args):
+        """Force both sinks to be open during both writes."""
+
+        barrier.wait(timeout=10)
+        broker.uLogger.info("report for %s", args.account_id)
+        barrier.wait(timeout=10)
+
+        return 0
+
+    def Run(name, level):
+        """Run one Python command in its own logging context."""
+
+        path = tmp_path / f"{name}.log"
+        assert broker.Main(account_id=name, log_file=path, tag=name, debug_level=level) == 0
+
+        return path.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(broker, "_RunLegacyCommand", Report)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(Run, "alpha", 50)
+        second = pool.submit(Run, "bravo", 10)
+        left, right = first.result(timeout=15), second.result(timeout=15)
+
+    assert "alpha report for alpha" in left and "bravo" not in left
+    assert "bravo report for bravo" in right and "alpha" not in right
+    assert (original.level, original.formatter, tuple(broker.uLogger.handlers)) == before

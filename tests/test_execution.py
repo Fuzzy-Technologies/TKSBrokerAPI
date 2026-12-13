@@ -55,7 +55,8 @@ class Clock:
 
 
 @pytest.mark.parametrize("change", [
-    {"lots": False}, {"lots": 0}, {"lots": -1}, {"lots": 1.5}, {"lot_size": 1}, {"instrument_id": "B"},
+    {"lots": False}, {"lots": True}, {"lots": None}, {"lots": 0}, {"lots": -1}, {"lots": 1.0},
+    {"lots": 1.5}, {"lots": 2**63}, {"lot_size": 1}, {"instrument_id": "B"},
     {"request_id": ""}, {"side": "hold"}, {"kind": "unknown"}, {"kind": "market"}, {"limit": None},
     {"limit": 1.1}, {"limit": Decimal(0)}, {"limit": Decimal("NaN")}, {"limit": Decimal("Infinity")},
     {"limit": Decimal(-10)}, {"limit": Decimal("0.00001")}, {"limit": Decimal("1e999999999")},
@@ -73,6 +74,15 @@ def test_InvalidOrdersNeverReachSender(change):
 
     send.assert_not_called()
     assert not batch.Paused, "A rejected input should leave the batch untouched"
+
+
+def test_MaximumOrderLotsReachSenderExactly():
+    """Preserve the largest representable lot count without converting it through a float."""
+
+    order = replace(ORDER, lots=2**63 - 1)
+    send = Mock(return_value=Receipt("entry", "A", False))
+    ExecutionBatch(send, Clock().Now).Execute(order, TERMS)
+    send.assert_called_once_with(order)
 
 
 @pytest.mark.parametrize("terms", [

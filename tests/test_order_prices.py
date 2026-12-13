@@ -279,3 +279,29 @@ def test_RejectNonNativeLotCount(recorded_orders, value):
         client.Trade("Buy", value, tp=100, sl=90)
 
     assert not submitted, "Invalid size reached an entry or a protective order"
+
+
+@pytest.mark.parametrize("expiration", ["bad", "2020-12-01 12:00:00", "2030-02-30 12:00:00", False])
+@pytest.mark.parametrize("protection", [{"tp": 105}, {"sl": 95}, {"tp": 105, "sl": 95}])
+def test_InvalidProtectionPreventsEntry(recorded_orders, expiration, protection):
+    """Never open a market position before validating the requested protection deadline."""
+
+    client, _, _, submitted = recorded_orders
+
+    with pytest.raises(ValueError, match="expiration"):
+        client.Buy(1, expDate=expiration, **protection)
+
+    with pytest.raises(ValueError, match="expiration"):
+        client.SellStop(1, 100, expDate=expiration)
+
+    assert not submitted, "An invalid protection deadline reached the order transport"
+
+
+def test_ExplicitProtectionExpiry(recorded_orders):
+    """Preserve the accepted local expiration across entry and stop submission."""
+
+    _, run, _, submitted = recorded_orders
+    assert run("--sell", "1", "95", "105", "2037-01-15 12:00:00") == 0
+    assert [method for method, _ in submitted] == ["PostOrder", "PostStopOrder", "PostStopOrder"]
+    first, second = (body["expireDate"] for _, body in submitted[1:])
+    assert first == second and first.endswith("Z"), "Protection lost its explicit UTC deadline"

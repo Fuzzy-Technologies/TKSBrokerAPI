@@ -245,3 +245,12 @@ def test_CliMarketLots(sandbox_cli, args, size):
     responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
     assert run(*args, *size) == 0
     assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
+
+
+def test_VersionCannotHideInvalidOrder(sandbox_cli):
+    """An invalid trading request must not be reported as a successful version lookup."""
+
+    run, submitted, _ = sandbox_cli
+    assert run("--version", "--buy", "0") != 0
+    assert broker.Main(version=True, buy=[False]) != 0
+    assert not submitted

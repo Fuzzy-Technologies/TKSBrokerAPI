@@ -429,11 +429,17 @@ def RunMatrix(client, rpc):
 
             before = Positions()
 
-            for side in ("--buy", "--sell"):
-                for size in ("0", "-1"):
-                    CLI("-t", "SBER", side, size, expected="failure")
+            with (
+                patch.object(requests.Session, "send", side_effect=AssertionError("unexpected broker request")) as send_mock,
+                patch.object(api.uLogger, "warning") as warn,
+            ):
+                for side in ("--buy", "--sell"):
+                    for size in ("0", "-1"):
+                        warn.reset_mock()
+                        CLI("-t", "SBER", side, size, expected="failure")
+                        send_mock.assert_not_called()
+                        assert any("lots" in str(call.args[0]) for call in warn.call_args_list), "missing lots warning"
 
-            assert not any(method.startswith("Post") for method, _, _ in calls), "invalid size reached broker"
             assert Positions() == before, "invalid size changed the position"
 
         Check("invalid-lots-no-submission", RejectInvalidLots)

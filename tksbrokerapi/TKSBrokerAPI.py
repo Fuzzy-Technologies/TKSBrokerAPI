@@ -109,7 +109,7 @@ from multiprocessing import cpu_count
 import numpy as np
 import requests
 from dateutil.parser import isoparse
-from dateutil.tz import tzlocal
+from dateutil.tz import datetime_ambiguous, datetime_exists, tzlocal
 from mako.template import Template  # Mako Templates for Python (https://www.makotemplates.org/). Mako is a template library provides simple syntax and maximum performance.
 from concurrent.futures import ThreadPoolExecutor
 import pycron
@@ -256,6 +256,32 @@ def _CancellationConfirmed(receipt: dict) -> bool:
 
     except ValueError:
         return False
+
+
+def _StopExpiry(value: str | None) -> str:
+    """Require one unambiguous future local instant or a good-till-cancel instruction."""
+
+    if value is None or value in ("", "Undefined"):
+        return ""
+
+    if not isinstance(value, str):
+        raise ValueError("invalid stop expiration")
+
+    try:
+        local = datetime.strptime(value, TKS_PRINT_DATE_TIME_FORMAT).replace(tzinfo=tzlocal())
+
+        if not datetime_exists(local) or datetime_ambiguous(local):
+            raise ValueError("ambiguous or missing local time")
+
+        instant = local.astimezone(tzutc())
+
+    except (ValueError, OverflowError, OSError):
+        raise ValueError("invalid stop expiration") from None
+
+    if instant <= datetime.now(tzutc()):
+        raise ValueError("stop expiration must be in the future")
+
+    return instant.strftime(TKS_DATE_TIME_FORMAT_EXT)
 
 
 def _RequireLots(lots: object) -> int:
@@ -743,6 +769,9 @@ class TinkoffBrokerServer:
     def tag(self, value):
         """Setter for Identification TKSBrokerAPI tag in log messages to simplify debugging when platform instances runs in parallel mode. Default: `""` (empty string)."""
         self._tag = str(value)
+
+        if uLog._COMMAND_LOG.get() is not None:
+            return
 
         if self._tag:
             for handler in uLogger.handlers:
@@ -2268,7 +2297,10 @@ class TinkoffBrokerServer:
             Unknown reservations leave blocked and free amounts unavailable in fundsNanos.
             Repeated cash identities or conflicting native balances suppress free amounts
             and available lots. Unpriced currencies retain their source and native units.
+            Currency lotSize is None if the catalogue supplied no valid size. Such
+            positions retain their classification and cannot authorize a close.
             Converted and accrued valuations retain the absolute RUB tolerance of 1e-8.
+            Complete spot subtotals and NAV from the same RUB response reconcile in nanos.
         """
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
@@ -2396,7 +2428,7 @@ class TinkoffBrokerServer:
                 if "quantityLots" in item:
                     reported_nanos = _CashNanos(item["quantityLots"])
 
-                    if instrument["metadataResolved"]:
+                    if instrument["lotSizeKnown"]:
                         conflict = reported_nanos is None or reported_nanos * instrument["lot"] != quantity
 
                     else:
@@ -2609,7 +2641,7 @@ class TinkoffBrokerServer:
                     availableLots = 0
 
                 if is_cash:
-                    if not reservations_known or currency in disputed_cash or not figi or not instrument["metadataResolved"]:
+                    if not reservations_known or currency in disputed_cash or not figi or not instrument["lotSizeKnown"]:
                         availableLots = 0
 
                     else:
@@ -2670,6 +2702,7 @@ class TinkoffBrokerServer:
                 # saving statistics for every instrument:
                 if is_cash:
                     statData["metadataResolved"] = instrument["metadataResolved"]
+                    statData["lotSize"] = instrument["lot"] if instrument["lotSizeKnown"] else None
                     view["stat"]["Currencies"].append(statData)
 
                     if currency != UNKNOWN_CURRENCY:
@@ -3907,9 +3940,6 @@ class TinkoffBrokerServer:
         if tp < 0 or sl < 0:
             raise ValueError("protective prices cannot be negative")
 
-        if expDate is None or not expDate:
-            expDate = "Undefined"
-
         if not (self._ticker or self._figi):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
@@ -3918,7 +3948,10 @@ class TinkoffBrokerServer:
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
 
-        # Validate both protective prices before committing the market entry.
+        # Validate protection before the entry and check expiration again at stop submission.
+        if tp > 0 or sl > 0:
+            _StopExpiry(expDate)
+
         for price in (tp, sl):
             if price > 0:
                 _OrderPrice(price, instrument)
@@ -4185,8 +4218,7 @@ class TinkoffBrokerServer:
         if stopType is None or not stopType or stopType not in ("SL", "TP", "Limit"):
             stopType = "Limit"
 
-        if expDate is None or not expDate:
-            expDate = "Undefined"
+        expDateUTC = _StopExpiry(expDate) if orderType == "Stop" else ""
 
         if not (self._ticker or self._figi):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
@@ -4240,7 +4272,6 @@ class TinkoffBrokerServer:
             )
 
             openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/PostStopOrder"
-            expDateUTC = "" if expDate == "Undefined" else datetime.strptime(expDate, TKS_PRINT_DATE_TIME_FORMAT).replace(tzinfo=tzlocal()).astimezone(tzutc()).strftime(TKS_DATE_TIME_FORMAT_EXT)
             stopOrderType = "STOP_ORDER_TYPE_STOP_LOSS" if stopType == "SL" else "STOP_ORDER_TYPE_TAKE_PROFIT" if stopType == "TP" else "STOP_ORDER_TYPE_STOP_LIMIT"
 
             body = {
@@ -6126,26 +6157,22 @@ def Main(**kwargs):
 
     args = Args(**kwargs) if kwargs else ParseArgs()
 
-    file_handler = None
+    try:
+        log_token = uLog._StartCommand(args.log_file, args.debug_level, args.tag)
+
+    except (OSError, ValueError, TypeError):
+        uLogger.error("Cannot initialize the requested log. Check its path, permissions and verbosity.")
+
+        if not kwargs:
+            raise SystemExit(2) from None
+
+        return 2
 
     try:
-        if args.log_file is not None:
-            try:
-                file_handler = uLog.EnableLogger(args.log_file)
-
-            except (OSError, ValueError, TypeError):
-                uLogger.error("Cannot open the requested log file. Check its path and permissions.")
-
-                if not kwargs:
-                    raise SystemExit(2) from None
-
-                return 2
-
         exit_code = _RunLegacyCommand(args)
 
     finally:
-        if file_handler is not None:
-            uLog.DisableLogger(file_handler)
+        uLog._EndCommand(log_token)
 
     if not kwargs:
         raise SystemExit(exit_code)
@@ -6155,10 +6182,6 @@ def Main(**kwargs):
 
 def _RunLegacyCommand(args: Args) -> int:
     """Return one legacy command status without owning the caller's file handlers."""
-
-    if args.debug_level:
-        uLogger.level = 10
-        uLog.streamHandler.level = args.debug_level
 
     exitCode = 0
     start = datetime.now(tzutc())
@@ -6185,6 +6208,8 @@ def _RunLegacyCommand(args: Args) -> int:
         uLogger.debug("Host CPU count: [{}]".format(CPU_COUNT))
 
     try:
+        command_lots = _CommandLots(args)
+
         if args.version:
             print(
                 f"⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
@@ -6193,8 +6218,6 @@ def _RunLegacyCommand(args: Args) -> int:
             uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
 
         else:
-            command_lots = _CommandLots(args)
-
             # Init class for trading with Tinkoff Broker:
             trader = TinkoffBrokerServer(
                 token=args.token,

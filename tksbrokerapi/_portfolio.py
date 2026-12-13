@@ -164,6 +164,9 @@ def _CashInstrument(row: dict, catalogue: dict, cash_codes: set[str]) -> dict:
         ticker, name = "[RU] Ruble", RUBLE_NAME
         country = "RU", ""
 
+    lot = instrument.get("lot")
+    lot_known = type(lot) is int and lot > 0 and code != UNKNOWN_CURRENCY
+
     return {
         "ticker": ticker,
         "name": name,
@@ -171,7 +174,9 @@ def _CashInstrument(row: dict, catalogue: dict, cash_codes: set[str]) -> dict:
         "isoCurrencyName": "" if code == UNKNOWN_CURRENCY else code,
         "countryOfRisk": country[0],
         "countryOfRiskName": country[1],
-        "lot": instrument.get("lot") or 1,
+        # A display divisor for an unresolved row must never authorize a close.
+        "lot": lot if lot_known else 1,
+        "lotSizeKnown": lot_known,
         "step": instrument.get("step", 0.0025 if code == "rub" else 0.),
         "metadataResolved": bool(instrument) and code != UNKNOWN_CURRENCY,
     }
@@ -190,6 +195,34 @@ def _PortfolioCountry(instrument: dict) -> tuple[str, str]:
         return code, f"[{code}] {name}" if name else f"[{code}]"
 
     return "", UNKNOWN_COUNTRY
+
+
+def _SpotHeaderTotal(headers: dict) -> int | None:
+    """Sum only complete, same-response RUB spot subtotals, independently of position marks."""
+
+    spot = ("totalAmountCurrencies", "totalAmountShares", "totalAmountBonds", "totalAmountEtf")
+    other = ("totalAmountFutures", "totalAmountOptions", "totalAmountSp")
+    known = {*spot, *other, "totalAmountPortfolio"}
+
+    if any(key.startswith("totalAmount") and key not in known for key in headers):
+        return None
+
+    if "totalAmountFutures" not in headers or any(_CashNanos(headers[key]) != 0 for key in other if key in headers):
+        return None
+
+    total = 0
+
+    for key in (*spot, "totalAmountPortfolio"):
+        amount = headers.get(key)
+        nanos = _CashNanos(amount)
+
+        if nanos is None or _CurrencyCode(amount.get("currency")) != "rub":
+            return None
+
+        if key in spot:
+            total += nanos
+
+    return total
 
 
 def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, money_nanos: dict) -> None:
@@ -315,5 +348,13 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
     else:
         total = sum(bucket["cost"] for bucket in assets.values())
         complete = complete and isclose(total, nav, rel_tol=0., abs_tol=1e-8)
+
+    # Only the independently rounded position marks need tolerance. All spot
+    # subtotals in a single GetPortfolio response share the NAV's wire unit.
+    if complete and not stat["Futures"]:
+        spot_total = _SpotHeaderTotal(headers)
+
+        if spot_total is not None:
+            complete = spot_total == _CashNanos(headers["totalAmountPortfolio"])
 
     analytics["allocationComplete"] = complete
