@@ -41,7 +41,17 @@ jobs:
           cd "$RUNNER_TEMP"
           tksbrokerapi --version
           tksbrokerapi --help | grep -F -- --sandbox
-          cp -r "$GITHUB_WORKSPACE/tests" .
+          python -I - <<'PYTHON'
+          import os
+          import shutil
+          from pathlib import Path
+
+          shutil.copytree(
+              Path(os.environ["GITHUB_WORKSPACE"]) / "tests",
+              "tests",
+              ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "__pycache__", ".pytest_cache"),
+          )
+          PYTHON
           python -m pytest -q --disable-socket tests
 
       - name: Test the wheel in the release container before publication

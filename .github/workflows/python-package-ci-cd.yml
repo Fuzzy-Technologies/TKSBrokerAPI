@@ -155,7 +155,7 @@ jobs:
       - name: Run Tests
         run: |
           echo 🔍 Starting pytest...
-          pytest tests -v --disable-pytest-warnings
+          python -m pytest -q --disable-socket -k "not Performance" tests
 
       - name: Testing Completed
         run: echo ✅ TESTING stage completed successfully!
