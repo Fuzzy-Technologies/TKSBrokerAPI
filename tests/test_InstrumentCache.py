@@ -492,3 +492,38 @@ def test_RejectInconsistentSelection(tmp_path):
         trader.Buy()
 
     trader.SendAPIRequest.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [
+    {"nominal": {"units": "750", "nano": 0, "currency": "rub"}},
+    {"minPriceIncrement": {"units": "0", "nano": 20_000_000}},
+    {"currency": "usd"},
+])
+def test_BondPriceTermsChangeDuringQuote(tmp_path, change):
+    """Stop when a bond's cash tick changes while its legacy step and lot stay constant."""
+
+    path = tmp_path / "catalog.json"
+    bond = dict(
+        Catalogue(1)["Shares"]["DEMO"], type="Bonds",
+        nominal={"units": "800", "nano": 0, "currency": "rub"},
+        minPriceIncrement={"units": "0", "nano": 10_000_000},
+    )
+    Store(path, {"Bonds": {"DEMO": bond}})
+    trader, updater = NewClient(path), NewClient(path)
+    trader.ticker = "DEMO"
+    trader.SendAPIRequest = Mock(side_effect=AssertionError("Trade sent with obsolete bond terms"))
+    updater.Listing = Mock(return_value={"Bonds": {"DEMO": {**bond, **change}}})
+
+    def Quote(**kwargs):
+        """Replace the catalogue before returning the requested price."""
+
+        updater.DumpInstruments()
+
+        return {"closePrice": None, "lastPrice": None}
+
+    trader.GetCurrentPrices = Quote
+
+    with pytest.raises(RuntimeError, match="Instrument terms changed"):
+        trader.BuyLimit(1, 780)
+
+    trader.SendAPIRequest.assert_not_called()

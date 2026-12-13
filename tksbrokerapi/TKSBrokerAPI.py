@@ -1013,7 +1013,7 @@ class TinkoffBrokerServer:
             self.iList = self._instrument_cache.Load(self.Listing)
 
     def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "") -> tuple:
-        """Read the selected identity and lot size without mutating client selection."""
+        """Read identity and order terms without mutating client selection."""
 
         for section in ("Shares", "Currencies", "Bonds", "Etfs", "Futures"):
             instruments = catalogue.get(section, {})
@@ -1025,7 +1025,10 @@ class TinkoffBrokerServer:
                 row = next((item for item in instruments.values() if item.get("figi") == figi), None)
 
             if row:
-                return tuple(row.get(field) for field in ("figi", "ticker", "uid", "isin", "step", "lot"))
+                # A bond's clean cash tick also depends on its outstanding nominal.
+                fields = ("figi", "ticker", "uid", "isin", "step", "lot", "minPriceIncrement", "currency")
+
+                return tuple(row.get(field) for field in fields) + (section, row.get("nominal") if section == "Bonds" else None)
 
         return ()
 
@@ -1045,7 +1048,7 @@ class TinkoffBrokerServer:
                 new_terms = self._CatalogueTerms(self.iList, ticker, figi)
 
                 if old_terms != new_terms:
-                    raise RuntimeError("Instrument terms changed. Check the current lot size before submitting an order")
+                    raise RuntimeError("Instrument terms changed. Check the current lot size and price terms before submitting an order")
 
         CheckTerms()
 
