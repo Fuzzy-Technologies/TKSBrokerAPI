@@ -2050,7 +2050,7 @@ class TinkoffBrokerServer:
         :return: raw portfolio and statistics. A position has `None` for unavailable FIFO average,
             expected profit, profit percentage, or RUB valuation when the required input is missing.
             Each allocation lists its contributing sources. The analytics flag `allocationComplete`
-            indicates whether the valued positions reconcile to broker categories and total NAV.
+            checks distinct sources, cash quantities, broker categories and total NAV.
         """
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
@@ -2232,25 +2232,29 @@ class TinkoffBrokerServer:
         if "rub" in allBlocked.keys():
             view["stat"]["blockedRUB"] = allBlocked["rub"]  # blocked rubles
 
-        # --- saving the current total amount in RUB of all currencies (with ruble), shares, bonds, etfs, futures and currencies:
+        # Every amount used as a RUB subtotal or denominator must be in the same currency.
+        for field in ("totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds",
+                      "totalAmountEtf", "totalAmountFutures", "totalAmountSp", "totalAmountOptions"):
+            currency = (portfolioResponse.get(field) or {}).get("currency")
+
+            if currency and currency.lower() != "rub":
+                raise ValueError(f"Overview requires {field} in RUB")
+
         view["stat"]["allCurrenciesCostRUB"] = NanoToFloat(portfolioResponse["totalAmountCurrencies"]["units"], portfolioResponse["totalAmountCurrencies"]["nano"])
         view["stat"]["sharesCostRUB"] = NanoToFloat(portfolioResponse["totalAmountShares"]["units"], portfolioResponse["totalAmountShares"]["nano"])
         view["stat"]["bondsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountBonds"]["units"], portfolioResponse["totalAmountBonds"]["nano"])
         view["stat"]["etfsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountEtf"]["units"], portfolioResponse["totalAmountEtf"]["nano"])
         view["stat"]["futuresCostRUB"] = NanoToFloat(portfolioResponse["totalAmountFutures"]["units"], portfolioResponse["totalAmountFutures"]["nano"])
-        # Structured notes and future asset types can be absent from the legacy category list.
-        nav_currency = (portfolioResponse.get("totalAmountPortfolio") or {}).get("currency")
-
-        if nav_currency and nav_currency.lower() != "rub":
-            raise ValueError("Overview requires totalAmountPortfolio in RUB")
-
+        # Include reported categories outside the legacy allocation tables in the fallback NAV.
         reported_nav = _OptionalQuotation(portfolioResponse, "totalAmountPortfolio")
+        extra_totals = [_OptionalQuotation(portfolioResponse, field) or 0. for field in ("totalAmountSp", "totalAmountOptions")]
         view["stat"]["portfolioCostRUB"] = reported_nav if reported_nav is not None else (
             view["stat"]["allCurrenciesCostRUB"] +
             view["stat"]["sharesCostRUB"] +
             view["stat"]["bondsCostRUB"] +
             view["stat"]["etfsCostRUB"] +
-            view["stat"]["futuresCostRUB"]
+            view["stat"]["futuresCostRUB"] +
+            sum(extra_totals)
         )
 
         # --- calculating some portfolio statistics:
@@ -2554,7 +2558,10 @@ class TinkoffBrokerServer:
                     "expDate": expDate,  # string with expiration order date and time from UTC format (without nanoseconds part)
                 })
 
-        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback)
+        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_balances)
+
+        if any(extra_totals):
+            view["analytics"]["allocationComplete"] = False
 
         # --- Prepare text statistics overview in human-readable:
         if show or onlyFiles:

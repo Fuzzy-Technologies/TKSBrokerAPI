@@ -327,6 +327,7 @@ def test_SplitBalance(tmp_path, monkeypatch):
     funds = view["stat"]["funds"]["usd"]
     assert funds == {"total": 5, "free": 3, "totalCostRUB": 300, "freeCostRUB": 180}, "Reservation counted twice"
     assert view["analytics"]["distrByCurrencies"]["usd"]["sources"] == ["A", "B"]
+    assert view["analytics"]["allocationComplete"], "Distinct custody rows were treated as duplicate sources"
 
 
 def test_UnpricedCurrency(tmp_path, monkeypatch):
@@ -390,3 +391,75 @@ def test_UndefinedStartingCapital(tmp_path, monkeypatch):
     assert view["stat"]["totalChangesRUB"] is None, "A full loss implies no unique starting capital"
     report = Path(client.overviewAnalyticsFile).read_text(encoding="utf-8")
     assert "n/a (-100.00%)" in report, "The rendered report fabricated the change in RUB"
+
+
+@pytest.mark.parametrize("change", ["duplicate_figi", "duplicate_position", "different_balances", "conflict", "swapped"])
+def test_CashIdentityReconciliation(tmp_path, monkeypatch, change):
+    """Distinguish source and currency substitutions even when all RUB amounts still add up."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, ("rub", "usd", "eur"), shares=800)
+    usd, eur = client.RequestPortfolio.return_value["positions"][1:3]
+
+    if change == "duplicate_figi":
+        eur["figi"] = USD
+
+    elif change == "duplicate_position":
+        usd["positionUid"] = eur["positionUid"] = "DUPLICATE"
+
+    elif change == "different_balances":
+        usd["positionUid"] = "A"
+        eur.update(positionUid="B", figi=USD)
+
+    elif change == "conflict":
+        eur.update(positionUid="B", figi=USD, isoCurrencyName="eur")
+
+    else:
+        usd["ticker"], eur["ticker"] = "USD", "EUR"
+        usd["figi"], eur["figi"] = EUR, USD
+
+    view = client.Overview(details="analytics", onlyFiles=True)
+    analytics = view["analytics"]
+    assert sum(row["cost"] for row in analytics["distrByCurrencies"].values()) == 1000, "NAV residual changed"
+    assert not analytics["allocationComplete"], "A matching total hid inconsistent cash identities"
+    assert "Incomplete allocation" in Path(client.overviewAnalyticsFile).read_text(encoding="utf-8")
+
+    if change in ("conflict", "swapped"):
+        row = view["stat"]["Currencies"][2]
+        assert row["currency"] == "unknown" and not row["availableLots"], "Conflicting cash became actionable"
+
+
+@pytest.mark.parametrize("field", ["totalAmountSp", "totalAmountOptions"])
+def test_FallbackNavIncludesOtherCategories(tmp_path, monkeypatch, field):
+    """Keep the original denominator when standalone subtotals are the only valuation source."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, 900, 1),))
+    snapshot = client.RequestPortfolio.return_value
+    del snapshot["totalAmountPortfolio"]
+    snapshot[field] = Amount(100)
+    view = client.Overview()
+    assert view["stat"]["portfolioCostRUB"] == 1000, "The fallback denominator lost an unrepresented category"
+    assert view["analytics"]["distrByCurrencies"]["rub"]["percent"] == 90, "The marked fraction was rescaled"
+    assert not view["analytics"]["allocationComplete"], "Partial attribution appeared complete"
+
+
+@pytest.mark.parametrize("field", ["totalAmountCurrencies", "totalAmountShares", "totalAmountSp"])
+def test_ForeignFallbackSubtotal(tmp_path, monkeypatch, field):
+    """Reject mixed denominations before summing the fallback NAV."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, shares=800)
+    snapshot = client.RequestPortfolio.return_value
+    del snapshot["totalAmountPortfolio"]
+    snapshot[field] = Amount(100, "usd")
+
+    with pytest.raises(ValueError, match=f"{field} in RUB"):
+        client.Overview()
+
+
+def test_OffsettingUnsupportedCategories(tmp_path, monkeypatch):
+    """Unrepresented categories do not disappear when their net value is zero."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, shares=800)
+    client.RequestPortfolio.return_value.update(totalAmountSp=Amount(100), totalAmountOptions=Amount(-100))
+    view = client.Overview()
+    assert view["stat"]["portfolioCostRUB"] == 1000, "The known broker NAV was changed"
+    assert not view["analytics"]["allocationComplete"], "Two unrepresented positions appeared complete"

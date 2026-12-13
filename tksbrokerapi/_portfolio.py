@@ -59,8 +59,18 @@ def _CashInstrument(row: dict, catalogue: dict, cash_codes: set[str]) -> dict:
     )]
     instrument = matches[0] if len(matches) == 1 else {}
     catalogue_code = _CurrencyCode(instrument.get("isoCurrencyName") or (instrument.get("nominal") or {}).get("currency"))
-    broker_code = _CASH_FIGI_CODES.get(figi) or _CurrencyCode(row.get("isoCurrencyName")) or _CASH_TICKER_CODES.get(ticker)
-    ticker_code = _CurrencyCode(ticker)
+    ticker_code = _CASH_TICKER_CODES.get(ticker) or _CurrencyCode(ticker)
+    broker_codes = {
+        _CASH_FIGI_CODES.get(figi), _CurrencyCode(row.get("isoCurrencyName")),
+        ticker_code if ticker in _CASH_TICKER_CODES or ticker_code in cash_codes else "",
+    } - {"", None}
+
+    if len(broker_codes) > 1:
+        # Contradictory broker identifiers cannot be resolved by a catalogue lookup.
+        instrument = {}
+        catalogue_code = ""
+
+    broker_code = next(iter(broker_codes)) if len(broker_codes) == 1 else ""
 
     if instrument and any(
         supplied and instrument.get(field) and supplied != instrument[field]
@@ -72,7 +82,7 @@ def _CashInstrument(row: dict, catalogue: dict, cash_codes: set[str]) -> dict:
     if catalogue_code and broker_code and catalogue_code != broker_code:
         instrument = {}
 
-    code = broker_code or catalogue_code or (ticker_code if ticker_code in cash_codes else UNKNOWN_CURRENCY)
+    code = broker_code or catalogue_code or UNKNOWN_CURRENCY
     ticker = instrument.get("ticker") or ticker or (code.upper() if code != UNKNOWN_CURRENCY else "Unknown currency")
     name = instrument.get("name") or (code.upper() if code != UNKNOWN_CURRENCY else "Unknown currency")
     country = instrument.get("countryOfRisk"), instrument.get("countryOfRiskName")
@@ -109,7 +119,7 @@ def _PortfolioCountry(instrument: dict) -> tuple[str, str]:
     return "", UNKNOWN_COUNTRY
 
 
-def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | None) -> None:
+def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | None, money_balances: dict) -> None:
     """Group each priced source once per dimension, independently of broker totals."""
 
     stat = view["stat"]
@@ -147,7 +157,8 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
     Bucket(currencies, "rub", name=RUBLE_NAME)
     Bucket(countries, "RU")
     Bucket(countries, "")
-    valued = 0
+    sources = set()
+    cash_units = {}
 
     for category in categories:
         for row in stat[category]:
@@ -156,10 +167,14 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
             if cost is None:
                 continue
 
-            valued += 1
             source = row["source"]
+            sources.add(source)
             code = row["currency"]
             is_cash = category == "Currencies"
+
+            if is_cash:
+                cash_units[code] = cash_units.get(code, 0.) + row["volume"]
+
             asset = "Ruble" if is_cash and code == "rub" else category
             sector = cash if is_cash else row["sector"]
             company = cash if is_cash else row["name"] or row["ticker"]
@@ -176,6 +191,8 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
             Contribute(Bucket(countries, country), source, cost)
 
     if rub_fallback is not None:
+        cash_units["rub"] = rub_fallback
+
         for group in (assets["Ruble"], sectors[cash], companies[cash], currencies["rub"], countries["RU"]):
             Contribute(group, "GetPositions:rub", rub_fallback)
 
@@ -187,7 +204,12 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: float | N
             bucket["percent"] = 100 * bucket["cost"] / nav if nav > 0 else 0.
 
     analytics["distrByCountries"] = {country_labels[code]: bucket for code, bucket in countries.items()}
-    complete = valued == source_count
+    # Equal RUB amounts can conceal one duplicated source and one omitted denomination.
+    complete = len(sources) == source_count and UNKNOWN_CURRENCY not in cash_units
+
+    for code, units in money_balances.items():
+        complete = complete and isclose(cash_units.get(code, 0.), units, rel_tol=0., abs_tol=1e-8)
+
     total = sum(bucket["cost"] for bucket in assets.values())
 
     for category, field in categories.items():
