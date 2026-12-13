@@ -117,18 +117,8 @@ packageDir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if packageDir not in sys.path:
     sys.path.insert(0, packageDir)
 
-# Workaround for old versions of `pandas_ta` that may use `np.NaN`
-# Some IDEs may warn that np.NaN is Final — suppressing redefinition safely
-try:
-    _ = np.NaN
-
-except AttributeError:
-    setattr(np, "NaN", np.nan)
-
 # Local application imports:
-from pricegenerator.PriceGenerator import PriceGenerator, uLogger  # This module has a lot of instruments to work with candles data (https://github.com/Tim55667757/PriceGenerator)
-from pricegenerator.UniLogger import DisableLogger as PGDisLog  # Method for disable log from PriceGenerator
-
+from tksbrokerapi.history_chart import HistoryChart
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
 from tksbrokerapi.TradeRoutines import *  # This library contains some methods used by trade scenarios implemented with TKSBrokerAPI Platform
@@ -139,8 +129,7 @@ from tksbrokerapi._version import __version__
 
 # --- Common technical parameters:
 
-PGDisLog(uLogger.handlers[0])  # Disable 3-rd party logging from PriceGenerator
-uLogger = uLog.UniLogger  # re-init logger for TKSBrokerAPI Platform
+uLogger = uLog.UniLogger
 uLogger.level = 10  # debug level by default for TKSBrokerAPI Platform
 uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerAPI Platform
 
@@ -598,8 +587,8 @@ class TinkoffBrokerServer:
             self.iList = self.Listing()  # request new raw instruments data from broker server
             self.DumpInstruments(forceUpdate=False)  # save raw instrument's data to default dump file `iListDumpFile`
 
-        self.priceModel = PriceGenerator()  # init PriceGenerator object to work with candles data
-        """PriceGenerator object to work with candles data: load, render interact and non-interact charts and so on.
+        self.priceModel = HistoryChart()
+        """Candle history and chart adapter backed by PriceGenerator.
 
         See also: `LoadHistory()`, `ShowHistoryChart()` and the PriceGenerator project: https://github.com/Tim55667757/PriceGenerator
         """
@@ -1184,9 +1173,9 @@ class TinkoffBrokerServer:
                     iExt = self.ExtendBondsData(instruments=iJSON["figi"], xlsx=False)  # extended bonds data
 
                     info.extend([
-                        "| Days last to maturity date:                                 | {:<54} |\n".format(iExt["daysToMaturity"][0]),
-                        "| Coupons yield (average coupon daily yield * 365):           | {:<54} |\n".format("{:.2f}%".format(iExt["couponsYield"][0])),
-                        "| Current price yield (average daily yield * 365):            | {:<54} |\n".format("{:.2f}%".format(iExt["currentYield"][0])),
+                        "| Days last to maturity date:                                 | {:<54} |\n".format(iExt["daysToMaturity"].iloc[0]),
+                        "| Coupons yield (average coupon daily yield * 365):           | {:<54} |\n".format("{:.2f}%".format(iExt["couponsYield"].iloc[0])),
+                        "| Current price yield (average daily yield * 365):            | {:<54} |\n".format("{:.2f}%".format(iExt["currentYield"].iloc[0])),
                     ])
 
                 if "aciValue" in iJSON.keys() and iJSON["aciValue"]:
@@ -1199,13 +1188,13 @@ class TinkoffBrokerServer:
                 info.append(splitLine)
 
                 currency = iJSON["currency"] if "currency" in iJSON.keys() else ""  # nominal currency for bonds, otherwise currency of instrument
-                aciCurrency = iExt["aciCurrency"][0] if iJSON["type"] == "Bonds" and iExt is not None and "aciCurrency" in iExt.keys() else ""  # payment currency
+                aciCurrency = iExt["aciCurrency"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "aciCurrency" in iExt.keys() else ""  # payment currency
 
-                bondPrevClose = iExt["closePrice"][0] if iJSON["type"] == "Bonds" and iExt is not None and "closePrice" in iExt.keys() else 0  # previous close price of bond
-                bondLastPrice = iExt["lastPrice"][0] if iJSON["type"] == "Bonds" and iExt is not None and "lastPrice" in iExt.keys() else 0  # last price of bond
-                bondLimitUp = iExt["limitUp"][0] if iJSON["type"] == "Bonds" and iExt is not None and "limitUp" in iExt.keys() else 0  # max price of bond
-                bondLimitDown = iExt["limitDown"][0] if iJSON["type"] == "Bonds" and iExt is not None and "limitDown" in iExt.keys() else 0  # min price of bond
-                bondChangesDelta = iExt["changesDelta"][0] if iJSON["type"] == "Bonds" and iExt is not None and "changesDelta" in iExt.keys() else 0  # delta between last deal price and last close
+                bondPrevClose = iExt["closePrice"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "closePrice" in iExt.keys() else 0  # previous close price of bond
+                bondLastPrice = iExt["lastPrice"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "lastPrice" in iExt.keys() else 0  # last price of bond
+                bondLimitUp = iExt["limitUp"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "limitUp" in iExt.keys() else 0  # max price of bond
+                bondLimitDown = iExt["limitDown"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "limitDown" in iExt.keys() else 0  # min price of bond
+                bondChangesDelta = iExt["changesDelta"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "changesDelta" in iExt.keys() else 0  # delta between last deal price and last close
 
                 curPriceSell = iJSON["currentPrice"]["sell"][0]["price"] if iJSON["currentPrice"]["sell"] else 0
                 curPriceBuy = iJSON["currentPrice"]["buy"][0]["price"] if iJSON["currentPrice"]["buy"] else 0
@@ -3475,34 +3464,27 @@ class TinkoffBrokerServer:
 
         :param filePath: path to csv-file to open.
         :param show: if `True` then also prints Pandas DataFrame to the console.
-        :return: Pandas DataFrame with prices history. Headers of columns are defined by default:
-                 `["date", "time", "open", "high", "low", "close", "volume"]`.
+        :return: Pandas DataFrame with columns `["datetime", "open", "high", "low", "close", "volume"]`.
+                 Timestamps in broker-exported files represent UTC without a timezone suffix.
         """
         loadedHistory = None  # empty pandas object for history
 
         if show and self.moreDebug:
-            uLogger.debug("Loading candles history with PriceGenerator module. Please wait...")
+            uLogger.debug("Loading candles history. Please wait...")
 
         if os.path.exists(filePath):
             try:
-                loadedHistory = self.priceModel.LoadFromFile(filePath)  # load data and get chain of candles as Pandas DataFrame
+                loadedHistory = self.priceModel.LoadFromFile(filePath)
 
             except Exception as e:
                 uLogger.debug(tb.format_exc())
                 uLogger.error("📝 Failed to load file [{}]! Possibly due to incorrect string format. Please check the file. Message: {}".format(os.path.abspath(filePath), e))
 
-            tfStr = self.priceModel.FormattedDelta(
-                self.priceModel.timeframe,
-                "{days} days {hours}h {minutes}m {seconds}s",
-            ) if self.priceModel.timeframe >= timedelta(days=1) else self.priceModel.FormattedDelta(
-                self.priceModel.timeframe,
-                "{hours}h {minutes}m {seconds}s",
-            )
-
             if show:
                 if loadedHistory is not None and not loadedHistory.empty:
+                    timeframe = FormatTimedelta(self.priceModel.timeframe)
                     uLogger.info(
-                        f"📊 Loaded [{len(loadedHistory)}] rows of candle data, detected timeframe: [{tfStr}]. Showing last rows:\n"
+                        f"📊 Loaded [{len(loadedHistory)}] rows of candle data, detected timeframe: [{timeframe}]. Showing last rows:\n"
                         f"{pd.DataFrame.to_string(loadedHistory[-10:], max_cols=20)}"
                     )
 
@@ -3524,41 +3506,24 @@ class TinkoffBrokerServer:
         See also: `History()` and `LoadHistory()` methods.
 
         :param candles: string to csv-file with candles in OHLCV-model or like Pandas Dataframe object.
-        :param interact: if True (default) then chain of candlesticks will render as interactive Bokeh chart.
-                         See examples: https://github.com/Tim55667757/PriceGenerator#overriding-parameters
-                         If False then chain of candlesticks will render as not interactive Google Candlestick chart.
-                         See examples: https://github.com/Tim55667757/PriceGenerator#statistics-and-chart-on-a-simple-template
+        :param interact: if True (default), render an interactive chart. Otherwise embed a static SVG in HTML.
         :param openInBrowser: if True then immediately open chart in default browser, otherwise only path to
                               html-file prints to console. False by default, to avoid issues with `permissions denied` to html-file.
         """
         if isinstance(candles, str):
-            self.priceModel.prices = self.LoadHistory(filePath=candles)  # load candles chain from file
-            self.priceModel.ticker = os.path.basename(candles)  # use filename as ticker name in PriceGenerator
+            loaded_history = self.LoadHistory(filePath=candles)
+
+            if loaded_history is None or loaded_history.empty:
+                raise ValueError("No candles were loaded")
 
         elif isinstance(candles, pd.DataFrame):
-            self.priceModel.prices = candles  # set candles chain from variable
-            self.priceModel.ticker = self._ticker  # use current TKSBrokerAPI ticker as ticker name in PriceGenerator
-
-            if "datetime" not in candles.columns:
-                self.priceModel.prices["datetime"] = pd.to_datetime(candles.date + ' ' + candles.time, utc=True)  # PriceGenerator uses "datetime" column with date and time
+            self.priceModel.SetPrices(candles, self._ticker)
 
         else:
             uLogger.error("❌ `candles` must be either a path string to a CSV file with OHLCV candles or a Pandas DataFrame object.")
             raise Exception("Incorrect value")
 
-        self.priceModel.horizon = len(self.priceModel.prices)  # use length of candles data as horizon in PriceGenerator
-
-        if interact:
-            if self.moreDebug:
-                uLogger.debug("Rendering interactive candles chart. Please wait...")
-
-            self.priceModel.RenderBokeh(fileName=self.htmlHistoryFile, viewInBrowser=openInBrowser)
-
-        else:
-            if self.moreDebug:
-                uLogger.debug("Rendering non-interactive candles chart. Please wait...")
-
-            self.priceModel.RenderGoogle(fileName=self.htmlHistoryFile, viewInBrowser=openInBrowser)
+        self.priceModel.Render(self.htmlHistoryFile, interact=interact, view=openInBrowser)
 
         uLogger.info(f"📊 Rendered candles chart: [{os.path.abspath(self.htmlHistoryFile)}]")
 
@@ -6103,11 +6068,10 @@ def Main(**kwargs):
         if args.more:
             uLogger.debug("=-" * 50)
 
-        if not kwargs:
-            sys.exit(exitCode)
+    if not kwargs:
+        sys.exit(exitCode)
 
-        else:
-            return exitCode
+    return exitCode
 
 
 if __name__ == "__main__":

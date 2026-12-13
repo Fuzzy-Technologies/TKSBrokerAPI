@@ -1,22 +1,8 @@
-# -*- coding: utf-8 -*-
 # Author: Timur Gilmullin
 
-"""
-This simple script demonstrate how to use Hampel Filter to determine anomalies in OHLCV-candlestick time series.
-Just run this script.
+"""Generate a reproducible OHLCV series and mark Hampel anomalies in an offline chart.
 
-See also:
-- Article about Hampel Filter: https://forworktests.blogspot.com/2023/01/how-to-quickly-find-anomalies-in-number.html
-- Jupyter Notebook with another yet examples: https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/HampelFilteringExample_EN.ipynb
-
----
-
-Этот скрипт демонстрирует простой пример, как можно использовать фильтр Хампеля для определения аномалий во временном ряду OHLCV-свечей.
-Просто запустите этот скрипт.
-
-Смотрите также:
-- Статья про фильтр Хампеля: https://forworktests.blogspot.com/2022/12/blog-post.html
-- Jupyter Notebook с дополнительными примерами: https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/HampelFilteringExample.ipynb
+See the companion HampelFilteringExample_EN.ipynb notebook for the derivation.
 """
 
 # Copyright (c) 2022 Gilmillin Timur Mansurovich
@@ -34,64 +20,51 @@ See also:
 # limitations under the License.
 
 
-from pricegenerator.PriceGenerator import PriceGenerator, uLogger
-from datetime import datetime, timedelta
 import pandas as pd
+from pricegenerator import Chart, Generate, GenerationConfig, WriteCSV
+
 from tksbrokerapi.TradeRoutines import HampelFilter
 
+# Generate reproducible daily candles with occasional large bodies and shadows.
+config = GenerationConfig(
+    seed=42,
+    horizon=100,
+    timeframe_seconds=86400,
+    initial_price=175,
+    price_floor=140,
+    price_ceiling=240,
+    volume_base=100000,
+    volume_ceiling=400000,
+    shock_probability=0.07,
+    wick_outlier_probability=0.07,
+)
+prices = Generate(config)
 
-# Use debug lof from PriceGenerator (set to 20 or 30 to suppress log verbosity):
-uLogger.setLevel(10)
-uLogger.level = 10
-uLogger.handlers[0].level = 10
+# Measure each part of the candle and filter it across the full series.
+body = (prices.close - prices.open).abs()
+upper = prices.high - prices[["open", "close"]].max(axis=1)
+lower = prices[["open", "close"]].min(axis=1) - prices.low
+upper_anomalies = HampelFilter(upper, window=len(prices))
+body_anomalies = HampelFilter(body, window=len(prices))
+lower_anomalies = HampelFilter(lower, window=len(prices))
 
-# Initialize PriceGenerator:
-priceModel = PriceGenerator()
-priceModel.ticker = "TEST_PRICES"
-priceModel.precision = 0
-priceModel.timeframe = timedelta(days=1)
-priceModel.timeStart = datetime.today()
-priceModel.horizon = 100
-priceModel.maxClose = 240
-priceModel.minClose = 140
-priceModel.initClose = 175
-priceModel.maxOutlier = 20
-priceModel.maxCandleBody = 10
-priceModel.maxVolume = 400000
-priceModel.upCandlesProb = 0.51
-priceModel.outliersProb = 0.07
-priceModel.trendDeviation = 0.005
-priceModel.trendSplit = "/-/"
-priceModel.splitCount = [50, 20, 30]
+# The chart uses the same timestamps and an empty label for ordinary candles.
+markers = pd.DataFrame({
+    "datetime": prices.datetime,
+    "markersUpper": upper_anomalies.map({True: "↓", False: ""}),
+    "markersCenter": body_anomalies.map({True: "ⓧ", False: ""}),
+    "markersLower": lower_anomalies.map({True: "↑", False: ""}),
+})
 
-priceModel.Generate()  # Generating main candles series.
-# priceModel.LoadFromFile("hampel.csv")  # Load exist series.
-
-# Calculate upper and lower shadows, and body size:
-priceModel.prices["body"] = abs(priceModel.prices.close - priceModel.prices.open)
-priceModel.prices["upper"] = priceModel.prices.high - priceModel.prices[["open", "close"]].max(axis=1)
-priceModel.prices["lower"] = priceModel.prices[["open", "close"]].min(axis=1) - priceModel.prices.low
-
-# Let's draw new average line on the main chart and set markers on the top, center and bottom of candles:
-fUpper = HampelFilter(priceModel.prices.upper, window=len(priceModel.prices.upper))
-fBody = HampelFilter(priceModel.prices.body, window=len(priceModel.prices.body))
-fLower = HampelFilter(priceModel.prices.lower, window=len(priceModel.prices.lower))
-
-# Creating series with markers on anomaly elements (empty string mean no anomaly):
-markers = pd.concat([pd.DataFrame.copy(priceModel.prices, deep=True)[["datetime"]], fUpper, fBody, fLower], axis=1)
-markers["markersUpper"] = fUpper.apply(lambda isAnomaly: "↓" if isAnomaly else "")
-markers["markersCenter"] = fBody.apply(lambda isAnomaly: "ⓧ" if isAnomaly else "")
-markers["markersLower"] = fLower.apply(lambda isAnomaly: "↑" if isAnomaly else "")
-
-# Generating chart:
-priceModel.RenderBokeh(
-    fileName="hampel.html",
-    viewInBrowser=True,
-    darkTheme=True,
+Chart(
+    prices,
+    "hampel.html",
+    view=False,
+    analysis=True,
+    markdown_report="hampel.html.md",
     markers=markers,
     title="Detect Anomalies With Hampel Method",
-    showControlsOnChart=True,  # Set `False` if you don't want to see switches on the legend tab.
-    showStatOnChart=True,  # Set `False` to increase speed of chart generating.
-    inline=False,  # Set `True` if you run script in Jupyter Notebook.
+    theme="dark",
+    price_precision=0,
 )
-priceModel.SaveToFile("hampel.csv")  # Saving as CSV-file.
+WriteCSV(prices, "hampel.csv")

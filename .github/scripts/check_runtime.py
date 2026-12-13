@@ -1,0 +1,106 @@
+"""Install and test the 2.x distributions on CPython 3.14 and 3.15.
+
+Run ``python -m build --sdist --wheel`` once in a clean checkout. For each
+interpreter, run ``python -I .github/scripts/check_runtime.py dist``.
+The Linux, Windows and macOS jobs check native dependency wheels and console
+entry points. The Linux minimum runtime also checks the container.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import venv
+import zipfile
+from email.parser import BytesParser
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def PackageVersion(archive: Path) -> str:
+    """Reject missing or ambiguous metadata before an installer can rebuild the source package."""
+
+    if archive.suffix == ".whl":
+        with zipfile.ZipFile(archive) as wheel:
+            metadata, = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
+            raw = wheel.read(metadata)
+
+    else:
+        with tarfile.open(archive, "r:gz") as source:
+            metadata, = [name for name in source.getnames() if name.count("/") == 1 and name.endswith("/PKG-INFO")]
+            raw = source.extractfile(metadata).read()
+
+    fields = BytesParser().parsebytes(raw, headersonly=True)
+
+    if fields.get_all("Requires-Python") != [">=3.14"] or fields.get("Name", "").lower() != "tksbrokerapi":
+        raise ValueError(f"{archive.name} has an unexpected package name or Python requirement")
+
+    version, = fields.get_all("Version", [])
+
+    return version
+
+
+def CheckPackage(archive: Path, work: Path, version: str) -> None:
+    """Check cold console startup, the public import and the installed offline test suite."""
+
+    env = work / "env"
+    venv.create(env, with_pip=True)
+    binaries = env / ("Scripts" if os.name == "nt" else "bin")
+    python = binaries / ("python.exe" if os.name == "nt" else "python")
+    cli = binaries / ("tksbrokerapi.exe" if os.name == "nt" else "tksbrokerapi")
+    dependencies = [archive, "pytest>=7.1.2", "pytest-socket>=0.7"]
+
+    subprocess.run([python, "-I", "-m", "pip", "install", *dependencies], cwd=work, check=True)
+    subprocess.run([python, "-I", "-m", "pip", "check"], cwd=work, check=True)
+
+    environment = dict(os.environ, PYTHONUTF8="1")
+    environment.pop("PYTHONPATH", None)
+
+    for option, expected in (("--version", f"v{version}\n"), ("--help", "--sandbox")):
+        result = subprocess.run(
+            [cli, option], cwd=work, env=environment, check=True, capture_output=True, encoding="utf-8",
+        )
+
+        if result.stderr or expected not in result.stdout:
+            raise RuntimeError(f"{archive.name} {option} failed: {result.stderr or result.stdout}")
+
+    subprocess.run([python, "-I", "-c", "from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer"], cwd=work, check=True)
+    shutil.copytree(ROOT / "tests", work / "tests", ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    subprocess.run(
+        [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],
+        cwd=work, check=True,
+    )
+
+
+def Main() -> None:
+    """Use one wheel and one source archive from the same package build."""
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dist", type=Path)
+    args = parser.parse_args()
+    directory = args.dist.resolve()
+    wheels = list(directory.glob("*.whl"))
+    archives = list(directory.glob("*.tar.gz"))
+
+    if len(wheels) != 1 or len(archives) != 1:
+        raise ValueError(f"Expected one wheel and one source distribution in {directory}")
+
+    wheel, source = wheels[0], archives[0]
+    version = PackageVersion(wheel)
+
+    if version != PackageVersion(source):
+        raise ValueError("The wheel and source versions differ")
+
+    for archive in (wheel, source):
+        print(f"Checking {archive.name} on {sys.version}", flush=True)
+
+        with TemporaryDirectory(prefix="tks-runtime-") as directory_name:
+            CheckPackage(archive, Path(directory_name), version)
+
+
+if __name__ == "__main__":
+    Main()
