@@ -28,6 +28,7 @@ class Positions:
     blocked: Decimal | None
     collateral: Decimal | None = None
     reconciled: bool = False
+    revision: int | None = None  # When supplied, independently covers accepted stops as well as fills.
 
 
 class RateLimited(RuntimeError):
@@ -120,6 +121,7 @@ class BuyingPowerGate:
         return (
             isinstance(row, Positions) and row.account == self._account
             and type(row.generation) is int and row.generation == generation
+            and (row.revision is None or (type(row.revision) is int and row.revision == self._revision))
             and row.reconciled is True and _Amount(row.available) and _Amount(row.blocked)
             and (_Amount(row.collateral) or (row.collateral is None and not self._futures))
         )
