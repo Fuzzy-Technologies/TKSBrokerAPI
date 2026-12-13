@@ -1,0 +1,83 @@
+# Keep run artifacts outside tksbrokerapi/. Run from .artifacts/tmp/ to contain
+# relative output paths and write reports to .artifacts/reports/ with --output
+# or the library's output paths. Clear temporary files after use and build
+# releases from a clean checkout.
+/.artifacts/
+
+# tests/InstrumentsDump.json and tests/InstrumentsInfoDump.md are test fixtures.
+# docs/examples/ and docs/media/ contain reviewed examples and sample data.
+# These root-only paths cover the legacy defaults when running from the repo.
+/accounts.html
+/accounts.md
+/calendar.html
+/calendar.md
+/calendar.xlsx
+/deals.html
+/deals.md
+/dump.json
+/dump.xlsx
+/dump.sandbox.json
+/dump.sandbox.xlsx
+/ext-bonds.xlsx
+/history/
+/index.html
+/index.html.md
+/info.html
+/info.md
+/instruments.html
+/instruments.md
+/limits.html
+/limits.md
+/overview.html
+/overview.md
+/overview-*.html
+/overview-*.md
+/prices.html
+/prices.md
+/search-results.html
+/search-results.md
+/user-info.html
+/user-info.md
+*.log
+*.log.[0-9]*
+
+# Cache locks and interrupted atomic writes beside the known cache files.
+/dump.json.lock
+/dump.sandbox.json.lock
+/.dump.json.*.tmp
+/.dump.sandbox.json.*.tmp
+/tests/InstrumentsDump.json.lock
+/tests/.InstrumentsDump.json.*.tmp
+
+# Local Python environments and environment overrides.
+.venv/
+/venv/
+.env
+.env.*
+!.env.example
+
+# Build outputs and tool caches. The release workflow reads .version.
+/build/
+/dist/
+/.version
+.eggs/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.coverage
+.coverage.*
+/coverage.xml
+/htmlcov/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.nox/
+.tox/
+
+# Editor, notebook, and desktop state.
+.idea/
+.vscode/
+*.swp
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
