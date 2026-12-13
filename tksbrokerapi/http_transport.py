@@ -1,0 +1,214 @@
+"""One synchronous HTTPS session per connector, with an injected response decoder.
+
+The connector factory binds the endpoint, request headers and trust settings.
+The decoder receives every HTTP response, including failures, so it can apply
+the connector's typed error policy. Retry decisions belong to the caller.
+"""
+
+import json
+import math
+import re
+from collections.abc import Callable, Mapping
+from threading import Lock
+from types import TracebackType
+from typing import Self
+from urllib.parse import urlsplit
+
+import requests
+
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
+_MANAGED_HEADERS = {"host", "content-type", "content-length", "transfer-encoding", "proxy-authorization"}
+
+
+def _ValidateURL(url: str) -> None:
+    """Accept unambiguous HTTPS broker paths before attaching credentials."""
+
+    if not isinstance(url, str) or not url.isascii() or any(ord(char) <= 32 or ord(char) == 127 for char in url):
+        raise ValueError("Invalid broker URL")
+
+    if "\\" in url or "#" in url:
+        raise ValueError("Invalid broker URL")
+
+    parts = urlsplit(url)
+
+    if (
+        parts.scheme != "https" or not parts.hostname or parts.username is not None
+        or "%" in parts.netloc or parts.netloc.endswith(":") or parts.port == 0
+    ):
+        raise ValueError("An HTTPS endpoint without embedded credentials is required")
+
+    if parts.path and any(
+        segment in (".", "..") or not _PATH_SEGMENT.fullmatch(segment)
+        for segment in parts.path.removeprefix("/").split("/")
+    ):
+        raise ValueError("A canonical broker path is required")
+
+
+def _JSONValue(value: object) -> object:
+    """Convert mappings recursively without allowing JSON to coerce non-string keys."""
+
+    if isinstance(value, Mapping):
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError("JSON object keys must be strings")
+
+        return {key: _JSONValue(item) for key, item in value.items()}
+
+    if isinstance(value, list):
+        return [_JSONValue(item) for item in value]
+
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+
+    raise TypeError("Request values must already use JSON wire types")
+
+
+class HTTPTransport:
+    """Bind one endpoint and one owned session to a provider's JSON response handler."""
+
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        decode: Callable[[requests.Response], Mapping[str, object]],
+        headers: Mapping[str, str] | None = None,
+        session_factory: Callable[[], requests.Session] = requests.Session,
+        timeout: float = 15,
+        ca_bundle: str | None = None,
+        proxies: Mapping[str, str] | None = None,
+    ) -> None:
+        """Open a session without performing I/O or consulting ambient proxy or netrc settings."""
+
+        if not callable(decode):
+            raise TypeError("A response decoder is required")
+
+        endpoint = endpoint.removesuffix("/")
+        _ValidateURL(endpoint)
+
+        if "?" in endpoint:
+            raise ValueError("The broker endpoint cannot include a query")
+
+        if type(timeout) not in (int, float) or timeout <= 0 or not math.isfinite(timeout):
+            raise ValueError("The request timeout must be a finite positive number")
+
+        if ca_bundle is not None and (not isinstance(ca_bundle, str) or not ca_bundle.strip()):
+            raise ValueError("An explicit CA bundle must be a non-empty path")
+
+        self._headers = {"Accept": "application/json", **(headers or {})}
+
+        for name, value in self._headers.items():
+            if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name) or not isinstance(value, str):
+                raise ValueError("Invalid HTTP header")
+
+            if name.lower() in _MANAGED_HEADERS:
+                raise ValueError("The transport owns routing and body headers")
+
+            try:
+                requests.utils.check_header_validity((name, value))
+
+            except requests.exceptions.InvalidHeader:
+                raise ValueError("Invalid HTTP header") from None
+
+        self._endpoint = endpoint
+        self._timeout = timeout
+        self._verify = ca_bundle if ca_bundle is not None else True
+        self._proxies = dict(proxies or {})
+        self._decode = decode
+        self._lock = Lock()
+        self._closed = False
+        self._session = session_factory()
+        self._session.trust_env = False
+
+    def Request(
+        self, method: str, url: str, body: Mapping[str, object] | None = None,
+    ) -> Mapping[str, object]:
+        """Perform a bodyless GET or a single POST carrying a UTF-8 JSON object."""
+
+        method = method.strip().upper() if isinstance(method, str) else ""
+
+        if method not in ("GET", "POST"):
+            raise ValueError("Only GET and POST are supported")
+
+        _ValidateURL(url)
+        target = url.partition("?")[0]
+
+        if target != self._endpoint and not target.startswith(self._endpoint + "/"):
+            raise ValueError("Request target is outside the configured broker endpoint")
+
+        headers = self._headers.copy()
+        data = None
+
+        if method == "POST":
+            if not isinstance(body, Mapping):
+                raise TypeError("POST requires a JSON object")
+
+            data = json.dumps(
+                _JSONValue(body), sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+            ).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        elif body is not None:
+            raise ValueError("GET requests cannot carry a body")
+
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("The broker transport is closed")
+
+            adapter = self._session.get_adapter(url)
+
+            if isinstance(adapter, requests.adapters.HTTPAdapter) and adapter.max_retries.total != 0:
+                raise ValueError("The HTTP adapter must not perform automatic retries")
+
+            response = self._session.request(
+                method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
+                proxies=self._proxies.copy(), allow_redirects=False,
+            )
+
+        try:
+            try:
+                result = self._decode(response)
+
+            except (requests.JSONDecodeError, json.JSONDecodeError):
+                if 200 <= response.status_code < 300:
+                    raise
+
+                raise RuntimeError(f"Broker request failed with HTTP {response.status_code}") from None
+
+            if not 200 <= response.status_code < 300:
+                raise RuntimeError(f"Broker request failed with HTTP {response.status_code}")
+
+            if not isinstance(result, Mapping):
+                raise TypeError("Expected a decoded broker response object")
+
+            return result
+
+        finally:
+            response.close()
+
+    def Post(self, url: str, body: Mapping[str, object]) -> Mapping[str, object]:
+        """Implement the connector's portfolio transport interface."""
+
+        return self.Request("POST", url, body)
+
+    def Close(self) -> None:
+        """Release the session exactly once, after any in-flight send completes."""
+
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._session.close()
+
+    def __enter__(self) -> Self:
+        """Return the owned transport while it is open."""
+
+        if self._closed:
+            raise RuntimeError("The broker transport is closed")
+
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None,
+    ) -> None:
+        """Close the transport on both successful and exceptional exits."""
+
+        self.Close()
