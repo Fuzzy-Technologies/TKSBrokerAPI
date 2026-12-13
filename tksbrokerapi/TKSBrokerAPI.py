@@ -130,13 +130,14 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
-from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, ParseServerDelay, RETRYABLE_STATUSES, RetryPolicy
+from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
 
 
 from tksbrokerapi.transport_errors import ClassifyHTTPError
 from tksbrokerapi.transport_errors import (
     ParseRateLimitHeaders,
     ParseSuccessPayload,
+    RateLimitHeaders,
     TransportError,
     TransportErrorKind,
 )
@@ -434,6 +435,9 @@ class TinkoffBrokerServer:
 
         self.rateLimiter = RateLimiter(methodLimits=TKS_METHOD_LIMITS)  # init RateLimiter object to work with `TKS_METHOD_LIMITS`
         """RateLimiter object to work with given method limits (requests per minute) from `TKS_METHOD_LIMITS`."""
+
+        self._cooldown_lock = threading.Lock()
+        self._cooldowns: dict[str, tuple[float, RateLimitHeaders]] = {}
 
         if token is None or not token:
             try:
@@ -781,20 +785,75 @@ class TinkoffBrokerServer:
 
             return {}
 
-    def _SendWithRetry(self, url, send, body, request_options, throttle_method) -> requests.Response:
+    def _ObserveServerDelay(self, method: str, response: requests.Response) -> float:
+        """Publish 429 deadlines before deciding whether this request may retry."""
+
+        hints = ParseRateLimitHeaders(response.headers)
+        reset = hints.reset_after if hints.remaining == 0 else None
+        delay = float("inf") if hints.excessive_delay else max(hints.retry_after or 0, reset or 0)
+
+        if response.status_code == 429 and delay:
+            # Unrepresentable hints block only this method for the lifetime of this client.
+            deadline = monotonic() + delay
+
+            with self._cooldown_lock:
+                previous = self._cooldowns.get(method)
+
+                if previous is None or deadline > previous[0]:
+                    self._cooldowns[method] = deadline, hints
+
+        return delay
+
+    def _WaitForCooldown(self, method: str, operation: Optional[str], budget: float, waited_until: float) -> None:
+        """Respect concurrent extensions within the current attempt's absolute wait budget."""
+
+        while True:
+            with self._cooldown_lock:
+                current = self._cooldowns.get(method)
+
+                if current is None:
+                    return
+
+                deadline, hints = current
+                now = monotonic()
+
+                if deadline <= now:
+                    del self._cooldowns[method]
+
+                    return
+
+            if deadline > budget or deadline <= waited_until:
+                raise TransportError(TransportErrorKind.RATE_LIMIT, status_code=429, operation=operation, rate_limit=hints)
+
+            sleep(deadline - now)
+            waited_until = deadline
+
+    def _SendWithRetry(self, url, send, body, request_options, throttle_method, operation=None) -> requests.Response:
         """Retry transient read failures and preserve the final HTTP response or exception."""
 
         policy = RetryPolicy(url, self.retry, self.pause)
         attempt = 0
+        # Known sandbox RPCs can share the local default quota without sharing a 429.
+        # Normalize the cooldown key only. RetryPolicy still evaluates the original URL.
+        route = url.partition("?")[0].partition("#")[0].rstrip("/")
+        method = route.rsplit("/", 1)[-1] if route in READ_URLS else operation or throttle_method
+        budget = monotonic() + MAX_RETRY_DELAY
+        waited_until = float("-inf")
 
         while True:
             attempt += 1
+            self._WaitForCooldown(method, operation, budget, waited_until)
             self.rateLimiter.CheckRateLimit(throttle_method)
+            # Local quota admission can sleep while a peer receives another 429.
+            self._WaitForCooldown(method, operation, budget, waited_until)
 
             try:
                 response = send(url, headers=self.headers, data=body, timeout=self.timeout, **request_options)
 
             except requests.RequestException as error:
+                if error.response is not None and error.response.status_code == 429:
+                    self._ObserveServerDelay(method, error.response)
+
                 reason = type(error).__name__
                 delay = policy.Delay(attempt, IsRetryableTransportError(error))
 
@@ -810,13 +869,7 @@ class TinkoffBrokerServer:
                     return response
 
                 reason = f"HTTP {status}"
-                retry_after = ParseServerDelay(response.headers.get("Retry-After"), allow_date=True)
-                reset = None
-
-                if ParseServerDelay(response.headers.get("x-ratelimit-remaining")) == 0:
-                    reset = ParseServerDelay(response.headers.get("x-ratelimit-reset"))
-
-                delay = policy.Delay(attempt, True, max(retry_after or 0, reset or 0))
+                delay = policy.Delay(attempt, True, self._ObserveServerDelay(method, response))
 
                 if delay is None:
                     uLogger.debug("Broker request stopped after %d attempt(s), last failure: %s", attempt, reason)
@@ -824,6 +877,9 @@ class TinkoffBrokerServer:
                     return response
 
             uLogger.debug("Retrying %s after %s (%d/%d) in %g s", throttle_method, reason, attempt, policy.retries, delay)
+            start = monotonic()
+            budget = start + MAX_RETRY_DELAY
+            waited_until = start + delay
 
             if delay > 0:
                 sleep(delay)
@@ -886,7 +942,7 @@ class TinkoffBrokerServer:
         interrupted = False
 
         try:
-            response = self._SendWithRetry(url, send, body, request_options, throttle_method)
+            response = self._SendWithRetry(url, send, body, request_options, throttle_method, operation)
 
         except requests.RequestException as error:
             response = error.response

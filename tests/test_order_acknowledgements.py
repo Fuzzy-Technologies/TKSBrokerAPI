@@ -114,6 +114,7 @@ def test_RetryOnlyTheReadAfterRedirectedOrder(trader, monkeypatch):
     """A redirected exact-price order stays single-shot while state reads retain their retry budget."""
 
     wait = Mock()
+    monkeypatch.setattr(broker, "monotonic", lambda: sum(item.args[0] for item in wait.call_args_list))
     monkeypatch.setattr(broker, "sleep", wait)
     trader.pause = 1
     sent = Record(

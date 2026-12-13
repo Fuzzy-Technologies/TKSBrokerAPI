@@ -91,13 +91,12 @@ def test_PermanentClientErrorDoesNotRetry(client, monkeypatch, error_type):
     (429, {"Retry-After": "9" * 512}, None),
     (503, {"Retry-After": "Thu, 01 Jan 2099 00:00:00 GMT"}, None),
 ])
-def test_ReadStatusRetryDelay(client, monkeypatch, status, headers, delay):
+def test_ReadStatusRetryDelay(client, monkeypatch, cooldown, status, headers, delay):
     """Replay transient statuses with bounded backoff and respect server delay instructions."""
 
     send = Mock(side_effect=[Reply(status, headers), Reply(200)])
-    wait = Mock()
+    _, wait = cooldown
     monkeypatch.setattr(requests.Session, "send", send)
-    monkeypatch.setattr(broker, "sleep", wait)
     result = client.RequestAccounts()
 
     if delay is None:
@@ -356,3 +355,212 @@ def test_RetryDiagnosticsExcludeCredentialsAndBody(client, monkeypatch, caplog):
 
     for value in ("test-token", "secret-reason", "secret-account", "secret-result"):
         assert value not in caplog.text, "The log contains sensitive broker data"
+
+
+@pytest.fixture
+def cooldown(monkeypatch):
+    """Advance the transport clock only when the retry owner or a peer waits."""
+
+    now = Mock(return_value=55.0)
+
+    def Advance(delay):
+        """Apply a synthetic monotonic wait."""
+
+        now.return_value += delay
+
+    wait = Mock(side_effect=Advance)
+    monkeypatch.setattr(broker, "monotonic", now)
+    monkeypatch.setattr(broker, "sleep", wait)
+
+    return now, wait
+
+
+@pytest.mark.parametrize("attached", [False, True])
+@pytest.mark.parametrize("headers", [
+    {"Retry-After": "7"},
+    {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "7", "Retry-After": "3"},
+    {"X-RateLimit-Remaining": "1", "X-RateLimit-Reset": "9", "Retry-After": "7"},
+])
+def test_TerminalCooldownIsScoped(client, cooldown, tmp_path, monkeypatch, attached, headers):
+    """An exhausted 429 must delay this client's next RPC without clearing its quota."""
+
+    other = broker.TinkoffBrokerServer(token="other", accountId="other", defaultCache=str(tmp_path / "catalog.json"), sandbox=True)
+    client.retry = 0
+    now, wait = cooldown
+    calls = []
+    url = f"{client.server}/{SERVICE_PREFIX}OperationsService/GetPositions"
+
+    def Send(*args, **kwargs):
+        """Record one error followed by unrelated and same-method requests."""
+
+        calls.append(now())
+
+        if len(calls) == 1:
+            response = Reply(429, headers)
+
+            if attached:
+                raise requests.RequestException("interrupted", response=response)
+
+            return response
+
+        return Reply(200)
+
+    monkeypatch.setattr(requests.Session, "send", Send)
+
+    with pytest.raises(broker.TransportError) as failure:
+        client.SendAPIRequest(url, "POST")
+
+    assert failure.value.kind is broker.TransportErrorKind.RATE_LIMIT
+    wait.assert_not_called()
+    client.SendAPIRequest(url.replace("GetPositions", "GetPortfolio"), "POST")
+    other.SendAPIRequest(url, "POST")
+    client.SendAPIRequest(url, "POST")
+
+    assert calls == [55, 55, 55, 62], "A different scope slept or the subsequent reader sent early"
+    assert client.rateLimiter.counters["GetPositions"] == 2, "A 429 reset the local request quota"
+    wait.assert_called_once_with(7)
+
+
+@pytest.mark.parametrize("headers", [
+    {"Retry-After": "7"}, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "7"},
+])
+def test_PeerObservesRetryDeadline(client, cooldown, monkeypatch, headers):
+    """A second thread receives the same absolute deadline before the first retry."""
+
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    client.retry = 1
+    now, wait = cooldown
+    blocked, release = Event(), Event()
+    calls = []
+    url = f"{client.server}/{SERVICE_PREFIX}OperationsService/GetPositions"
+
+    def Send(*args, **kwargs):
+        """Reject exactly the first prepared request."""
+
+        calls.append(now())
+
+        return Reply(429, headers) if len(calls) == 1 else Reply(200)
+
+    def Sleep(delay):
+        """Hold the retry owner while its peer advances to the same deadline."""
+
+        target = now() + delay
+
+        if not blocked.is_set():
+            blocked.set()
+            assert release.wait(2), "The second call could not proceed while the first caller slept"
+
+        now.return_value = max(now(), target)
+
+    wait.side_effect = Sleep
+    monkeypatch.setattr(requests.Session, "send", Send)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(client.SendAPIRequest, url, "POST")
+        assert blocked.wait(2), "The reader did not enter retry backoff"
+
+        try:
+            client.SendAPIRequest(url, "POST")
+
+        finally:
+            release.set()
+
+        assert first.result(timeout=2) == {"ok": True}
+
+    assert calls == [55, 62, 62], "The peer sent too early or the retry owner waited twice"
+    assert wait.call_count == 2, "Each caller should sleep only once"
+
+
+@pytest.mark.parametrize("delay", ["61", "9" * 512])
+def test_ExcessiveCooldownRejectsWithoutSleeping(client, cooldown, tmp_path, monkeypatch, delay):
+    """An excessive server delay prevents an early request without exceeding the wait budget."""
+
+    _, wait = cooldown
+    send = Mock(return_value=Reply(429, {"Retry-After": delay}))
+    monkeypatch.setattr(requests.Session, "send", send)
+    url = f"{client.server}/{SERVICE_PREFIX}OperationsService/GetPositions"
+
+    for _ in range(2):
+        with pytest.raises(broker.TransportError) as failure:
+            client.SendAPIRequest(url, "POST")
+
+        assert failure.value.kind is broker.TransportErrorKind.RATE_LIMIT
+        assert failure.value.status_code == 429 and failure.value.operation == "GetPositions"
+
+    assert failure.value.rate_limit.excessive_delay is (len(delay) > 20), "An oversized hint was retained as a delay"
+    assert send.call_count == client.rateLimiter.counters["GetPositions"] == 1, "The budget admitted an early request"
+    send.return_value = Reply(200)
+    restarted = broker.TinkoffBrokerServer(token="test", accountId="test", defaultCache=str(tmp_path / "catalog.json"), sandbox=True)
+    assert restarted.SendAPIRequest(url, "POST") == {"ok": True}, "A new client inherited a previous cooldown"
+    assert client.SendAPIRequest(url.replace("GetPositions", "GetPortfolio"), "POST") == {"ok": True}
+    wait.assert_not_called()
+
+
+def test_ConcurrentShorterHintCannotShortenCooldown(client, cooldown, monkeypatch):
+    """Two in-flight terminal responses must preserve the longest validated deadline."""
+
+    client.retry = 0
+    _, wait = cooldown
+    url = f"{client.server}/{SERVICE_PREFIX}OperationsService/GetPositions"
+    calls = []
+
+    def Send(*args, **kwargs):
+        """Return the longer delay while the first request is still in flight."""
+
+        calls.append(url)
+
+        if len(calls) == 1:
+            with pytest.raises(broker.TransportError):
+                client.SendAPIRequest(url, "POST")
+
+            return Reply(429, {"Retry-After": "3"})
+
+        if len(calls) == 2:
+            return Reply(429, {"Retry-After": "7"})
+
+        return Reply(200)
+
+    monkeypatch.setattr(requests.Session, "send", Send)
+
+    with pytest.raises(broker.TransportError):
+        client.SendAPIRequest(url, "POST")
+
+    client.SendAPIRequest(url, "POST")
+    wait.assert_called_once_with(7)
+
+
+def test_FrozenCooldownClockNeverRepeatsSleepOrWrite(client, cooldown, monkeypatch):
+    """Reject an early wakeup without spinning or sending a second request."""
+
+    _, wait = cooldown
+    wait.side_effect = None
+    send = Mock(return_value=Reply(429, {"Retry-After": "7"}))
+    monkeypatch.setattr(requests.Session, "send", send)
+
+    with pytest.raises(broker.TransportError) as failure:
+        client.SendAPIRequest(f"{client.server}/{SERVICE_PREFIX}OperationsService/GetPositions", "POST")
+
+    assert failure.value.kind is broker.TransportErrorKind.RATE_LIMIT
+    assert send.call_count == 1, "An unchanged clock authorized a new attempt"
+    wait.assert_called_once_with(7)
+
+
+@pytest.mark.parametrize("suffix", ["?format=json", "/?format=json", "/#fragment"])
+def test_DefaultQuotaDoesNotMergeKnownSandboxRPCs(client, cooldown, monkeypatch, suffix):
+    """Two verified sandbox reads may share a local quota without sharing HTTP 429 hints."""
+
+    client.retry = 0
+    _, wait = cooldown
+    send = Mock(side_effect=[Reply(429, {"Retry-After": "7"}), Reply(200), Reply(200)])
+    monkeypatch.setattr(requests.Session, "send", send)
+    base = f"{client.server}/{SERVICE_PREFIX}SandboxService/"
+
+    with pytest.raises(broker.TransportError):
+        client.SendAPIRequest(base + "GetSandboxPositions", "POST", strict=True)
+
+    client.SendAPIRequest(base + "GetSandboxAccounts", "POST")
+    wait.assert_not_called()
+    client.SendAPIRequest(base + "GetSandboxPositions" + suffix, "GET", methodName="GetInfo")
+    wait.assert_called_once_with(7)
