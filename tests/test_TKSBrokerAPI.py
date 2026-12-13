@@ -5,6 +5,7 @@
 
 import logging
 import os
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from shutil import copyfile
@@ -46,6 +47,12 @@ class TestTKSBrokerAPIMethods:
         copyfile(FIXTURE_DIRECTORY / cache.name, cache)
         timestamp = CATALOG_TIME.timestamp()
         os.utime(cache, (timestamp, timestamp))
+
+        # The shared cache has its own wall clock. Leave lock deadlines on monotonic time.
+        cache_module = sys.modules.get("tksbrokerapi.instrument_cache")
+
+        if cache_module is not None:
+            monkeypatch.setattr(cache_module, "time", CATALOG_TIME.timestamp)
 
         self.server = TKSBrokerAPI.TinkoffBrokerServer(
             token="TKSBrokerAPI_unittest_fake_token",
