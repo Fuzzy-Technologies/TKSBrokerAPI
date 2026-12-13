@@ -151,6 +151,7 @@ jobs:
           python -m pip check
           mkdir -p "$RUNNER_TEMP/examples/docs"
           cp -R docs/examples "$RUNNER_TEMP/examples/docs/"
+          cp --parents docs/migration.md docs/ru/migration.md "$RUNNER_TEMP/examples/"
           mkdir "$RUNNER_TEMP/examples/tests"
           cp tests/{conftest,example_workflows,contract_tinvest_2x,tinvest_fixtures}.py "$RUNNER_TEMP/examples/tests/"
           cp -R tests/fixtures "$RUNNER_TEMP/examples/tests/"
