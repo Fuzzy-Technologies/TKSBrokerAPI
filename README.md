@@ -4,23 +4,63 @@
 
 **Check your portfolio in the terminal. Automate your strategy in Python.**
 
-What do you own, what is it worth, and which orders are still open? TKSBrokerAPI brings those answers together in a portfolio report. You can also look up instruments, track prices and see when your bonds pay coupons.
+[English guide](docs/1.x/README.md) · [Руководство на русском](docs/1.x/README_RU.md) · [Python API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Examples](docs/examples) · [Release notes](CHANGELOG.md) · [История изменений](docs/ru/CHANGELOG.md)
 
-Building a trading bot? Start with a [Python example](docs/examples/scenario1.py), try your rules on a virtual account in the T-Invest sandbox, then adapt the [strategy class](docs/examples/scenario1a.py) to your own workflow.
+TKSBrokerAPI is an open-source trading platform from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.
 
-**[Stable release 1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287)** works with T-Invest. Version 2.x is in development.
+We built TKSBrokerAPI alongside [our own trading algorithm](https://fuzzy-technologies.com/articles/2025-05-13-trading-algorithm-history/). Every strategy we tried needed the same things from the broker, from price history and lot sizes to the status of an order. The platform handles those requests so you can focus on the rules your bot follows.
 
-<a name="Как-Python-API-через-импорт-модуля-TKSBrokerAPI"></a>
-<a name="Ошибки-импорта"></a>
+Start with historical prices in a notebook, explore the data in pandas or export it to a spreadsheet. When you're ready to automate a rule, compare the [step-by-step Python example](docs/examples/scenario1.py) with the [same strategy written as a class](docs/examples/scenario1a.py). Both scripts can place orders. Use the read-only sandbox walkthrough below first.
 
-[English guide](docs/1.x/README_EN.md) · [Руководство на русском](docs/1.x/README_RU.md) · [Examples](docs/examples) · [PyPI](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287)
+## Quick start
 
-## Roadmap
+[Stable 1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287) works with T-Invest. Use a fresh **Python 3.12 or 3.13** environment and an empty working directory.
 
-The goal is to switch brokers without rewriting your trading strategy.
+```sh
+python -m pip install tksbrokerapi==1.6.287
+tksbrokerapi --version
+```
 
-| Milestone | What to expect |
-| --------- | -------------- |
-| [2.0](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestone/7) | Move portfolio reports and trading to a shared API. Verify the same workflows with T-Invest and a test connector. Keep the existing examples working. |
-| [2.1](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestone/8) | Explore a sample bond portfolio, run updated examples and open saved reports offline. |
-| [2.2](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestone/9) | Connect a second broker and choose a provider from the terminal. |
+Set `TKS_API_TOKEN` to a [T-Invest sandbox token](docs/1.x/README.md#sandbox) in your shell or IDE. Include `--sandbox` on every command that connects to the broker. The default is live.
+
+```sh
+tksbrokerapi --sandbox --accounts --output sandbox-accounts.md
+```
+
+Open `sandbox-accounts.md`. A table with no account rows means you have no virtual accounts yet. You can still look up an instrument in Python without an account ID.
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+client = TinkoffBrokerServer(token=None, sandbox=True)
+client.ticker = "SBER"
+instrument = client.SearchByTicker()
+
+if instrument:
+    print(instrument["ticker"], instrument["name"], instrument["lot"])
+```
+
+To see a portfolio, set `TKS_ACCOUNT_ID` to an open **sandbox** account ID from the table. The next command prints the report and saves it to `portfolio.md`.
+
+```sh
+tksbrokerapi --sandbox --overview --output portfolio.md
+```
+
+[PyPI](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker image](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287) · [More CLI examples](docs/1.x/README.md#usage-examples)
+
+## Quick start for AI agents
+
+Give your agent the following task in the environment you prepared above.
+
+> Check that `tksbrokerapi --version` reports 1.6.287. Use a fresh working directory.
+> If a sandbox token is already configured in `TKS_API_TOKEN`, run only
+> `tksbrokerapi --sandbox --accounts --output sandbox-accounts.md`.
+> Report the version, account count and report path. Keep tokens, account IDs and logs private.
+> If setup is incomplete or a command fails, stop and explain what is missing.
+> Do not create accounts, submit orders or connect to live trading.
+
+## What's next in 2.x
+
+We're rebuilding TKSBrokerAPI so you can switch brokers without rewriting your strategy. The first step is to run the same portfolio and trading workflows through T-Invest and a test connector. Shared reports will give you the same figures in Python, in the terminal and in exported files.
+
+[Follow the roadmap on GitHub Milestones](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones)

@@ -7,12 +7,14 @@
 
 **[TKSBrokerAPI](https://github.com/Fuzzy-Technologies/TKSBrokerAPI)** automates trading in Python through the REST interface of the [T-Invest API](https://developer.tbank.ru/invest/intro/intro/). TKSBrokerAPI supports three ways to work with T-Invest. Use the CLI to inspect a portfolio and manage orders. Use `TinkoffBrokerServer` in Python to read data and call the same operations. To build a trading bot, start with the [step-by-step strategy](../examples/scenario1.py) or its [class-based version](../examples/scenario1a.py). These scripts can also run in a CI/CD pipeline.
 
+[Project overview](../../README.md) · [Release notes](../../CHANGELOG.md)
+
 **CI/CD Status**
 
 [![pypi](https://img.shields.io/pypi/v/TKSBrokerAPI.svg)](https://pypi.org/project/tksbrokerapi/1.6.287/)
 [![CI (develop)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/actions/workflows/python-package-ci-cd.yml/badge.svg?branch=develop)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/actions/workflows/python-package-ci-cd.yml)
 [![license](https://img.shields.io/pypi/l/TKSBrokerAPI.svg)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/LICENSE)
-[![release-notes](https://badgen.net/badge/release/notes/orange)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
+[![release-notes](https://badgen.net/badge/release/notes/orange)](../../CHANGELOG.md)
 [![ru-doc](https://badgen.net/badge/russian/readme/pink)](README_RU.md)
 [![api-doc](https://badgen.net/badge/api-doc/TKSBrokerAPI/blue)](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
@@ -24,8 +26,8 @@
 
 * 📚 [See documentation and examples in russian here (документация и примеры на русском)](README_RU.md)
   * ⚙ [TKSBrokerAPI module documentation](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-  * 🇷🇺 [See release notes in russian here (релиз-ноты на русском)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
-  * 🇺🇸 [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
+  * 🇷🇺 [See release notes in russian here (релиз-ноты на русском)](../ru/CHANGELOG.md)
+  * 🇺🇸 [Release notes](../../CHANGELOG.md)
     * 💡 [All planned releases and features](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
     * 📂 [All open tasks in the backlog](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
 * 🎁 Support the project with a donation to our yoomoney-wallet: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
@@ -895,7 +897,7 @@ TKSBrokerAPI.py     L:4546 DEBUG   [2022-11-18 14:12:29,029] >>> TKSBrokerAPI mo
 TKSBrokerAPI.py     L:4560 DEBUG   [2022-11-18 14:12:29,030] TKSBrokerAPI major.minor.build version used: [1.5.dev0]
 TKSBrokerAPI.py     L:4561 DEBUG   [2022-11-18 14:12:29,030] Host CPU count: [8]
 TKSBrokerAPI.py     L:212  DEBUG   [2022-11-18 14:12:29,030] Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/
-TKSBrokerAPI.py     L:225  DEBUG   [2022-11-18 14:12:29,030] Main account ID [2000096541] set up from environment variable `TKS_ACCOUNT_ID`
+TKSBrokerAPI.py     L:225  DEBUG   [2022-11-18 14:12:29,030] Main account ID [**********] set up from environment variable `TKS_ACCOUNT_ID`
 TKSBrokerAPI.py     L:277  DEBUG   [2022-11-18 14:12:29,030] Broker API server: https://invest-public-api.tinkoff.ru/rest
 TKSBrokerAPI.py     L:444  DEBUG   [2022-11-18 14:12:29,051] Local cache with raw instruments data is used: [dump.json]. Last modified: [2022-11-18 08:28:22] UTC
 TKSBrokerAPI.py     L:1161 DEBUG   [2022-11-18 14:12:29,051] Requesting current prices: ticker [PZH2], FIGI [FUTPLZL03220]. Wait, please...
@@ -2554,7 +2556,7 @@ TKSBrokerAPI.py     L:4451 DEBUG   [2022-11-05 17:54:31,756] >>> TKSBrokerAPI mo
 TKSBrokerAPI.py     L:4465 DEBUG   [2022-11-05 17:54:31,757] TKSBrokerAPI major.minor.build version used: [1.4.dev0]
 TKSBrokerAPI.py     L:4466 DEBUG   [2022-11-05 17:54:31,757] Host CPU count: [8]
 TKSBrokerAPI.py     L:210  DEBUG   [2022-11-05 17:54:31,757] Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/
-TKSBrokerAPI.py     L:223  DEBUG   [2022-11-05 17:54:31,757] Main account ID [2000096541] set up from environment variable `TKS_ACCOUNT_ID`
+TKSBrokerAPI.py     L:223  DEBUG   [2022-11-05 17:54:31,757] Main account ID [**********] set up from environment variable `TKS_ACCOUNT_ID`
 TKSBrokerAPI.py     L:272  DEBUG   [2022-11-05 17:54:31,757] Broker API server: https://invest-public-api.tinkoff.ru/rest
 TKSBrokerAPI.py     L:430  DEBUG   [2022-11-05 17:54:31,780] Local cache with raw instruments data is used: [dump.json]
 TKSBrokerAPI.py     L:431  DEBUG   [2022-11-05 17:54:31,780] Dump file was last modified [2022-11-05 09:56:11] UTC
