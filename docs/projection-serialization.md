@@ -33,7 +33,7 @@ Consumers may ignore unknown optional fields and entire provider namespaces. Add
 | Missing, unknown and zero | Omit an unrequested field. Use `null` for an explicitly unknown value and `{"$decimal":"0.00"}` for a confirmed zero fee. |
 | Boolean, mapping or sequence | JSON boolean, object or array. Mapping keys must be nonempty strings. A leading `$` is reserved for scalar tags. Arrays preserve order. |
 
-Readers reject duplicate keys, mixed tags, noncanonical scalar spellings and values nested more than 64 levels from the envelope. These semantic checks supplement structural schema validation.
+Keys and text values must encode as UTF-8. A valid escaped surrogate pair decodes to one Unicode scalar. Readers reject unpaired surrogates, duplicate keys, mixed tags, noncanonical scalar spellings and values nested more than 64 levels from the envelope. Converting a timestamp to UTC must stay within years 1 through 9999. These semantic checks supplement structural schema validation.
 
 ## Format profiles
 

@@ -74,7 +74,13 @@ def _Encode(value: object, depth: int = 0) -> object:
         if value.utcoffset() is None:
             raise ValueError("Projection timestamps require an explicit timezone")
 
-        return {"$utc": value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")}
+        try:
+            timestamp = value.astimezone(UTC)
+
+        except OverflowError as error:
+            raise ValueError("Projection timestamp is outside the UTC range") from error
+
+        return {"$utc": timestamp.isoformat(timespec="microseconds").replace("+00:00", "Z")}
 
     if isinstance(value, (list, tuple)):
         return [_Encode(item, depth + 1) for item in value]
@@ -101,11 +107,18 @@ def _Decode(value: object, depth: int = 0) -> object:
         if isinstance(value, float) or (type(value) is int and abs(value) > _SAFE_INTEGER):
             raise ValueError("Use a tagged decimal or integer to preserve precision")
 
+        if isinstance(value, str):
+            # JSON accepts escaped unpaired surrogates that no UTF-8 exporter can write.
+            value.encode("utf-8")
+
         return value
 
     if not any(key.startswith("$") for key in value):
         if "" in value:
             raise ValueError("Projection keys must be nonempty")
+
+        for key in value:
+            key.encode("utf-8")
 
         return {key: _Decode(item, depth + 1) for key, item in value.items()}
 

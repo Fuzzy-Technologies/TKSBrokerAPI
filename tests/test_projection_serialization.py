@@ -200,3 +200,32 @@ def test_TableFieldSize():
 
     with pytest.raises(ValueError, match="CSV field size"):
         SerializeProjection("fees", {"field": "x" * csv.field_size_limit()}, format="csv")
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("fields", [{"label": "marker"}, {"nested": {"marker": 1}}])
+def test_RejectLoneSurrogates(profile, fields):
+    """Reject escaped invalid Unicode in scalar values and nested keys before re-export."""
+
+    text = SerializeProjection("instruments", fields, format=profile)
+
+    for fragment in (r"\ud800", r"\udfff"):
+        with pytest.raises(ValueError):
+            DeserializeProjection(text.replace("marker", fragment), format=profile)
+
+    paired = DeserializeProjection(text.replace("marker", r"\ud83d\ude80"), format=profile)
+    assert "🚀" in SerializeProjection("instruments", paired["data"], format=profile), "A valid surrogate pair changed"
+
+
+def test_RejectTimestampOutsideUtcRange():
+    """Report out-of-range UTC conversions through the codec validation contract."""
+
+    stamp = datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1)))
+
+    with pytest.raises(ValueError, match="UTC range"):
+        SerializeProjection("fees", {"time": stamp})
+
+    text = SerializeProjection("fees", {"time": datetime(1, 1, 1, tzinfo=UTC)})
+
+    with pytest.raises(ValueError, match="UTC range"):
+        DeserializeProjection(text.replace("Z", "+01:00"))
