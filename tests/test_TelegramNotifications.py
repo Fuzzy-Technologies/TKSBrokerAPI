@@ -2,6 +2,9 @@
 
 import importlib.util
 import json
+import logging
+import runpy
+import sys
 import traceback
 from pathlib import Path
 from unittest.mock import Mock
@@ -175,3 +178,40 @@ def test_MalformedCredentialsDoNotExposeSecret(delivery, tmp_path):
     assert error.value.__context__ is None, "A secret-bearing parser error was retained"
     assert TOKEN not in "".join(traceback.format_exception(error.value)), "Secret YAML was printed in the traceback"
     assert not calls, "Invalid configuration must stop before HTTP"
+
+
+@pytest.mark.parametrize("value", [
+    f"!!bool {TOKEN}",
+    f"!!int {TOKEN}",
+    f"!!float {TOKEN}",
+    f"!!timestamp {TOKEN}",
+    '!!int ""',
+    f"[{TOKEN}",
+])
+def test_InvalidSecretTagInCLI(value, tmp_path, monkeypatch):
+    """Run the actual entry point and check the full diagnostic log, including parser tracebacks."""
+
+    pytest.importorskip("yaml", reason="The detector configuration test needs the example's PyYAML dependency")
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.yaml"
+    secrets = tmp_path / "secrets.yaml"
+    config.write_text("{}", encoding="utf-8")
+    secrets.write_text(f"userToken: {PRIVATE}\nbotToken: {value}\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(DETECTOR), str(config), str(secrets)])
+    send = Mock(side_effect=AssertionError("Unexpected HTTP call"))
+    monkeypatch.setattr(requests.Session, "send", send)
+    log = tmp_path / "detector.log"
+    handler = logging.FileHandler(log, encoding="utf-8")
+    monkeypatch.setattr(broker.uLogger, "handlers", [handler])
+    monkeypatch.setattr(broker.uLogger, "level", logging.DEBUG)
+
+    try:
+        runpy.run_path(str(DETECTOR), run_name="__main__")
+
+    finally:
+        handler.close()
+
+    diagnostics = log.read_text(encoding="utf-8")
+    assert "TradeManager error: Invalid configuration or credentials file" in diagnostics
+    assert TOKEN not in diagnostics and PRIVATE not in diagnostics, "Credential data reached the CLI log"
+    send.assert_not_called()

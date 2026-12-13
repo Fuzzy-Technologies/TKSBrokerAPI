@@ -502,7 +502,7 @@ def _ReadSettings(path: str) -> dict:
         with open(path, encoding="UTF-8") as stream:
             settings = yaml.safe_load(stream)
 
-    except (OSError, UnicodeError, yaml.YAMLError):
+    except Exception:  # noqa: BLE001 - YAML scalar constructors can raise built-in exceptions containing credentials.
         settings = None
 
     # Raise outside the handler so a secret-bearing parser exception is never chained.
