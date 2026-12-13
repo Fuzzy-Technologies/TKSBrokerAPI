@@ -1,6 +1,6 @@
 # ADR 0001 · One trading workflow across providers
 
-**Proposed** · [Design brief](../architecture.md) · [Connector contract](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169)
+**Accepted** · [Design brief](../architecture.md) · [Connector contract](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169)
 
 ## Context
 

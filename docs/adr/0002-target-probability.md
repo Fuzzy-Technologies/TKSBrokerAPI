@@ -1,6 +1,6 @@
 # ADR 0002 · Preserve the terminal target estimate
 
-**Proposed** · [Design brief](../architecture.md) · [TradeRoutines](../../tksbrokerapi/TradeRoutines.py)
+**Accepted** · [Design brief](../architecture.md) · [TradeRoutines](../../tksbrokerapi/TradeRoutines.py)
 
 ## Context
 
