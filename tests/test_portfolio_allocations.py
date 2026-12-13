@@ -463,3 +463,41 @@ def test_OffsettingUnsupportedCategories(tmp_path, monkeypatch):
     view = client.Overview()
     assert view["stat"]["portfolioCostRUB"] == 1000, "The known broker NAV was changed"
     assert not view["analytics"]["allocationComplete"], "Two unrepresented positions appeared complete"
+
+
+def test_MissingCurrencyName(tmp_path, monkeypatch):
+    """Use the verified currency code when a catalogue row lacks its display name (#135)."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 2, 80),))
+    del client.iList["Currencies"]["USD"]["name"]
+    view = client.Overview(show=False)
+    row = view["stat"]["Currencies"][0]
+    assert (row["name"], row["currency"], row["costRUB"]) == ("USD", "usd", 160)
+    assert view["raw"]["currenciesCurrentPrices"]["usd"]["currentPrice"] == 80
+    assert view["analytics"]["allocationComplete"], "A missing label changed the allocation"
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+def test_CnyShareValuation(tmp_path, monkeypatch, quoted):
+    """Keep a CNY share in the full report even without a separate CNY cash quote (#163)."""
+
+    cash = (("cny", CNY, 1, 10),) if quoted else ()
+    client = Client(tmp_path, monkeypatch, cash, shares=200)
+    client.iList["Shares"]["S"]["currency"] = "cny"
+    client.RequestPortfolio.return_value["positions"][-1]["currentPrice"] = Amount(20, "cny")
+    view = client.Overview(show=False)
+    row = view["stat"]["Shares"][0]
+    assert (row["cost"], row["currency"]) == (20, "cny"), "The native holding changed"
+    assert row["costRUB"] == (200 if quoted else None), "The missing rate became a valuation"
+    assert view["analytics"]["allocationComplete"] is quoted
+
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview", "--output", "check.md"])
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 0, "The full portfolio command failed"
+    report = Path("check.md").read_text(encoding="utf-8")
+    assert "20.00 cny" in report, "The holding vanished from the report"
+    assert ("Incomplete allocation" in report) is not quoted
