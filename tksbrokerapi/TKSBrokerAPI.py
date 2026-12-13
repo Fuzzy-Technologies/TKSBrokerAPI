@@ -95,11 +95,12 @@ import threading
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import ArgumentParser
-from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from collections import Counter, defaultdict
+from decimal import Decimal
+from math import ulp
 from importlib.metadata import version
 from importlib.resources import files
 from multiprocessing import cpu_count
@@ -110,7 +111,7 @@ import requests
 from dateutil.parser import isoparse
 from dateutil.tz import tzlocal
 from mako.template import Template  # Mako Templates for Python (https://www.makotemplates.org/). Mako is a template library provides simple syntax and maximum performance.
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import pycron
 
 # Add the current dir for the local run:
@@ -138,6 +139,9 @@ from tksbrokerapi.transport_errors import (
     ParseSuccessPayload,
     TransportError,
     TransportErrorKind,
+)
+from tksbrokerapi._portfolio import (
+    RUBLE_FIGI, RUBLE_NAME, UNKNOWN_CURRENCY, _CashInstrument, _PortfolioAllocations, _PortfolioCountry,
 )
 
 
@@ -239,6 +243,38 @@ def _ValidateRequestId(request_id: str) -> None:
 
     if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
         raise ValueError("A canonical order request UUID is required")
+
+
+def _PriceText(value, minimum: int = 2) -> str:
+    """Format prices without grouping or exponents, retaining exact wire and decimal values.
+
+    Report prices show at least two decimal places. Candle prices keep at least
+    one place for existing CSV readers. Remove binary noise only within one
+    floating-point step of a broker quotation in billionths.
+    """
+
+    if value is None:
+        return "N/A"
+
+    if isinstance(value, dict):
+        nanounits = int(value["units"]) * 1_000_000_000 + int(value["nano"])
+        number = Decimal(f"{nanounits}e-9")
+
+    elif isinstance(value, (float, np.floating)):
+        price = float(value)
+        nearest_quote = round(price, 9)
+        number = Decimal(str(nearest_quote if abs(price - nearest_quote) <= ulp(price) else value))
+
+    else:
+        number = Decimal(str(value))
+
+    if not number.is_finite():
+        return "N/A"
+
+    whole, _, fraction = format(number if number else Decimal(0), "f").partition(".")
+    fraction = fraction.rstrip("0").ljust(minimum, "0")
+
+    return f"{whole}.{fraction}" if fraction else whole
 
 
 class RateLimiter:
@@ -1693,7 +1729,7 @@ class TinkoffBrokerServer:
                     self.iList[iType][instrument]["figi"],
                     self.iList[iType][instrument]["currency"],
                     self.iList[iType][instrument]["lot"],
-                    "{:.10f}".format(self.iList[iType][instrument]["step"]).rstrip("0").rstrip(".") if self.iList[iType][instrument]["step"] > 0 else 0,
+                    _PriceText(self.iList[iType][instrument]["step"], minimum=0) if self.iList[iType][instrument]["step"] > 0 else 0,
                 ))
 
         infoText = "".join(info)
@@ -1886,7 +1922,8 @@ class TinkoffBrokerServer:
 
     def ShowListOfPrices(self, iList: list, show: bool = True, onlyFiles=False) -> str:
         """
-        Show table contains current prices of given instruments.
+        Show current prices with at least two decimal places in both Markdown and HTML.
+        Keep the available quote precision. Percentage changes use two decimal places.
 
         :param iList: list of instruments looks like `[{some ticker info, "currentPrice": {current prices}}, {...}, ...]`.
                       One item is dict returned by `SearchByTicker(requestPrice=True)` or by `SearchByFIGI(requestPrice=True)` methods.
@@ -1908,16 +1945,16 @@ class TinkoffBrokerServer:
                     item["ticker"],
                     item["figi"],
                     item["type"],
-                    "{:.2f}".format(float(item["currentPrice"]["closePrice"])),
-                    "{:.2f}".format(float(item["currentPrice"]["lastPrice"])),
+                    _PriceText(item["currentPrice"]["closePrice"]),
+                    _PriceText(item["currentPrice"]["lastPrice"]),
                     "{}{:.2f}".format("+" if item["currentPrice"]["changes"] > 0 else "", float(item["currentPrice"]["changes"])),
                     "{} / {}".format(
-                        item["currentPrice"]["limitDown"] if item["currentPrice"]["limitDown"] is not None else "N/A",
-                        item["currentPrice"]["limitUp"] if item["currentPrice"]["limitUp"] is not None else "N/A",
+                        _PriceText(item["currentPrice"]["limitDown"]),
+                        _PriceText(item["currentPrice"]["limitUp"]),
                     ),
                     "{} / {}".format(
-                        item["currentPrice"]["sell"][0]["price"] if item["currentPrice"]["sell"] else "N/A",
-                        item["currentPrice"]["buy"][0]["price"] if item["currentPrice"]["buy"] else "N/A",
+                        _PriceText(item["currentPrice"]["sell"][0]["price"]) if item["currentPrice"]["sell"] else "N/A",
+                        _PriceText(item["currentPrice"]["buy"][0]["price"]) if item["currentPrice"]["buy"] else "N/A",
                     ),
                     item["currency"],
                 ))
@@ -1928,14 +1965,14 @@ class TinkoffBrokerServer:
                 uLogger.info(f"ℹ️ Only instruments with unique FIGIs are shown:\n{infoText}")
 
             if self.pricesFile and (show or onlyFiles):
-                with open(self.pricesFile, "w", encoding="UTF-8") as fH:
+                with open(self.pricesFile, "w", encoding="UTF-8", newline="\n") as fH:
                     fH.write(infoText)
 
                 uLogger.info(f"📄 Price list saved to file: [{os.path.abspath(self.pricesFile)}]")
 
                 if self.useHTMLReports:
                     htmlFilePath = self.pricesFile.replace(".md", ".html") if self.pricesFile.endswith(".md") else self.pricesFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
+                    with open(htmlFilePath, "w", encoding="UTF-8", newline="\n") as fH:
                         fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Current prices", commonCSS=COMMON_CSS, markdown=infoText))
 
                     uLogger.info(f"🌐 Report also converted to HTML file: [{os.path.abspath(htmlFilePath)}]")
@@ -2116,7 +2153,9 @@ class TinkoffBrokerServer:
         :param onlyFiles: if `True`, then does not show the Markdown table in the console but only generates report files.
 
         :return: raw portfolio and statistics. A position has `None` for unavailable FIFO average,
-            expected profit, or profit percentage when either input is missing.
+            expected profit, profit percentage, or RUB valuation when the required input is missing.
+            Each allocation lists its contributing sources. The analytics flag `allocationComplete`
+            checks distinct sources, cash quantities, broker categories and total NAV.
         """
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
@@ -2134,7 +2173,7 @@ class TinkoffBrokerServer:
                 "positions": {},  # raw response from broker: dictionary with current available or blocked currencies and instruments for the client
                 "orders": [],  # raw response from broker: list of dictionaries with all pending (market) orders
                 "stopOrders": [],  # raw response from broker: list of dictionaries with all stop orders
-                "currenciesCurrentPrices": {"rub": {"name": "Российский рубль", "currentPrice": 1.}},  # dict with prices of all currencies in RUB
+                "currenciesCurrentPrices": {"rub": {"name": RUBLE_NAME, "currentPrice": 1.}},  # dict with prices of all currencies in RUB
             },
             "stat": {  # --- some statistics calculated using "raw" sections:
                 "portfolioCostRUB": 0.,  # portfolio cost in RUB (Russian Rouble)
@@ -2159,6 +2198,7 @@ class TinkoffBrokerServer:
                 "funds": {},  # dict with free funds for trading (total - blocked), by all currencies, e.g. {"rub": {"total": 10000.99, "totalCostRUB": 10000.99, "free": 1234.56, "freeCostRUB": 1234.56}, "usd": {"total": 250.55, "totalCostRUB": 15375.80, "free": 125.05, "freeCostRUB": 7687.50}}
             },
             "analytics": {  # --- some analytics of portfolio:
+                "allocationComplete": False,
                 "distrByAssets": {},  # portfolio distribution by assets
                 "distrByCompanies": {},  # portfolio distribution by companies
                 "distrBySectors": {},  # portfolio distribution by sectors
@@ -2202,57 +2242,69 @@ class TinkoffBrokerServer:
             else:
                 continue
 
+        money_balances = defaultdict(float)
+
+        for item in view["raw"]["positions"].get("money", []):
+            money_balances[item["currency"].lower()] += NanoToFloat(item.get("units", 0), item.get("nano", 0))
+
+        cash_instruments = {}
+        cash_rates = defaultdict(set)
+        currency_catalogue = (self.iList or {}).get("Currencies", {})
+        cash_codes = set(money_balances)
+
         # Re-sorting and separating given raw instruments and currencies by type: https://tinkoff.github.io/investAPI/operations/#operation
         # Type of instrument must be only one of supported types in TKS_INSTRUMENTS
-        for item in portfolioResponse["positions"]:
-            if item["instrumentType"] in ("currency", ""):  # Bug #162 fix: 'instrumentType' == '' for USD
-                self._figi = item["figi"]
-                if not self._figi and item["ticker"]:
-                    self._ticker = item["ticker"]
-                    self._figi = self.SearchByTicker()["figi"]  # Get FIGI to avoid warnings
+        for index, item in enumerate(portfolioResponse["positions"]):
+            kind = item.get("instrumentType")
 
-                curr = self.SearchByFIGI(requestPrice=False)
+            if not kind or kind == "currency" or item.get("figi") == RUBLE_FIGI:
+                instrument = _CashInstrument(item, currency_catalogue, cash_codes)
 
-                if curr:
-                    view["raw"]["currenciesCurrentPrices"][curr["nominal"]["currency"]] = {
-                        "name": curr["name"],
-                        "currentPrice": NanoToFloat(
-                            item["currentPrice"]["units"],
-                            item["currentPrice"]["nano"]
-                        ),
-                    }
+                if not kind and instrument["nominal"]["currency"] == UNKNOWN_CURRENCY:
+                    # An untyped security must not turn into a cash holding.
+                    continue
 
-                    view["raw"]["Currencies"].append(item)  # Current price of currency in RUB.
+                cash_instruments[index] = instrument
+                view["raw"]["Currencies"].append(item)
+                code = instrument["nominal"]["currency"]
+                price = _OptionalQuotation(item, "currentPrice")
+                quote_currency = (item.get("currentPrice") or {}).get("currency", "").lower()
 
-                else:
-                    if self.moreDebug:
-                        uLogger.debug("See #127 bug: Since sanctions T-Investment Broker returns an error with some currencies. Trouble with FIGI: [{}].".format(self._figi))  # TODO something with this.
+                if code not in ("rub", UNKNOWN_CURRENCY) and price is not None and price > 0 and quote_currency == "rub":
+                    cash_rates[code].add((price, instrument["name"]))
 
-            elif item["instrumentType"] == "share":
+            elif kind == "share":
                 view["raw"]["Shares"].append(item)
 
-            elif item["instrumentType"] == "bond":
+            elif kind == "bond":
                 view["raw"]["Bonds"].append(item)
 
-            elif item["instrumentType"] == "etf":
+            elif kind == "etf":
                 view["raw"]["Etfs"].append(item)
 
-            elif item["instrumentType"] == "futures":
+            elif kind == "futures":
                 view["raw"]["Futures"].append(item)
 
             else:
                 continue
+
+        for code, candidates in cash_rates.items():
+            if len({price for price, _ in candidates}) == 1:
+                price, name = min(candidates)
+                view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": price}
 
         # how many volumes of currencies (by ISO currency name) are blocked:
         for item in view["raw"]["positions"].get("blocked", []):
             blocked = NanoToFloat(item["units"], item["nano"])
 
             if blocked > 0:
-                view["stat"]["blockedCurrencies"][item["currency"]] = blocked
+                reservations = view["stat"]["blockedCurrencies"]
+                code = item["currency"].lower()
+                reservations[code] = reservations.get(code, 0.) + blocked
 
         # how many volumes of instruments (by FIGI) are blocked:
         positionLimits = view["raw"]["positions"]
-        portfolio_rows = Counter(row["figi"] for row in portfolioResponse["positions"])
+        portfolio_rows = Counter(row.get("figi", "") for row in portfolioResponse["positions"])
         single_complete_limit = {}
         tradable_reservations = defaultdict(int)
         freeBalances = defaultdict(int)
@@ -2286,60 +2338,57 @@ class TinkoffBrokerServer:
         if "rub" in allBlocked.keys():
             view["stat"]["blockedRUB"] = allBlocked["rub"]  # blocked rubles
 
-        # --- saving the current total amount in RUB of all currencies (with ruble), shares, bonds, etfs, futures and currencies:
+        # Every amount used as a RUB subtotal or denominator must be in the same currency.
+        for field in ("totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds",
+                      "totalAmountEtf", "totalAmountFutures", "totalAmountSp", "totalAmountOptions"):
+            currency = (portfolioResponse.get(field) or {}).get("currency")
+
+            if currency and currency.lower() != "rub":
+                raise ValueError(f"Overview requires {field} in RUB")
+
         view["stat"]["allCurrenciesCostRUB"] = NanoToFloat(portfolioResponse["totalAmountCurrencies"]["units"], portfolioResponse["totalAmountCurrencies"]["nano"])
         view["stat"]["sharesCostRUB"] = NanoToFloat(portfolioResponse["totalAmountShares"]["units"], portfolioResponse["totalAmountShares"]["nano"])
         view["stat"]["bondsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountBonds"]["units"], portfolioResponse["totalAmountBonds"]["nano"])
         view["stat"]["etfsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountEtf"]["units"], portfolioResponse["totalAmountEtf"]["nano"])
         view["stat"]["futuresCostRUB"] = NanoToFloat(portfolioResponse["totalAmountFutures"]["units"], portfolioResponse["totalAmountFutures"]["nano"])
-        view["stat"]["portfolioCostRUB"] = (
+        # Include reported categories outside the legacy allocation tables in the fallback NAV.
+        reported_nav = _OptionalQuotation(portfolioResponse, "totalAmountPortfolio")
+        extra_totals = [_OptionalQuotation(portfolioResponse, field) or 0. for field in ("totalAmountSp", "totalAmountOptions")]
+        view["stat"]["portfolioCostRUB"] = reported_nav if reported_nav is not None else (
             view["stat"]["allCurrenciesCostRUB"] +
             view["stat"]["sharesCostRUB"] +
             view["stat"]["bondsCostRUB"] +
             view["stat"]["etfsCostRUB"] +
-            view["stat"]["futuresCostRUB"]
+            view["stat"]["futuresCostRUB"] +
+            sum(extra_totals)
         )
 
         # --- calculating some portfolio statistics:
-        byComp = {}  # distribution by companies
-        bySect = {}  # distribution by sectors
-        byCurr = {}  # distribution by currencies (include RUB)
-        unknownCountryName = "All other countries"  # default name for instruments without "countryOfRisk" and "countryOfRiskName"
-        byCountry = {unknownCountryName: {"cost": 0, "percent": 0.}}  # distribution by countries (currencies are included in their countries)
+        cash_balances = defaultdict(float)
+        cash_costs = defaultdict(float)
+        nav = view["stat"]["portfolioCostRUB"]
 
-        for item in portfolioResponse["positions"]:
-            self._figi = item["figi"]
-            if not self._figi and item["ticker"]:
-                self._ticker = item["ticker"]
-                self._figi = self.SearchByTicker()["figi"]  # Get FIGI to avoid warnings
+        for index, item in enumerate(portfolioResponse["positions"]):
+            instrument = cash_instruments.get(index)
+            is_cash = instrument is not None
+            kind = "currency" if is_cash else item.get("instrumentType")
+            figi = item.get("figi", "")
 
-            if item["figi"] == "RUB000UTSTOM":
-                instrument = item  # fast hack to avoid bug #128 with Russian Rouble not in dump.json
-                instrument["ticker"] = "[RU] Ruble"
-                instrument["instrumentType"] = "currency"
-                instrument["type"] = "Currencies"
-                instrument["isoCurrencyName"] = "rub"
-                instrument["nominal"] = {"currency": "rub", "units": "1", "nano": 0}
-                instrument["step"] = 0.0025
-                instrument["minPriceIncrement"] = {"units": "0", "nano": 2500000}
-                instrument["lot"] = 1
-                instrument["classCode"] = "CETS"
-                instrument["exchange"] = "FX"
-                instrument["isin"] = ""
+            if not is_cash:
+                if kind not in ("share", "etf", "bond", "futures"):
+                    continue
 
-            else:
+                self._figi = figi
+
+                if not figi and item.get("ticker"):
+                    self._ticker = item["ticker"]
+                    self._figi = self.SearchByTicker().get("figi", "")
+
                 instrument = self.SearchByFIGI(requestPrice=False)
 
             if instrument:
-                if item["instrumentType"] == "currency" and instrument["nominal"]["currency"] in allBlocked.keys():
-                    blocked = allBlocked[instrument["nominal"]["currency"]]  # blocked volume of currency
-
-                elif item["instrumentType"] != "currency" and item["figi"] in allBlocked.keys():
-                    blocked = allBlocked[item["figi"]]  # blocked volume of other instruments
-
-                else:
-                    blocked = 0
-
+                currency = (instrument["currency"] if kind in ("share", "etf", "futures") else instrument["nominal"]["currency"]).lower()
+                blocked = allBlocked.get(currency if is_cash else figi, 0)
                 volume = NanoToFloat(item["quantity"]["units"], item["quantity"]["nano"])  # available volume of instrument
                 reported_lots = _OptionalQuotation(item, "quantityLots")
                 lots = volume / instrument["lot"]
@@ -2348,17 +2397,16 @@ class TinkoffBrokerServer:
                     lots = reported_lots
 
                 direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long
-                figi = item["figi"]
                 lotSize = instrument["lot"]
                 balance = freeBalances.get(figi)
                 portfolio_blocked = abs(_OptionalQuotation(item, "blockedLots") or 0)
                 exitDirection = "ORDER_DIRECTION_SELL" if lots >= 0 else "ORDER_DIRECTION_BUY"
                 pending = pendingLots[(figi, exitDirection)]
-                position_blocked = tradable_reservations[figi] if item["instrumentType"] != "currency" else blocked
+                position_blocked = blocked if is_cash else tradable_reservations[figi]
                 reserved_units = position_blocked
                 confirmed_units = None
 
-                if item["instrumentType"] in ("share", "bond", "etf", "futures") and lotSize > 1:
+                if kind in ("share", "bond", "etf", "futures") and lotSize > 1:
                     # Standard balances and reservations are in securities. Some snapshots use lots.
                     # Only increase a balance when a single matching position reconciles in lots.
                     total = abs(balance) + position_blocked if balance is not None else None
@@ -2397,18 +2445,27 @@ class TinkoffBrokerServer:
                     freeUnits = min(freeUnits, max(0, balance if lots >= 0 else -balance))
 
                 availableLots = max(0, int(min(abs(lots), freeUnits / lotSize)))
-                if item.get("blocked") or positionLimits.get("limitsLoadingInProgress"):
+
+                if (item.get("blocked") or positionLimits.get("limitsLoadingInProgress")
+                        or (is_cash and (not figi or not instrument["metadataResolved"]))):
                     availableLots = 0
 
-                curPrice = NanoToFloat(item["currentPrice"]["units"], item["currentPrice"]["nano"])  # current instrument's price
+                curPrice = 1. if is_cash and currency == "rub" else _OptionalQuotation(item, "currentPrice")
                 average = _OptionalQuotation(item, "averagePositionPriceFifo")
                 profit = _OptionalQuotation(item, "expectedYield")
-                currency = instrument["currency"] if (item["instrumentType"] == "share" or item["instrumentType"] == "etf" or item["instrumentType"] == "futures") else instrument["nominal"]["currency"]  # currency name rub, usd, eur etc.
-                cost = curPrice * volume if "currentNkd" not in item.keys() else (curPrice + NanoToFloat(item["currentNkd"]["units"], item["currentNkd"]["nano"])) * volume  # current cost of all volume of instrument in basic asset
-                baseCurrencyName = item["currentPrice"]["currency"]  # name of base currency (rub)
-                countryName = "[{}] {}".format(instrument["countryOfRisk"], instrument["countryOfRiskName"]) if "countryOfRisk" in instrument.keys() and "countryOfRiskName" in instrument.keys() and instrument["countryOfRisk"] and instrument["countryOfRiskName"] else unknownCountryName
-                costRUB = cost if item["instrumentType"] in ("currency", "") else cost * view["raw"]["currenciesCurrentPrices"][currency]["currentPrice"]  # cost in rubles
-                percentCostRUB = 100 * costRUB / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.  # instrument's part in percent of full portfolio cost
+                accrued = _OptionalQuotation(item, "currentNkd") or 0.
+                cost = (curPrice + accrued) * volume if curPrice is not None else None
+                baseCurrencyName = (item.get("currentPrice") or {}).get("currency", "").lower()
+
+                if is_cash and currency == "rub":
+                    baseCurrencyName = "rub"
+
+                quotes = view["raw"]["currenciesCurrentPrices"]
+                quote_code = baseCurrencyName or ("" if is_cash else currency)
+                rate = quotes.get(quote_code, {}).get("currentPrice")
+                costRUB = cost * rate if cost is not None and rate is not None else None
+                percentCostRUB = (100 * costRUB / nav if nav > 0 else 0.) if costRUB is not None else None
+                country_code, countryName = _PortfolioCountry(instrument)
 
                 percent_profit = None
 
@@ -2416,7 +2473,9 @@ class TinkoffBrokerServer:
                     percent_profit = 100 * profit / (average * volume) if average and volume else 0.
 
                 statData = {
-                    "figi": item["figi"],  # FIGI from REST API "GetPortfolio" method
+                    "source": item.get("positionUid") or item.get("instrumentUid") or figi or f"GetPortfolio:{index}",
+                    "countryCode": country_code,
+                    "figi": figi,  # FIGI from REST API "GetPortfolio" method
                     "ticker": instrument["ticker"],  # ticker by FIGI
                     "currency": currency,  # currency name rub, usd, eur etc. for instrument price
                     "volume": volume,  # available volume of instrument
@@ -2424,7 +2483,7 @@ class TinkoffBrokerServer:
                     "lotSize": lotSize,  # sizing terms used by this portfolio snapshot
                     "availableLots": availableLots,  # whole lots available to close in this snapshot
                     "direction": direction,  # direction of an instrument's position: short or long
-                    "blocked": blocked,  # blocked volume of currency or instrument
+                    "blocked": None if is_cash and currency == UNKNOWN_CURRENCY else blocked,
                     "currentPrice": curPrice,  # current instrument's price in basic asset
                     "average": average,  # current average position price
                     "cost": cost,  # current cost of all volume of instrument in basic asset
@@ -2436,82 +2495,64 @@ class TinkoffBrokerServer:
                     "sector": instrument["sector"] if "sector" in instrument.keys() and instrument["sector"] else "other",
                     "name": instrument["name"] if "name" in instrument.keys() else "",  # human-readable names of instruments
                     "isoCurrencyName": instrument["isoCurrencyName"] if "isoCurrencyName" in instrument.keys() else "",  # ISO name for currencies only
-                    "country": countryName,  # e.g. "[RU] Российская Федерация" or unknownCountryName
+                    "country": countryName,
                     "step": instrument["step"],  # minimum price increment
                 }
 
-                # adding distribution by unique countries:
-                if statData["country"] not in byCountry.keys():
-                    byCountry[statData["country"]] = {"cost": costRUB, "percent": percentCostRUB}
-
-                else:
-                    byCountry[statData["country"]]["cost"] += costRUB
-                    byCountry[statData["country"]]["percent"] += percentCostRUB
-
-                if item["instrumentType"] != "currency":
-                    # adding distribution by unique companies:
-                    if statData["name"]:
-                        if statData["name"] not in byComp.keys():
-                            byComp[statData["name"]] = {"ticker": statData["ticker"], "cost": costRUB, "percent": percentCostRUB}
-
-                        else:
-                            byComp[statData["name"]]["cost"] += costRUB
-                            byComp[statData["name"]]["percent"] += percentCostRUB
-
-                    # adding distribution by unique sectors:
-                    if statData["sector"] not in bySect.keys():
-                        bySect[statData["sector"]] = {"cost": costRUB, "percent": percentCostRUB}
-
-                    else:
-                        bySect[statData["sector"]]["cost"] += costRUB
-                        bySect[statData["sector"]]["percent"] += percentCostRUB
-
-                # adding distribution by unique currencies:
-                if currency not in byCurr.keys():
-                    byCurr[currency] = {
-                        "name": view["raw"]["currenciesCurrentPrices"][currency]["name"],
-                        "cost": costRUB,
-                        "percent": percentCostRUB
-                    }
-
-                else:
-                    byCurr[currency]["cost"] += costRUB
-                    byCurr[currency]["percent"] += percentCostRUB
-
                 # saving statistics for every instrument:
-                if item["instrumentType"] == "currency":
+                if is_cash:
+                    statData["metadataResolved"] = instrument["metadataResolved"]
                     view["stat"]["Currencies"].append(statData)
 
-                    # update dict with free funds for trading (total - blocked) by currencies
-                    # e.g. {"rub": {"total": 10000.99, "totalCostRUB": 10000.99, "free": 1234.56, "freeCostRUB": 1234.56}, "usd": {"total": 250.55, "totalCostRUB": 15375.80, "free": 125.05, "freeCostRUB": 7687.50}}
-                    view["stat"]["funds"][currency] = {
-                        "total": round(statData["volume"], 6),
-                        "totalCostRUB": round(statData["cost"], 6),  # total volume cost in rubles
-                        "free": round(statData["volume"] - statData["blocked"], 6),
-                        "freeCostRUB": round(statData["currentPrice"] * (statData["volume"] - statData["blocked"]), 6),  # free volume cost in rubles
-                    }
+                    if currency != UNKNOWN_CURRENCY:
+                        cash_balances[currency] += volume
+                        previous_cost = cash_costs[currency]
+                        cash_costs[currency] = previous_cost + costRUB if previous_cost is not None and costRUB is not None else None
 
-                elif item["instrumentType"] == "share":
+                elif kind == "share":
                     view["stat"]["Shares"].append(statData)
 
-                elif item["instrumentType"] == "bond":
+                elif kind == "bond":
                     view["stat"]["Bonds"].append(statData)
 
-                elif item["instrumentType"] == "etf":
+                elif kind == "etf":
                     view["stat"]["Etfs"].append(statData)
 
-                elif item["instrumentType"] == "futures":
+                elif kind == "futures":
                     view["stat"]["Futures"].append(statData)
 
-                else:
-                    continue
+        # GetPositions can supply the base cash balance even when GetPortfolio omits its row (#71).
+        rub_fallback = money_balances.get("rub") if "rub" not in cash_balances else None
+
+        if rub_fallback is not None:
+            cash_costs["rub"] = rub_fallback
+
+        # A currency reservation applies to the aggregate balance and is subtracted once.
+        for code, volume in (money_balances | cash_balances).items():
+            blocked = view["stat"]["blockedCurrencies"].get(code, 0.)
+            rate = view["raw"]["currenciesCurrentPrices"].get(code, {}).get("currentPrice")
+            total_cost = cash_costs.get(code)
+            free_cost = total_cost
+
+            if blocked:
+                free_cost = total_cost - blocked * rate if total_cost is not None and rate is not None else None
+
+            view["stat"]["funds"][code] = {
+                "total": round(volume, 6),
+                "totalCostRUB": round(total_cost, 6) if total_cost is not None else None,
+                "free": round(volume - blocked, 6),
+                "freeCostRUB": round(free_cost, 6) if free_cost is not None else None,
+            }
 
         # --- total changes in Russian Ruble:
-        view["stat"]["availableRUB"] = view["stat"]["funds"].get("rub", {"total": 0.0}).get("total", 0.0)  # Safe access to RUB funds.
+        view["stat"]["availableRUB"] = round(cash_balances.get("rub", rub_fallback or 0.), 6)
 
         view["stat"]["totalChangesPercentRUB"] = NanoToFloat(view["raw"]["headers"]["expectedYield"]["units"], view["raw"]["headers"]["expectedYield"]["nano"]) if "expectedYield" in view["raw"]["headers"] else 0.
-        startCost = view["stat"]["portfolioCostRUB"] / (1 + view["stat"]["totalChangesPercentRUB"] / 100)
-        view["stat"]["totalChangesRUB"] = view["stat"]["portfolioCostRUB"] - startCost
+        change_percent = view["stat"]["totalChangesPercentRUB"]
+        # A loss of 100% leaves the original capital indeterminate.
+        factor = 1 + change_percent / 100
+        change = nav - nav / factor if factor else None
+        view["stat"]["totalChangesRUB"] = change
 
         # --- pending limit orders sector data:
         uniquePendingOrdersFIGIs = set()  # unique FIGIs of pending limit orders to avoid many times price requests
@@ -2629,81 +2670,17 @@ class TinkoffBrokerServer:
                     "expDate": expDate,  # string with expiration order date and time from UTC format (without nanoseconds part)
                 })
 
-        # --- calculating data for analytics section:
-        # portfolio distribution by assets:
-        view["analytics"]["distrByAssets"] = {
-            "Ruble": {
-                "uniques": 1,
-                "cost": view["stat"]["availableRUB"],
-                "percent": 100 * view["stat"]["availableRUB"] / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.,
-            },
-            "Currencies": {
-                "uniques": len(view["stat"]["Currencies"]),  # all foreign currencies without RUB
-                "cost": view["stat"]["allCurrenciesCostRUB"] - view["stat"]["availableRUB"],
-                "percent": 100 * (view["stat"]["allCurrenciesCostRUB"] - view["stat"]["availableRUB"]) / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.,
-            },
-            "Shares": {
-                "uniques": len(view["stat"]["Shares"]),
-                "cost": view["stat"]["sharesCostRUB"],
-                "percent": 100 * view["stat"]["sharesCostRUB"] / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.,
-            },
-            "Bonds": {
-                "uniques": len(view["stat"]["Bonds"]),
-                "cost": view["stat"]["bondsCostRUB"],
-                "percent": 100 * view["stat"]["bondsCostRUB"] / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.,
-            },
-            "Etfs": {
-                "uniques": len(view["stat"]["Etfs"]),
-                "cost": view["stat"]["etfsCostRUB"],
-                "percent": 100 * view["stat"]["etfsCostRUB"] / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.,
-            },
-            "Futures": {
-                "uniques": len(view["stat"]["Futures"]),
-                "cost": view["stat"]["futuresCostRUB"],
-                "percent": 100 * view["stat"]["futuresCostRUB"] / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.,
-            },
-        }
+        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_balances)
 
-        # portfolio distribution by companies:
-        view["analytics"]["distrByCompanies"]["All money cash"] = {
-            "ticker": "",
-            "cost": view["stat"]["allCurrenciesCostRUB"],
-            "percent": 100 * view["stat"]["allCurrenciesCostRUB"] / view["stat"]["portfolioCostRUB"] if view["stat"]["portfolioCostRUB"] > 0 else 0.,
-        }
-        view["analytics"]["distrByCompanies"].update(byComp)
-
-        # portfolio distribution by sectors:
-        view["analytics"]["distrBySectors"]["All money cash"] = {
-            "cost": view["analytics"]["distrByCompanies"]["All money cash"]["cost"],
-            "percent": view["analytics"]["distrByCompanies"]["All money cash"]["percent"],
-        }
-        view["analytics"]["distrBySectors"].update(bySect)
-
-        # portfolio distribution by currencies:
-        if "rub" not in view["analytics"]["distrByCurrencies"].keys():
-            view["analytics"]["distrByCurrencies"]["rub"] = {"name": "Российский рубль", "cost": 0, "percent": 0}
-
-            if self.moreDebug:
-                uLogger.debug("Fast hack to avoid issues #71 in `Portfolio distribution by currencies` section. Server not returned current available rubles!")
-
-        view["analytics"]["distrByCurrencies"].update(byCurr)
-        view["analytics"]["distrByCurrencies"]["rub"]["cost"] += view["analytics"]["distrByAssets"]["Ruble"]["cost"]
-        view["analytics"]["distrByCurrencies"]["rub"]["percent"] += view["analytics"]["distrByAssets"]["Ruble"]["percent"]
-
-        # portfolio distribution by countries:
-        if "[RU] Российская Федерация" not in view["analytics"]["distrByCountries"].keys():
-            view["analytics"]["distrByCountries"]["[RU] Российская Федерация"] = {"cost": 0, "percent": 0}
-
-            if self.moreDebug:
-                uLogger.debug("Fast hack to avoid issues #71 in `Portfolio distribution by countries` section. Server not returned current available rubles!")
-
-        view["analytics"]["distrByCountries"].update(byCountry)
-        view["analytics"]["distrByCountries"]["[RU] Российская Федерация"]["cost"] += view["analytics"]["distrByAssets"]["Ruble"]["cost"]
-        view["analytics"]["distrByCountries"]["[RU] Российская Федерация"]["percent"] += view["analytics"]["distrByAssets"]["Ruble"]["percent"]
+        if any(extra_totals):
+            view["analytics"]["allocationComplete"] = False
 
         # --- Prepare text statistics overview in human-readable:
         if show or onlyFiles:
             actualOnDate = datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)
+
+            change_value = "n/a" if change is None else f"{'+' if change > 0 else ''}{change:.2f} RUB"
+            change_text = f"* 💸 **Changes:** {change_value} ({'+' if change_percent > 0 else ''}{change_percent:.2f}%)"
 
             # Whatever the value `details`, header not changes:
             info = [
@@ -2715,12 +2692,7 @@ class TinkoffBrokerServer:
             if details in ["full", "positions", "digest"]:
                 info.extend([
                     "* 💰 **Portfolio cost:** {:.2f} RUB\n".format(view["stat"]["portfolioCostRUB"]),
-                    "* 💸 **Changes:** {}{:.2f} RUB ({}{:.2f}%)\n\n".format(
-                        "+" if view["stat"]["totalChangesRUB"] > 0 else "",
-                        view["stat"]["totalChangesRUB"],
-                        "+" if view["stat"]["totalChangesPercentRUB"] > 0 else "",
-                        view["stat"]["totalChangesPercentRUB"],
-                    ),
+                    change_text + "\n\n",
                 ])
 
             if details in ["full", "positions"]:
@@ -2748,20 +2720,23 @@ class TinkoffBrokerServer:
                         percent_text = "n/a" if percent is None else f"{'+' if percent > 0 else ''}{percent:.2f}%"
                         profit_text = f"{'+' if profit > 0 else ''}{profit:.2f} {data['currency']} ({percent_text})"
 
+                    blocked = data["blocked"]
+                    blocked_text = f"{blocked:.2f}" if blocked is not None else "n/a"
+
                     return "| {:<27} | {:>31} | {:<8} | {:>12} | {:>12} | {:>19} | {:<28} |\n".format(
                         "{} [{}]".format(data["ticker"], data["figi"]),
-                        "{:.2f} ({:.2f}) {}".format(
+                        "{:.2f} ({}) {}".format(
                             data["volume"],
-                            data["blocked"],
+                            blocked_text,
                             data["currency"],
                         ) if isCurr else "{:.0f} ({:.0f})".format(
                             data["volume"],
                             data["blocked"],
                         ),
                         "—" if isCurr else "{:.4f}".format(data["lots"]).rstrip("0").rstrip("."),
-                        "{:.2f} {}".format(data["currentPrice"], data["baseCurrencyName"]) if data["currentPrice"] > 0 else "n/a",
+                        "{:.2f} {}".format(data["currentPrice"], data["baseCurrencyName"]) if data["currentPrice"] and data["currentPrice"] > 0 else "n/a",
                         "{:.2f} {}".format(data["average"], data["baseCurrencyName"]) if data["average"] is not None and data["average"] > 0 else "n/a",
-                        "{:.2f} {}".format(data["cost"], data["baseCurrencyName"]),
+                        "{:.2f} {}".format(data["cost"], data["baseCurrencyName"]) if data["cost"] is not None else "n/a",
                         profit_text,
                     )
 
@@ -2881,18 +2856,16 @@ class TinkoffBrokerServer:
                     info.append("\n## 🔔 Total stop-orders: [0]\n")
 
             if details in ["full", "analytics"]:
+                if not view["analytics"]["allocationComplete"]:
+                    info.append("\n**Incomplete allocation.** Priced positions do not reconcile with the broker snapshot.\n")
+
                 # -- Show analytics section:
                 if view["stat"]["portfolioCostRUB"] > 0:
                     info.extend([
                         "\n# 📊 Analytics\n\n"
                         "* 📆 **Actual on date:** [{} UTC]\n".format(actualOnDate),
                         "* 💰 **Current total portfolio cost:** {:.2f} RUB\n".format(view["stat"]["portfolioCostRUB"]),
-                        "* 💸 **Changes:** {}{:.2f} RUB ({}{:.2f}%)\n".format(
-                            "+" if view["stat"]["totalChangesRUB"] > 0 else "",
-                            view["stat"]["totalChangesRUB"],
-                            "+" if view["stat"]["totalChangesPercentRUB"] > 0 else "",
-                            view["stat"]["totalChangesPercentRUB"],
-                        ),
+                        change_text + "\n",
                         "\n## 🎯 Portfolio distribution by assets\n"
                         "\n| Type                               | Uniques | Percent  | Current cost       |\n",
                         "|------------------------------------|---------|----------|--------------------|\n",
@@ -3023,6 +2996,8 @@ class TinkoffBrokerServer:
     def Deals(self, start: str = None, end: str = None, show: bool = False, showCancelled: bool = True, onlyFiles=False) -> tuple[list[dict], dict]:
         """
         Returns history operations between two given dates for current `accountId`.
+        An explicit empty list is a valid result. Missing or failed operation lists raise
+        IncompleteQuery. InvalidDateRange is raised before a broker request.
         If `reportFile` string is not empty then also save human-readable report.
         Shows some statistical data of closed positions.
 
@@ -3039,7 +3014,7 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
 
-        startDate, endDate = GetDatesAsString(start, end, userFormat=TKS_DATE_FORMAT, outputFormat=TKS_DATE_TIME_FORMAT)  # Example: ("2000-01-01T00:00:00Z", "2022-12-31T23:59:59Z")
+        startDate, endDate = _QueryDates(start, end)
 
         if self.moreDebug:
             uLogger.debug("Requesting history of operations. Please wait...")
@@ -3047,7 +3022,7 @@ class TinkoffBrokerServer:
         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetOperations
         dealsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
         self.body = json.dumps({"accountId": self.accountId, "from": startDate, "to": endDate})
-        ops = self.SendAPIRequest(dealsURL, reqType="POST")["operations"]  # list of dict: operations returns by broker
+        ops = _QueryRows(self.SendAPIRequest(dealsURL, reqType="POST"), "operations")
         customStat = {}  # custom statistics in additional to responseJSON
 
         # --- output report in human-readable format:
@@ -3310,10 +3285,15 @@ class TinkoffBrokerServer:
         This method returns last history candles of the current instrument defined by `ticker` or `figi` (FIGI id).
 
         History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`.
+        A valid empty history returns an empty frame with the usual columns. An incomplete
+        block raises IncompleteQuery before writing any file. Invalid ranges and intervals
+        raise InvalidDateRange before creating worker threads.
         Warning! Broker server used ISO UTC time by default.
 
-        If `historyFile` is not `None` then method save history to file, otherwise return only Pandas DataFrame.
-        Also, `historyFile` used to update history with `onlyMissing` parameter.
+        Set `historyFile` to write headerless UTF-8 CSV with LF endings. OHLC fields use
+        fixed-point wire quotations, with at least one decimal place. Saving leaves
+        the returned analytical floats untouched. With `onlyMissing`, retain the
+        existing decimal prices until the corresponding candle is replaced.
 
         See also: `LoadHistory()` and `ShowHistoryChart()` methods.
 
@@ -3329,7 +3309,8 @@ class TinkoffBrokerServer:
         :return: Pandas DataFrame with prices history. Headers of columns are defined by default:
                  `["date", "time", "open", "high", "low", "close", "volume"]`.
         """
-        strStartDate, strEndDate = GetDatesAsString(start, end, userFormat=TKS_DATE_FORMAT, outputFormat=TKS_DATE_TIME_FORMAT)  # example: ("2020-01-01T00:00:00Z", "2022-12-31T23:59:59Z")
+
+        strStartDate, strEndDate = _HistoryDates(start, end, interval)
         strStartDateOriginal = strStartDate  # Save original date
 
         dtStart = datetime.strptime(strStartDate, TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc())  # datetime object from start time string
@@ -3338,11 +3319,8 @@ class TinkoffBrokerServer:
             dtEnd += timedelta(seconds=1)  # adds 1 sec for requests, because day end returned by `TradeRoutines.GetDatesAsString()` is 23:59:59
 
         headers = ["date", "time", "open", "high", "low", "close", "volume"]  # sequence and names of column headers
+        price_columns = ["open", "high", "low", "close"]
         history = None  # empty pandas object for history
-
-        if interval not in TKS_CANDLE_INTERVALS:
-            uLogger.error(f"❌ Invalid `interval` value! Allowed values are: {', '.join(TKS_CANDLE_INTERVALS)}.")
-            raise Exception("Incorrect value")
 
         if not (self._ticker or self._figi):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
@@ -3366,7 +3344,10 @@ class TinkoffBrokerServer:
                     uLogger.debug("--only-missing key present, add only last missing candles...")
                     uLogger.debug("History file will be updated: [{}]".format(os.path.abspath(self.historyFile)))
 
-                tempOld = pd.read_csv(self.historyFile, sep=csvSep, header=None, names=headers)
+                tempOld = pd.read_csv(self.historyFile, sep=csvSep, header=None, names=headers,
+                                      dtype=dict.fromkeys(price_columns, str))
+                tempOld["__quotes"] = tempOld[price_columns].to_dict("records")
+                tempOld[price_columns] = tempOld[price_columns].astype(float)
 
                 tempOld["date"] = pd.to_datetime(tempOld["date"], format="%Y.%m.%d")  # load date "as is"
                 tempOld["date"] = tempOld["date"].dt.strftime("%Y.%m.%d")  # convert date to string
@@ -3389,6 +3370,9 @@ class TinkoffBrokerServer:
             except Exception as e:
                 uLogger.debug(tb.format_exc())
                 uLogger.debug(f"⚠️ An issue occurred while loading file [{os.path.abspath(self.historyFile)}] — possibly due to incorrect format. It will be rewritten. Message: {e}")
+
+        if dtStart >= dtEnd:
+            raise InvalidDateRange("the resume point is outside the requested candle interval")
 
         delta = dtEnd - dtStart  # current UTC time minus last time in file
         deltaMinutes = delta.days * 1440 + delta.seconds // 60  # minutes between start and end dates
@@ -3432,26 +3416,21 @@ class TinkoffBrokerServer:
         with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(blockRanges))) as executor:
             futures = [executor.submit(self._DownloadHistoryBlock, bStart, bEnd, interval) for bStart, bEnd in blockRanges]
 
-            for future in as_completed(futures):
+            # Newer time windows win overlapping candles regardless of worker completion order.
+            for future in reversed(futures):
                 try:
                     bStart, bEnd, responseJSON = future.result()
 
-                    if "code" in responseJSON:
-                        if show and self.moreDebug:
-                            uLogger.debug(f"Block [{bStart} — {bEnd}] returned an error or empty result")
+                except Exception:
+                    # Reject outside the handler so broker details never enter the public error chain.
+                    responseJSON = None
 
-                    elif "candles" in responseJSON:
-                        if start is not None and (start.lower() == "yesterday" or start == end) and interval == "day" and len(responseJSON["candles"]) > 1:
-                            responseJSON["candles"] = responseJSON["candles"][:-1]  # removes last candle for "yesterday" request
+                rows = _QueryRows(responseJSON, "candles")
 
-                        responseJSONs.extend(responseJSON["candles"])
+                if start is not None and (start.lower() == "yesterday" or start == end) and interval == "day" and len(rows) > 1:
+                    rows = rows[:-1]
 
-                    else:
-                        if show and self.moreDebug:
-                            uLogger.debug(f"`candles` key missing in block [{bStart} — {bEnd}]")
-
-                except Exception as e:
-                    uLogger.debug(f"❌ Error while downloading history block: {e}")
+                responseJSONs.extend(rows)
 
         if responseJSONs:
             tempHistory = pd.DataFrame(
@@ -3469,6 +3448,10 @@ class TinkoffBrokerServer:
             )
             tempHistory["date"] = tempHistory["date"].dt.strftime("%Y.%m.%d")
             tempHistory["time"] = tempHistory["time"].dt.strftime("%H:%M")
+
+            if self.historyFile is not None:
+                # Carry original quotations through sorting and de-duplication, outside the analytical columns.
+                tempHistory["__quotes"] = responseJSONs
 
             # Drop duplicates in temp:
             tempHistory.drop_duplicates(subset=["date", "time"], keep="last", inplace=True)
@@ -3503,6 +3486,9 @@ class TinkoffBrokerServer:
             history.drop(columns=["__dt"], inplace=True)
             history.reset_index(drop=True, inplace=True)
 
+            if self.historyFile is not None:
+                quotes = history.pop("__quotes")
+
             if show and self.moreDebug:
                 uLogger.debug("Last 3 rows of received history:\n{}".format(pd.DataFrame.to_string(history[["date", "time", "open", "high", "low", "close", "volume"]][-3:], max_cols=20, index=False)))
 
@@ -3521,16 +3507,13 @@ class TinkoffBrokerServer:
 
         if self.historyFile is not None:
             if history is not None and not history.empty:
-                # Auto-round float values to the actual precision used in data before saving to CSV:
-                columnsToRound = ["open", "high", "low", "close"]
+                exported = history.copy()
 
-                if all(col in history.columns for col in columnsToRound):
-                    combined = pd.Series(np.concatenate([history[col].values for col in columnsToRound]))
-                    precision = DetermineDecimalPrecision(combined)
+                for column in price_columns:
+                    exported[column] = [_PriceText(row[column], minimum=1) for row in quotes]
 
-                    history[columnsToRound] = history[columnsToRound].round(precision)
-
-                history.to_csv(self.historyFile, sep=csvSep, index=False, header=False)
+                exported.to_csv(self.historyFile, sep=csvSep, index=False, header=False,
+                                encoding="utf-8", lineterminator="\n")
 
                 if show:
                     uLogger.info(f"📊 Ticker [{self._ticker}], FIGI [{self._figi}], timeframe: [{interval}], candle history saved to file: [{os.path.abspath(self.historyFile)}]")
@@ -3543,7 +3526,7 @@ class TinkoffBrokerServer:
             if show and self.moreDebug:
                 uLogger.debug("`--output` key is not defined. Parsed history was not saved to file, only a Pandas DataFrame was returned.")
 
-        return history
+        return pd.DataFrame(columns=headers) if history is None else history
 
     def LoadHistory(self, filePath: str, show: bool = True) -> pd.DataFrame:
         """
@@ -5569,6 +5552,72 @@ class TinkoffBrokerServer:
         return view
 
 
+class InvalidDateRange(ValueError):
+    """The requested UTC interval cannot form a valid broker query."""
+
+
+class IncompleteQuery(RuntimeError):
+    """An incomplete result cannot be represented as a successful empty collection."""
+
+
+def _QueryDates(start: str | None, end: str | None) -> tuple[str, str]:
+    """Normalize documented aliases while rejecting ignored or reversed boundaries."""
+
+    explicit = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+
+    if end is not None and not all(isinstance(value, str) and re.fullmatch(explicit, value) for value in (start, end)):
+        raise InvalidDateRange("an explicit end requires two YYYY-MM-DD dates")
+
+    if start is not None and not (
+        isinstance(start, str)
+        and (re.fullmatch(explicit, start) or re.fullmatch(r"-[1-9][0-9]*", start)
+             or start.lower() in ("today", "yesterday", "week", "month", "year"))
+    ):
+        raise InvalidDateRange("invalid UTC start date")
+
+    first, last = GetDatesAsString(start, end, userFormat=TKS_DATE_FORMAT, outputFormat=TKS_DATE_TIME_FORMAT)
+
+    if len(first) != 20 or len(last) != 20 or first >= last:
+        raise InvalidDateRange("dates must exist and the start must not follow the end")
+
+    return first, last
+
+
+def _HistoryDates(start: str | None, end: str | None, interval: str) -> tuple[str, str]:
+    """Reject unsupported intervals and out-of-bounds dates before starting any worker."""
+
+    if not isinstance(interval, str) or interval not in TKS_CANDLE_INTERVALS or interval == "Undefined":
+        raise InvalidDateRange("unsupported candle interval")
+
+    first, last = _QueryDates(start, end)
+
+    if first < "1970-01-01" or (interval != "day" and last.startswith("9999-12-31")):
+        raise InvalidDateRange("history boundaries are outside the supported UTC range")
+
+    return first, last
+
+
+def _QueryRows(payload: dict | None, key: str) -> list[dict]:
+    """Only an explicit list of records, including an empty one, is a complete result."""
+
+    if not isinstance(payload, dict) or "code" in payload or not isinstance(payload.get(key), list):
+        raise IncompleteQuery(f"expected a successful broker response with a {key} list")
+
+    if not all(isinstance(row, dict) for row in payload[key]):
+        raise IncompleteQuery(f"invalid record in {key}")
+
+    if key == "candles":
+        for row in payload[key]:
+            if not row.get("time") or "volume" not in row:
+                raise IncompleteQuery("candle timestamp or volume is missing")
+
+            for column in ("open", "high", "low", "close"):
+                if not isinstance(row.get(column), dict) or not {"units", "nano"}.issubset(row[column]):
+                    raise IncompleteQuery("candle quotation is missing")
+
+    return payload[key]
+
+
 def _HistoryAutoUpdaterWrapper(task: dict) -> None:
     """
     Internal wrapper used in `HistoryAutoUpdater()` for parallel history loading of a single ticker.
@@ -5638,8 +5687,14 @@ def HistoryAutoUpdater(
     if isinstance(tickersList, str):
         tickersList = [tickersList]
 
+    kwargs["start"] = dateStart if dateStart is not None else "-3"
+    kwargs.setdefault("interval", "hour")
+    _HistoryDates(kwargs["start"], kwargs.get("end"), kwargs["interval"])
+
+    if not tickersList or any(not isinstance(item, str) or not item.strip() for item in tickersList):
+        raise ValueError("history auto-update requires an instrument")
+
     try:
-        kwargs["start"] = dateStart if dateStart else "-3"  # Start date for the `History()` method
         kwargs["show"] = False  # Silent mode for the `History()` method
 
         # Create a dir for history files or using the current directory:
@@ -6015,7 +6070,7 @@ def Main(**kwargs):
                         show=True,  # shows all downloaded candles in console
                     )
 
-                    if args.render_chart is not None and dataReceived is not None:
+                    if args.render_chart is not None and dataReceived is not None and not dataReceived.empty:
                         iChart = False if args.render_chart.lower() == "ni" or args.render_chart.lower() == "non-interact" else True
 
                         trader.ShowHistoryChart(

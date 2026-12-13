@@ -1246,6 +1246,7 @@ def FastBBands(
 ) -> Optional[pd.DataFrame]:
     """
     Calculates Bollinger Bands (BBANDS) using a fast NumPy-based implementation.
+    The output keeps the source Series index. Arrays use a positional index.
 
     :param close: Series or array of closing prices.
     :param length: Rolling window size for the moving average and standard deviation. The default is `5`.
@@ -1324,6 +1325,9 @@ def FastBBands(
         bandwidthSeries.name: bandwidthSeries,
         percentSeries.name: percentSeries,
     })
+
+    if isinstance(close, pd.Series):
+        dataFrame.index = close.index
 
     dataFrame.name = f"BBANDS_{lengthParam}_{stdParam}"
     dataFrame.category = "volatility"
@@ -1423,6 +1427,8 @@ def FastPSAR(
 ) -> Optional[pd.DataFrame]:
     """
     Calculates the Parabolic SAR (PSAR) indicator using a fast NumPy-based implementation.
+    Preserve the Series index when either argument supplies one. Two Series
+    must have matching labels in the same order. Arrays use a positional index.
 
     :param high: Series or array of high prices.
     :param low: Series or array of low prices.
@@ -1451,7 +1457,10 @@ def FastPSAR(
     highArray = high.values if isinstance(high, pd.Series) else high
     lowArray = low.values if isinstance(low, pd.Series) else low
 
-    if highArray.size != lowArray.size:
+    if highArray.size != lowArray.size or highArray.size < 2:
+        return None
+
+    if isinstance(high, pd.Series) and isinstance(low, pd.Series) and not high.index.equals(low.index):
         return None
 
     afStart = af0 if af is None else af
@@ -1488,6 +1497,12 @@ def FastPSAR(
         "af": afSeries,
         "reversal": reversalSeries,
     })
+
+    if isinstance(high, pd.Series):
+        dataFrame.index = high.index
+
+    elif isinstance(low, pd.Series):
+        dataFrame.index = low.index
 
     dataFrame.name = "PSAR"
     dataFrame.category = "trend"
@@ -1855,37 +1870,30 @@ def EstimateTargetReachability(
 
 
 def DetermineDecimalPrecision(values: Union[list, np.ndarray, pd.Series], maxDigits: int = 15, sampleSize: int = 100) -> int:
-    """
-    Determines the actual number of decimal digits used in values (not minimal sufficient, but visible).
-    Fast and suitable for float formatting before saving to CSV.
+    """Return the largest visible number of fractional digits in finite float64 values.
 
-    :param values: List, array or Series of floats.
-    :param maxDigits: Max digits to detect (default `15`).
-    :param sampleSize: How many values to sample if an array is large.
-
-    :return: actual max number of digits after the decimal point.
+    Inspect every batch until the requested precision is reached. The historical
+    `sampleSize` argument sets the batch size and never excludes a rare price.
+    This display helper retains the 1.x fixed-point float convention. Invalid or
+    empty input returns zero. Do not use the result to round financial quantities.
     """
+
     try:
-        array = np.asarray(values, dtype=np.float64)  # Convert to NumPy array of float64.
-        array = array[np.isfinite(array)]  # Remove NaN and infinities.
-
-        if len(array) == 0:  # If no valid values — return 0.
-            return 0
-
-        if len(array) > sampleSize:  # If an array is large — subsample randomly.
-            array = np.random.choice(array, size=sampleSize, replace=False)
-
+        array = np.asarray(values, dtype=np.float64).ravel()
+        batch_size = max(1, int(sampleSize))
         result = 0
-        for v in array:
-            s = f"{v:.{maxDigits}f}".rstrip("0").rstrip(".")  # Format float, remove trailing zeros and dot.
 
-            if "." in s:
-                result = max(result, len(s.split(".")[1]))  # Count digits after a decimal point.
+        for start in range(0, array.size, batch_size):
+            batch = array[start:start + batch_size]
 
-            if result >= maxDigits:  # Early exit if max reached.
-                break
+            for value in np.unique(batch[np.isfinite(batch)]):
+                digits = f"{value:.{maxDigits}f}".partition(".")[2].rstrip("0")
+                result = max(result, len(digits))
+
+                if result >= maxDigits:
+                    return result
 
         return result
 
-    except Exception:
-        return 0  # Fallback: return 0 in case of error.
+    except (ValueError, TypeError, OverflowError):
+        return 0

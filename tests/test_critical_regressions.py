@@ -1,0 +1,185 @@
+"""Replay stateful portfolio and ledger transitions at the final broker request boundary."""
+
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from tksbrokerapi import TKSBrokerAPI as broker
+
+
+def Amount(kopecks):
+    """Build a signed, exact RUB amount for the recorded response."""
+
+    sign = -1 if kopecks < 0 else 1
+    units, fraction = divmod(abs(kopecks), 100)
+
+    return {"currency": "rub", "units": str(sign * units), "nano": sign * fraction * 10_000_000}
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    """Use real lookup and payload construction with synthetic instruments and no network."""
+
+    monkeypatch.chdir(tmp_path)
+    catalogue = {section: {} for section in broker.TKS_INSTRUMENTS}
+
+    for ticker, figi, lot in (("FIRST", "id-A", 10), ("SECOND", "id-B", 100_000)):
+        catalogue["Shares"][ticker] = {
+            "ticker": ticker, "figi": figi, "lot": lot, "step": .01, "type": "Shares", "currency": "rub",
+        }
+
+    Path("cache.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    denied = Mock(side_effect=AssertionError("Unexpected broker call"))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", denied)
+    session = broker.TinkoffBrokerServer("fixture", accountId="paper", sandbox=True, defaultCache="cache.json")
+    session.GetCurrentPrices = Mock(return_value={"buy": [], "sell": [], "closePrice": 1, "lastPrice": 1})
+
+    return session
+
+
+@pytest.mark.parametrize("reservation", ["position", "order", "both"])
+def test_RepeatedCloseAndExplicitCancellation(client, reservation):
+    """Observe three lots sold once, zero on repeat and two after an explicit cancellation."""
+
+    held = 50
+    active = True
+    events = []
+
+    def Snapshot():
+        """Return units and broker totals at the current simulation step."""
+
+        events.append(("read", held))
+        portfolio = {field: Amount(0) for field in (
+            "totalAmountCurrencies", "totalAmountBonds", "totalAmountEtf", "totalAmountFutures",
+        )}
+        portfolio["totalAmountShares"] = portfolio["totalAmountPortfolio"] = Amount(held * 100)
+        portfolio["positions"] = [{
+            "figi": "id-A", "instrumentType": "share", "quantity": Amount(held * 100), "currentPrice": Amount(100),
+        }]
+
+        return portfolio
+
+    def Limits():
+        """Model the custody endpoint reporting a reserve in units, or omitting it."""
+
+        blocked = 20 if active and reservation != "order" else 0
+
+        return {"securities": [{"figi": "id-A", "balance": str(held - blocked), "blocked": str(blocked)}]}
+
+    def Pending():
+        """Expose a two-lot sell only to the scenarios with order evidence."""
+
+        if not active or reservation == "position":
+            return []
+
+        return [{
+            "orderId": "working", "figi": "id-A", "direction": "ORDER_DIRECTION_SELL",
+            "lotsRequested": "2", "lotsExecuted": "0", "orderType": "ORDER_TYPE_LIMIT",
+            "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderDate": "2026-01-05T12:00:00Z",
+            "initialSecurityPrice": Amount(120), "currency": "rub",
+        }]
+
+    def Send(url, **kwargs):
+        """Apply each recorded submission to the next read, without an actual broker."""
+
+        nonlocal held, active
+        payload = json.loads(client.body)
+        method = url.rsplit("/", 1)[-1]
+        assert payload["accountId"] == "paper", "The operation left the simulated account"
+
+        if method == "CancelOrder":
+            assert payload["orderId"] == "working" and active, "Unexpected cancellation"
+            active = False
+            events.append(("cancel", held))
+
+            return {"time": "2026-01-05T12:01:00Z"}
+
+        assert method == "PostOrder" and payload["instrumentId"] == "id-A", "Wrong endpoint or instrument"
+        assert payload["direction"] == "ORDER_DIRECTION_SELL", "Position close reversed direction"
+        lots = int(payload["quantity"])
+        events.append(("sell", lots))
+        held -= 10 * lots
+
+        return {"orderId": "closed", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": str(lots)}
+
+    client.RequestPortfolio = Snapshot
+    client.RequestPositions = Limits
+    client.RequestPendingOrders = Pending
+    client.RequestStopOrders = list
+    client.SendAPIRequest = Send
+    client.CloseTrades(["FIRST"])
+    client.CloseTrades(["FIRST"])
+    assert events == [("read", 50), ("sell", 3), ("read", 20)], "Repeat consumed reserved lots or cancelled an order"
+    assert held == 20 and active, "The original reservation was disturbed"
+
+    if reservation != "position":
+        client.CloseAllByFIGI("id-A")
+        assert events[3:] == [("read", 20), ("cancel", 20), ("read", 20), ("sell", 2)], "Missing post-cancel refresh"
+        assert held == 0 and not active, "Cancellation did not release the last two lots"
+
+
+def test_InstrumentSwitchAtSubmission(client):
+    """Switch between explicit ticker and FIGI selections on the same live object."""
+
+    submitted = []
+
+    def Send(url, **kwargs):
+        """Record the serialized request after lookup and order validation."""
+
+        assert url.endswith("/PostOrder"), "Unexpected transport call"
+        submitted.append(json.loads(client.body))
+
+        return {"orderId": str(len(submitted)), "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}
+
+    client.SendAPIRequest = Send
+    client.ticker = "FIRST"
+    client.BuyLimit(lots=1, targetPrice=100)
+    client.ticker, client.figi = "", "id-B"
+    client.BuyLimit(lots=2, targetPrice=101)
+    client.ticker, client.figi = "FIRST", ""
+    client.BuyLimit(lots=3, targetPrice=102)
+    pairs = [(order["instrumentId"], order["quantity"]) for order in submitted]
+    assert pairs == [("id-A", "1"), ("id-B", "2"), ("id-A", "3")], "A prior selection leaked into an order"
+    assert len({order["orderId"] for order in submitted}) == 3, "Distinct orders shared a request key"
+
+
+@pytest.mark.parametrize(("estimate", "posted"), [(21, 20), (20, 21), (20, 20), (0, 0)])
+def test_LateFeeInOperationsLedger(client, estimate, posted):
+    """Observe delayed posting, a real zero and repeated ledger snapshots without replaying a fill."""
+
+    clock = 0
+    calls = []
+    purchase = {
+        "figi": "id-A", "date": "2026-01-05T12:00:00Z", "quantity": "10", "state": "OPERATION_STATE_EXECUTED",
+        "operationType": "OPERATION_TYPE_BUY", "payment": Amount(-2000),
+    }
+    fee = dict(purchase, quantity="0", operationType="OPERATION_TYPE_BROKER_FEE", payment=Amount(-posted))
+
+    def Send(url, **kwargs):
+        """Publish the actual charge only when simulated time reaches the second read."""
+
+        method = url.rsplit("/", 1)[-1]
+        calls.append(method)
+
+        if method == "PostOrder":
+            return {"orderId": "fill", "lotsExecuted": "1", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+                    "initialCommission": Amount(estimate), "executedCommission": Amount(0)}
+
+        assert method == "GetOperations", "The ledger read triggered an unrelated request"
+
+        return {"operations": [purchase, fee] if clock >= 35 and posted else [purchase]}
+
+    client.SendAPIRequest = Send
+    client.ticker = "FIRST"
+    receipt = client.BuyLimit(lots=1, targetPrice=2)
+
+    for clock, expected in ((0, 0), (35, posted), (70, posted)):
+        operations, stats = client.Deals("2026-01-05", "2026-01-05", onlyFiles=True)
+        assert len(operations) == 1 + bool(expected), "Wrong ledger cardinality"
+        assert round(stats["brokerCom"]["rub"] * 100) == -expected, "Fee estimate replaced an actual charge"
+        assert stats["buyTotal"]["rub"] == -20, "Commission changed the purchase amount"
+
+    assert receipt["initialCommission"] == Amount(estimate) and receipt["executedCommission"] == Amount(0)
+    assert calls == ["PostOrder", "GetOperations", "GetOperations", "GetOperations"], "The fill was resubmitted"

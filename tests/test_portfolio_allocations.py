@@ -1,0 +1,503 @@
+"""Reconcile portfolio allocations against independent offline source and report oracles."""
+
+import json
+import re
+import sys
+from collections import Counter
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+import tksbrokerapi.TKSBrokerAPI as broker
+
+RUB, USD, EUR, CNY = "RUB000UTSTOM", "BBG0013HGFT4", "BBG0013HJJ31", "BBG0013HRTL0"
+CASH = "All money cash"
+UNKNOWN = "Unknown country"
+MIXED = (("rub", RUB, 3699, 1), ("usd", USD, 1, 53), ("eur", EUR, 1, 41), ("cny", CNY, 1, 5))
+OFFSET = (("rub", RUB, 100, 1), ("usd", USD, 1, 60), ("eur", EUR, 1, 40))
+
+
+def Amount(value, currency="rub"):
+    """Build a whole-unit broker amount."""
+
+    return {"currency": currency, "units": str(value), "nano": 0}
+
+
+def Client(tmp_path, monkeypatch, cash, missing=(), shares=0, mixed=False):
+    """Provide an isolated broker snapshot with no transport or account access."""
+
+    monkeypatch.chdir(tmp_path)
+    catalogue = {section: {} for section in ("Shares", "Futures", "Etfs", "Bonds", "Currencies")}
+    positions = []
+    countries = {"rub": "RU", "usd": "US", "eur": "EU", "cny": "CN"}
+
+    for code, figi, units, rate in cash:
+        positions.append({
+            "figi": figi, "instrumentType": "currency",
+            "quantity": {"units": str(units), "nano": 0}, "currentPrice": Amount(rate),
+        })
+
+        if code not in missing:
+            catalogue["Currencies"][code.upper()] = {
+                "figi": figi, "ticker": code.upper(), "lot": 1, "step": .01,
+                "nominal": Amount(1, code), "countryOfRisk": countries[code], "name": code.upper(),
+            }
+
+    for section, kind, figi, value, sector in (
+        ("Shares", "share", "S", shares, "Energy"),
+        ("Bonds", "bond", "B", 1980 if mixed else 0, "Banks"),
+        ("Etfs", "etf", "F", 802 if mixed else 0, "Funds"),
+    ):
+        if value:
+            catalogue[section][figi] = {
+                "figi": figi, "ticker": figi, "currency": "rub", "type": section, "name": figi,
+                "lot": 1, "step": .01, "sector": sector, "nominal": Amount(1000),
+                "countryOfRisk": "RU", "countryOfRiskName": "Russia" if figi == "S" else "Russian Federation",
+            }
+            positions.append({"figi": figi, "instrumentType": kind, "quantity": Amount(1), "currentPrice": Amount(value)})
+
+            if kind == "bond":
+                positions[-1]["currentNkd"] = Amount(20)
+
+    # The 1.x constructor refreshes a completely empty catalogue, even offline.
+    catalogue["Shares"]["UNHELD"] = {"figi": "UNHELD", "ticker": "UNHELD", "lot": 1, "step": .01}
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", Mock(side_effect=AssertionError("Unexpected broker call")))
+    Path("cache.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    client = broker.TinkoffBrokerServer(token="fake", accountId="fixture", defaultCache="cache.json", sandbox=True)
+    cash_value = sum(units * rate for _, _, units, rate in cash)
+    client.RequestPortfolio = Mock(return_value={
+        "positions": positions, "totalAmountCurrencies": Amount(cash_value), "totalAmountShares": Amount(shares),
+        "totalAmountBonds": Amount(2000 if mixed else 0), "totalAmountEtf": Amount(802 if mixed else 0),
+        "totalAmountFutures": Amount(0), "totalAmountPortfolio": Amount(shares + cash_value + (2802 if mixed else 0)),
+        "expectedYield": Amount(0),
+    })
+    client.RequestPositions = Mock(return_value={
+        "money": [Amount(units, code) for code, _, units, _ in reversed(cash)], "blocked": [],
+    })
+    client.RequestPendingOrders = client.RequestStopOrders = Mock(return_value=[])
+
+    return client
+
+
+def Label(group, key):
+    """Compare stable currency and country codes across localized display labels."""
+
+    if group == "Companies" and key.startswith("["):
+        return key.split("] ", 1)[1]
+
+    if group in ("Countries", "Currencies") and key.startswith("["):
+        return key[1:key.index("]")]
+
+    return key
+
+
+def CheckAllocations(view, expected, nav):
+    """Check constituents, multiplicity, absolute values and weights before display rounding."""
+
+    assert view["stat"]["portfolioCostRUB"] == nav, "The broker NAV changed"
+    assert view["analytics"]["allocationComplete"], "The complete fixture failed reconciliation"
+
+    for group, rows in expected.items():
+        buckets = view["analytics"]["distrBy" + group]
+        active = [(Label(group, key), row) for key, row in buckets.items() if row["cost"] or row["sources"]]
+        assert len(active) == len(rows) and dict(active).keys() == rows.keys(), f"Unexpected {group} buckets"
+
+        for key, bucket in active:
+            cost, percent, sources = rows[key]
+            assert Counter(bucket["sources"]) == Counter(sources), f"Incorrect sources in {group}/{key}"
+            assert bucket["cost"] == cost, f"Incorrect RUB value in {group}/{key}"
+            assert bucket["percent"] == pytest.approx(percent), f"Incorrect weight in {group}/{key}"
+
+        assert sum(row["cost"] for row in buckets.values()) == nav, f"{group} NAV mismatch"
+        assert sum(row["percent"] for row in buckets.values()) == pytest.approx(100), f"{group} weight mismatch"
+
+
+def CheckReports(monkeypatch, client, view, expected):
+    """Exercise the CLI parser, Markdown file and embedded HTML tables separately."""
+
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview-analytics", "--html", "--output", "check.md"])
+    output = Mock()
+    monkeypatch.setattr(broker.uLogger, "info", output)
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 0, "The analytics CLI exited unsuccessfully"
+    reports = {
+        "CLI": "\n".join(str(call.args[0]) for call in output.call_args_list),
+        "Markdown": Path("check.md").read_text(encoding="utf-8"),
+        "HTML": Path("check.html").read_text(encoding="utf-8"),
+    }
+
+    for group, rows in expected.items():
+        python_rows = {
+            Label(group, key): (row["cost"], round(row["percent"], 2))
+            for key, row in view["analytics"]["distrBy" + group].items() if row["cost"]
+        }
+        oracle = {key: (cost, percent) for key, (cost, percent, _) in rows.items()}
+
+        for name, report in reports.items():
+            table = report.split("Portfolio distribution by " + group.lower(), 1)[1].split("## ", 1)[0]
+            pattern = r"\|\s*([^|\n]+?)\s*\|\s*(?:\d+\s*\|\s*)?([-0-9.]+)%\s*\|\s*([-0-9.]+) rub"
+            parsed = re.findall(pattern, table)
+            seen = {Label(group, key): (float(cost), float(percent)) for key, percent, cost in parsed}
+            assert len(parsed) == len(rows) and seen == oracle, f"Wrong {group} table in {name}"
+            assert seen == python_rows, f"{name} and Python disagree on {group}"
+
+
+@pytest.mark.parametrize("missing", [(), ("usd", "eur"), ("rub", "usd", "eur")])
+def test_MixedAllocations(tmp_path, monkeypatch, missing):
+    """Keep foreign cash visible and count the bond coupon exactly once."""
+
+    client = Client(tmp_path, monkeypatch, MIXED, missing, shares=3400, mixed=True)
+    client.RequestPositions.return_value["blocked"] = [Amount(1, "usd")]
+    original = deepcopy(client.RequestPortfolio.return_value)
+    view = client.Overview()
+    expected = {
+        "Currencies": {"rub": (9901, 99.01, [RUB, "S", "B", "F"]), "usd": (53, .53, [USD]),
+                       "eur": (41, .41, [EUR]), "cny": (5, .05, [CNY])},
+        "Countries": {"RU": (9901, 99.01, [RUB, "S", "B", "F"]), "CN": (5, .05, [CNY])},
+        "Assets": {"Ruble": (3699, 36.99, [RUB]), "Currencies": (99, .99, [USD, EUR, CNY]),
+                   "Shares": (3400, 34, ["S"]), "Bonds": (2000, 20, ["B"]), "Etfs": (802, 8.02, ["F"])},
+        "Sectors": {CASH: (3798, 37.98, [RUB, USD, EUR, CNY]), "Energy": (3400, 34, ["S"]),
+                    "Banks": (2000, 20, ["B"]), "Funds": (802, 8.02, ["F"])},
+    }
+
+    if missing:
+        expected["Countries"][UNKNOWN] = (94, .94, [USD, EUR])
+
+    else:
+        expected["Countries"].update({"US": (53, .53, [USD]), "EU": (41, .41, [EUR])})
+
+    CheckAllocations(view, expected, 10000)
+    CheckReports(monkeypatch, client, view, expected)
+    assert original == client.RequestPortfolio.return_value, "Overview modified the raw snapshot"
+    assert view["stat"]["funds"]["usd"] == {"total": 1, "free": 0, "totalCostRUB": 53, "freeCostRUB": 0}
+    assert view["stat"]["Currencies"][1]["blocked"] == 1, "Reserved foreign cash was dropped"
+
+
+def test_OffsettingErrors(tmp_path, monkeypatch):
+    """Duplicated RUB and missing USD/EUR cancel exactly in 1.6 despite the wrong allocations."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, ("rub", "usd", "eur"), shares=800)
+    view = client.Overview()
+    expected = {
+        "Currencies": {"rub": (900, 90, [RUB, "S"]), "usd": (60, 6, [USD]), "eur": (40, 4, [EUR])},
+        "Countries": {"RU": (900, 90, [RUB, "S"]), UNKNOWN: (100, 10, [USD, EUR])},
+        "Assets": {"Ruble": (100, 10, [RUB]), "Currencies": (100, 10, [USD, EUR]), "Shares": (800, 80, ["S"])},
+        "Sectors": {CASH: (200, 20, [RUB, USD, EUR]), "Energy": (800, 80, ["S"])},
+        "Companies": {CASH: (200, 20, [RUB, USD, EUR]), "S": (800, 80, ["S"])},
+    }
+    amounts = {code: (row["cost"], row["percent"]) for code, row in view["analytics"]["distrByCurrencies"].items()}
+    assert amounts == {"rub": (900, 90), "usd": (60, 6), "eur": (40, 4)}, "A correct total hides wrong buckets"
+    CheckAllocations(view, expected, 1000)
+    CheckReports(monkeypatch, client, view, expected)
+
+
+@pytest.mark.parametrize(("missing", "blank", "reserved"), [
+    ((), False, 0), (("usd", "eur"), False, 0), (("usd", "eur"), False, 1),
+    ((), True, 0), (("rub",), False, 0),
+])
+def test_PreserveBalances(tmp_path, monkeypatch, missing, blank, reserved):
+    """Cover the five independent cash-detail regressions from the legacy client."""
+
+    cash = (("rub", RUB, 500, 1), ("usd", USD, 2, 80), ("eur", EUR, 3, 90), ("cny", CNY, 5, 12))
+    client = Client(tmp_path, monkeypatch, cash, missing)
+
+    if blank:
+        client.RequestPortfolio.return_value["positions"][1]["instrumentType"] = ""
+
+    if reserved:
+        client.RequestPositions.return_value["blocked"] = [Amount(reserved, "usd")]
+
+    view = client.Overview(details="positions", onlyFiles=True)
+    detail = view["stat"]["Currencies"]
+    report = Path(client.overviewPositionsFile).read_text(encoding="utf-8")
+    assert len(view["raw"]["Currencies"]) == len(detail) == 4, "A lookup filtered a cash position"
+    assert view["analytics"]["allocationComplete"], "The cash marks must reconcile to RUB 990"
+
+    for row, (code, figi, units, rate) in zip(detail, cash, strict=True):
+        blocked = reserved if code == "usd" else 0
+        assert (row["source"], row["currency"], row["volume"], row["blocked"]) == (figi, code, units, blocked)
+        assert row["costRUB"] == units * rate and report.count(figi) == 1, "The detail report lost a holding"
+        assert view["stat"]["funds"][code]["freeCostRUB"] == (units - blocked) * rate, "Wrong free cash"
+
+        if code in missing:
+            assert not row["metadataResolved"] and row["availableLots"] == 0, "Display metadata enabled trading"
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_PureRuble(tmp_path, monkeypatch, fallback):
+    """Use one RUB source even when the balance endpoint is its only source."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, 1000, 1),), ("rub",))
+
+    if fallback:
+        client.RequestPortfolio.return_value["positions"] = []
+
+    view = client.Overview()
+    single = (1000, 100, ["GetPositions:rub" if fallback else RUB])
+    expected = {"Currencies": {"rub": single}, "Countries": {"RU": single},
+                "Assets": {"Ruble": single}, "Sectors": {CASH: single}}
+    CheckAllocations(view, expected, 1000)
+    CheckReports(monkeypatch, client, view, expected)
+
+
+def test_NoRubleCash(tmp_path, monkeypatch):
+    """Do not invent a RUB cash contribution for a foreign-currency-only account."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 1, 60),))
+    view = client.Overview()
+    single = (60, 100, [USD])
+    expected = {"Currencies": {"usd": single}, "Countries": {"US": single},
+                "Assets": {"Currencies": single}, "Sectors": {CASH: single}}
+    CheckAllocations(view, expected, 60)
+    CheckReports(monkeypatch, client, view, expected)
+    assert view["analytics"]["distrByAssets"]["Ruble"]["uniques"] == 0, "Invented a RUB position"
+
+
+def test_ZeroNav(tmp_path, monkeypatch):
+    """Keep weights zero when the snapshot has no value."""
+
+    client = Client(tmp_path, monkeypatch, ())
+    client.RequestPortfolio.return_value["expectedYield"] = Amount(-100)
+    view = client.Overview(onlyFiles=True, details="analytics")
+    assert view["stat"]["portfolioCostRUB"] == 0, "Empty portfolio has nonzero NAV"
+
+    for group, rows in view["analytics"].items():
+        if group.startswith("distrBy"):
+            assert all(row["percent"] == 0 and not row["sources"] for row in rows.values()), "Invented allocation"
+
+
+def test_StructuredNoteOutsideLegacyCategories(tmp_path, monkeypatch):
+    """Use the broker NAV when legacy categories miss a structured note."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, 900, 1),))
+    snapshot = client.RequestPortfolio.return_value
+    snapshot["totalAmountPortfolio"] = Amount(1000)
+    snapshot["totalAmountSp"] = Amount(100)
+    snapshot["positions"].append({"figi": "NOTE", "instrumentType": "structured_note",
+                                  "quantity": Amount(1), "currentPrice": Amount(100)})
+    view = client.Overview(onlyFiles=True, details="analytics")
+    assert view["stat"]["portfolioCostRUB"] == 1000, "Dropped an unrepresented category from the denominator"
+    assert view["analytics"]["distrByCurrencies"]["rub"]["percent"] == 90, "Rescaled incomplete allocations"
+    assert not view["analytics"]["allocationComplete"], "Partial data reported as complete"
+    report = Path(client.overviewAnalyticsFile).read_text(encoding="utf-8")
+    assert "Incomplete allocation" in report and "90.00%" in report, "The report concealed incomplete attribution"
+
+
+def test_StableIdentityWithoutFigi(tmp_path, monkeypatch):
+    """Resolve the currency by UID without authorizing an unidentified trade."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 1, 60),))
+    client.iList["Currencies"]["USD"]["uid"] = "FOREIGN"
+    position = client.RequestPortfolio.return_value["positions"][0]
+    del position["figi"]
+    position.update(instrumentUid="FOREIGN", positionUid="P1", instrumentType="")
+    view = client.Overview()
+    row = view["stat"]["Currencies"][0]
+    assert (row["currency"], row["availableLots"], row["source"]) == ("usd", 0, "P1")
+    assert view["analytics"]["distrByCurrencies"]["usd"]["sources"] == ["P1"]
+
+
+def test_AmbiguousCurrencies(tmp_path, monkeypatch):
+    """Never infer the identity of two indistinguishable balances from response order."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, ("rub", "usd", "eur"), shares=800)
+    positions = client.RequestPortfolio.return_value["positions"]
+    positions[1]["figi"], positions[2]["figi"] = "X", "Y"
+    view = client.Overview(onlyFiles=True, details="positions")
+    unknown = view["analytics"]["distrByCurrencies"]["unknown"]
+    assert unknown["sources"] == ["X", "Y"] and unknown["cost"] == 100, "Ambiguous cash was guessed or dropped"
+    assert view["stat"]["funds"]["usd"]["freeCostRUB"] is None, "A missing FX rate became executable"
+    assert all(row["availableLots"] == 0 for row in view["stat"]["Currencies"]), "Unknown cash enabled trading"
+
+
+def test_SplitBalance(tmp_path, monkeypatch):
+    """Deduct an aggregate reservation once even with two custody rows."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 2, 60), ("usd", USD, 3, 60)), ("usd",))
+    client.RequestPositions.return_value["blocked"] = [Amount(1, "usd"), Amount(1, "usd")]
+    first, second = client.RequestPortfolio.return_value["positions"]
+    first["positionUid"], second["positionUid"] = "A", "B"
+    view = client.Overview()
+    funds = view["stat"]["funds"]["usd"]
+    assert funds == {"total": 5, "free": 3, "totalCostRUB": 300, "freeCostRUB": 180}, "Reservation counted twice"
+    assert view["analytics"]["distrByCurrencies"]["usd"]["sources"] == ["A", "B"]
+    assert view["analytics"]["allocationComplete"], "Distinct custody rows were treated as duplicate sources"
+
+
+def test_UnpricedCurrency(tmp_path, monkeypatch):
+    """Report unpriced cash without deriving a fictitious rate from the category total."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, ("usd", "eur"), shares=800)
+    del client.RequestPortfolio.return_value["positions"][1]["currentPrice"]
+    view = client.Overview(details="positions", onlyFiles=True)
+    assert not view["analytics"]["allocationComplete"], "Unpriced cash passed reconciliation"
+    assert view["stat"]["funds"]["usd"]["totalCostRUB"] is None, "A missing mark became a zero valuation"
+    assert view["stat"]["Currencies"][1]["costRUB"] is None, "A missing price became a marked asset"
+    assert view["analytics"]["distrByCurrencies"]["rub"]["percent"] == 90, "A partial portfolio was rescaled"
+
+
+def test_FallbackIdentifiersMatchCatalogue():
+    """Limit the offline identity fallback to evidence in the broker catalogue fixture."""
+
+    from tksbrokerapi._portfolio import _CASH_FIGI_CODES
+
+    catalogue = json.loads(Path(__file__).with_name("InstrumentsDump.json").read_text(encoding="utf-8"))
+    observed = {row["figi"]: row["nominal"]["currency"] for row in catalogue["Currencies"].values()}
+    assert _CASH_FIGI_CODES.items() <= observed.items(), "An unsupported currency mapping entered the fallback"
+
+
+@pytest.mark.parametrize("kind", [None, ""])
+def test_UntypedSecurity(tmp_path, monkeypatch, kind):
+    """Missing type alone does not establish that a holding is cash."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, shares=800)
+    security = client.RequestPortfolio.return_value["positions"][-1]
+    security["figi"] = "UNLISTED"
+
+    if kind is None:
+        del security["instrumentType"]
+
+    else:
+        security["instrumentType"] = kind
+
+    view = client.Overview()
+    assert not view["analytics"]["allocationComplete"], "An unclassified security passed reconciliation"
+    assert len(view["raw"]["Currencies"]) == len(view["stat"]["Currencies"]) == 3, "A security became cash"
+    assert view["analytics"]["distrBySectors"][CASH]["cost"] == 200, "The cash bucket contains untyped exposure"
+
+
+def test_ForeignDenominator(tmp_path, monkeypatch):
+    """Reject a non-RUB broker total rather than combining incompatible currencies."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, shares=800)
+    client.RequestPortfolio.return_value["totalAmountPortfolio"] = Amount(10, "usd")
+
+    with pytest.raises(ValueError, match="totalAmountPortfolio in RUB"):
+        client.Overview()
+
+
+def test_UndefinedStartingCapital(tmp_path, monkeypatch):
+    """Keep the supplied percentage visible even when the absolute change cannot be reconstructed."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, shares=800)
+    client.RequestPortfolio.return_value["expectedYield"] = Amount(-100)
+    view = client.Overview(details="analytics", onlyFiles=True)
+    assert view["stat"]["totalChangesRUB"] is None, "A full loss implies no unique starting capital"
+    report = Path(client.overviewAnalyticsFile).read_text(encoding="utf-8")
+    assert "n/a (-100.00%)" in report, "The rendered report fabricated the change in RUB"
+
+
+@pytest.mark.parametrize("change", ["duplicate_figi", "duplicate_position", "different_balances", "conflict", "swapped"])
+def test_CashIdentityReconciliation(tmp_path, monkeypatch, change):
+    """Distinguish source and currency substitutions even when all RUB amounts still add up."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, ("rub", "usd", "eur"), shares=800)
+    usd, eur = client.RequestPortfolio.return_value["positions"][1:3]
+
+    if change == "duplicate_figi":
+        eur["figi"] = USD
+
+    elif change == "duplicate_position":
+        usd["positionUid"] = eur["positionUid"] = "DUPLICATE"
+
+    elif change == "different_balances":
+        usd["positionUid"] = "A"
+        eur.update(positionUid="B", figi=USD)
+
+    elif change == "conflict":
+        eur.update(positionUid="B", figi=USD, isoCurrencyName="eur")
+
+    else:
+        usd["ticker"], eur["ticker"] = "USD", "EUR"
+        usd["figi"], eur["figi"] = EUR, USD
+
+    view = client.Overview(details="analytics", onlyFiles=True)
+    analytics = view["analytics"]
+    assert sum(row["cost"] for row in analytics["distrByCurrencies"].values()) == 1000, "NAV residual changed"
+    assert not analytics["allocationComplete"], "A matching total hid inconsistent cash identities"
+    assert "Incomplete allocation" in Path(client.overviewAnalyticsFile).read_text(encoding="utf-8")
+
+    if change in ("conflict", "swapped"):
+        row = view["stat"]["Currencies"][2]
+        assert row["currency"] == "unknown" and not row["availableLots"], "Conflicting cash became actionable"
+
+
+@pytest.mark.parametrize("field", ["totalAmountSp", "totalAmountOptions"])
+def test_FallbackNavIncludesOtherCategories(tmp_path, monkeypatch, field):
+    """Keep the original denominator when standalone subtotals are the only valuation source."""
+
+    client = Client(tmp_path, monkeypatch, (("rub", RUB, 900, 1),))
+    snapshot = client.RequestPortfolio.return_value
+    del snapshot["totalAmountPortfolio"]
+    snapshot[field] = Amount(100)
+    view = client.Overview()
+    assert view["stat"]["portfolioCostRUB"] == 1000, "The fallback denominator lost an unrepresented category"
+    assert view["analytics"]["distrByCurrencies"]["rub"]["percent"] == 90, "The marked fraction was rescaled"
+    assert not view["analytics"]["allocationComplete"], "Partial attribution appeared complete"
+
+
+@pytest.mark.parametrize("field", ["totalAmountCurrencies", "totalAmountShares", "totalAmountSp"])
+def test_ForeignFallbackSubtotal(tmp_path, monkeypatch, field):
+    """Reject mixed denominations before summing the fallback NAV."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, shares=800)
+    snapshot = client.RequestPortfolio.return_value
+    del snapshot["totalAmountPortfolio"]
+    snapshot[field] = Amount(100, "usd")
+
+    with pytest.raises(ValueError, match=f"{field} in RUB"):
+        client.Overview()
+
+
+def test_OffsettingUnsupportedCategories(tmp_path, monkeypatch):
+    """Unrepresented categories do not disappear when their net value is zero."""
+
+    client = Client(tmp_path, monkeypatch, OFFSET, shares=800)
+    client.RequestPortfolio.return_value.update(totalAmountSp=Amount(100), totalAmountOptions=Amount(-100))
+    view = client.Overview()
+    assert view["stat"]["portfolioCostRUB"] == 1000, "The known broker NAV was changed"
+    assert not view["analytics"]["allocationComplete"], "Two unrepresented positions appeared complete"
+
+
+def test_MissingCurrencyName(tmp_path, monkeypatch):
+    """Use the verified currency code when a catalogue row lacks its display name (#135)."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 2, 80),))
+    del client.iList["Currencies"]["USD"]["name"]
+    view = client.Overview(show=False)
+    row = view["stat"]["Currencies"][0]
+    assert (row["name"], row["currency"], row["costRUB"]) == ("USD", "usd", 160)
+    assert view["raw"]["currenciesCurrentPrices"]["usd"]["currentPrice"] == 80
+    assert view["analytics"]["allocationComplete"], "A missing label changed the allocation"
+
+
+@pytest.mark.parametrize("quoted", [False, True])
+def test_CnyShareValuation(tmp_path, monkeypatch, quoted):
+    """Keep a CNY share in the full report even without a separate CNY cash quote (#163)."""
+
+    cash = (("cny", CNY, 1, 10),) if quoted else ()
+    client = Client(tmp_path, monkeypatch, cash, shares=200)
+    client.iList["Shares"]["S"]["currency"] = "cny"
+    client.RequestPortfolio.return_value["positions"][-1]["currentPrice"] = Amount(20, "cny")
+    view = client.Overview(show=False)
+    row = view["stat"]["Shares"][0]
+    assert (row["cost"], row["currency"]) == (20, "cny"), "The native holding changed"
+    assert row["costRUB"] == (200 if quoted else None), "The missing rate became a valuation"
+    assert view["analytics"]["allocationComplete"] is quoted
+
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview", "--output", "check.md"])
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 0, "The full portfolio command failed"
+    report = Path("check.md").read_text(encoding="utf-8")
+    assert "20.00 cny" in report, "The holding vanished from the report"
+    assert ("Incomplete allocation" in report) is not quoted

@@ -1,0 +1,266 @@
+"""Compose a read-only overview from one normalized and independently valued snapshot."""
+
+import argparse
+import sys
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from decimal import (
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DecimalException,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+)
+from pathlib import Path
+from typing import Any, Protocol
+
+type Fields = Mapping[str, object]
+_DIMENSIONS = ("currency", "country", "asset", "sector")
+
+
+def _Identity(value: object) -> str:
+    """Reject missing or ambiguous identifiers before aggregation."""
+
+    if not isinstance(value, str) or not value or value.strip() != value or value.startswith("$"):
+        raise ValueError("expected a non-empty source identifier or category")
+
+    return value
+
+
+def _Currency(value: object) -> str:
+    """Validate the original denomination before any case mapping can merge identities."""
+
+    code = _Identity(value)
+
+    if not code.isascii() or not code.isprintable() or " " in code:
+        raise ValueError("currency must be an ASCII code")
+
+    return code
+
+
+def _Amount(value: object) -> Decimal:
+    """Accept an exact finite value without converting a binary float."""
+
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise ValueError("expected a finite Decimal")
+
+    return value
+
+
+def _Sum(values: Iterable[Decimal]) -> Decimal:
+    """Keep monetary addition independent of caller precision and reject rounding."""
+
+    context = Context(prec=80, traps=[Inexact, InvalidOperation, Overflow])
+    total = Decimal(0)
+
+    for value in values:
+        total = context.add(total, value)
+
+    return total
+
+
+@dataclass(frozen=True, slots=True)
+class ValuedHolding:
+    """One source holding with all-in base value and optional catalogue attributes.
+
+    Value already includes reserved units and any accrued interest. A missing
+    mark stays unknown. This report never infers an executable quantity.
+    """
+
+    source_id: str
+    instrument_id: str
+    asset: str
+    currency: str | None
+    quantity: Decimal
+    reserved_units: Decimal | None
+    value: Decimal | None
+    metadata_resolved: bool
+    country: str | None = None
+    sector: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate normalized units and category identifiers at the report boundary."""
+
+        for key in (self.source_id, self.instrument_id, self.asset):
+            _Identity(key)
+
+        if self.currency is not None:
+            _Currency(self.currency)
+
+        for code in (self.country, self.sector):
+            if code is not None:
+                _Identity(code)
+
+        if self.country is not None and not (
+            len(self.country) == 2 and self.country.isascii() and self.country.isalpha()
+        ):
+            raise ValueError("country must be a stable two-letter code or null")
+
+        if not isinstance(self.metadata_resolved, bool):
+            raise TypeError("metadata resolution requires an explicit status")
+
+        _Amount(self.quantity)
+
+        if self.reserved_units is not None and _Amount(self.reserved_units) < 0:
+            raise ValueError("reserved units cannot be negative")
+
+        if self.value is not None:
+            _Amount(self.value)
+
+
+def _Rows(value: object) -> tuple[Mapping[str, Any], ...]:
+    """Accept structured rows and reject malformed partial collections."""
+
+    if not isinstance(value, (tuple, list)) or not all(isinstance(row, Mapping) for row in value):
+        raise ValueError("expected a sequence of structured rows")
+
+    return tuple(value)
+
+
+def Positions(snapshot: Fields) -> tuple[ValuedHolding, ...]:
+    """Check the enriched position set against source identities recorded before lookup."""
+
+    sources = snapshot.get("source_ids")
+
+    if not isinstance(sources, (tuple, list)):
+        raise TypeError("the original holding identities are required")
+
+    expected = {_Identity(source) for source in sources}
+    holdings = tuple(ValuedHolding(**row) for row in _Rows(snapshot.get("positions")))
+
+    if len(expected) != len(sources) or len(holdings) != len(sources) or {row.source_id for row in holdings} != expected:
+        raise ValueError("duplicate or missing holding identity")
+
+    return holdings
+
+
+def Totals(positions: Sequence[ValuedHolding], nav: Decimal, base_currency: str) -> Fields:
+    """Reconcile known values to the independent account total without rescaling."""
+
+    known = _Sum(row.value for row in positions if row.value is not None)
+
+    return {
+        "base_currency": _Currency(base_currency),
+        "nav": _Amount(nav),
+        "known_value": known,
+        "complete": known == nav and all(row.value is not None for row in positions),
+        "position_count": len(positions),
+    }
+
+
+def Allocation(positions: Sequence[ValuedHolding], dimension: str, nav: Decimal) -> Fields:
+    """Group each source once, sharing the same independent denominator across views."""
+
+    if dimension not in _DIMENSIONS:
+        raise ValueError("unsupported allocation dimension")
+
+    _Amount(nav)
+    groups: defaultdict[str, list[ValuedHolding]] = defaultdict(list)
+
+    for row in positions:
+        code = getattr(row, dimension)
+
+        if code is not None and dimension in ("currency", "country"):
+            code = code.upper()
+
+        groups[code or "unknown"].append(row)
+
+    result = {}
+    ratios = Context(prec=34, rounding=ROUND_HALF_EVEN)
+    exact = Context(prec=80, traps=[Inexact, InvalidOperation, Overflow])
+
+    for code, members in sorted(groups.items()):
+        values = [row.value for row in members if row.value is not None]
+        total = _Sum(values) if len(values) == len(members) else None
+        percent = ratios.divide(exact.multiply(total, Decimal(100)), nav) if total is not None and nav > 0 else None
+        result[code] = {"value": total, "percent": percent, "sources": tuple(row.source_id for row in members)}
+
+    return result
+
+
+def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Result]) -> Result:
+    """Build reusable blocks from one observation and hand them to the application projection."""
+
+    observed_at = snapshot.get("observed_at")
+
+    if not isinstance(observed_at, datetime) or observed_at.utcoffset() is None:
+        raise ValueError("an overview requires an aware observation time")
+
+    account = {key: _Identity(snapshot.get(key)) for key in ("provider", "environment", "account_id")}
+    positions = Positions(snapshot)
+    nav = _Amount(snapshot.get("nav"))
+    orders = snapshot.get("orders")
+    calendar = snapshot.get("calendar")
+
+    return project("overview", {
+        "account": account,
+        "observed_at": observed_at,
+        "conflict": snapshot.get("conflict"),
+        "totals": Totals(positions, nav, _Identity(snapshot.get("base_currency"))),
+        "positions": tuple(asdict(row) for row in positions),
+        "allocation": {dimension: Allocation(positions, dimension, nav) for dimension in _DIMENSIONS},
+        "orders": None if orders is None else _Rows(orders),
+        "calendar": None if calendar is None else _Rows(calendar),
+    })
+
+
+class Outputs[Result](Protocol):
+    """The subset of the application renderer registry needed by the CLI."""
+
+    def Render(self, projection: Result, format: str) -> str | bytes:
+        """Return an in-memory representation of an existing projection."""
+
+        ...
+
+    def Save(self, projection: Result, format: str, path: Path) -> None:
+        """Export to an explicitly requested destination."""
+
+        ...
+
+
+def Main[Result](
+    argv: Sequence[str],
+    *,
+    deserialize: Callable[[str], Fields],
+    project: Callable[[str, Fields], Result],
+    outputs: Outputs[Result],
+) -> int:
+    """Run the offline snapshot command with the application's query and presentation adapters."""
+
+    parser = argparse.ArgumentParser(description="Project one saved account snapshot without broker access.")
+    parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--format", default="console")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+
+    try:
+        envelope = deserialize(args.snapshot.read_text(encoding="utf-8"))
+        snapshot = envelope.get("data")
+
+        if envelope.get("name") != "overview_snapshot" or not isinstance(snapshot, Mapping):
+            raise ValueError("expected an overview_snapshot projection")
+
+        result = QueryOverview(snapshot, project)
+
+        if args.output is not None:
+            if args.output.exists() and args.output.samefile(args.snapshot):
+                raise ValueError("output must differ from the input snapshot")
+
+            outputs.Save(result, args.format, args.output)
+
+        else:
+            text = outputs.Render(result, args.format)
+
+            if isinstance(text, bytes):
+                raise ValueError("binary formats require --output")
+
+            sys.stdout.write(text if text.endswith("\n") else text + "\n")
+
+    except (OSError, ValueError, TypeError, DecimalException) as error:
+        parser.error(str(error))
+
+    return 0
