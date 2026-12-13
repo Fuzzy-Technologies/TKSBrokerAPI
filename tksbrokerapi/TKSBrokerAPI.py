@@ -129,6 +129,7 @@ except AttributeError:
 from pricegenerator.PriceGenerator import PriceGenerator, uLogger  # This module has a lot of instruments to work with candles data (https://github.com/Tim55667757/PriceGenerator)
 from pricegenerator.UniLogger import DisableLogger as PGDisLog  # Method for disable log from PriceGenerator
 
+from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
 from tksbrokerapi.TradeRoutines import *  # This library contains some methods used by trade scenarios implemented with TKSBrokerAPI Platform
@@ -286,6 +287,7 @@ class TinkoffBrokerServer:
     About `token`: https://developer.tbank.ru/invest/intro/intro/token
     """
     _strict_order_receipts = False
+    _instrument_cache = None
     _order_submission_failed = False
 
     def __init__(self, token: str, accountId: str = None, useCache: bool = True, defaultCache: Optional[str] = None,
@@ -296,10 +298,9 @@ class TinkoffBrokerServer:
         :param token: Bearer token for Tinkoff Invest API. It can be set from environment variable `TKS_API_TOKEN`.
         :param accountId: string with numeric user account ID in Tinkoff Broker. It can be found in broker's reports.
                           Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.
-        :param useCache: use default cache file with raw data to use instead of `iList`.
-                         `True` by default. Cache is auto-update if new day has come.
-                         If you don't want to use cache and always updates raw data then set `useCache=False`.
+        :param useCache: reuse today's instrument catalogue by default. Set `False` to request a refresh at startup.
         :param defaultCache: instrument cache path. Defaults to `dump.json` in production and `dump.sandbox.json` in the sandbox.
+                             Use a dedicated cache path per environment.
         :param sandbox: use the T-Invest sandbox for every request, including initial instrument downloads.
         :param moreDebug: if `True`, enables detailed debug-level logging for API requests, data processing,
                           history segmentation, and other internal stages. Useful for development and diagnostics.
@@ -566,37 +567,8 @@ class TinkoffBrokerServer:
         See also: `Listing()`, `DumpInstruments()`.
         """
 
-        # trying to re-load raw instruments data from file `iListDumpFile` or try to update it from server:
-        if useCache:
-            if os.path.exists(self.iListDumpFile):
-                dumpTime = datetime.fromtimestamp(os.path.getmtime(self.iListDumpFile)).astimezone(tzutc())  # dump modification date and time
-                curTime = datetime.now(tzutc())
-
-                if (curTime.day > dumpTime.day) or (curTime.month > dumpTime.month) or (curTime.year > dumpTime.year):
-                    uLogger.debug("⚠️ Cached instrument data may be outdated (last modified [{}] UTC). Updating from broker server, please wait...".format(dumpTime.strftime(TKS_PRINT_DATE_TIME_FORMAT)))
-
-                    self.DumpInstruments(forceUpdate=True)  # updating self.iList and dump it
-
-                else:
-                    self.iList = json.load(open(self.iListDumpFile, mode="r", encoding="UTF-8"))  # load iList from dump
-
-                    if not self.iList or self.iList == {"Currencies": {}, "Shares": {}, "Bonds": {}, "Etfs": {}, "Futures": {}}:
-                        uLogger.debug("🕳️ Dump file is empty. Requesting new instrument list from broker server, please wait...")
-
-                        self.DumpInstruments(forceUpdate=True)  # force update self.iList and create new dump file
-
-                    uLogger.debug("📄 Loaded cached instrument data from [{}], last modified [{}] UTC".format(
-                        os.path.abspath(self.iListDumpFile),
-                        dumpTime.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                    ))
-
-            else:
-                uLogger.debug("🕳️ Local cache with raw instrument data not found. Creating new dump from broker server, please wait...")
-                self.DumpInstruments(forceUpdate=True)  # updating self.iList and creating default dump file
-
-        else:
-            self.iList = self.Listing()  # request new raw instruments data from broker server
-            self.DumpInstruments(forceUpdate=False)  # save raw instrument's data to default dump file `iListDumpFile`
+        self._instrument_cache = InstrumentCache(self.iListDumpFile)
+        self.iList = self._instrument_cache.Load(self.Listing, force=not useCache)
 
         self.priceModel = PriceGenerator()  # init PriceGenerator object to work with candles data
         """PriceGenerator object to work with candles data: load, render interact and non-interact charts and so on.
@@ -912,7 +884,11 @@ class TinkoffBrokerServer:
             # all instruments have the same body in API v2 requests:
             self.body = json.dumps({"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"})  # Enum: [INSTRUMENT_STATUS_UNSPECIFIED, INSTRUMENT_STATUS_BASE, INSTRUMENT_STATUS_ALL]
             instrumentURL = self.server + r"/tinkoff.public.invest.api.contract.v1.InstrumentsService/{}".format(iType)
-            result = self.SendAPIRequest(instrumentURL, reqType="POST").get("instruments", [])
+            response = self.SendAPIRequest(instrumentURL, reqType="POST")
+            result = response.get("instruments")
+
+            if "code" in response or not isinstance(result, list):
+                raise RuntimeError(f"Could not retrieve the {iType} instrument catalogue")
 
         return iType, result
 
@@ -975,7 +951,7 @@ class TinkoffBrokerServer:
             raise Exception("Filename required")
 
         if not self.iList or forceUpdate:
-            self.iList = self.Listing()
+            self.DumpInstruments(forceUpdate=True)
 
         xlsxDumpFile = self.iListDumpFile.replace(".json", ".xlsx") if self.iListDumpFile.endswith(".json") else self.iListDumpFile + ".xlsx"
 
@@ -1008,28 +984,81 @@ class TinkoffBrokerServer:
 
         See also: `DumpInstrumentsAsXLSX()`, `Listing()`.
 
-        :param forceUpdate: if `True` then at first updates data with `Listing()` method,
-                            otherwise just saves exist `iList` as JSON-file (default: `dump.json`).
+        :param forceUpdate: if `True` then refresh the shared catalogue with `Listing()`.
+                            Otherwise, save `iList` without changing the catalogue's retrieval timestamp.
         :return: serialized JSON formatted `str` with full data of instruments, also saved to the `--output` JSON-file.
         """
         if self.iListDumpFile is None or not self.iListDumpFile:
             uLogger.error("❌ Output dump filename must be defined!")
             raise Exception("Filename required")
 
-        if not self.iList or forceUpdate:
-            self.iList = self.Listing()
+        target_cache = self._instrument_cache
 
-        jsonDump = json.dumps(self.iList, indent=4, sort_keys=False)  # create JSON object as string
-        with open(self.iListDumpFile, mode="w", encoding="UTF-8") as fH:
-            fH.write(jsonDump)
+        if target_cache is None or target_cache.path != Path(self.iListDumpFile).resolve():
+            target_cache = InstrumentCache(self.iListDumpFile)
 
-        if not self.iList or self.iList == {"Currencies": {}, "Shares": {}, "Bonds": {}, "Etfs": {}, "Futures": {}}:
-            uLogger.error("❌ Instruments list is empty! The broker server might be unavailable — please try again later.")
-            raise Exception("Instruments list is empty")
+        if forceUpdate or not self.iList:
+            self._instrument_cache = target_cache
+            self.iList = target_cache.Load(self.Listing, force=True)
 
-        uLogger.debug(f"🆕 New cache of instrument data created: [{os.path.abspath(self.iListDumpFile)}]")
+            return json.dumps(self.iList, indent=4, allow_nan=False)
 
-        return jsonDump
+        # A one-off export must not disconnect the client from its shared catalogue.
+        return target_cache.Save(self.iList, self._instrument_cache or target_cache)
+
+    def _RefreshInstrumentCatalogue(self) -> None:
+        """Synchronize live sizing data with the shared cache before using it."""
+
+        if self._instrument_cache is not None:
+            self.iList = self._instrument_cache.Load(self.Listing)
+
+    def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "") -> tuple:
+        """Read the selected identity and lot size without mutating client selection."""
+
+        for section in ("Shares", "Currencies", "Bonds", "Etfs", "Futures"):
+            instruments = catalogue.get(section, {})
+
+            if ticker:
+                row = instruments.get(ticker)
+
+            else:
+                row = next((item for item in instruments.values() if item.get("figi") == figi), None)
+
+            if row:
+                return tuple(row.get(field) for field in ("figi", "ticker", "uid", "isin", "step", "lot"))
+
+        return ()
+
+    def _TradeInstrument(self) -> dict:
+        """Reject a change of identity or sizing terms before or during a quote request."""
+
+        ticker, figi = self._ticker, self._figi
+        previous = self.iList if self._instrument_cache is not None else None
+
+        def CheckTerms() -> None:
+            """Compare with the caller's original selection even if lookup sets a ticker."""
+
+            self._RefreshInstrumentCatalogue()
+
+            if previous is not None and previous is not self.iList:
+                old_terms = self._CatalogueTerms(previous, ticker, figi)
+                new_terms = self._CatalogueTerms(self.iList, ticker, figi)
+
+                if old_terms != new_terms:
+                    raise RuntimeError("Instrument terms changed. Check the current lot size before submitting an order")
+
+        CheckTerms()
+
+        if previous is not None and ticker and figi:
+            selected = self._CatalogueTerms(self.iList, ticker)
+
+            if selected and selected[0] != figi:
+                raise RuntimeError("Ticker and FIGI do not identify the same instrument")
+
+        instrument = self.SearchByTicker(requestPrice=True) if ticker else self.SearchByFIGI(requestPrice=True)
+        CheckTerms()
+
+        return instrument
 
     def ShowInstrumentInfo(self, iJSON: dict, show: bool = True, onlyFiles=False) -> str:
         """
@@ -2051,6 +2080,7 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
 
+        self._RefreshInstrumentCatalogue()
         view = {
             "raw": {  # --- raw portfolio responses from broker with user portfolio data:
                 "headers": {},  # list of dictionaries, response headers without the "positions" section
@@ -2269,10 +2299,11 @@ class TinkoffBrokerServer:
                     blocked = 0
 
                 volume = NanoToFloat(item["quantity"]["units"], item["quantity"]["nano"])  # available volume of instrument
-                lots = _OptionalQuotation(item, "quantityLots")
+                reported_lots = _OptionalQuotation(item, "quantityLots")
+                lots = volume / instrument["lot"]
 
-                if lots is None:
-                    lots = volume / instrument["lot"]
+                if item.get("instrumentType", "") in ("", "currency") and reported_lots is not None:
+                    lots = reported_lots
 
                 direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long
                 figi = item["figi"]
@@ -2314,7 +2345,11 @@ class TinkoffBrokerServer:
                     portfolio_units = portfolio_blocked
 
                 reserved_units = max(reserved_units, portfolio_units, pending * lotSize)
-                freeUnits = max(0, abs(volume) - reserved_units)
+
+                # A position read may lag a lot-size change. Show the new sizing
+                # but permit no close until the broker quantities reconcile.
+                inconsistent_lots = reported_lots is not None and reported_lots != lots
+                freeUnits = 0 if inconsistent_lots else max(0, abs(volume) - reserved_units)
 
                 if balance is not None:
                     freeUnits = min(freeUnits, max(0, balance if lots >= 0 else -balance))
@@ -2344,6 +2379,7 @@ class TinkoffBrokerServer:
                     "currency": currency,  # currency name rub, usd, eur etc. for instrument price
                     "volume": volume,  # available volume of instrument
                     "lots": lots,  # volume in lots of instrument
+                    "lotSize": lotSize,  # sizing terms used by this portfolio snapshot
                     "availableLots": availableLots,  # whole lots available to close in this snapshot
                     "direction": direction,  # direction of an instrument's position: short or long
                     "blocked": blocked,  # blocked volume of currency or instrument
@@ -3619,7 +3655,7 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        instrument = self.SearchByTicker(requestPrice=True) if self._ticker else self.SearchByFIGI(requestPrice=True)
+        instrument = self._TradeInstrument()
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
 
@@ -3723,6 +3759,7 @@ class TinkoffBrokerServer:
         if isinstance(instruments, str):
             instruments = [instruments]
 
+        self._RefreshInstrumentCatalogue()
         uniqueInstruments = self.GetUniqueFIGIs(instruments)
         if uniqueInstruments:
             if portfolio is None or not portfolio:
@@ -3734,6 +3771,7 @@ class TinkoffBrokerServer:
                 matches = [item for item in positions if item["figi"] == figi]
                 if matches:
                     instrument = max(matches, key=lambda item: item.get("availableLots", 0))
+
                     self._ticker = instrument["ticker"]
                     self._figi = instrument["figi"]
 
@@ -3750,6 +3788,16 @@ class TinkoffBrokerServer:
                         tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
 
                     if tradeLots > 0:
+                        if self._instrument_cache is not None:
+                            current_terms = self._CatalogueTerms(self.iList, figi=figi)
+                            snapshot_lot = instrument.get("lotSize")
+
+                            if snapshot_lot is None and instrument.get("lots") and "volume" in instrument:
+                                snapshot_lot = instrument["volume"] / instrument["lots"]
+
+                            if not current_terms or current_terms[-1] != snapshot_lot:
+                                raise RuntimeError("Instrument lot size changed. Please read a new portfolio before closing the position")
+
                         if instrument["blocked"] > 0:
                             uLogger.info(f"ℹ️ Reservation reported for [{self._ticker}]. Only [{tradeLots}] lots available to close the position.")
 
@@ -3851,7 +3899,7 @@ class TinkoffBrokerServer:
             raise Exception("Ticker or FIGI required")
 
         response = {}
-        instrument = self.SearchByTicker(requestPrice=True) if self._ticker else self.SearchByFIGI(requestPrice=True)
+        instrument = self._TradeInstrument()
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
 

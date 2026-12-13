@@ -17,7 +17,7 @@ def sandbox_cli(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
-    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "currency": "rub", "currentPrice": {"lastPrice": 100}}
+    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
     catalog["Shares"]["DEMO"] = {**instrument, "nominal": {"units": "1", "nano": 500000000}}
     Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
@@ -123,8 +123,8 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
     share = "BBG000BB07P9"
     etf = "BBG00V9V16J8"
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
-    catalog["Shares"]["GOLD"] = {"ticker": "GOLD", "figi": share, "currency": "usd"}
-    catalog["Etfs"]["GOLD"] = {"ticker": "GOLD", "figi": etf, "currency": "rub"}
+    catalog["Shares"]["GOLD"] = {"ticker": "GOLD", "figi": share, "lot": 1, "currency": "usd"}
+    catalog["Etfs"]["GOLD"] = {"ticker": "GOLD", "figi": etf, "lot": 1, "currency": "rub"}
     Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
     client = broker.TinkoffBrokerServer("synthetic", accountId="example", sandbox=True)
     monkeypatch.setattr(client, "GetCurrentPrices", lambda **kwargs: {"closePrice": 100, "lastPrice": 100})
