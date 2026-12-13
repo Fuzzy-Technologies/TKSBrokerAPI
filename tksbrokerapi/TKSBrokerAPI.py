@@ -93,7 +93,7 @@ import json
 import traceback as tb
 import threading
 from time import sleep, monotonic
-from uuid import uuid4
+from uuid import UUID, uuid4
 from argparse import ArgumentParser
 from functools import lru_cache
 from pathlib import Path
@@ -135,6 +135,7 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, ParseServerDelay, RETRYABLE_STATUSES, RetryPolicy
 
 
 # --- Common technical parameters:
@@ -169,6 +170,17 @@ def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
         return None
 
     return NanoToFloat(value.get("units", 0), value.get("nano", 0))
+
+
+class UnresolvedOrder(RuntimeError):
+    """The broker has not confirmed the outcome of an earlier order request."""
+
+
+def _ValidateRequestId(request_id: str) -> None:
+    """Accept only a canonical UUID so the persisted key and wire value always match."""
+
+    if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
+        raise ValueError("A canonical order request UUID is required")
 
 
 class RateLimiter:
@@ -399,17 +411,15 @@ class TinkoffBrokerServer:
         """
 
         self.retry = 3
-        """
-        How many times retry after first request if a 5xx server errors occurred. If set to 0, then only first main
-        request will be sent without retries. This allows you to reduce the number of calls to the server API for all methods.
+        """Maximum retries after the first attempt for allowlisted reads. Default: `3`, maximum: `10`.
 
-        3 times of retries by default.
+        Set to `0` for a single attempt. Trading and unknown operations always use one attempt.
 
         See also: `SendAPIRequest()`.
         """
 
         self.pause = 3
-        """Sleep time in seconds between retries, in all network requests 3 seconds by default.
+        """Initial read retry delay in seconds. Default: `3`. The delay doubles up to `60` seconds.
 
         See also: `SendAPIRequest()`.
         """
@@ -683,18 +693,59 @@ class TinkoffBrokerServer:
             if not rawData or rawData.strip() in ("", "{}"):
                 return {}
 
-            responseJSON = json.loads(rawData)
-
-            if self.moreDebug:
-                uLogger.debug("JSON formatted raw body data of response:\n{}".format(json.dumps(responseJSON, indent=4)))
-
-            return responseJSON
+            return json.loads(rawData)
 
         except Exception as e:
-            uLogger.debug(tb.format_exc())
-            uLogger.debug("📭 An empty dict will be returned because an error occurred in `_ParseJSON()` method with comment: {}".format(e))
+            uLogger.debug("Could not decode broker JSON (%s)", type(e).__name__)
 
             return {}
+
+    def _SendWithRetry(self, url, send, body, request_options, throttle_method) -> requests.Response:
+        """Retry transient read failures and preserve the final HTTP response or exception."""
+
+        policy = RetryPolicy(url, self.retry, self.pause)
+        attempt = 0
+
+        while True:
+            attempt += 1
+            self.rateLimiter.CheckRateLimit(throttle_method)
+
+            try:
+                response = send(url, headers=self.headers, data=body, timeout=self.timeout, **request_options)
+
+            except requests.RequestException as error:
+                reason = type(error).__name__
+                delay = policy.Delay(attempt, IsRetryableTransportError(error))
+
+                if delay is None:
+                    uLogger.debug("Broker request stopped after %d attempt(s), last failure: %s", attempt, reason)
+
+                    raise
+
+            else:
+                status = response.status_code
+
+                if status not in RETRYABLE_STATUSES:
+                    return response
+
+                reason = f"HTTP {status}"
+                retry_after = ParseServerDelay(response.headers.get("Retry-After"), allow_date=True)
+                reset = None
+
+                if ParseServerDelay(response.headers.get("x-ratelimit-remaining")) == 0:
+                    reset = ParseServerDelay(response.headers.get("x-ratelimit-reset"))
+
+                delay = policy.Delay(attempt, True, max(retry_after or 0, reset or 0))
+
+                if delay is None:
+                    uLogger.debug("Broker request stopped after %d attempt(s), last failure: %s", attempt, reason)
+
+                    return response
+
+            uLogger.debug("Retrying %s after %s (%d/%d) in %g s", throttle_method, reason, attempt, policy.retries, delay)
+
+            if delay > 0:
+                sleep(delay)
 
     def SendAPIRequest(self, url: str, reqType: str = "GET", methodName: Optional[str] = None, _internalBody: Optional[Union[dict, str]] = None) -> dict:
         """
@@ -704,6 +755,15 @@ class TinkoffBrokerServer:
         self.body: if define then used as request body. None by default.
         self.timeout: global request timeout, 15 seconds by default.
 
+        Only allowlisted T-Invest read endpoints may retry after a transient connection error,
+        timeout, or HTTP 408, 429, 500, 502, 503 or 504. The retry budget is `self.retry` (up to 10).
+        Backoff starts at `self.pause`, doubles up to 60 seconds and honors valid server delays.
+        A server delay over 60 seconds ends the exchange. Each retry passes through the rate
+        limiter and is logged with its reason and delay at debug level.
+        Redirects raise RuntimeError without forwarding the request. Trading and unknown
+        routes use one attempt even when an order ID is present. For an uncertain market
+        or limit submission, use ReconcileOrder with the original request key.
+
         :param url: url with REST request.
         :param reqType: send "GET" or "POST" request. "GET" by default.
         :param methodName: optional manual override for REST method name (used for throttling).
@@ -711,9 +771,13 @@ class TinkoffBrokerServer:
 
         :return: response JSON (dictionary) from broker.
         """
-        httpMethods = ("GET", "POST")  # allowed http methods
-        if reqType.upper() not in httpMethods:
-            uLogger.error(f"❌ Invalid request type! Allowed HTTP methods are: {', '.join(httpMethods)}.")
+
+        senders = {"GET": requests.get, "POST": requests.post}
+        send = senders.get(reqType.upper())
+
+        if send is None:
+            uLogger.error("❌ Invalid request type! Allowed HTTP methods are: GET, POST.")
+
             raise Exception("Incorrect value")
 
         requestBody = self.body if _internalBody is None else _internalBody
@@ -721,27 +785,20 @@ class TinkoffBrokerServer:
         if isinstance(requestBody, dict):
             requestBody = json.dumps(requestBody)
 
-        request_options = {}
+        # Requests follows 307/308 redirects by repeating the original request body.
+        request_options = {"allow_redirects": False}
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
-            request_options["allow_redirects"] = False
-
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
                 request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
 
-        if self.moreDebug:
-            uLogger.debug("Request parameters:")
-            uLogger.debug("    - REST API URL: {}".format(url))
-            uLogger.debug("    - request type: {}".format(reqType))
-            uLogger.debug("    - headers:\n{}".format(str(self.headers).replace(self.token, "*** request token ***")))
-            uLogger.debug("    - body:\n{}".format(requestBody))
-
         rpcMethod = url.split("?", 1)[0].rsplit("/", 1)[-1]
-        positionRead = rpcMethod in ("GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders")
+        strict_read = rpcMethod in ("GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders", "GetOrderState")
         response = None
         responseJSON = {}
         oK = True
+
         for item in self.exclude:
             if item in url:
                 uLogger.debug("🚫 Operation skipped: ticker or FIGI is in the exclude list: {}".format(str(self.exclude)))
@@ -750,124 +807,42 @@ class TinkoffBrokerServer:
                 break
 
         if oK:
-            counter = 0
-            errMsg = ""
-            currentPause = self.pause  # initial pause
+            throttle_method = methodName or rpcMethod
 
-            while response is None and counter <= self.retry:
-                # Use methodName override if provided, else extract from URL:
-                if not methodName:
-                    methodName = url.split("/")[-1].split("?")[0]  # method name in `TKS_METHOD_LIMITS`
+            try:
+                response = self._SendWithRetry(url, send, requestBody, request_options, throttle_method)
 
-                self.rateLimiter.CheckRateLimit(methodName)  # checking rate limits...
-
-                try:
-                    # try to send REST-request:
-                    if reqType == "GET":
-                        response = requests.get(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
-
-                    if reqType == "POST":
-                        response = requests.post(url, headers=self.headers, data=requestBody, timeout=self.timeout, **request_options)
-
-                except requests.exceptions.RequestException as e:
-                    # catch expected connection/request exceptions:
-                    uLogger.debug("📡 Request exception occurred while communicating with broker server: {}".format(e))
-
-                except Exception as e:
-                    # catch any unexpected exception (safety net):
-                    uLogger.debug("💥 Unexpected exception occurred during broker request: {}".format(e))
-
-
-                if response is None:
-                    counter += 1  # increase retry counter
-
-                    if counter > self.retry:
-                        uLogger.debug("💥 Maximum retry limit ({}) exceeded without success.".format(self.retry))
-
-                        break
-
-                    uLogger.debug("🔄 Retry {}/{} after {} sec...".format(counter, self.retry, currentPause))
-
-                    sleep(currentPause)  # wait before the next retry
-
-                    currentPause = min(currentPause * 2, 30)  # exponentially increase wait time but limit maximum pause
-
-                    continue  # next retry attempt
-
-                if self.moreDebug:
-                    uLogger.debug("Response:")
-                    uLogger.debug("    - status code: {}".format(response.status_code))
-                    uLogger.debug("    - reason: {}".format(response.reason))
-                    uLogger.debug("    - body length: {}".format(len(response.text)))
-                    uLogger.debug("    - headers:\n{}".format(response.headers))
-
-                # check rate limit headers: https://tinkoff.github.io/investAPI/grpc/#kreya
-                if response.headers.get("x-ratelimit-remaining") == "0" and "x-ratelimit-reset" in response.headers:
-                    rateLimitWait = int(response.headers["x-ratelimit-reset"])
-
-                    self.rateLimiter.HandleServerRateLimit(methodName, rateLimitWait)  # wait if broker returns rate limit
-
-                # handling 4xx client errors: https://en.wikipedia.org/wiki/List_of_HTTP_status_codes
-                if 400 <= response.status_code < 500:
-                    bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
-                    msg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
-
-                    if self.moreDebug:
-                        uLogger.debug("    - not oK, but do not retry for 4xx errors, {}".format(msg))
-
-                    if "code" in response.text and "message" in response.text:
-                        if "Authentication token is missing or invalid" in response.text:
-                            uLogger.warning("⚠️ Authentication token is missing or invalid. Please generate a new token.")
-
-                        elif "Insufficient privileges" in response.text:
-                            uLogger.warning("⚠️ Insufficient privileges to perform this operation. Make sure the token belongs to the correct account.")
-
-                        else:
-                            msgDict = self._ParseJSON(rawData=response.text)
-
-                            if self.moreDebug:
-                                uLogger.debug("HTTP-status code [{}], server message: {}".format(response.status_code, msgDict.get("message", "")))
-
-                    else:
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], raw server response: {}".format(response.status_code, response.text))
-
-                    responseJSON = self._ParseJSON(rawData=response.text)  # parse response for errors
-                    counter = self.retry + 1  # do not retry for 4xx errors
-
-                # handling 5xx server errors:
-                if 500 <= response.status_code < 600:
-                    bodyPreview = response.text[:256] + ("..." if len(response.text) > 256 else "")
-                    errMsg = "status code: [{}], response body: {}".format(response.status_code, bodyPreview)
-
-                    if self.moreDebug:
-                        uLogger.debug("    - not oK, {}".format(errMsg))
-
-                    if "code" in response.text and "message" in response.text:
-                        errMsgDict = self._ParseJSON(rawData=response.text)
-
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], error message: {}".format(response.status_code, errMsgDict.get("message", "")))
-
-                    else:
-                        if self.moreDebug:
-                            uLogger.debug("HTTP-status code [{}], raw server response: {}".format(response.status_code, response.text))
-
-                    responseJSON = self._ParseJSON(rawData=response.text)  # parse response for errors
-                    counter += 1
-                    response = None  # clear response to allow retry
-
-                    if counter <= self.retry:
-                        uLogger.debug("🔄 Retry {}/{} after {} sec...".format(counter, self.retry, currentPause))
-
-                        sleep(currentPause)
-
-                        currentPause = min(currentPause * 2, 60)  # limit the maximum backoff to 60 seconds
+            except Exception as error:  # Preserve the legacy failure result until strict errors are enabled.
+                uLogger.debug("Broker request failed with %s", type(error).__name__)
 
             if response is not None:
-                if positionRead:
-                    if not 200 <= response.status_code < 300:
-                        raise RuntimeError(f"{rpcMethod} failed with HTTP {response.status_code}")
+                status = response.status_code
+
+                if 300 <= status < 400:
+                    raise RuntimeError(f"{rpcMethod} refused redirect with HTTP {status}")
+
+                if 200 <= status < 300 and ParseServerDelay(response.headers.get("x-ratelimit-remaining")) == 0:
+                    reset = ParseServerDelay(response.headers.get("x-ratelimit-reset"))
+
+                    if reset is not None and reset <= MAX_RETRY_DELAY:
+                        self.rateLimiter.HandleServerRateLimit(throttle_method, int(reset))
+
+                if self.moreDebug:
+                    uLogger.debug("Broker response: HTTP %s, body length: %s", status, len(response.text))
+
+                if 400 <= status < 500 and "code" in response.text:
+                    if "Authentication token is missing or invalid" in response.text:
+                        uLogger.warning("⚠️ Authentication token is missing or invalid. Please generate a new token.")
+
+                    elif "Insufficient privileges" in response.text:
+                        uLogger.warning("⚠️ Insufficient privileges to perform this operation. Make sure the token belongs to the correct account.")
+
+                elif 500 <= status < 600:
+                    uLogger.error("❌ Broker returned HTTP %s. Error codes: https://tinkoff.github.io/investAPI/errors/", status)
+
+                if strict_read:
+                    if not 200 <= status < 300:
+                        raise RuntimeError(f"{rpcMethod} failed with HTTP {status}")
 
                     try:
                         result = json.loads(response.text)
@@ -882,11 +857,15 @@ class TinkoffBrokerServer:
 
                 responseJSON = self._ParseJSON(rawData=response.text)
 
-            elif errMsg:
-                uLogger.error("❌ Server returned a non-OK status! See full debug log. Error codes: https://tinkoff.github.io/investAPI/errors/")
-                uLogger.error(f"    - Error message: {errMsg}")
+                if (
+                    not 200 <= status < 300
+                    and rpcMethod in ("PostOrder", "PostStopOrder")
+                    and isinstance(responseJSON, dict)
+                    and ("orderId" in responseJSON or "stopOrderId" in responseJSON)
+                ):
+                    raise RuntimeError(f"{rpcMethod} cannot confirm an order on HTTP {status}")
 
-        if positionRead:
+        if strict_read:
             raise RuntimeError(f"{rpcMethod} did not return a successful response")
 
         return responseJSON
@@ -3579,7 +3558,50 @@ class TinkoffBrokerServer:
 
         return accepted
 
-    def Trade(self, operation: str, lots: int = 1, tp: float = 0., sl: float = 0., expDate: str = "Undefined") -> dict:
+    def ReconcileOrder(self, request_id: str) -> dict:
+        """Read a market or limit order by its original request key, including after a restart.
+
+        Use the same account and environment as the original submission. A lookup miss
+        or ambiguous response raises UnresolvedOrder. Only repeat this read to check
+        again. A successful lookup returns the broker state, including its exchange ID,
+        without placing any orders or inferring the final commission.
+        """
+
+        _ValidateRequestId(request_id)
+
+        if not self.accountId:
+            raise ValueError("Account ID required")
+
+        url = self.server + "/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrderState"
+        payload = {"accountId": str(self.accountId), "orderId": request_id, "orderIdType": "ORDER_ID_TYPE_REQUEST"}
+
+        try:
+            state = self.SendAPIRequest(url, reqType="POST", _internalBody=payload)
+
+        except RuntimeError as error:
+            raise UnresolvedOrder("Order outcome unresolved. Repeat the lookup, never the submission.") from error
+
+        exchange_id = state.get("orderId")
+        status = state.get("executionReportStatus")
+
+        if (
+            "code" in state
+            or not isinstance(exchange_id, str)
+            or not exchange_id.strip()
+            or not isinstance(status, str)
+            or status not in TKS_ORDER_STATES
+            or status == "EXECUTION_REPORT_STATUS_UNSPECIFIED"
+            or state.get("orderRequestId", request_id) != request_id
+            or state.get("accountId", payload["accountId"]) != payload["accountId"]
+        ):
+            raise UnresolvedOrder("Order outcome unresolved. The broker did not confirm a matching order state.")
+
+        return state
+
+    def Trade(
+        self, operation: str, lots: int = 1, tp: float = 0., sl: float = 0., expDate: str = "Undefined",
+        *, request_id: str | None = None,
+    ) -> dict:
         """
         Universal method to create market order and make deal at the current price for current `accountId`. Returns JSON data with response.
         If `tp` or `sl` > 0, then in additional will open stop-orders with "TP" and "SL" flags for `stopType` parameter.
@@ -3592,8 +3614,14 @@ class TinkoffBrokerServer:
         :param sl: float > 0, target price for stop-order with "SL" type. It used as stop loss parameter `targetPrice` in `self.Order()`.
         :param expDate: string "Undefined" by default or local date in the future,
                         it is a string with format `%Y-%m-%d %H:%M:%S`.
+        :param request_id: optional unique UUID string for a market or limit submission. Persist it
+                           before the first attempt. On restart call ReconcileOrder(request_id) only.
         :return: JSON with response from broker server.
         """
+
+        if request_id is not None:
+            _ValidateRequestId(request_id)
+
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
@@ -3633,7 +3661,7 @@ class TinkoffBrokerServer:
         openTradeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
         self.body = json.dumps({
             "instrumentId": self._figi,
-            "orderId": str(uuid4()),
+            "orderId": request_id or str(uuid4()),
             "quantity": str(lots),
             "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
             "accountId": str(self.accountId),
@@ -3672,7 +3700,7 @@ class TinkoffBrokerServer:
                                    lots=filled, targetPrice=price, limitPrice=price, stopType=stop_type, expDate=expDate)
 
         else:
-            uLogger.warning(f"⚠️ Market order for ticker [{self._ticker}] was not accepted.")
+            uLogger.warning(f"⚠️ Market order for ticker [{self._ticker}] lacks confirmation. Reconcile before further action.")
 
         return response
 
@@ -3785,7 +3813,10 @@ class TinkoffBrokerServer:
             else:
                 uLogger.info(f"ℹ️ Instrument tickers with type [{iType}] not found — nothing to close.")
 
-    def Order(self, operation: str, orderType: str, lots: int, targetPrice: float, limitPrice: float = 0., stopType: str = "Limit", expDate: str = "Undefined") -> dict:
+    def Order(
+        self, operation: str, orderType: str, lots: int, targetPrice: float, limitPrice: float = 0.,
+        stopType: str = "Limit", expDate: str = "Undefined", *, request_id: str | None = None,
+    ) -> dict:
         """
         Universal method to create market or limit orders with all available parameters for current `accountId`.
         See more simple methods: `BuyLimit()`, `BuyStop()`, `SellLimit()`, `SellStop()`.
@@ -3800,7 +3831,7 @@ class TinkoffBrokerServer:
         When current price will go up or down to target price value then broker opens a limit order.
         Stop-order is opened with unlimited expiration date by default, or you can define expiration date with expDate parameter.
 
-        Only one attempt without retries recommended for opens order, set `self.retry = 0`. If network issue occurred you can create new request.
+        The connector sends the order once. After a network failure, verify the broker's order state before submitting again.
 
         :param operation: string "Buy" or "Sell".
         :param orderType: string "Limit" or "Stop".
@@ -3815,8 +3846,17 @@ class TinkoffBrokerServer:
                         String has a format like this: `%Y-%m-%d %H:%M:%S`.
                         This date is converting to UTC format for server. This parameter only makes sense for stop-order.
                         A limit order has no expiration date, it lasts until the end of the trading day.
+        :param request_id: optional unique UUID string for a market or limit submission. Persist it
+                           before the first attempt. On restart call ReconcileOrder(request_id) only.
         :return: JSON with response from broker server.
         """
+
+        if request_id is not None:
+            if orderType != "Limit":
+                raise ValueError("Only market and limit orders support request-key recovery")
+
+            _ValidateRequestId(request_id)
+
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
@@ -3865,7 +3905,7 @@ class TinkoffBrokerServer:
             openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
             self.body = json.dumps({
                 "instrumentId": self._figi,
-                "orderId": str(uuid4()),
+                "orderId": request_id or str(uuid4()),
                 "quantity": str(lots),
                 "price": FloatToNano(targetPrice),
                 "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
@@ -3882,7 +3922,7 @@ class TinkoffBrokerServer:
                 )
 
             else:
-                uLogger.warning("⚠️ Received non-OK status. Limit order was not opened. See full debug log and try again later.")
+                uLogger.warning("⚠️ Limit order lacks confirmation. Reconcile before further action.")
 
         if orderType == "Stop":
             uLogger.debug(
@@ -3927,7 +3967,7 @@ class TinkoffBrokerServer:
 
             else:
                 uLogger.warning(
-                    "⚠️ Received non-OK status. Stop order was not opened. See full debug log and try again later."
+                    "⚠️ Stop order lacks confirmation. Reconcile before further action."
                 )
 
         return response

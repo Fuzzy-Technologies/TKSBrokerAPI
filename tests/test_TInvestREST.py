@@ -121,8 +121,8 @@ def test_SandboxFlagReachesCLIAndHistoryWorker(rest_client, monkeypatch):
         server.return_value.History.assert_called_once_with(interval="day")
 
 
-def test_OrderRequestsReuseTheirIdOnRetry(rest_client, monkeypatch):
-    """Exercise all three order builders without sending an order to any server."""
+def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
+    """An order ID identifies the submission while the transport sends it only once."""
 
     cache = Path("cached.json")
     cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
@@ -135,21 +135,19 @@ def test_OrderRequestsReuseTheirIdOnRetry(rest_client, monkeypatch):
     attempts = []
 
     def Send(session, request, **kwargs):
-        """Fail once per logical order and stop before order response processing."""
+        """Simulate ambiguous server failure for each submitted order."""
 
         attempts.append((request.url, json.loads(request.body)))
-        status = 503 if len(attempts) % 2 else 400
 
-        return Reply(request, status, {"code": 3, "message": "simulated refusal"})
+        return Reply(request, 503, {"code": 13, "message": "simulated server failure"})
 
     monkeypatch.setattr(requests.Session, "send", Send)
     client.Trade("Buy")
     client.Order("Buy", "Limit", 1, 100.0)
     client.Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
 
-    assert len(attempts) == 6, "Each of the three orders must have two simulated attempts"
-    assert attempts[::2] == attempts[1::2], "A retry changed the request or the idempotency key"
-    assert [url.rsplit("/", 1)[1] for url, _ in attempts[::2]] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"
+    assert len(attempts) == 3, "A trading request was replayed after an ambiguous failure"
+    assert [url.rsplit("/", 1)[1] for url, _ in attempts] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"
 
     for url, body in attempts:
         assert urlsplit(url).netloc == "sandbox-invest-public-api.tbank.ru", "An order escaped the chosen sandbox"
@@ -204,7 +202,7 @@ def test_TLSRootsAreScopedAndUserOverridesWin(rest_client, monkeypatch):
 
     client.server = "https://sandbox-invest-public-api.tbank.ru.example.org/rest"
     client.RequestAccounts()
-    assert observed.pop() == (True, True), "Custom hosts must use standard Requests trust and redirect behavior"
+    assert observed.pop() == (True, False), "Custom hosts must use standard Requests trust with redirects disabled"
 
 
 @pytest.mark.parametrize(
