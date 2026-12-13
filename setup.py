@@ -62,16 +62,16 @@ setup(
 
     long_description=(
         "![TKSBrokerAPI Logo]"
-        "(https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo.png)\n\n"
+        "(https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png)\n\n"
         "*By [Fuzzy Technologies](https://fuzzy-technologies.com/)*\n\n"
         "**English documentation**\n\n"
-        "- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README_EN.md)\n"
+        "- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)\n"
         "- [API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n"
-        "- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)\n\n"
+        "- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)\n\n"
         "**Документация на русском**\n\n"
-        "- [README и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)\n"
+        "- [Руководство и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md)\n"
         "- [Справочник API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n"
-        "- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)\n"
+        "- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/ru/CHANGELOG.md)\n"
     ),
 
     long_description_content_type="text/markdown",
