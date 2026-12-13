@@ -2057,7 +2057,10 @@ class TinkoffBrokerServer:
             Unknown reservations leave blocked and free amounts unavailable in fundsNanos.
             Repeated cash identities or conflicting native balances suppress free amounts
             and available lots. Unpriced currencies retain their source and native units.
+            Currency lotSize is None if the catalogue supplied no valid size. Such
+            positions retain their classification and cannot authorize a close.
             Converted and accrued valuations retain the absolute RUB tolerance of 1e-8.
+            Complete spot subtotals and NAV from the same RUB response reconcile in nanos.
         """
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
@@ -2184,7 +2187,7 @@ class TinkoffBrokerServer:
                 if "quantityLots" in item:
                     reported_nanos = _CashNanos(item["quantityLots"])
 
-                    if instrument["metadataResolved"]:
+                    if instrument["lotSizeKnown"]:
                         conflict = reported_nanos is None or reported_nanos * instrument["lot"] != quantity
 
                     else:
@@ -2389,7 +2392,7 @@ class TinkoffBrokerServer:
                     availableLots = 0
 
                 if is_cash:
-                    if not reservations_known or currency in disputed_cash or not figi or not instrument["metadataResolved"]:
+                    if not reservations_known or currency in disputed_cash or not figi or not instrument["lotSizeKnown"]:
                         availableLots = 0
 
                     else:
@@ -2449,6 +2452,7 @@ class TinkoffBrokerServer:
                 # saving statistics for every instrument:
                 if is_cash:
                     statData["metadataResolved"] = instrument["metadataResolved"]
+                    statData["lotSize"] = instrument["lot"] if instrument["lotSizeKnown"] else None
                     view["stat"]["Currencies"].append(statData)
 
                     if currency != UNKNOWN_CURRENCY:

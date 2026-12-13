@@ -785,3 +785,58 @@ def test_CashLotSignWithoutMetadata(tmp_path, monkeypatch, units, lots, consiste
     client.Trade = Mock()
     client.CloseTrades([USD], portfolio=view)
     client.Trade.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares"])
+def test_MixedHeaderPrecision(tmp_path, monkeypatch, field):
+    """Distinguish a mixed-account header mismatch from rounding an individual FX mark."""
+
+    client = Client(tmp_path, monkeypatch, MIXED, ("usd", "eur"), shares=3400, mixed=True)
+    snapshot = client.RequestPortfolio.return_value
+    snapshot[field]["nano"] = 1
+    assert not client.Overview()["analytics"]["allocationComplete"], f"{field} differs by a single nano"
+
+    other = "totalAmountCurrencies" if field == "totalAmountPortfolio" else "totalAmountPortfolio"
+    snapshot[other]["nano"] = 1
+    assert client.Overview()["analytics"]["allocationComplete"], "A matching header was compared to rounded marks"
+
+
+@pytest.mark.parametrize("field", ["totalAmountOptions", "totalAmountFutures", "totalAmountSp", "totalAmountOther"])
+def test_ExcludeNonSpotHeaders(tmp_path, monkeypatch, field):
+    """Never use the spot identity for unknown or derivative exposures and partial observations."""
+
+    from tksbrokerapi._portfolio import _SpotHeaderTotal
+
+    client = Client(tmp_path, monkeypatch, MIXED, shares=3400, mixed=True)
+    headers = client.RequestPortfolio.return_value
+    assert _SpotHeaderTotal(headers) == 10_000_000_000_000
+    assert _SpotHeaderTotal(headers | {field: Amount(1)}) is None, "A non-spot category entered a spot check"
+    del headers["totalAmountBonds"]["nano"]
+    assert _SpotHeaderTotal(headers) is None, "A partial subtotal became zero"
+
+
+@pytest.mark.parametrize("lot", [None, 0, False, True, -1, 1.5, "1"])
+def test_CashIdentityWithoutValidLot(tmp_path, monkeypatch, lot):
+    """A known currency and country do not establish its trading lot size."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 10, 60),))
+    client._RefreshInstrumentCatalogue = Mock()
+    entry = client.iList["Currencies"]["USD"]
+
+    if lot is None:
+        del entry["lot"]
+
+    else:
+        entry["lot"] = lot
+
+    client.RequestPositions.return_value["blocked"] = [Amount(2, "usd")]
+    view = client.Overview()
+    row = view["stat"]["Currencies"][0]
+    assert row["metadataResolved"] and row["countryCode"] == "US", "The catalogue identity was lost"
+    assert row["lotSize"] is None and row["availableLots"] == 0, "A display default enabled a close"
+    assert view["stat"]["funds"]["usd"]["free"] == 8, "Missing lot information erased native cash"
+    assert view["analytics"]["allocationComplete"], "A missing lot size changed the valuation"
+    client.GetUniqueFIGIs = Mock(return_value=[USD])
+    client.Trade = Mock()
+    client.CloseTrades([USD], portfolio=view)
+    client.Trade.assert_not_called()
