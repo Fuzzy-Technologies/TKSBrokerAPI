@@ -44,6 +44,18 @@ def PackageVersion(archive: Path) -> str:
     return version
 
 
+def StageTests(work: Path) -> None:
+    """Copy the offline suite without manual broker scripts or checkout caches."""
+
+    tests = work / "tests"
+    shutil.copytree(
+        ROOT / "tests",
+        tests,
+        ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "__pycache__", ".pytest_cache"),
+    )
+    shutil.copyfile(Path(__file__).with_name("installed_origin.py"), tests / "test_installed_origin.py")
+
+
 def CheckPackage(archive: Path, work: Path, version: str) -> None:
     """Check cold console startup, the public import and the installed offline test suite."""
 
@@ -69,8 +81,7 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
             raise RuntimeError(f"{archive.name} {option} failed: {result.stderr or result.stdout}")
 
     subprocess.run([python, "-I", "-c", "from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer"], cwd=work, check=True)
-    shutil.copytree(ROOT / "tests", work / "tests", ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
-    shutil.copyfile(Path(__file__).with_name("installed_origin.py"), work / "tests" / "test_installed_origin.py")
+    StageTests(work)
     subprocess.run(
         [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],
         cwd=work, check=True,
