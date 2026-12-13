@@ -238,6 +238,24 @@ class UnresolvedOrder(RuntimeError):
     """The broker has not confirmed the outcome of an earlier order request."""
 
 
+def _CancellationConfirmed(receipt: dict) -> bool:
+    """Require a broker timestamp with a time zone and no contradictory error."""
+
+    if not isinstance(receipt, dict) or "code" in receipt or "error" in receipt:
+        return False
+
+    timestamp = receipt.get("time")
+
+    if not isinstance(timestamp, str):
+        return False
+
+    try:
+        return datetime.fromisoformat(timestamp).utcoffset() is not None
+
+    except ValueError:
+        return False
+
+
 def _ValidateRequestId(request_id: str) -> None:
     """Accept only a canonical UUID so the persisted key and wire value always match."""
 
@@ -754,14 +772,12 @@ class TinkoffBrokerServer:
         :param rawData: this is a string with JSON-formatted text.
         :return: JSON (dictionary), parsed from server response string. If an error occurred, then returns empty dict `{}`.
         """
-        try:
-            if not rawData or rawData.strip() in ("", "{}"):
-                return {}
 
+        try:
             return json.loads(rawData)
 
-        except Exception as e:
-            uLogger.debug("Could not decode broker JSON (%s)", type(e).__name__)
+        except (ValueError, TypeError, RecursionError):
+            uLogger.debug("Invalid JSON in a legacy response. Returning an empty object.")
 
             return {}
 
@@ -829,7 +845,8 @@ class TinkoffBrokerServer:
         :param _internalBody: DO NOT use this variable in your scripts! This is debug variable for internal used only.
         :param strict: require a 2xx JSON object and raise TransportError on failure. Reservation and order
                        state reads always apply this contract. Other legacy calls preserve their original
-                       failure payloads unless strict is set. Redirects always raise TransportError.
+                       failure payloads unless strict is set. Successful order submissions require a
+                       complete JSON object. Redirects always raise TransportError.
         :return: response JSON (dictionary) from broker.
         """
 
@@ -859,8 +876,6 @@ class TinkoffBrokerServer:
         request_options = {"allow_redirects": False}
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
-            request_options["allow_redirects"] = False
-
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
                 request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
@@ -907,10 +922,12 @@ class TinkoffBrokerServer:
 
                 return {}
 
-            if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= 60:
+            if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= MAX_RETRY_DELAY:
                 self.rateLimiter.HandleServerRateLimit(throttle_method, rate_limit.reset_after)
 
-        if strict_transport or 300 <= status < 400:
+        order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
+
+        if strict_transport or order_reply or 300 <= status < 400:
             # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
             payload = response.content if 200 <= status < 300 else b""
 
@@ -926,6 +943,7 @@ class TinkoffBrokerServer:
             uLogger.error("Broker returned HTTP %s.", status)
 
         decoded = self._ParseJSON(rawData=response.text)
+
         if (not 200 <= status < 300 and rpc_method in ("PostOrder", "PostStopOrder")
                 and isinstance(decoded, dict) and ("orderId" in decoded or "stopOrderId" in decoded)):
             raise ClassifyHTTPError(status, operation=operation, rate_limit=rate_limit)
@@ -3599,22 +3617,55 @@ class TinkoffBrokerServer:
 
         uLogger.info(f"📊 Rendered candles chart: [{os.path.abspath(self.htmlHistoryFile)}]")
 
-    def _OrderAccepted(self, receipt: dict, id_field: str) -> bool:
-        """Check the broker acknowledgement and propagate failures to the CLI exit status."""
+    def _OrderAccepted(self, receipt: dict, id_field: str, request: dict) -> bool:
+        """Use only a matching acknowledgement as authority for a follow-up order."""
 
-        accepted = (
-            isinstance(receipt, dict)
-            and bool(receipt.get(id_field))
-            and "code" not in receipt
-            and receipt.get("executionReportStatus") not in (
+        if (
+            not isinstance(receipt, dict) or "code" in receipt or "error" in receipt or id_field not in receipt
+            or receipt.get("executionReportStatus") in (
                 "EXECUTION_REPORT_STATUS_REJECTED", "EXECUTION_REPORT_STATUS_CANCELLED",
             )
-        )
+        ):
+            if self._strict_order_receipts:
+                self._order_submission_failed = True
 
-        if not accepted and self._strict_order_receipts:
-            self._order_submission_failed = True
+            return False
 
-        return accepted
+        identifier = receipt[id_field]
+
+        if (
+            not isinstance(identifier, str) or not identifier.strip() or identifier != identifier.strip()
+            or receipt.get("orderRequestId", request["orderId"]) != request["orderId"]
+            or receipt.get("accountId", request["accountId"]) != request["accountId"]
+            or receipt.get("figi", request["instrumentId"]) != request["instrumentId"]
+            or receipt.get("direction", request["direction"]) != request["direction"]
+        ):
+            raise UnresolvedOrder("Order acknowledgement does not match the submission. Reconcile before continuing.")
+
+        if id_field == "stopOrderId":
+            return True
+
+        # A confirmed full fill may omit lotsExecuted in legacy responses.
+        status = receipt.get("executionReportStatus")
+        requested = request["quantity"]
+        executed = receipt.get("lotsExecuted", requested if status == "EXECUTION_REPORT_STATUS_FILL" else 0)
+
+        if (
+            str(receipt.get("lotsRequested", requested)) != requested
+            or not re.fullmatch(r"[0-9]{1,19}", str(executed))
+        ):
+            raise UnresolvedOrder("Invalid lot count. Reconcile before continuing.")
+
+        filled = int(executed)
+
+        if not (
+            (status == "EXECUTION_REPORT_STATUS_NEW" and filled == 0)
+            or (status == "EXECUTION_REPORT_STATUS_FILL" and filled == int(requested))
+            or (status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and 0 < filled < int(requested))
+        ):
+            raise UnresolvedOrder("Inconsistent execution status or lot count. Reconcile before continuing.")
+
+        return True
 
     def ReconcileOrder(self, request_id: str) -> dict:
         """Read a market or limit order by its original request key, including after a restart.
@@ -3643,7 +3694,7 @@ class TinkoffBrokerServer:
         status = state.get("executionReportStatus")
 
         if (
-            "code" in state
+            "code" in state or "error" in state
             or not isinstance(exchange_id, str)
             or not exchange_id.strip()
             or not isinstance(status, str)
@@ -3722,17 +3773,18 @@ class TinkoffBrokerServer:
         )
 
         openTradeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
-        self.body = json.dumps({
+        body = {
             "instrumentId": self._figi,
             "orderId": request_id or str(uuid4()),
             "quantity": str(lots),
             "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
             "accountId": str(self.accountId),
             "orderType": "ORDER_TYPE_MARKET",  # see: TKS_ORDER_TYPES
-        })
-        response = self.SendAPIRequest(openTradeURL, reqType="POST")
+        }
+        self.body = json.dumps(body)
+        response = self.SendAPIRequest(openTradeURL, reqType="POST", _internalBody=body)
 
-        if self._OrderAccepted(response, "orderId"):
+        if self._OrderAccepted(response, "orderId", body):
             status = response.get("executionReportStatus", "unreported")
             filled = int(response.get("lotsExecuted", lots if status == "EXECUTION_REPORT_STATUS_FILL" else 0))
             uLogger.info(
@@ -3983,7 +4035,7 @@ class TinkoffBrokerServer:
             )
 
             openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
-            self.body = json.dumps({
+            body = {
                 "instrumentId": self._figi,
                 "orderId": request_id or str(uuid4()),
                 "quantity": str(lots),
@@ -3991,10 +4043,11 @@ class TinkoffBrokerServer:
                 "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
                 "accountId": str(self.accountId),
                 "orderType": "ORDER_TYPE_LIMIT",  # see: TKS_ORDER_TYPES
-            })
-            response = self.SendAPIRequest(openOrderURL, reqType="POST")
+            }
+            self.body = json.dumps(body)
+            response = self.SendAPIRequest(openOrderURL, reqType="POST", _internalBody=body)
 
-            if self._OrderAccepted(response, "orderId"):
+            if self._OrderAccepted(response, "orderId", body):
                 uLogger.info(
                     f"📋 Limit-order [{response['orderId']}], ticker [{self._ticker}], FIGI [{self._figi}], "
                     f"action [{operation}], lots [{lots}], target price [{targetPrice} {instrument['currency']}], "
@@ -4034,9 +4087,9 @@ class TinkoffBrokerServer:
                 body["expireDate"] = expDateUTC
 
             self.body = json.dumps(body)
-            response = self.SendAPIRequest(openOrderURL, reqType="POST")
+            response = self.SendAPIRequest(openOrderURL, reqType="POST", _internalBody=body)
 
-            if self._OrderAccepted(response, "stopOrderId"):
+            if self._OrderAccepted(response, "stopOrderId", body):
                 uLogger.info(
                     f"🔔 Stop-order [{response['stopOrderId']}] was created: "
                     f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
@@ -4161,9 +4214,9 @@ class TinkoffBrokerServer:
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_CancelOrder
                         self.body = json.dumps({"accountId": self.accountId, "orderId": orderID})
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST")
+                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
 
-                        if responseJSON and "time" in responseJSON.keys() and responseJSON["time"]:
+                        if _CancellationConfirmed(responseJSON):
                             if self.moreDebug:
                                 uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
 
@@ -4174,7 +4227,7 @@ class TinkoffBrokerServer:
                                 self._order_submission_failed = True
                             uLogger.warning(
                                 f"⚠️ Unknown issue occurred while cancelling pending order with ID [{orderID}]. "
-                                f"Check the ID and try again."
+                                "Reconcile the order state before any further action."
                             )
 
                     elif idInStopOrders:
@@ -4184,9 +4237,9 @@ class TinkoffBrokerServer:
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/StopOrdersService/StopOrdersService_CancelStopOrder
                         self.body = json.dumps({"accountId": self.accountId, "stopOrderId": orderID})
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST")
+                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
 
-                        if responseJSON and "time" in responseJSON.keys() and responseJSON["time"]:
+                        if _CancellationConfirmed(responseJSON):
                             if self.moreDebug:
                                 uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
 
@@ -4197,7 +4250,7 @@ class TinkoffBrokerServer:
                                 self._order_submission_failed = True
                             uLogger.warning(
                                 f"⚠️ Unknown issue occurred while cancelling stop order with ID [{orderID}]. "
-                                f"Check the ID and try again."
+                                "Reconcile the order state before any further action."
                             )
 
                     else:
