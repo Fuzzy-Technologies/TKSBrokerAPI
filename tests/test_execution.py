@@ -552,3 +552,124 @@ def test_ExcessiveRetryAfterNeverRetriesEarly():
     gate.Invalidate()
     assert not gate.Refresh() and not gate.Refresh()
     assert reader.call_count == 1
+
+
+def test_StopAcceptanceRetiresEarlierReservations():
+    """A read during protection cannot prove the reservation after acceptance."""
+
+    clock = Clock()
+    reader = Mock(side_effect=[
+        Snapshot(1), replace(Snapshot(1), reconciled=False), replace(Snapshot(1), blocked=Decimal(35)),
+    ])
+    gate = BuyingPowerGate("sandbox/account", reader, attempts=1, clock=clock.Read)
+
+    def Submit(order):
+        """Read the pre-acknowledgement balance before the stop changes reservations."""
+
+        if order == ORDER:
+            return FILL
+
+        if order == STOP:
+            assert gate.Refresh(), "Read-only inspection must remain possible while the stop is pending"
+
+            return Receipt("guard", "A", True, "stop")
+
+        return Receipt("next", "B", False)
+
+    send = Mock(side_effect=Submit)
+    result = ExecutionBatch(send, clock.Now, gate=gate).Execute(ORDER, TERMS, protection=STOP)
+    assert result.ProtectedLots == 3 and gate.Generation == 1, "An accepted stop is not a new fill"
+    next_batch = ExecutionBatch(send, clock.Now, gate=gate)
+    order = replace(ORDER, request_id="next", instrument_id="B")
+    terms = replace(TERMS, instrument_id="B")
+
+    with pytest.raises(RuntimeError, match="unresolved"):
+        next_batch.Execute(order, terms)
+
+    assert send.call_count == 2, "A purchase used the pre-protection balance"
+    next_batch.Execute(order, terms)
+    assert send.call_count == reader.call_count == 3, "The fresh reservation must enable exactly one new purchase"
+
+
+def test_InFlightPositionsCannotCrossStopAcknowledgement():
+    """Finishing an earlier read after stop acceptance cannot make it current."""
+
+    entered, release = Event(), Event()
+
+    def Read(account, generation, remaining):
+        """Hold an otherwise valid snapshot across the stop acknowledgement."""
+
+        entered.set()
+        assert release.wait(2), "The stop did not finish in time"
+
+        return Snapshot(generation)
+
+    gate = BuyingPowerGate("sandbox/account", Read, attempts=1, clock=Clock().Read)
+    pending = []
+
+    def Submit(order):
+        """Start a positions read while the stop is awaiting its acknowledgement."""
+
+        if order == ORDER:
+            return FILL
+
+        pending.append(pool.submit(gate.Refresh))
+        assert entered.wait(2), "The concurrent positions read did not start"
+
+        return Receipt("guard", "A", True, "stop")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        ExecutionBatch(Submit, Clock().Now, gate=gate).Execute(ORDER, TERMS, protection=STOP)
+        release.set()
+        assert not pending[0].result(timeout=2), "A late response hid the change in reservations"
+
+    assert not gate.Current, "The old snapshot authorized a new purchase"
+
+
+def test_ClockCanDeliverFillAtReadCompletion():
+    """The injected clock must run outside the gate lock so fill notifications can finish."""
+
+    ready = Event()
+
+    def Read(account, generation, remaining):
+        """Schedule one additional fill before the next deadline check."""
+
+        ready.set()
+
+        return Snapshot(generation)
+
+    def Now():
+        """An event-driven clock flushes a fill notification before advancing."""
+
+        if ready.is_set():
+            ready.clear()
+            worker.submit(gate.Invalidate).result(timeout=2)
+
+        return 0.0
+
+    gate = BuyingPowerGate("sandbox/account", Read, clock=Now, attempts=1)
+    gate.Invalidate()
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        assert not gate.Refresh(), "A read must lose authority when a fill reaches the account"
+
+    assert gate.Generation == 2 and not gate.Current, "A fill could not invalidate a pending read"
+
+
+def test_FailedReaderDoesNotConsumeAnUnsentOrder():
+    """A reader exception keeps funds stale but must allow recovery before the first write."""
+
+    reader = Mock(side_effect=[TypeError("invalid positions shape"), Snapshot(1)])
+    gate = BuyingPowerGate("sandbox/account", reader)
+    gate.Invalidate()
+    send = Mock(return_value=Receipt("entry", "A", False))
+    batch = ExecutionBatch(send, Clock().Now, gate=gate)
+
+    with pytest.raises(TypeError, match="invalid positions shape"):
+        batch.Execute(ORDER, TERMS)
+
+    send.assert_not_called()
+    assert batch.Paused and not gate.Current, "The failed read incorrectly authorized buying power"
+    assert gate.Refresh(), "A second valid read should reconcile the account"
+    batch.Execute(ORDER, TERMS)
+    send.assert_called_once_with(ORDER)

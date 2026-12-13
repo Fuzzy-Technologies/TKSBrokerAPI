@@ -279,18 +279,14 @@ class ExecutionBatch:
 
             return self._Dispatch(order, terms, protection)
 
-        try:
-            self._gate.Begin(order.side, keys)
-
-        except RuntimeError:
-            with self._lock:
-                self._paused = False
-
-            raise
-
+        claimed = False
+        protection_accepted = False
         halt = False
 
         try:
+            self._gate.Begin(order.side, keys)
+            claimed = True
+
             # Recheck both legs after waiting for positions and before any mutation.
             now = self._now()
             ValidateOrder(order, terms, now)
@@ -302,6 +298,7 @@ class ExecutionBatch:
             halt = True
             self._requests.update(keys)
             result = self._Dispatch(order, terms, protection)
+            protection_accepted = result.protection is ProtectionStatus.ACCEPTED
             halt = (
                 result.fill in (FillStatus.UNKNOWN, FillStatus.WORKING)
                 or result.protection in (ProtectionStatus.UNKNOWN, ProtectionStatus.REJECTED)
@@ -311,7 +308,8 @@ class ExecutionBatch:
             return result
 
         finally:
-            self._gate.Finish(halt=halt)
+            if claimed:
+                self._gate.Finish(halt=halt, protection_accepted=protection_accepted)
 
             with self._lock:
                 self._paused = halt
