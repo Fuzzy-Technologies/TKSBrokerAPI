@@ -290,6 +290,19 @@ def test_FractionalFeeIntervalsRespectReadBudget(timeout, interval, expected):
     submit.assert_called_once_with(ORDER)
 
 
+@pytest.mark.parametrize("timeout", [.01, 1e-10])
+def test_SourceTimeoutAtNonzeroClockOrigin(timeout):
+    """The first source call cannot receive more than the entire timeout."""
+
+    clock = Clock()
+    result = ExecutionBatch(Mock(return_value=FILL), clock.Now).Execute(ORDER, TERMS)
+    clock.seconds = 1_000_000.
+    reader = Mock(return_value=None)
+    pending = ReconcileFee(result, reader, timeout=timeout, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert pending.entry is FILL, "The original fill changed during reconciliation"
+    reader.assert_called_once_with("exchange", timeout)
+
+
 def test_ConflictingFeeEvidenceDoesNotInvalidateTheFill():
     """Resume after a reader rejects inconsistent evidence without replaying the order."""
 

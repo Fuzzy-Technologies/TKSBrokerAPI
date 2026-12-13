@@ -390,7 +390,7 @@ def ReconcileFee(
     if not result.FilledLots or entry is None or not entry.order_id or result.fee_status is FeeStatus.CONFIRMED:
         return result
 
-    deadline = clock() + timeout
+    started = clock()
     latest = result.fee
     revision = latest.revision if latest is not None else entry.revision
 
@@ -402,7 +402,7 @@ def ReconcileFee(
     max_reads = ceil(Fraction(str(timeout)) / Fraction(str(interval)))
 
     for _ in range(max_reads):
-        remaining = deadline - clock()
+        remaining = timeout - (clock() - started)
 
         if remaining <= 0:
             break
@@ -413,7 +413,7 @@ def ReconcileFee(
         except (OSError, RuntimeError, ValueError):
             break
 
-        remaining = deadline - clock()
+        remaining = timeout - (clock() - started)
 
         if remaining <= 0:
             break
@@ -440,7 +440,7 @@ def ReconcileFee(
                 return replace(result, fee_status=FeeStatus.CONFIRMED, fee=observation)
 
         before_wait = clock()
-        remaining = deadline - before_wait
+        remaining = timeout - (before_wait - started)
 
         if remaining <= 0:
             break
