@@ -161,12 +161,17 @@ jobs:
       - name: Build the reference and check user guides against the package
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
         run: |
-          python -m pip install 'pdoc>=14.5.1'
+          python -m pip install -c requirements-tools.txt pdoc
           python tools/PDocBuilder.py
-          for page in TKSBrokerAPI execution buying_power domain/money; do
-            test -s "docs/tksbrokerapi/$page.html"
+          for reference in .artifacts/api-reference .artifacts/api-reference/ru; do
+            for page in index.html tksbrokerapi.html search.js; do
+              test -s "$reference/$page"
+            done
+            for page in TKSBrokerAPI execution buying_power domain/money; do
+              test -s "$reference/tksbrokerapi/$page.html"
+            done
           done
-          test -s docs/search.js
+          test -z "$(git status --porcelain -- docs)"
           for guide in docs/migration.md docs/ru/migration.md docs/compatibility-policy.md docs/architecture.md; do
             test -s "$guide"
             grep -Fq "($guide)" README.md

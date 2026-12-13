@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tksbrokerapi"
 dynamic = ["version", "dependencies", "optional-dependencies"]
 requires-python = ">=3.14"
-description = "Python library and command-line client for the T-Invest REST API, with production and sandbox support."
+description = "Python trading platform and CLI with a provider-neutral portfolio interface and a T-Invest REST client."
 authors = [{name = "Timur Gilmullin", email = "tim55667757@gmail.com"}]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -33,13 +33,13 @@ text = """
 **English documentation**
 
 - [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)
-- [API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
+- [Published 1.x API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
 - [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
 
 **Документация на русском**
 
 - [Руководство и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md)
-- [Справочник API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
+- [Справочник API 1.x на английском](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
 - [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/ru/CHANGELOG.md)
 """
 

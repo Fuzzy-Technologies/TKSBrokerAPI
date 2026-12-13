@@ -1,6 +1,12 @@
 # Переход с TKSBrokerAPI 1.6 на 2.0
 
-[English](../migration.md) · [Архивное руководство 1.6](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README.md)
+[English](../migration.md) · [Архивное руководство 1.6](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README.md) · [История изменений](CHANGELOG.md)
+
+![Целевая архитектура 2.x. Стратегия запрашивает данные через коннектор. Отчёты строятся по снимку портфеля.](../media/TKSBrokerAPI-architecture.svg)
+
+На схеме показана целевая архитектура платформы. Начните с чтения портфеля. Коннектор преобразует ответ Т-Инвестиций в снимок портфеля. Одни и те же позиции можно использовать в стратегии и отчётах без разбора полей брокера и повторных запросов.
+
+Чтобы открыть справочник для своей версии кода, установите зависимости для разработки и выполните `python tools/PDocBuilder.py` в корне репозитория. После сборки откройте локальный [справочник Python API](../../.artifacts/api-reference/ru/tksbrokerapi.html).
 
 Для новых примеров нужна сборка 2.0, в которую вошли [коннектор портфеля](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/287), [настройки](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/301), [подготовка данных](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/296), [сериализация](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/297) и [форматы вывода](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/300). В пакете 1.6 этих модулей нет.
 

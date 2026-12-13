@@ -1,6 +1,12 @@
 # Migrate from TKSBrokerAPI 1.6 to 2.0
 
-[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md)
+[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
+
+![Target 2.x architecture. Strategies request data through connectors and reports use a snapshot.](media/TKSBrokerAPI-architecture.svg)
+
+The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
+
+To browse the API for this checkout, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open the generated [Python API reference](../.artifacts/api-reference/tksbrokerapi.html) locally.
 
 These examples target the combined 2.0 candidate. They require the [portfolio connector](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/287), [configuration](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/301), [projections](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/296), [serialization](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/297) and [renderers](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/300). The standalone 1.6 distribution cannot run the new imports.
 
