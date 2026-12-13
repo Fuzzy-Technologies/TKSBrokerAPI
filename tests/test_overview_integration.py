@@ -1,18 +1,22 @@
 """Exercise the installed 2.x overview command and its real snapshot and output adapters."""
 
 import csv
+import json
 import runpy
 import sys
 from collections.abc import Mapping
+from contextlib import closing
 from decimal import Decimal
 from html import unescape
 from importlib.util import find_spec
 from io import StringIO
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
-from test_overview import CashSnapshot
+from openpyxl import load_workbook
+from test_overview import CashSnapshot, OffsetSnapshot
 
 from tksbrokerapi._version import __version__
 from tksbrokerapi.overview import ReadOverview
@@ -173,3 +177,114 @@ def test_RejectInvalidSnapshotsAndOutputs(
     assert target.read_bytes() == b"keep", "failed export replaced an existing report"
     captured = capsys.readouterr()
     assert not captured.out and "\x1b" not in captured.err, "invalid content reached the terminal"
+
+
+def _Fields(value: object, key: str = "") -> dict[str, str]:
+    """Flatten the fixture and decoded fields independently of the presentation package."""
+
+    if isinstance(value, Mapping):
+        if set(value) == {"$decimal"}:
+            return {key: value["$decimal"]}
+
+        items = ((f"{key}.{name}" if key else name, item) for name, item in value.items())
+
+    elif isinstance(value, (tuple, list)):
+        items = ((f"{key}[{index}]", item) for index, item in enumerate(value))
+
+    else:
+        return {key: "null" if value is None else str(value)}
+
+    return {path: scalar for name, item in items for path, scalar in _Fields(item, name).items()}
+
+
+def _ReadFields(path: Path, name: str) -> dict[str, str]:
+    """Read the actual worksheet, text table or interchange document without using the renderer."""
+
+    if name == "xlsx":
+        with closing(load_workbook(path, read_only=True)) as book:
+            rows = list(book["Report"].values)[1:]
+
+    else:
+        text = path.read_text(encoding="utf-8")
+
+        if name in ("json", "yaml"):
+            document = text if name == "json" else text.removeprefix("---\n").removesuffix("\n...\n")
+
+            return _Fields(json.loads(document)["data"])
+
+        if name == "xml":
+            rows = [(cell.attrib["key"], json.loads(cell.text)) for cell in ElementTree.fromstring(text).findall("data")]
+            assert len(dict(rows)) == len(rows), "XML repeated a projection section"
+
+            return _Fields(dict(rows))
+
+        if name == "html":
+            body = ElementTree.fromstring("<tbody>" + text.split("<tbody>")[1].split("</tbody>")[0] + "</tbody>")
+            rows = [(row[0].text, row[1].text) for row in body]
+
+        elif name == "markdown":
+            rows = [unescape(line[2:-2]).split(" | ") for line in text.splitlines()[4:]]
+
+        elif name == "csv":
+            rows = list(csv.reader(StringIO(text)))[1:]
+
+        else:
+            assert name == "console"
+            rows = [line.split(maxsplit=1) for line in text.splitlines()[2:]]
+
+    assert len(dict(rows)) == len(rows), f"{name} repeated a field"
+
+    return dict(rows)
+
+
+@pytest.mark.parametrize("entry", ["module", "console"])
+def test_OffsettingErrorsAcrossExports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str) -> None:
+    """A duplicated RUB balance and two lost cash rows cancel in NAV but fail each independent oracle."""
+
+    snapshot = OffsetSnapshot()
+    wire = SerializeProjection("overview_snapshot", snapshot)
+    source = tmp_path / "input.json"
+    source.write_text(wire, encoding="utf-8")
+    expected = _Fields({
+        "positions": snapshot["positions"],
+        "totals": {"nav": 1000, "known_value": 1000, "base_currency": "RUB", "position_count": 4, "complete": True},
+    })
+    buckets = {
+        "currency": {"RUB": (900, 90, "SR"), "USD": (60, 6, "U"), "EUR": (40, 4, "E")},
+        "country": {"RU": (900, 90, "SR"), "unknown": (100, 10, "UE")},
+        "asset": {"share": (800, 80, "S"), "cash": (200, 20, "RUE")},
+        "sector": {"industry": (800, 80, "S"), "cash": (200, 20, "RUE")},
+    }
+
+    for dimension, groups in buckets.items():
+        for key, (amount, weight, ids) in groups.items():
+            bucket = {"value": amount, "percent": weight, "sources": tuple(ids)}
+            expected.update(_Fields(bucket, f"allocation.{dimension}.{key}"))
+
+    def Check(fields: dict[str, str], label: str) -> None:
+        """Reject foreign positions, duplicated contributions, swapped marks and wrong percentages."""
+
+        actual = {k: v for k, v in fields.items() if k.startswith(("allocation.", "positions[", "totals."))}
+        assert actual == expected, f"{label} changed the 900/60/40 portfolio"
+
+    Check(_Fields(ReadOverview(wire).data), "Python")
+
+    for name in ("console", "markdown", "html", "json", "yaml", "xml", "csv", "xlsx"):
+        target = tmp_path / f"{entry}.{name}"
+        options = ["--format", name, "--output", str(target)]
+
+        if entry == "module":
+            code = Command(monkeypatch, source, *options)
+
+        else:
+            monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "overview", str(source), *options])
+
+            with pytest.raises(SystemExit) as result:
+                runpy.run_module("tksbrokerapi", run_name="__main__")
+
+            code = result.value.code
+
+        assert code == 0, f"{entry} rejected the {name} export"
+        Check(_ReadFields(target, name), f"{entry} {name}")
+
+    assert source.read_text(encoding="utf-8") == wire, "an exporter changed its original snapshot"
