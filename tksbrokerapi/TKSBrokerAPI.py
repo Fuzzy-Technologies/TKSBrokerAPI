@@ -99,6 +99,8 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from collections import Counter, defaultdict
+from decimal import Decimal
+from math import ulp
 from importlib.metadata import version
 from importlib.resources import files
 from multiprocessing import cpu_count
@@ -109,7 +111,7 @@ import requests
 from dateutil.parser import isoparse
 from dateutil.tz import tzlocal
 from mako.template import Template  # Mako Templates for Python (https://www.makotemplates.org/). Mako is a template library provides simple syntax and maximum performance.
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import pycron
 
 # Add the current dir for the local run:
@@ -169,6 +171,38 @@ def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
         return None
 
     return NanoToFloat(value.get("units", 0), value.get("nano", 0))
+
+
+def _PriceText(value, minimum: int = 2) -> str:
+    """Format prices without grouping or exponents, retaining exact wire and decimal values.
+
+    Report prices show at least two decimal places. Candle prices keep at least
+    one place for existing CSV readers. Remove binary noise only within one
+    floating-point step of a broker quotation in billionths.
+    """
+
+    if value is None:
+        return "N/A"
+
+    if isinstance(value, dict):
+        nanounits = int(value["units"]) * 1_000_000_000 + int(value["nano"])
+        number = Decimal(f"{nanounits}e-9")
+
+    elif isinstance(value, (float, np.floating)):
+        price = float(value)
+        nearest_quote = round(price, 9)
+        number = Decimal(str(nearest_quote if abs(price - nearest_quote) <= ulp(price) else value))
+
+    else:
+        number = Decimal(str(value))
+
+    if not number.is_finite():
+        return "N/A"
+
+    whole, _, fraction = format(number if number else Decimal(0), "f").partition(".")
+    fraction = fraction.rstrip("0").ljust(minimum, "0")
+
+    return f"{whole}.{fraction}" if fraction else whole
 
 
 class RateLimiter:
@@ -1622,7 +1656,7 @@ class TinkoffBrokerServer:
                     self.iList[iType][instrument]["figi"],
                     self.iList[iType][instrument]["currency"],
                     self.iList[iType][instrument]["lot"],
-                    "{:.10f}".format(self.iList[iType][instrument]["step"]).rstrip("0").rstrip(".") if self.iList[iType][instrument]["step"] > 0 else 0,
+                    _PriceText(self.iList[iType][instrument]["step"], minimum=0) if self.iList[iType][instrument]["step"] > 0 else 0,
                 ))
 
         infoText = "".join(info)
@@ -1815,7 +1849,8 @@ class TinkoffBrokerServer:
 
     def ShowListOfPrices(self, iList: list, show: bool = True, onlyFiles=False) -> str:
         """
-        Show table contains current prices of given instruments.
+        Show current prices with at least two decimal places in both Markdown and HTML.
+        Keep the available quote precision. Percentage changes use two decimal places.
 
         :param iList: list of instruments looks like `[{some ticker info, "currentPrice": {current prices}}, {...}, ...]`.
                       One item is dict returned by `SearchByTicker(requestPrice=True)` or by `SearchByFIGI(requestPrice=True)` methods.
@@ -1837,16 +1872,16 @@ class TinkoffBrokerServer:
                     item["ticker"],
                     item["figi"],
                     item["type"],
-                    "{:.2f}".format(float(item["currentPrice"]["closePrice"])),
-                    "{:.2f}".format(float(item["currentPrice"]["lastPrice"])),
+                    _PriceText(item["currentPrice"]["closePrice"]),
+                    _PriceText(item["currentPrice"]["lastPrice"]),
                     "{}{:.2f}".format("+" if item["currentPrice"]["changes"] > 0 else "", float(item["currentPrice"]["changes"])),
                     "{} / {}".format(
-                        item["currentPrice"]["limitDown"] if item["currentPrice"]["limitDown"] is not None else "N/A",
-                        item["currentPrice"]["limitUp"] if item["currentPrice"]["limitUp"] is not None else "N/A",
+                        _PriceText(item["currentPrice"]["limitDown"]),
+                        _PriceText(item["currentPrice"]["limitUp"]),
                     ),
                     "{} / {}".format(
-                        item["currentPrice"]["sell"][0]["price"] if item["currentPrice"]["sell"] else "N/A",
-                        item["currentPrice"]["buy"][0]["price"] if item["currentPrice"]["buy"] else "N/A",
+                        _PriceText(item["currentPrice"]["sell"][0]["price"]) if item["currentPrice"]["sell"] else "N/A",
+                        _PriceText(item["currentPrice"]["buy"][0]["price"]) if item["currentPrice"]["buy"] else "N/A",
                     ),
                     item["currency"],
                 ))
@@ -1857,14 +1892,14 @@ class TinkoffBrokerServer:
                 uLogger.info(f"ℹ️ Only instruments with unique FIGIs are shown:\n{infoText}")
 
             if self.pricesFile and (show or onlyFiles):
-                with open(self.pricesFile, "w", encoding="UTF-8") as fH:
+                with open(self.pricesFile, "w", encoding="UTF-8", newline="\n") as fH:
                     fH.write(infoText)
 
                 uLogger.info(f"📄 Price list saved to file: [{os.path.abspath(self.pricesFile)}]")
 
                 if self.useHTMLReports:
                     htmlFilePath = self.pricesFile.replace(".md", ".html") if self.pricesFile.endswith(".md") else self.pricesFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
+                    with open(htmlFilePath, "w", encoding="UTF-8", newline="\n") as fH:
                         fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Current prices", commonCSS=COMMON_CSS, markdown=infoText))
 
                     uLogger.info(f"🌐 Report also converted to HTML file: [{os.path.abspath(htmlFilePath)}]")
@@ -3234,8 +3269,10 @@ class TinkoffBrokerServer:
         History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`.
         Warning! Broker server used ISO UTC time by default.
 
-        If `historyFile` is not `None` then method save history to file, otherwise return only Pandas DataFrame.
-        Also, `historyFile` used to update history with `onlyMissing` parameter.
+        Set `historyFile` to write headerless UTF-8 CSV with LF endings. OHLC fields use
+        fixed-point wire quotations, with at least one decimal place. Saving leaves
+        the returned analytical floats untouched. With `onlyMissing`, retain the
+        existing decimal prices until the corresponding candle is replaced.
 
         See also: `LoadHistory()` and `ShowHistoryChart()` methods.
 
@@ -3260,6 +3297,7 @@ class TinkoffBrokerServer:
             dtEnd += timedelta(seconds=1)  # adds 1 sec for requests, because day end returned by `TradeRoutines.GetDatesAsString()` is 23:59:59
 
         headers = ["date", "time", "open", "high", "low", "close", "volume"]  # sequence and names of column headers
+        price_columns = ["open", "high", "low", "close"]
         history = None  # empty pandas object for history
 
         if interval not in TKS_CANDLE_INTERVALS:
@@ -3288,7 +3326,10 @@ class TinkoffBrokerServer:
                     uLogger.debug("--only-missing key present, add only last missing candles...")
                     uLogger.debug("History file will be updated: [{}]".format(os.path.abspath(self.historyFile)))
 
-                tempOld = pd.read_csv(self.historyFile, sep=csvSep, header=None, names=headers)
+                tempOld = pd.read_csv(self.historyFile, sep=csvSep, header=None, names=headers,
+                                      dtype=dict.fromkeys(price_columns, str))
+                tempOld["__quotes"] = tempOld[price_columns].to_dict("records")
+                tempOld[price_columns] = tempOld[price_columns].astype(float)
 
                 tempOld["date"] = pd.to_datetime(tempOld["date"], format="%Y.%m.%d")  # load date "as is"
                 tempOld["date"] = tempOld["date"].dt.strftime("%Y.%m.%d")  # convert date to string
@@ -3354,7 +3395,8 @@ class TinkoffBrokerServer:
         with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(blockRanges))) as executor:
             futures = [executor.submit(self._DownloadHistoryBlock, bStart, bEnd, interval) for bStart, bEnd in blockRanges]
 
-            for future in as_completed(futures):
+            # Newer time windows win overlapping candles regardless of worker completion order.
+            for future in reversed(futures):
                 try:
                     bStart, bEnd, responseJSON = future.result()
 
@@ -3392,6 +3434,10 @@ class TinkoffBrokerServer:
             tempHistory["date"] = tempHistory["date"].dt.strftime("%Y.%m.%d")
             tempHistory["time"] = tempHistory["time"].dt.strftime("%H:%M")
 
+            if self.historyFile is not None:
+                # Carry original quotations through sorting and de-duplication, outside the analytical columns.
+                tempHistory["__quotes"] = responseJSONs
+
             # Drop duplicates in temp:
             tempHistory.drop_duplicates(subset=["date", "time"], keep="last", inplace=True)
             tempHistory.reset_index(drop=True, inplace=True)
@@ -3425,6 +3471,9 @@ class TinkoffBrokerServer:
             history.drop(columns=["__dt"], inplace=True)
             history.reset_index(drop=True, inplace=True)
 
+            if self.historyFile is not None:
+                quotes = history.pop("__quotes")
+
             if show and self.moreDebug:
                 uLogger.debug("Last 3 rows of received history:\n{}".format(pd.DataFrame.to_string(history[["date", "time", "open", "high", "low", "close", "volume"]][-3:], max_cols=20, index=False)))
 
@@ -3443,16 +3492,13 @@ class TinkoffBrokerServer:
 
         if self.historyFile is not None:
             if history is not None and not history.empty:
-                # Auto-round float values to the actual precision used in data before saving to CSV:
-                columnsToRound = ["open", "high", "low", "close"]
+                exported = history.copy()
 
-                if all(col in history.columns for col in columnsToRound):
-                    combined = pd.Series(np.concatenate([history[col].values for col in columnsToRound]))
-                    precision = DetermineDecimalPrecision(combined)
+                for column in price_columns:
+                    exported[column] = [_PriceText(row[column], minimum=1) for row in quotes]
 
-                    history[columnsToRound] = history[columnsToRound].round(precision)
-
-                history.to_csv(self.historyFile, sep=csvSep, index=False, header=False)
+                exported.to_csv(self.historyFile, sep=csvSep, index=False, header=False,
+                                encoding="utf-8", lineterminator="\n")
 
                 if show:
                     uLogger.info(f"📊 Ticker [{self._ticker}], FIGI [{self._figi}], timeframe: [{interval}], candle history saved to file: [{os.path.abspath(self.historyFile)}]")
