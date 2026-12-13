@@ -2945,6 +2945,8 @@ class TinkoffBrokerServer:
     def Deals(self, start: str = None, end: str = None, show: bool = False, showCancelled: bool = True, onlyFiles=False) -> tuple[list[dict], dict]:
         """
         Returns history operations between two given dates for current `accountId`.
+        An explicit empty list is a valid result. Missing or failed operation lists raise
+        IncompleteQuery. InvalidDateRange is raised before a broker request.
         If `reportFile` string is not empty then also save human-readable report.
         Shows some statistical data of closed positions.
 
@@ -2961,7 +2963,7 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
 
-        startDate, endDate = GetDatesAsString(start, end, userFormat=TKS_DATE_FORMAT, outputFormat=TKS_DATE_TIME_FORMAT)  # Example: ("2000-01-01T00:00:00Z", "2022-12-31T23:59:59Z")
+        startDate, endDate = _QueryDates(start, end)
 
         if self.moreDebug:
             uLogger.debug("Requesting history of operations. Please wait...")
@@ -2969,7 +2971,7 @@ class TinkoffBrokerServer:
         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetOperations
         dealsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
         self.body = json.dumps({"accountId": self.accountId, "from": startDate, "to": endDate})
-        ops = self.SendAPIRequest(dealsURL, reqType="POST")["operations"]  # list of dict: operations returns by broker
+        ops = _QueryRows(self.SendAPIRequest(dealsURL, reqType="POST"), "operations")
         customStat = {}  # custom statistics in additional to responseJSON
 
         # --- output report in human-readable format:
@@ -3232,6 +3234,9 @@ class TinkoffBrokerServer:
         This method returns last history candles of the current instrument defined by `ticker` or `figi` (FIGI id).
 
         History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`.
+        A valid empty history returns an empty frame with the usual columns. An incomplete
+        block raises IncompleteQuery before writing any file. Invalid ranges and intervals
+        raise InvalidDateRange before creating worker threads.
         Warning! Broker server used ISO UTC time by default.
 
         If `historyFile` is not `None` then method save history to file, otherwise return only Pandas DataFrame.
@@ -3251,7 +3256,8 @@ class TinkoffBrokerServer:
         :return: Pandas DataFrame with prices history. Headers of columns are defined by default:
                  `["date", "time", "open", "high", "low", "close", "volume"]`.
         """
-        strStartDate, strEndDate = GetDatesAsString(start, end, userFormat=TKS_DATE_FORMAT, outputFormat=TKS_DATE_TIME_FORMAT)  # example: ("2020-01-01T00:00:00Z", "2022-12-31T23:59:59Z")
+
+        strStartDate, strEndDate = _HistoryDates(start, end, interval)
         strStartDateOriginal = strStartDate  # Save original date
 
         dtStart = datetime.strptime(strStartDate, TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc())  # datetime object from start time string
@@ -3261,10 +3267,6 @@ class TinkoffBrokerServer:
 
         headers = ["date", "time", "open", "high", "low", "close", "volume"]  # sequence and names of column headers
         history = None  # empty pandas object for history
-
-        if interval not in TKS_CANDLE_INTERVALS:
-            uLogger.error(f"❌ Invalid `interval` value! Allowed values are: {', '.join(TKS_CANDLE_INTERVALS)}.")
-            raise Exception("Incorrect value")
 
         if not (self._ticker or self._figi):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
@@ -3312,6 +3314,9 @@ class TinkoffBrokerServer:
                 uLogger.debug(tb.format_exc())
                 uLogger.debug(f"⚠️ An issue occurred while loading file [{os.path.abspath(self.historyFile)}] — possibly due to incorrect format. It will be rewritten. Message: {e}")
 
+        if dtStart >= dtEnd:
+            raise InvalidDateRange("the resume point is outside the requested candle interval")
+
         delta = dtEnd - dtStart  # current UTC time minus last time in file
         deltaMinutes = delta.days * 1440 + delta.seconds // 60  # minutes between start and end dates
 
@@ -3358,22 +3363,16 @@ class TinkoffBrokerServer:
                 try:
                     bStart, bEnd, responseJSON = future.result()
 
-                    if "code" in responseJSON:
-                        if show and self.moreDebug:
-                            uLogger.debug(f"Block [{bStart} — {bEnd}] returned an error or empty result")
+                except Exception:
+                    # Reject outside the handler so broker details never enter the public error chain.
+                    responseJSON = None
 
-                    elif "candles" in responseJSON:
-                        if start is not None and (start.lower() == "yesterday" or start == end) and interval == "day" and len(responseJSON["candles"]) > 1:
-                            responseJSON["candles"] = responseJSON["candles"][:-1]  # removes last candle for "yesterday" request
+                rows = _QueryRows(responseJSON, "candles")
 
-                        responseJSONs.extend(responseJSON["candles"])
+                if start is not None and (start.lower() == "yesterday" or start == end) and interval == "day" and len(rows) > 1:
+                    rows = rows[:-1]
 
-                    else:
-                        if show and self.moreDebug:
-                            uLogger.debug(f"`candles` key missing in block [{bStart} — {bEnd}]")
-
-                except Exception as e:
-                    uLogger.debug(f"❌ Error while downloading history block: {e}")
+                responseJSONs.extend(rows)
 
         if responseJSONs:
             tempHistory = pd.DataFrame(
@@ -3465,7 +3464,7 @@ class TinkoffBrokerServer:
             if show and self.moreDebug:
                 uLogger.debug("`--output` key is not defined. Parsed history was not saved to file, only a Pandas DataFrame was returned.")
 
-        return history
+        return pd.DataFrame(columns=headers) if history is None else history
 
     def LoadHistory(self, filePath: str, show: bool = True) -> pd.DataFrame:
         """
@@ -5431,6 +5430,72 @@ class TinkoffBrokerServer:
         return view
 
 
+class InvalidDateRange(ValueError):
+    """The requested UTC interval cannot form a valid broker query."""
+
+
+class IncompleteQuery(RuntimeError):
+    """An incomplete result cannot be represented as a successful empty collection."""
+
+
+def _QueryDates(start: str | None, end: str | None) -> tuple[str, str]:
+    """Normalize documented aliases while rejecting ignored or reversed boundaries."""
+
+    explicit = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+
+    if end is not None and not all(isinstance(value, str) and re.fullmatch(explicit, value) for value in (start, end)):
+        raise InvalidDateRange("an explicit end requires two YYYY-MM-DD dates")
+
+    if start is not None and not (
+        isinstance(start, str)
+        and (re.fullmatch(explicit, start) or re.fullmatch(r"-[1-9][0-9]*", start)
+             or start.lower() in ("today", "yesterday", "week", "month", "year"))
+    ):
+        raise InvalidDateRange("invalid UTC start date")
+
+    first, last = GetDatesAsString(start, end, userFormat=TKS_DATE_FORMAT, outputFormat=TKS_DATE_TIME_FORMAT)
+
+    if len(first) != 20 or len(last) != 20 or first >= last:
+        raise InvalidDateRange("dates must exist and the start must not follow the end")
+
+    return first, last
+
+
+def _HistoryDates(start: str | None, end: str | None, interval: str) -> tuple[str, str]:
+    """Reject unsupported intervals and out-of-bounds dates before starting any worker."""
+
+    if not isinstance(interval, str) or interval not in TKS_CANDLE_INTERVALS or interval == "Undefined":
+        raise InvalidDateRange("unsupported candle interval")
+
+    first, last = _QueryDates(start, end)
+
+    if first < "1970-01-01" or (interval != "day" and last.startswith("9999-12-31")):
+        raise InvalidDateRange("history boundaries are outside the supported UTC range")
+
+    return first, last
+
+
+def _QueryRows(payload: dict | None, key: str) -> list[dict]:
+    """Only an explicit list of records, including an empty one, is a complete result."""
+
+    if not isinstance(payload, dict) or "code" in payload or not isinstance(payload.get(key), list):
+        raise IncompleteQuery(f"expected a successful broker response with a {key} list")
+
+    if not all(isinstance(row, dict) for row in payload[key]):
+        raise IncompleteQuery(f"invalid record in {key}")
+
+    if key == "candles":
+        for row in payload[key]:
+            if not row.get("time") or "volume" not in row:
+                raise IncompleteQuery("candle timestamp or volume is missing")
+
+            for column in ("open", "high", "low", "close"):
+                if not isinstance(row.get(column), dict) or not {"units", "nano"}.issubset(row[column]):
+                    raise IncompleteQuery("candle quotation is missing")
+
+    return payload[key]
+
+
 def _HistoryAutoUpdaterWrapper(task: dict) -> None:
     """
     Internal wrapper used in `HistoryAutoUpdater()` for parallel history loading of a single ticker.
@@ -5500,8 +5565,14 @@ def HistoryAutoUpdater(
     if isinstance(tickersList, str):
         tickersList = [tickersList]
 
+    kwargs["start"] = dateStart if dateStart is not None else "-3"
+    kwargs.setdefault("interval", "hour")
+    _HistoryDates(kwargs["start"], kwargs.get("end"), kwargs["interval"])
+
+    if not tickersList or any(not isinstance(item, str) or not item.strip() for item in tickersList):
+        raise ValueError("history auto-update requires an instrument")
+
     try:
-        kwargs["start"] = dateStart if dateStart else "-3"  # Start date for the `History()` method
         kwargs["show"] = False  # Silent mode for the `History()` method
 
         # Create a dir for history files or using the current directory:
@@ -5877,7 +5948,7 @@ def Main(**kwargs):
                         show=True,  # shows all downloaded candles in console
                     )
 
-                    if args.render_chart is not None and dataReceived is not None:
+                    if args.render_chart is not None and dataReceived is not None and not dataReceived.empty:
                         iChart = False if args.render_chart.lower() == "ni" or args.render_chart.lower() == "non-interact" else True
 
                         trader.ShowHistoryChart(
