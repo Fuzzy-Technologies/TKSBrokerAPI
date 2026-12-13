@@ -1,0 +1,148 @@
+"""Read a normalized portfolio from an injected T-Invest REST transport.
+
+The transport factory configures and authenticates a connection for the supplied
+session configuration. The adapter sends one explicit route for the selected
+environment and owns the resulting transport's cleanup.
+"""
+
+import re
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Protocol
+
+from tksbrokerapi.connectors.contract import (
+    READ_PORTFOLIO,
+    ConnectorSession,
+    Environment,
+    InstrumentKind,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
+    PortfolioSnapshot,
+    SessionConfig,
+)
+
+_PROVIDER = "t-invest"
+_PORTFOLIO_ROUTES = {
+    Environment.LIVE: "OperationsService/GetPortfolio",
+    Environment.SANDBOX: "SandboxService/GetSandboxPortfolio",
+}
+_INSTRUMENT_KINDS = {
+    "currency": InstrumentKind.CURRENCY,
+    "share": InstrumentKind.SHARE,
+    "bond": InstrumentKind.BOND,
+    "etf": InstrumentKind.FUND,
+    "futures": InstrumentKind.FUTURE,
+    "option": InstrumentKind.OPTION,
+}
+_NANOS_PER_UNIT = 1_000_000_000
+_UNITS_TEXT = re.compile(r"-?[0-9]{1,19}")
+
+
+class TInvestPortfolioTransport(Protocol):
+    """A configured transport that propagates failures and returns JSON mappings."""
+
+    def Post(self, url: str, body: Mapping[str, str]) -> Mapping[str, object]:
+        """Send a REST POST without changing its account or environment."""
+
+        ...
+
+    def Close(self) -> None:
+        """Release the session-owned transport resources."""
+
+        ...
+
+
+def _DecodeQuantity(payload: object) -> Decimal:
+    """Decode a signed REST quotation into exact instrument units or lots."""
+
+    if not isinstance(payload, Mapping):
+        raise TypeError("T-Invest quantity must be a quotation object")
+
+    units = payload.get("units")
+    nano = payload.get("nano")
+
+    if isinstance(units, str) and _UNITS_TEXT.fullmatch(units):
+        units = int(units)
+
+    if type(units) is not int or not -(2 ** 63) <= units < 2 ** 63:
+        raise ValueError("T-Invest quantity units must be a signed 64-bit integer")
+
+    if type(nano) is not int or not -_NANOS_PER_UNIT < nano < _NANOS_PER_UNIT or units * nano < 0:
+        raise ValueError("T-Invest quantity nano must be signed billionths consistent with units")
+
+    return Decimal(f"{units * _NANOS_PER_UNIT + nano}e-9")
+
+
+def _NormalizePosition(config: SessionConfig, payload: object) -> PortfolioPosition:
+    """Retain native IDs and unknown classes while normalizing the holding."""
+
+    if not isinstance(payload, Mapping):
+        raise TypeError("T-Invest position must be an object")
+
+    identifiers = tuple(
+        NativeIdentifier(namespace, value)
+        for field, namespace in (("instrumentUid", "instrument_uid"), ("figi", "figi"))
+        if isinstance(value := payload.get(field), str) and value
+    )
+
+    if not identifiers:
+        raise ValueError("T-Invest position requires an instrument UID or FIGI")
+
+    source_kind = payload.get("instrumentType")
+    kind = InstrumentKind.UNKNOWN
+
+    if isinstance(source_kind, str):
+        kind = _INSTRUMENT_KINDS.get(source_kind, kind)
+
+    lots = payload.get("quantityLots")
+    source_id = payload.get("positionUid")
+
+    return PortfolioPosition(
+        instrument=InstrumentRef(config.account.provider, identifiers[0], identifiers[1:]),
+        kind=kind,
+        quantity=_DecodeQuantity(payload.get("quantity")),
+        lots=_DecodeQuantity(lots) if lots is not None else None,
+        source_kind=source_kind if isinstance(source_kind, str) else None,
+        source_id=source_id if isinstance(source_id, str) and source_id else None,
+    )
+
+
+def OpenTInvestPortfolio(
+    config: SessionConfig,
+    transport_factory: Callable[[SessionConfig], TInvestPortfolioTransport],
+) -> ConnectorSession:
+    """Open a T-Invest portfolio session using caller-configured authentication."""
+
+    if config.account.provider != _PROVIDER:
+        raise ValueError(f"T-Invest portfolio requires provider ID {_PROVIDER}")
+
+    route = _PORTFOLIO_ROUTES[config.account.environment]
+    url = f"{config.endpoint.rstrip('/')}/tinkoff.public.invest.api.contract.v1.{route}"
+    transport = transport_factory(config)
+
+    def ReadPortfolio(request: None) -> PortfolioSnapshot:
+        """Send a portfolio request for the bound account and normalize holdings."""
+
+        payload = transport.Post(url, {"accountId": config.account.account_id})
+        observed_at = datetime.now(UTC)
+
+        if "code" in payload:
+            raise RuntimeError("T-Invest returned a portfolio error")
+
+        if payload.get("accountId", config.account.account_id) != config.account.account_id:
+            raise ValueError("T-Invest portfolio account does not match the session")
+
+        positions = payload.get("positions")
+
+        if not isinstance(positions, list):
+            raise TypeError("T-Invest portfolio must include a positions list")
+
+        return PortfolioSnapshot(
+            config.account,
+            observed_at,
+            tuple(_NormalizePosition(config, row) for row in positions),
+        )
+
+    return ConnectorSession(config, (READ_PORTFOLIO.Bind(ReadPortfolio),), close=transport.Close)
