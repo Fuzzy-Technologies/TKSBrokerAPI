@@ -165,3 +165,73 @@ def test_LegacyStepAndMissingMetadata(recorded_orders):
     client.BuyLimit(1, 0.00001)
     assert len(submitted) == 1
     assert submitted[0][1]["price"] == {"units": "0", "nano": 10_000}
+
+
+@pytest.mark.parametrize(("nominal", "points", "cash", "cash_wire", "point_nano"), [
+    ("800", "97.5", "780", {"units": "780", "nano": 0}, 500_000_000),
+    ("125", "97.51", "121.8875", {"units": "121", "nano": 887_500_000}, 510_000_000),
+])
+def test_BondOrderUnits(recorded_orders, nominal, points, cash, cash_wire, point_nano):
+    """Validate the converted cash tick for limits and keep the original point tick for stops."""
+
+    client, run, instrument, submitted = recorded_orders
+    instrument.update(
+        type="Bonds", nominal={"units": nominal, "nano": 0, "currency": "rub"},
+        initialNominal={"units": "1000", "nano": 0, "currency": "rub"},
+        minPriceIncrement={"units": "0", "nano": 10_000_000},
+        aciValue={"currency": "rub", "units": "3", "nano": 0},
+    )
+    assert run("--buy-limit", "1", cash) == 0
+    client.SellStop(1, Decimal(points), Decimal(points))
+    assert [route for route, _ in submitted] == ["PostOrder", "PostStopOrder"]
+    assert submitted[0][1]["price"] == cash_wire
+    assert submitted[1][1]["price"] == submitted[1][1]["stopPrice"] == {"units": "97", "nano": point_nano}
+
+
+@pytest.mark.parametrize("price", ["780.01", "97.5"])
+def test_BondLimitRejectsOffCashGrid(recorded_orders, price):
+    """A 0.01 point tick on a face value of 800 means a 0.08 step in cash."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument.update(instrumentType="bond", nominal={"units": "800", "nano": 0, "currency": "rub"})
+    del instrument["minPriceIncrement"]
+
+    with pytest.raises(ValueError, match="tick grid"):
+        client.BuyLimit(1, price)
+
+    assert submitted == []
+
+
+@pytest.mark.parametrize("nominal", [
+    None,
+    {"units": "0", "nano": 0, "currency": "rub"},
+    {"units": "800", "currency": "rub"},
+    {"units": "800", "nano": 0, "currency": "usd"},
+])
+def test_BondLimitRequiresKnownNominal(recorded_orders, nominal):
+    """Do not invent face value, fractional parts or an FX rate."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument.update(type="Bonds", nominal=nominal)
+
+    with pytest.raises((TypeError, ValueError)):
+        client.BuyLimit(1, "780")
+
+    assert submitted == []
+
+
+def test_BondRequiresPointGrid(recorded_orders):
+    """Missing bond terms cannot fall back to a guessed tick."""
+
+    client, _, instrument, submitted = recorded_orders
+    del instrument["minPriceIncrement"]
+    del instrument["step"]
+    instrument.update(type="Bonds", nominal={"units": "800", "nano": 0, "currency": "rub"})
+
+    with pytest.raises(ValueError, match="point tick"):
+        client.BuyLimit(1, "780")
+
+    with pytest.raises(ValueError, match="point tick"):
+        client.SellStop(1, "97.5")
+
+    assert submitted == []

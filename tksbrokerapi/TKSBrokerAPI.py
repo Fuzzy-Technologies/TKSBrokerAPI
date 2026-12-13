@@ -130,8 +130,8 @@ except AttributeError:
 from pricegenerator.PriceGenerator import PriceGenerator, uLogger  # This module has a lot of instruments to work with candles data (https://github.com/Tim55667757/PriceGenerator)
 from pricegenerator.UniLogger import DisableLogger as PGDisLog  # Method for disable log from PriceGenerator
 
-from tksbrokerapi.connectors.tinvest.quotations import DecodeQuotation, EncodeOrderPrice
-from tksbrokerapi.domain.money import Quotation, TickRounding
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice
+from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
 from tksbrokerapi.TradeRoutines import *  # This library contains some methods used by trade scenarios implemented with TKSBrokerAPI Platform
@@ -169,11 +169,19 @@ def _NativePrice(value: float | Decimal | int | str) -> Quotation:
     return Quotation(str(value) if isinstance(value, float) else value, "native")
 
 
-def _OrderPrice(value: float | Decimal | int | str, instrument: dict) -> dict[str, str | int]:
-    """Require an exact positive order price without guessing the instrument's currency.
+def _IsBond(instrument: dict) -> bool:
+    """Recognize the catalog section and the REST instrument type."""
 
-    Prefer the raw tick over a legacy float. Catalogs without tick metadata
-    can only be checked for representability at the wire's nano precision.
+    return instrument.get("type") == "Bonds" or instrument.get("instrumentType") == "bond"
+
+
+def _OrderPrice(
+    value: float | Decimal | int | str, instrument: dict, *, limit_order: bool = False,
+) -> dict[str, str | int]:
+    """Validate a caller-supplied price in the units of the destination RPC.
+
+    A bond limit uses clean cash per bond. Its raw tick is in percentage
+    points. Both fields of a bond stop use the original points instead.
     """
 
     price = _NativePrice(value)
@@ -184,8 +192,29 @@ def _OrderPrice(value: float | Decimal | int | str, instrument: dict) -> dict[st
     if instrument.get("minPriceIncrement") is not None:
         tick = DecodeQuotation(instrument["minPriceIncrement"], unit=price.unit)
 
+    elif "step" in instrument:
+        tick = _NativePrice(instrument["step"])
+
+    elif _IsBond(instrument):
+        raise ValueError("bond price validation requires a point tick")
+
     else:
-        tick = _NativePrice(instrument.get("step", "1e-9"))
+        # Legacy catalogs without tick metadata can only enforce wire precision.
+        tick = _NativePrice("1e-9")
+
+    if limit_order and _IsBond(instrument):
+        if instrument.get("nominal") is None:
+            raise ValueError("bond limit price validation requires the current nominal")
+
+        nominal = DecodeMoney(instrument["nominal"])
+        currency = instrument.get("currency")
+
+        if not isinstance(currency, str) or nominal.currency != currency.upper():
+            raise ValueError("bond nominal and settlement currencies must match")
+
+        cash_tick = CleanBondValue(Quotation(tick.value, "percent"), nominal)
+        price = Quotation(price.value, cash_tick.currency)
+        tick = Quotation(cash_tick.amount, cash_tick.currency)
 
     return EncodeOrderPrice(price, tick=tick, rounding=TickRounding.EXACT)
 
@@ -3840,7 +3869,8 @@ class TinkoffBrokerServer:
         :param operation: string "Buy" or "Sell".
         :param orderType: string "Limit" or "Stop".
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: target price > 0. This is open trade price for limit order.
+        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
+                            Both bond stop-order prices take percentage points of outstanding nominal.
         :param limitPrice: limit price >= 0. This parameter only makes sense for stop-order. If limitPrice = 0, then it set as targetPrice.
                            Broker will create limit-order with price equal to limitPrice, when current price goes to target price of stop-order.
         :param stopType: string "Limit" by default. This parameter only makes sense for stop-order. There are 3 stop-order types
@@ -3892,7 +3922,7 @@ class TinkoffBrokerServer:
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
 
-        target_payload = _OrderPrice(targetPrice, instrument)
+        target_payload = _OrderPrice(targetPrice, instrument, limit_order=orderType == "Limit")
 
         if orderType == "Limit":
             uLogger.debug(
@@ -3924,11 +3954,12 @@ class TinkoffBrokerServer:
                 uLogger.warning("⚠️ Received non-OK status. Limit order was not opened. See full debug log and try again later.")
 
         if orderType == "Stop":
+            quote_unit = "points" if _IsBond(instrument) else instrument["currency"]
             uLogger.debug(
                 f"🔔 Creating stop-order: "
                 f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                f"target price [{targetPrice} {instrument['currency']}], "
-                f"limit price [{limitPrice} {instrument['currency']}], "
+                f"target price [{targetPrice} {quote_unit}], "
+                f"limit price [{limitPrice} {quote_unit}], "
                 f"stop-order type [{stopType}] and local expiration date [{expDate}]. Please wait..."
             )
 
@@ -3958,8 +3989,8 @@ class TinkoffBrokerServer:
                 uLogger.info(
                     f"🔔 Stop-order [{response['stopOrderId']}] was created: "
                     f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                    f"target price [{targetPrice} {instrument['currency']}], "
-                    f"limit price [{limitPrice} {instrument['currency']}], "
+                    f"target price [{targetPrice} {quote_unit}], "
+                    f"limit price [{limitPrice} {quote_unit}], "
                     f"stop-order type [{TKS_STOP_ORDER_TYPES[stopOrderType]}] and "
                     f"expiration date [{datetime.strptime(expDateUTC, TKS_DATE_TIME_FORMAT_EXT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if expDateUTC else TKS_STOP_ORDER_EXPIRATION_TYPES['STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED']}] UTC"
                 )
@@ -3978,7 +4009,7 @@ class TinkoffBrokerServer:
         See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: target price > 0. This is open trade price for limit order.
+        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
         :return: JSON with response from broker server.
         """
         return self.Order(operation="Buy", orderType="Limit", lots=lots, targetPrice=targetPrice)
@@ -3991,7 +4022,7 @@ class TinkoffBrokerServer:
         target price value then broker opens a limit order. See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: target price > 0. This is trigger price for buy stop-order.
+        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
         :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
                            with price equal to limitPrice, when current price goes to target price of buy stop-order.
         :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
@@ -4010,7 +4041,7 @@ class TinkoffBrokerServer:
         See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: target price > 0. This is open trade price for limit order.
+        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
         :return: JSON with response from broker server.
         """
         return self.Order(operation="Sell", orderType="Limit", lots=lots, targetPrice=targetPrice)
@@ -4023,7 +4054,7 @@ class TinkoffBrokerServer:
         target price value then broker opens a limit order. See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: target price > 0. This is trigger price in sell stop-order.
+        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
         :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
                            with price equal to limitPrice, when current price goes to target price of sell stop-order.
         :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
