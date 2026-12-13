@@ -1,7 +1,5 @@
 """Compose a read-only overview from one normalized and independently valued snapshot."""
 
-from __future__ import annotations
-
 import argparse
 import sys
 from collections import defaultdict
@@ -224,7 +222,7 @@ def _ProjectSnapshot[Result](envelope: Fields, project: Callable[[str, Fields], 
     return QueryOverview(snapshot, project)
 
 
-def ReadOverview(text: str) -> Projection:
+def ReadOverview(text: str) -> "Projection":
     """Validate a versioned JSON snapshot and return an immutable overview without I/O."""
 
     from tksbrokerapi.presentation.serialization import DeserializeProjection
