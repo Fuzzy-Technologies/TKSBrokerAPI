@@ -9,6 +9,7 @@
 * 🇺🇸 [Релиз-ноты на английском (see release notes in english here)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
   * 💡 [Все запланированные релизы и вошедшие в них фичи](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
   * 📂 [Все открытые задачи в беклоге](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
+* [Переход с 1.6 на 2.0 (предварительная версия)](docs/ru/migration.md)
 * 📚 [Документация и примеры](https://fuzzy-technologies.com/TKSBrokerAPI/)
 * 🎁 Поддержать проект: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
