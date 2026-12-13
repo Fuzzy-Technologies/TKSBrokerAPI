@@ -36,64 +36,20 @@ permissions:
 
 jobs:
 
-  sandbox-accounts:
-    if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && (inputs.sandbox_accounts || inputs.sandbox_trade)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: '3.13'
-      - name: Install candidate wheel
-        run: |
-          python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
-          python -m pip install "$RUNNER_TEMP"/wheels/*.whl
-      - name: Read sandbox instruments and accounts
-        working-directory: ${{ runner.temp }}
-        env:
-          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
-        run: |
-          test -n "$TKS_API_TOKEN" || { echo 'Set the TKS_SANDBOX_TOKEN Actions secret.'; exit 1; }
-          python - <<'PYTHON'
-          from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
-
-          client = TinkoffBrokerServer(token=None, sandbox=True)
-          accounts = client.RequestAccounts().get("accounts")
-          instruments = sum(len(group) for group in client.iList.values())
-          if not isinstance(accounts, list) or not instruments:
-              raise SystemExit("Sandbox did not return both an account list and an instrument catalog.")
-          print(f"Sandbox returned {len(accounts)} accounts and {instruments} instruments.")
-          PYTHON
-          tksbrokerapi --sandbox --accounts --output sandbox-accounts.md > sandbox-cli.log
-          test -s sandbox-accounts.md
-          echo "Installed CLI generated its sandbox account report."
-      - name: Trade on a temporary sandbox account
-        if: inputs.sandbox_trade
-        working-directory: ${{ runner.temp }}
-        env:
-          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
-        run: python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py"
-
   pre_build:
-    if: github.event_name != 'workflow_dispatch' || inputs.publish_release || !(inputs.sandbox_accounts || inputs.sandbox_trade)
-    name: 🔧 Pre-Building Environment
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.13"]
+    timeout-minutes: 5
     steps:
       - name: Verify the selected release commit
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
         env:
+          REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
           RELEASE_SHA: ${{ inputs.release_sha }}
           REF_PROTECTED: ${{ github.ref_protected }}
           SANDBOX_REQUESTED: ${{ inputs.sandbox_accounts || inputs.sandbox_trade }}
         run: |
+          if [[ "$REQUESTED" != true ]]; then
+            exit 0
+          fi
           if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
             echo 'Start a new release dispatch to request a new deployment approval.' >&2
             exit 1
@@ -105,177 +61,171 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-
-      - name: Setup Python 3.13
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
-
-      - name: Cache Python packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Upgrade pip and install dependencies
-        run: |
-          echo 🔄 Upgrading pip and reinstalling all dependencies...
-          python -m pip install --upgrade pip --force-reinstall
-          pip install -r requirements-dev.txt
-
-      - name: Log Installed Dependencies
-        run: |
-          echo 📄 Installed packages:
-          pip list
-
-      - name: Pre-Build Completed
-        run: echo ✅ PRE-BUILDING stage completed successfully!
-
-  testing:
-    name: 📝 Running Tests
-    needs: pre_build
-    runs-on: ubuntu-latest
-    env:
-      PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/tksbrokerapi:${{ github.workspace }}/tests
-    strategy:
-      matrix:
-        python-version: ["3.12", "3.13"]
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-
-      - name: Setup Python ${{ matrix.python-version }}
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
-
-      - name: Restore Python packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Install Test Dependencies
-        run: |
-          echo 🔄 Installing dev dependencies...
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Log Used Dependencies
-        run: |
-          echo 📄 Used packages:
-          pip list
-
-      - name: Run Tests
-        run: |
-          echo 🔍 Starting pytest...
-          pytest tests -v --disable-pytest-warnings
-
-      - name: Testing Completed
-        run: echo ✅ TESTING stage completed successfully!
-
   building:
-    name: ⚙️ Building Package
-    needs: testing
+    needs: pre_build
+    if: >-
+      ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release) }}
+    uses: ./.github/workflows/rest-compatibility.yml
+    with:
+      release_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+
+  # The manual integration probe consumes the exact PR wheel after its matrix and Docker pass.
+  sandbox-candidate:
+    needs: pre_build
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.setver.outputs.version }}
-      package: ${{ steps.package.outputs.artifact-id }}
-      image: ${{ steps.image.outputs.artifact-id }}
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - name: Require a successful in-repository matrix for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/workflows/rest-compatibility.yml/runs?event=pull_request&head_sha=$GITHUB_SHA&status=success" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+              [.workflow_runs[] | select(.head_repository.full_name == $repo and
+                .head_branch == "integration/2.0" and .head_sha == $sha and .conclusion == "success")][0].id')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          name=$(gh api "$api/runs/$run/artifacts" |
+            jq -er --arg sha "$GITHUB_SHA" '
+              [.artifacts[] | select(.expired == false and (.name | contains("-" + $sha + "-attempt-")))]
+              | max_by(.id).name')
+          [[ "$name" =~ ^tksbrokerapi-2\.0\.dev[0-9]+-$GITHUB_SHA-attempt-[0-9]+$ ]]
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D candidate
+          cd candidate
+          sha256sum --strict --check SHA256SUMS
+          grep -Fxq "commit=$GITHUB_SHA" BUILD.txt
+          grep -Fxq "run_id=$run" BUILD.txt
+          test "$(find dist -type f -name '*.whl' | wc -l)" -eq 1
+          python -m pip install dist/*.whl
+          python -m pip check
+      - name: Read only sandbox accounts and instruments
+        env:
+          TKS_SANDBOX_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+        run: |
+          set -eu
+          test -n "$TKS_SANDBOX_TOKEN" || { echo FAIL_TOKEN; exit 1; }
+          cd "$RUNNER_TEMP"
+          if ! python -I -B - > /dev/null 2>&1 <<'PYTHON'
+          import os
+          import tempfile
+          from importlib.resources import files
+          from pathlib import Path
+
+          import requests
+          from tksbrokerapi.http_transport import HTTPTransport
+
+          host = "https://sandbox-invest-public-api.tbank.ru/rest"
+          rpc = host + "/tinkoff.public.invest.api.contract.v1."
+          headers = {"Authorization": "Bearer " + os.environ.pop("TKS_SANDBOX_TOKEN")}
+
+          def Decode(response):
+              """Reject error envelopes and malformed success responses."""
+
+              if response.status_code != 200:
+                  raise ValueError("Unexpected sandbox response")
+
+              body = response.json()
+
+              if not isinstance(body, dict) or "error" in body or "code" in body:
+                  raise ValueError("Invalid sandbox payload")
+
+              return body
+
+          with tempfile.TemporaryDirectory() as work:
+              roots = Path(work) / "roots.pem"
+              bank = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
+              roots.write_bytes(Path(requests.certs.where()).read_bytes() + b"\n" + bank)
+
+              with HTTPTransport(host, decode=Decode, headers=headers, ca_bundle=str(roots)) as transport:
+                  accounts = transport.Post(rpc + "UsersService/GetAccounts", {"status": "ACCOUNT_STATUS_ALL"})
+
+                  if not isinstance(accounts.get("accounts"), list) or accounts.get("hasNext") or accounts.get("nextPageToken"):
+                      raise ValueError("Incomplete sandbox response")
+
+                  found = False
+
+                  for group in ("Currencies", "Shares", "Bonds", "Etfs", "Futures"):
+                      result = transport.Post(rpc + "InstrumentsService/" + group, {"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"})
+                      rows = result.get("instruments")
+
+                      if not isinstance(rows, list) or not all(isinstance(row, dict) and row.get("ticker") for row in rows):
+                          raise ValueError("Invalid catalogue")
+
+                      found |= bool(rows)
+
+                  if not found:
+                      raise ValueError("Empty catalogue")
+          PYTHON
+          then
+            echo FAIL
+            exit 1
+          fi
+          echo PASS
+
+  sandbox-accounts:
+    needs: building
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && (inputs.sandbox_accounts || inputs.sandbox_trade)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-
-      - name: Setup Python 3.13
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
-          python-version: "3.13"
-
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
-
-      - name: Restore Python packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+          python-version: '3.14'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Install Build Dependencies
+          artifact-ids: ${{ needs.building.outputs.package }}
+          merge-multiple: true
+      - name: Install the checked candidate wheel
+        env:
+          EXPECTED_CHECKSUM: ${{ needs.building.outputs.checksum }}
         run: |
-          echo 🔄 Installing dev dependencies...
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Log Used Dependencies
+          echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
+          sha256sum --strict --check SHA256SUMS
+          python -m pip install dist/*.whl
+          python -m pip check
+      - name: Verify the selected sandbox checks
+        shell: bash
+        env:
+          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+          SANDBOX_TRADE: ${{ inputs.sandbox_trade }}
         run: |
-          echo 📄 Used packages:
-          pip list
+          test -n "$TKS_API_TOKEN" || { echo FAIL; exit 1; }
+          work=$(mktemp -d "$RUNNER_TEMP/sandbox.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+          if ! python -I - >/dev/null 2>&1 <<'PYTHON'
+          from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+          from tksbrokerapi.TKSEnums import TKS_SANDBOX_REST_URL
 
-      - name: Build Package
-        run: |
-          echo 📦 Building distribution...
-          python -m build --sdist --wheel
-
-      - name: Read the built package version
-        id: setver
-        run: |
-          version=$(cat .version)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Check distribution metadata and install the source package
-        run: |
-          python -m twine check dist/*
-          python -m pip install ./dist/*.tar.gz
-
-      - name: Test the wheel in the release container
-        run: bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
-
-      - name: Upload the checked Python distributions
-        id: package
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: python-package-${{ github.run_attempt }}
-          path: dist/
-          if-no-files-found: error
-
-      - name: Save the checked release image
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
-        run: docker image save --output "$RUNNER_TEMP/release-image.tar" tksbrokerapi:candidate
-
-      - name: Upload the checked release image
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
-        id: image
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: docker-image-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-image.tar
-          if-no-files-found: error
+          client = TinkoffBrokerServer(token=None, sandbox=True)
+          if client.server != TKS_SANDBOX_REST_URL or not any(client.iList.values()):
+              raise SystemExit(1)
+          if not isinstance(client.RequestAccounts().get("accounts"), list):
+              raise SystemExit(1)
+          PYTHON
+          then
+            echo FAIL
+            exit 1
+          fi
+          if [[ "$SANDBOX_TRADE" == true ]] && ! python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py" >/dev/null 2>&1; then
+            echo FAIL
+            exit 1
+          fi
+          echo PASS
 
   publish:
     name: Publish approved PyPI and Docker Hub release
@@ -327,10 +277,10 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Set up Python 3.13
+      - name: Set up Python 3.14
         uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
 
       - name: Install Twine
         run: python -m pip install 'twine>=5.0'
@@ -339,13 +289,20 @@ jobs:
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           artifact-ids: ${{ needs.building.outputs.package }}
-          path: dist/
+          merge-multiple: true
 
       - name: Download the checked release image
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           artifact-ids: ${{ needs.building.outputs.image }}
+          merge-multiple: true
           path: ${{ runner.temp }}/release-image
+
+      - name: Match the distributions and saved image to the approved receipt
+        env:
+          RELEASE_VERSION: ${{ needs.building.outputs.version }}
+          EXPECTED_RECEIPT: ${{ needs.building.outputs.receipt }}
+        run: python -I .github/scripts/release_receipt.py verify "$RUNNER_TEMP/release-image/release-image.tar"
 
       - name: Verify the downloaded release artifacts
         env:
