@@ -1,10 +1,13 @@
 """Exercise the installed 2.x overview command and its real snapshot and output adapters."""
 
+import csv
 import runpy
 import sys
 from collections.abc import Mapping
 from decimal import Decimal
+from html import unescape
 from importlib.util import find_spec
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +52,7 @@ def test_OneSnapshotAcrossOutputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     """Compare every exported byte against one projection with two unresolved currencies."""
 
     snapshot = CashSnapshot()
+    assert snapshot["orders"] and snapshot["calendar"], "the fixture needs an order and a bond payment"
     snapshot["positions"][1]["value"] = Decimal("160.000000001")
     snapshot["positions"][2]["value"] = Decimal("269.999999999")
     wire = SerializeProjection("overview_snapshot", snapshot)
@@ -63,7 +67,13 @@ def test_OneSnapshotAcrossOutputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert tuple(row["metadata_resolved"] for row in rows) == (True, False, False, True), "missing metadata was lost"
     assert rows[1]["reserved_units"] == Decimal(1), "USD reservations disappeared"
     assert data["allocation"]["country"]["unknown"]["value"] == Decimal(430), "unresolved value was lost"
-    assert data["totals"]["complete"] and data["totals"]["known_value"] == Decimal(990), "NAV changed"
+    totals = {
+        "base_currency": "RUB", "nav": Decimal(990), "known_value": Decimal(990), "complete": True, "position_count": 4,
+    }
+    assert data["totals"] == totals, "account totals changed"
+
+    for block in ("positions", "orders", "calendar"):
+        assert data[block] == snapshot[block], f"Python changed {block}"
 
     reports = Renderers(SerializeProjection)
 
@@ -78,9 +88,35 @@ def test_OneSnapshotAcrossOutputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
         if name in ("json", "yaml", "xml"):
             decoded = DeserializeProjection(content.decode("utf-8"), format=name)["data"]
-            assert decoded["positions"] == list(snapshot["positions"]), f"{name} changed exact amounts or reserves"
+            assert decoded["totals"] == totals, f"{name} changed totals"
+
+            for block in ("positions", "orders", "calendar"):
+                assert decoded[block] == list(snapshot[block]), f"{name} changed {block}"
+
+        elif name == "csv":
+            table = dict(csv.reader(StringIO(content.decode("utf-8"))))
+            assert table["orders[0].order_id"] == "pending", "CSV lost the pending order"
+            assert table["calendar[0].amount"] == "20", "CSV changed the bond payment"
+            assert Decimal(table["totals.known_value"]) == totals["known_value"], "CSV changed the portfolio value"
+            assert Decimal(table["positions[1].value"]) == snapshot["positions"][1]["value"], "CSV rounded USD"
 
     assert source.read_text(encoding="utf-8") == wire, "an export modified its input"
+
+
+def test_RefreshExplicitMarkdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let external readers follow an explicitly selected report without retaining stale orders."""
+
+    snapshot = CashSnapshot()
+    source = tmp_path / "input.json"
+    target = tmp_path / "holdings.md"
+
+    for identity in ("pending", "replacement"):
+        snapshot["orders"][0]["order_id"] = identity
+        source.write_text(SerializeProjection("overview_snapshot", snapshot), encoding="utf-8")
+        assert Command(monkeypatch, source, "--format", "markdown", "--output", str(target)) == 0, "refresh failed"
+        lines = unescape(target.read_text(encoding="utf-8")).splitlines()
+        orders = [line for line in lines if line.startswith("| orders[0].order_id |")]
+        assert orders == [f"| orders[0].order_id | {identity} |"], "order is missing or stale"
 
 
 def test_UntrustedReportText(
