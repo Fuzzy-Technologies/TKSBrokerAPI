@@ -3,8 +3,11 @@
 
 """Build the legacy Python API reference with `python tools/PDocBuilder.py`."""
 
+import logging
 import sys
+from contextlib import chdir
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pdoc
 
@@ -27,7 +30,31 @@ def Main() -> None:
         show_source=False,
         template_directory=DOCS / "templates",
     )
-    pdoc.pdoc(PACKAGE, output_directory=DOCS)
+
+    # The 1.x logger opens a file on import. Keep it outside the source tree.
+    with TemporaryDirectory() as work_dir, chdir(work_dir):
+        log_dir = Path.cwd()
+
+        try:
+            pdoc.pdoc(PACKAGE, r"!tksbrokerapi\._version$", output_directory=DOCS)
+
+        finally:
+            # Release the open log file before Windows removes the directory.
+            logging.shutdown()
+
+    # pdoc includes host-specific defaults for packageDir and the log handler.
+    for path in [DOCS / "search.js", *(DOCS / "tksbrokerapi").glob("*.html")]:
+        content = path.read_text(encoding="utf-8")
+
+        for directory in (ROOT, log_dir):
+            local_path = str(directory)
+
+            if path.suffix == ".js":
+                local_path = local_path.replace("\\", "\\\\")
+
+            content = content.replace(local_path, ".")
+
+        path.write_text(content, encoding="utf-8")
 
 
 if __name__ == "__main__":
