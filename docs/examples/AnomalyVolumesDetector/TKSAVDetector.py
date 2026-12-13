@@ -40,22 +40,21 @@ Bot doesn't contain the real trade operations.
 # --- Import, constants and variables initialization section -----------------------------------------------------------
 
 import os
+import re
 import sys
 import traceback as tb
-import yaml
-import pycron
-from time import sleep
-from requests import get
-from json import loads
-
+from collections.abc import Iterator
 from multiprocessing import cpu_count
 from multiprocessing.pool import ThreadPool
+from time import sleep
+
+import pycron
+import requests
 
 # Main module for trading operations: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer, uLogger
 from tksbrokerapi.TKSEnums import TKS_PRINT_DATE_TIME_FORMAT
 from tksbrokerapi.TradeRoutines import *
-
 
 # --- Common technical parameters:
 
@@ -100,6 +99,27 @@ RU_TEMPLATE = """Обнаружены аномальные объёмы {}:
   - в объёмах покупателей: {}
 
 Сгенерировано ⚙ TKSBrokerAPI"""
+
+
+_TELEGRAM_TEXT_LIMIT = 4096
+
+
+def _TelegramParts(text: str) -> Iterator[tuple[str, int]]:
+    """Yield the original text in order with each part's UTF-16 entity length."""
+
+    start = length = 0
+
+    for index, character in enumerate(text):
+        width = 2 if ord(character) > 0xFFFF else 1
+
+        if length + width > _TELEGRAM_TEXT_LIMIT:
+            yield text[start:index], length
+            start, length = index, 0
+
+        length += width
+
+    if length:
+        yield text[start:], length
 
 
 class TradeScenario(TinkoffBrokerServer):
@@ -210,7 +230,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         :param aBuyers: list of dictionaries with anomalies in Buyers orders.
         :param aSellers: list of dictionaries with anomalies in Sellers orders.
-        :return: str, Markdown formatted message.
+        :return: Plain alert text. Telegram formatting is separate.
         """
         if aBuyers or aSellers:
             # Whose anomalous volumes were detected:
@@ -273,43 +293,50 @@ class TradeScenario(TinkoffBrokerServer):
             ]
             message = RU_TEMPLATE.format(*aData) if self.msgLanguage == "ru" else EN_TEMPLATE.format(*aData)  # Formatting message.
 
-            uLogger.debug("[{}] Message created:\n{}".format(self._curTicker, message))
-
         else:
             message = ""  # No Buyers nor Sellers anomalies.
 
         return message
 
     def _TGSender(self, msg: str) -> bool:
-        """
-        Telegram Bot Sender.
+        """Return True only after Telegram confirms every part of this alert."""
 
-        :param msg: str, message to send.
-        :return: bool, `True` if message success sent. If an errors occurred or not set value for `botToken`, then returns `False`.
-        """
-        success = False
+        if not isinstance(self.botToken, str) or not re.fullmatch(r"[A-Za-z0-9:_-]+", self.botToken):
+            return False
 
-        if self.botToken and msg:
-            msgText = r"https://api.telegram.org/bot{}/sendMessage?chat_id={}&parse_mode=Markdown&text=`{}`".format(self.botToken, self.chatId, msg)
+        if type(self.chatId) not in (int, str) or not self.chatId or not str(self.chatId).strip():
+            return False
 
-            try:
-                response = loads(get(msgText, timeout=self.timeout).text)
+        if not isinstance(msg, str) or not msg.strip():
+            return False
 
-                uLogger.debug("[{}] Raw response from Telegram API-server:\n{}".format(self._curTicker, response))
+        url = f"https://api.telegram.org/bot{self.botToken}/sendMessage"
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.warning("[{}] An issue occurred when sending via Telegram API-server! See full debug log. Message: {}".format(self._curTicker, e))
+        try:
+            # Reject malformed Unicode before a prefix of the alert can escape.
+            msg.encode("utf-8")
 
-                response = {}
+            for part, length in _TelegramParts(msg):
+                # Explicit entities preserve literal backticks, links and Markdown syntax.
+                payload = {
+                    "chat_id": self.chatId,
+                    "text": part,
+                    "entities": [{"type": "pre", "offset": 0, "length": length}],
+                }
+                response = requests.post(url, json=payload, timeout=self.timeout, allow_redirects=False)
+                result = response.json() if response.status_code == 200 else None
 
-            if "ok" in response.keys() and response["ok"]:
-                success = True
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    uLogger.warning("Telegram did not confirm the alert. Further parts were cancelled.")
 
-            else:
-                uLogger.warning("[{}] Telegram API-server returned an error! Message not sent. See full debug log.".format(self._curTicker))
+                    return False
 
-        return success
+        except Exception:  # noqa: BLE001 - HTTP exceptions may include the bot token and response content.
+            uLogger.warning("Telegram delivery is uncertain. Further parts were cancelled.")
+
+            return False
+
+        return True
 
     def Steps(self) -> dict:
         """
@@ -466,6 +493,25 @@ def _IWrapper(kwargs):
     return IRunner(**kwargs)
 
 
+def _ReadSettings(path: str) -> dict:
+    """Load a settings mapping without exposing YAML excerpts in diagnostic traces."""
+
+    import yaml
+
+    try:
+        with open(path, encoding="UTF-8") as stream:
+            settings = yaml.safe_load(stream)
+
+    except (OSError, UnicodeError, yaml.YAMLError):
+        settings = None
+
+    # Raise outside the handler so a secret-bearing parser exception is never chained.
+    if not isinstance(settings, dict):
+        raise TypeError("Invalid configuration or credentials file")
+
+    return settings
+
+
 def ConfigDecorator(func):
     """Some technical operations before scenario runs."""
 
@@ -480,9 +526,8 @@ def ConfigDecorator(func):
 
             raise Exception("User account file not found")
 
-        params = yaml.safe_load(open(kwargs["config"], encoding="UTF-8"))  # Loading main config file.
-        userData = yaml.safe_load(open(kwargs["secrets"], encoding="UTF-8"))  # Loading config file with user secrets.
-        params.update(userData)  # Merging main parameters and secrets.
+        params = _ReadSettings(kwargs["config"])
+        params.update(_ReadSettings(kwargs["secrets"]))
 
         if not isinstance(params.get("sandbox", True), bool):
             raise ValueError("sandbox must be a YAML boolean (true or false)")
