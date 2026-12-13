@@ -22,6 +22,7 @@ def recorded_orders(monkeypatch, tmp_path):
     instrument = {
         "ticker": "DEMO",
         "figi": "TEST-FIGI",
+        "lot": 1,
         "currency": "rub",
         "minPriceIncrement": {"units": "0", "nano": 10_000},
         "step": 0.01,  # Deliberately stale. The native increment must take precedence.
