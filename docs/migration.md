@@ -1,6 +1,12 @@
 # Migrate from TKSBrokerAPI 1.6 to 2.0
 
-[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md)
+[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
+
+![Target 2.x architecture. Strategies request data through connectors and reports use a snapshot.](media/TKSBrokerAPI-architecture.svg)
+
+The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
+
+To browse the API for this checkout, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open the generated [Python API reference](../.artifacts/api-reference/tksbrokerapi.html) locally.
 
 These examples target the combined 2.0 candidate. They require the [portfolio connector](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/287), [configuration](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/301), [projections](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/296), [serialization](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/297) and [renderers](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/300). The standalone 1.6 distribution cannot run the new imports.
 
@@ -13,6 +19,9 @@ The labels follow the proposed [compatibility policy](https://github.com/Fuzzy-T
 | Status | Impact and action |
 | --- | --- |
 | Breaking | The 2.0 build requires Python 3.14 or later. Use 3.14 or 3.15 for this checkout. Keep 1.6 on 3.12 or 3.13. |
+| Breaking | Market orders still default to one lot when the size is omitted. Explicit sizes for market, limit and stop orders must be positive integers. Invalid input logs a warning before submission. Python order methods raise `ValueError` and the CLI exits with a nonzero status. |
+| Breaking | File logging is opt-in. Use `--log-file PATH` for one command or pair `UniLogger.EnableLogger(path)` with `UniLogger.DisableLogger(handler)` in Python. |
+| Added | Run `tksbrokerapi overview snapshot.json` on a saved [overview snapshot](overview.md). The classic `--overview` still requests account data. |
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
 | Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
 
@@ -105,6 +114,8 @@ transport.Post.assert_called_once()
 ```
 
 The JSON envelope has its own schema version. Use the decoder for exact decimals. Keep consumers of raw 1.x dictionaries separate until they understand the new fields.
+
+This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. In a checkout with `ReadOverview`, run the synthetic example in `docs/overview.md` from an empty directory without credentials.
 
 ## Application setup and planned work
 

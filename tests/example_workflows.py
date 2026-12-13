@@ -8,6 +8,7 @@ import json
 import multiprocessing
 import os
 import random
+import re
 import runpy
 import subprocess
 import sys
@@ -40,10 +41,35 @@ def IsolatedRun(tmp_path, monkeypatch, request):
     monkeypatch.setattr(os, "system", Mock(return_value=0))
     monkeypatch.setattr(webbrowser, "open", Mock(return_value=False))
     monkeypatch.setattr(multiprocessing, "cpu_count", lambda: 2)
-    monkeypatch.setattr(broker, "uLogger", Mock(handlers=[Mock(), Mock()]))
+    monkeypatch.setattr(broker, "uLogger", Mock(handlers=[Mock()]))
 
     for variable in ("TKS_API_TOKEN", "TKS_ACCOUNT_ID", "TKS_BOT_TOKEN"):
         monkeypatch.delenv(variable, raising=False)
+
+
+@pytest.mark.parametrize("guide", ["migration.md", "ru/migration.md"])
+def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """Run the two standalone examples and the two-step portfolio workflow from each guide."""
+
+    text = (EXAMPLES.parent / guide).read_text(encoding="utf-8")
+    blocks = re.findall(r"^```python[ \t]*\n(.*?)^```[ \t]*$", text, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 4 and all(block.strip() for block in blocks), f"Check the Python examples in {guide}"
+    cli, legacy, read, export = blocks
+
+    def Run(name: str, *parts: str) -> dict:
+        """Execute a guide example in the isolated working directory."""
+
+        path = Path(f"migration-{name}.py")
+        path.write_text("\n\n".join(parts), encoding="utf-8")
+
+        return runpy.run_path(str(path), run_name="__main__")
+
+    Run("cli", cli)
+    assert capsys.readouterr().out.strip() == "['1', '12.50']", f"{guide} lost the 2.0 CLI input strings"
+    Run("legacy", legacy)
+    scope = Run("portfolio", read, export)
+    assert scope["view"].name == "portfolio", f"{guide} exported the wrong projection"
+    requests.Session.send.assert_not_called()
 
 
 def test_ExampleInventory():
@@ -60,7 +86,7 @@ def test_TradingExamples(script, monkeypatch):
 
     operations = []
     initialized = []
-    notify = Mock(return_value=Mock(text='{"ok":true}'))
+    notify = Mock(return_value=Mock(status_code=200, text='{"ok":true}'))
     monkeypatch.setattr(requests, "get", notify)
 
     class Simulator:

@@ -66,6 +66,7 @@ def test_PositionTermsChangeDuringBookRetry(monkeypatch, tmp_path, change):
     trader.pause = 1
     sent = Record(monkeypatch, (429, {}, {"Retry-After": "2"}), (200, {"asks": [], "bids": []}), (200, _FILL))
     wait = Mock(side_effect=lambda delay: updater.DumpInstruments())
+    monkeypatch.setattr(broker, "monotonic", lambda: sum(item.args[0] for item in wait.call_args_list))
     monkeypatch.setattr(broker, "sleep", wait)
 
     with pytest.raises(RuntimeError, match="Instrument terms changed"):

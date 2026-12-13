@@ -16,7 +16,10 @@ from decimal import (
     Overflow,
 )
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from tksbrokerapi.projections import Projection
 
 type Fields = Mapping[str, object]
 _DIMENSIONS = ("currency", "country", "asset", "sector")
@@ -208,6 +211,26 @@ def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Res
     })
 
 
+def _ProjectSnapshot[Result](envelope: Fields, project: Callable[[str, Fields], Result]) -> Result:
+    """Accept only a decoded input snapshot, never a previously rendered report."""
+
+    snapshot = envelope.get("data")
+
+    if envelope.get("name") != "overview_snapshot" or not isinstance(snapshot, Mapping):
+        raise ValueError("expected an overview_snapshot projection")
+
+    return QueryOverview(snapshot, project)
+
+
+def ReadOverview(text: str) -> "Projection":
+    """Validate a versioned JSON snapshot and return an immutable overview without I/O."""
+
+    from tksbrokerapi.presentation.serialization import DeserializeProjection
+    from tksbrokerapi.projections import Projection
+
+    return _ProjectSnapshot(DeserializeProjection(text), Projection)
+
+
 class Outputs[Result](Protocol):
     """The subset of the application renderer registry needed by the CLI."""
 
@@ -239,12 +262,7 @@ def Main[Result](
 
     try:
         envelope = deserialize(args.snapshot.read_text(encoding="utf-8"))
-        snapshot = envelope.get("data")
-
-        if envelope.get("name") != "overview_snapshot" or not isinstance(snapshot, Mapping):
-            raise ValueError("expected an overview_snapshot projection")
-
-        result = QueryOverview(snapshot, project)
+        result = _ProjectSnapshot(envelope, project)
 
         if args.output is not None:
             if args.output.exists() and args.output.samefile(args.snapshot):
@@ -260,7 +278,30 @@ def Main[Result](
 
             sys.stdout.write(text if text.endswith("\n") else text + "\n")
 
-    except (OSError, ValueError, TypeError, DecimalException) as error:
-        parser.error(str(error))
+    except (OSError, ValueError, TypeError, DecimalException, RecursionError) as error:
+        # A rejected snapshot can contain terminal controls in a field name.
+        parser.error(ascii(str(error))[1:-1])
 
     return 0
+
+
+def _RunCommand(argv: Sequence[str]) -> int:
+    """Use the same offline adapters for the package command and the module entry point."""
+
+    from tksbrokerapi.presentation.renderers import Renderers
+    from tksbrokerapi.presentation.serialization import (
+        DeserializeProjection,
+        SerializeProjection,
+    )
+    from tksbrokerapi.projections import Projection
+
+    return Main(
+        argv,
+        deserialize=DeserializeProjection,
+        project=Projection,
+        outputs=Renderers(SerializeProjection),
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(_RunCommand(sys.argv[1:]))

@@ -5,6 +5,8 @@ fill watermark, independent of order IDs and receipt revisions. The injected
 reader reconciles GetPositions funds and blocked amounts with ALL fills through
 that watermark and obtains futures collateral separately when required. An
 echoed generation without reconciliation evidence cannot authorize a purchase.
+The reader must check current reservations even for a repeated generation,
+as accepting protection can change blocked amounts without another fill.
 No portfolio rebuilding, polling thread or live adapter is installed here.
 """
 
@@ -74,6 +76,7 @@ class BuyingPowerGate:
         self._wait = wait
         self._lock = Lock()
         self._generation = 0
+        self._revision = 0  # Fills and accepted stops can both change reservations.
         self._covered = 0
         self._reading: Event | None = None
         self._retry_at = 0.0
@@ -93,7 +96,7 @@ class BuyingPowerGate:
         """Report freshness independently of any protection failure."""
 
         with self._lock:
-            return self._covered == self._generation
+            return self._covered == self._revision
 
     @property
     def Halted(self) -> bool:
@@ -107,6 +110,7 @@ class BuyingPowerGate:
 
         with self._lock:
             self._generation += 1
+            self._revision += 1
 
             return self._generation
 
@@ -141,7 +145,9 @@ class BuyingPowerGate:
             if remaining <= 0:
                 return False
 
-            generation = self.Generation
+            with self._lock:
+                generation = self._generation
+                revision = self._revision
 
             try:
                 row = self._read(self._account, generation, remaining)
@@ -164,12 +170,12 @@ class BuyingPowerGate:
             except (OSError, RuntimeError, ValueError):
                 return False
 
-            with self._lock:
-                if self._clock() >= deadline:
-                    return False
+            if self._clock() >= deadline:
+                return False
 
-                if generation == self._generation and self._Matches(row, generation):
-                    self._covered = generation
+            with self._lock:
+                if revision == self._revision and self._Matches(row, generation):
+                    self._covered = revision
 
                     return True
 
@@ -181,7 +187,7 @@ class BuyingPowerGate:
         deadline = self._clock() + self._timeout
 
         with self._lock:
-            if self._covered == self._generation:
+            if self._covered == self._revision:
                 return True
 
             owner = self._reading is None
@@ -216,7 +222,7 @@ class BuyingPowerGate:
             if self._writing or self._halted or keys & self._requests:
                 raise RuntimeError("account paused or request already submitted")
 
-            if side == "buy" and self._generation != self._covered:
+            if side == "buy" and self._revision != self._covered:
                 raise RuntimeError("buying power changed before submission")
 
             self._writing = True
@@ -228,14 +234,18 @@ class BuyingPowerGate:
             if not self._writing or self._halted or keys & self._requests:
                 raise RuntimeError("account paused or request already submitted")
 
-            if side == "buy" and self._generation != self._covered:
+            if side == "buy" and self._revision != self._covered:
                 raise RuntimeError("buying power changed during order validation")
 
             self._requests.update(keys)
 
-    def Finish(self, *, halt: bool) -> None:
+    def Finish(self, *, halt: bool, protection_accepted: bool = False) -> None:
         """Release one dispatch without clearing a prior execution or protection failure."""
 
         with self._lock:
+            if protection_accepted:
+                # Retire reads started before acknowledgement without counting another fill.
+                self._revision += 1
+
             self._halted = self._halted or halt
             self._writing = False

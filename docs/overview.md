@@ -42,37 +42,69 @@ The report does not determine trading availability.
 currency, country, asset and sector breakdowns, orders and calendar rows.
 Each bucket retains its source identities.
 
-## Offline application
+## Read and export a saved snapshot
 
-With the 2.x query, interchange and renderer modules installed, save this
-application entry point as `overview_cli.py`. It reads only the named local
-JSON snapshot. The application supplies the same adapters as the Python API.
+Run this example in an empty directory with the integrated 2.x package.
+It writes one synthetic [versioned JSON snapshot](projection-serialization.md).
+The source IDs come from the original account read, before catalogue lookup.
+Two currencies lack metadata. One USD is reserved.
 
 ```python
-"""Generate one report from a saved 2.x snapshot."""
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
 
-import sys
-
-from tksbrokerapi.overview import Main
+from tksbrokerapi.overview import ReadOverview
 from tksbrokerapi.presentation.renderers import Renderers
-from tksbrokerapi.presentation.serialization import DeserializeProjection, SerializeProjection
-from tksbrokerapi.projections import Projection
+from tksbrokerapi.presentation.serialization import SerializeProjection
 
-if __name__ == "__main__":
-    raise SystemExit(Main(
-        sys.argv[1:],
-        deserialize=DeserializeProjection,
-        project=Projection,
-        outputs=Renderers(SerializeProjection),
-    ))
+cash = [
+    ("R", "RUB", 500, 0, 500, "RU"),
+    ("U", "USD", 2, 1, 160, None),
+    ("E", "EUR", 3, 0, 270, None),
+    ("C", "CNY", 5, 0, 60, "CN"),
+]
+snapshot = {
+    "provider": "fixture", "environment": "sandbox", "account_id": "demo",
+    "observed_at": datetime(2026, 12, 12, tzinfo=UTC),
+    "base_currency": "RUB", "nav": Decimal(990), "source_ids": ["R", "U", "E", "C"],
+    "positions": [
+        {
+            "source_id": key, "instrument_id": "cash-" + key, "asset": "cash",
+            "currency": code, "quantity": Decimal(units), "reserved_units": Decimal(reserved),
+            "value": Decimal(amount), "country": country, "metadata_resolved": country is not None,
+        }
+        for key, code, units, reserved, amount, country in cash
+    ],
+}
+wire = SerializeProjection("overview_snapshot", snapshot)
+
+with Path("snapshot.json").open("x", encoding="utf-8") as output:
+    output.write(wire)
+
+view = ReadOverview(wire)
+print(Renderers(SerializeProjection).Render(view, "console"), end="")
 ```
+
+Pass this JSON file to the offline `overview` subcommand. It works through
+the installed console script and both module entry points. The existing
+`--overview` option still reads the broker account and uses the legacy layout.
 
 ```shell
-python overview_cli.py snapshot.json
-python overview_cli.py snapshot.json --format markdown --output holdings.md
-python overview_cli.py snapshot.json --format xlsx --output holdings.xlsx
+tksbrokerapi overview snapshot.json
+python -m tksbrokerapi overview snapshot.json --format json
+python -m tksbrokerapi.overview snapshot.json
+python -m tksbrokerapi.overview snapshot.json --format markdown --output holdings.md
+python -m tksbrokerapi.overview snapshot.json --format xlsx --output holdings.xlsx
 ```
 
-Without `--output` the command writes text to stdout. Binary formats
-require a path. Explicit exports can replace an existing report. The
-input snapshot cannot be used as its own output. No credentials are needed.
+Expect four positions, 990 RUB in known value and 430 RUB in the unknown
+country bucket. The USD position retains its two units and one reserved unit.
+`ReadOverview(text)` returns the immutable `overview` projection. A rendered
+report is not a valid input snapshot. Applications with custom adapters can
+still call `Main(argv, deserialize=..., project=..., outputs=...)`.
+
+Use any [registered output format](renderers.md). Without `--output` the
+command writes text to stdout. Binary formats require an explicit path.
+Exports can replace an existing report but cannot overwrite the input.
+No credentials are needed.

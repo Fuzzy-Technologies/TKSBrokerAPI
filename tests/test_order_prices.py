@@ -46,7 +46,7 @@ def recorded_orders(monkeypatch, tmp_path):
         response.request = request
         response.url = request.url
         response.status_code = 200
-        receipt = {"orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+        receipt = {"orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": submitted[-1][1]["quantity"]}
 
         if method == "PostStopOrder":
             receipt = {"stopOrderId": "protection"}
@@ -235,3 +235,47 @@ def test_BondRequiresPointGrid(recorded_orders):
         client.SellStop(1, "97.5")
 
     assert submitted == []
+
+
+@pytest.mark.parametrize("side", ["Buy", "Sell"])
+@pytest.mark.parametrize("kind", ["Market", "Limit", "Stop"])
+@pytest.mark.parametrize("lots", [0, -1, None, False, True, 1.5, 1, 2])
+def test_OrderLotBoundary(recorded_orders, caplog, side, kind, lots):
+    """Distinguish omitted size from invalid input and verify the actual submitted quantity."""
+
+    client, _, _, submitted = recorded_orders
+    action = getattr(client, side if kind == "Market" else side + kind)
+    prices = {} if kind == "Market" else {"targetPrice": 100}
+
+    if type(lots) is int and lots > 0:
+        action(lots=lots, **prices)
+        expected = "PostStopOrder" if kind == "Stop" else "PostOrder"
+        assert [(method, payload["quantity"]) for method, payload in submitted] == [(expected, str(lots))]
+
+    else:
+        with pytest.raises(ValueError, match="lots"):
+            action(lots=lots, **prices)
+
+        assert not submitted, "Invalid lots reached the HTTP adapter"
+        assert any(row.levelname == "WARNING" and "lots" in row.message for row in caplog.records)
+
+
+@pytest.mark.parametrize("side", ["Buy", "Sell"])
+def test_OmittedMarketLots(recorded_orders, side):
+    """Retain the one-lot default only when no Python argument is supplied."""
+
+    client, _, _, submitted = recorded_orders
+    getattr(client, side)()
+    assert [payload["quantity"] for _, payload in submitted] == ["1"]
+
+
+@pytest.mark.parametrize("value", ["1", 1.0, Decimal("1"), 2**63])
+def test_RejectNonNativeLotCount(recorded_orders, value):
+    """Restrict the Python order interface to representable positive integers."""
+
+    client, _, _, submitted = recorded_orders
+
+    with pytest.raises(ValueError, match="lots"):
+        client.Trade("Buy", value, tp=100, sl=90)
+
+    assert not submitted, "Invalid size reached an entry or a protective order"

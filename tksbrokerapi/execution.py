@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from fractions import Fraction
-from math import isfinite
+from math import ceil, isfinite
 from threading import Lock
 from time import monotonic, sleep
 
@@ -279,18 +279,14 @@ class ExecutionBatch:
 
             return self._Dispatch(order, terms, protection)
 
-        try:
-            self._gate.Begin(order.side, keys)
-
-        except RuntimeError:
-            with self._lock:
-                self._paused = False
-
-            raise
-
+        claimed = False
+        protection_accepted = False
         halt = False
 
         try:
+            self._gate.Begin(order.side, keys)
+            claimed = True
+
             # Recheck both legs after waiting for positions and before any mutation.
             now = self._now()
             ValidateOrder(order, terms, now)
@@ -302,6 +298,7 @@ class ExecutionBatch:
             halt = True
             self._requests.update(keys)
             result = self._Dispatch(order, terms, protection)
+            protection_accepted = result.protection is ProtectionStatus.ACCEPTED
             halt = (
                 result.fill in (FillStatus.UNKNOWN, FillStatus.WORKING)
                 or result.protection in (ProtectionStatus.UNKNOWN, ProtectionStatus.REJECTED)
@@ -311,7 +308,8 @@ class ExecutionBatch:
             return result
 
         finally:
-            self._gate.Finish(halt=halt)
+            if claimed:
+                self._gate.Finish(halt=halt, protection_accepted=protection_accepted)
 
             with self._lock:
                 self._paused = halt
@@ -380,7 +378,8 @@ def ReconcileFee(
 
     The reader is scoped to the same account and must honor the remaining timeout
     passed to it. Only explicit posting evidence can confirm a charge, including
-    zero. A later call can resume after the last accepted observation.
+    zero. A reader can signal inconsistent evidence with ValueError. As with
+    a failed request, a later call can resume after the last accepted observation.
     """
 
     if not isfinite(timeout) or timeout < 0 or not isfinite(interval) or interval <= 0:
@@ -391,21 +390,30 @@ def ReconcileFee(
     if not result.FilledLots or entry is None or not entry.order_id or result.fee_status is FeeStatus.CONFIRMED:
         return result
 
-    deadline = clock() + timeout
+    started = clock()
     latest = result.fee
     revision = latest.revision if latest is not None else entry.revision
 
     if type(revision) is not int or revision < 0:
         return replace(result, fee_status=FeeStatus.UNRESOLVED)
 
-    while (remaining := deadline - clock()) > 0:
+    # Accumulating 0.1-second waits can leave a spurious fraction of a polling slot.
+    # Limit reads independently of elapsed time using the configured decimal durations.
+    max_reads = ceil(Fraction(str(timeout)) / Fraction(str(interval)))
+
+    for _ in range(max_reads):
+        remaining = timeout - (clock() - started)
+
+        if remaining <= 0:
+            break
+
         try:
             observation = read(entry.order_id, remaining)
 
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             break
 
-        remaining = deadline - clock()
+        remaining = timeout - (clock() - started)
 
         if remaining <= 0:
             break
@@ -432,7 +440,7 @@ def ReconcileFee(
                 return replace(result, fee_status=FeeStatus.CONFIRMED, fee=observation)
 
         before_wait = clock()
-        remaining = deadline - before_wait
+        remaining = timeout - (before_wait - started)
 
         if remaining <= 0:
             break

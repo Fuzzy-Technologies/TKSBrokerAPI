@@ -1,21 +1,24 @@
 # -*- coding: utf-8 -*-
 # Author: Timur Gilmullin
 
-"""Build the legacy Python API reference with `python tools/PDocBuilder.py`."""
+"""Build the English and Russian Python API references with `python tools/PDocBuilder.py`."""
 
+import ast
 import logging
+import re
 import sys
+from collections.abc import Iterator
 from contextlib import chdir
 from pathlib import Path
+from shutil import copyfile, copytree
 from tempfile import TemporaryDirectory
 
 import pdoc
 
-
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "tksbrokerapi"
 DOCS = ROOT / "docs"
-MEDIA = "https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media"
+OUTPUT = ROOT / ".artifacts" / "api-reference"
 
 
 def Main() -> None:
@@ -24,27 +27,101 @@ def Main() -> None:
     sys.path[:0] = [str(ROOT), str(PACKAGE)]
     pdoc.render.configure(
         docformat="restructuredtext",
-        favicon=f"{MEDIA}/favicon-128x128.png",
         footer_text="⚙ Technologies · Knowledge · Science",
-        logo=f"{MEDIA}/TKSBrokerAPI-Logo-text-only.png",
         show_source=False,
         template_directory=DOCS / "templates",
     )
 
     # The 1.x logger opens a file on import. Keep it outside the source tree.
-    with TemporaryDirectory() as work_dir, chdir(work_dir):
+    OUTPUT.parent.mkdir(exist_ok=True)
+
+    with TemporaryDirectory(dir=OUTPUT.parent) as work_dir, chdir(work_dir):
         log_dir = Path.cwd()
+        reference = log_dir / "docs"
 
         try:
-            pdoc.pdoc(PACKAGE, r"!tksbrokerapi\._version$", output_directory=DOCS)
+            for language, destination in (("en", reference), ("ru", reference / "ru")):
+                pdoc.render.env.globals["reference_language"] = language
+                pdoc.pdoc(PACKAGE, r"!tksbrokerapi\._version$", output_directory=destination)
+                _NormalizePages(destination, language, log_dir)
+
+            _CopyGuides(reference)
+            _CheckCoverage(reference)
+            _CheckNavigation(reference)
+            _InstallPreview(reference)
 
         finally:
+            pdoc.render.env.globals.pop("reference_language", None)
+
             # Release the open log file before Windows removes the directory.
             logging.shutdown()
 
-    # pdoc includes host-specific defaults for packageDir and the log handler.
-    for path in [DOCS / "search.js", *(DOCS / "tksbrokerapi").glob("*.html")]:
+
+def _CopyGuides(reference: Path) -> None:
+    """Include the guides and their local assets without copying tracked 1.x API pages or example credentials."""
+
+    files = (
+        "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/1.x/README.md", "docs/1.x/README_RU.md",
+        "docs/architecture.md", "docs/compatibility-policy.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
+    )
+
+    for name in files:
+        target = reference / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(ROOT / name, target)
+
+    copytree(DOCS / "media", reference / "docs" / "media")
+
+    for language in ("", "ru"):
+        guide = DOCS / language / "migration.md"
+        text = guide.read_text(encoding="utf-8")
+        page = Path(language) / "tksbrokerapi.html"
+        source_link = (OUTPUT / page).relative_to(guide.parent, walk_up=True).as_posix()
+        target = reference / "docs" / language / "migration.md"
+        preview_link = (reference / page).relative_to(target.parent, walk_up=True).as_posix()
+
+        if f"({source_link})" not in text:
+            raise ValueError(f"Missing API reference in {guide}")
+
+        target.write_text(text.replace(f"({source_link})", f"({preview_link})"), encoding="utf-8")
+
+
+def _InstallPreview(reference: Path) -> None:
+    """Replace only the generated preview, dropping removed modules and preserving the last good build on failure."""
+
+    marker = ".pdoc-preview"
+    (reference / marker).touch()
+    previous = reference.parent / "previous"
+
+    if OUTPUT.exists():
+        if OUTPUT.is_symlink() or not (OUTPUT / marker).is_file():
+            raise FileExistsError(f"Refusing to overwrite an unrelated directory at {OUTPUT}")
+
+        OUTPUT.rename(previous)
+
+    try:
+        reference.rename(OUTPUT)
+
+    except OSError:
+        if previous.exists():
+            previous.rename(OUTPUT)
+
+        raise
+
+
+def _NormalizePages(destination: Path, language: str, log_dir: Path) -> None:
+    """Set the page language and scrub host-specific paths from nested modules and search results."""
+
+    pages = (destination / "tksbrokerapi").rglob("*.html")
+
+    for path in [destination / "search.js", destination / "tksbrokerapi.html", *pages]:
         content = path.read_text(encoding="utf-8")
+
+        if path.suffix == ".html":
+            content = content.replace('<html lang="en">', f'<html lang="{language}">', 1)
+
+            if language == "ru":
+                content = content.replace('<div class="docstring">', '<div class="docstring" lang="en">')
 
         for directory in (ROOT, log_dir):
             local_path = str(directory)
@@ -55,6 +132,119 @@ def Main() -> None:
             content = content.replace(local_path, ".")
 
         path.write_text(content, encoding="utf-8")
+
+
+def _Symbols(node: ast.AST, prefix: str = "", *, nested: bool = False) -> Iterator[tuple[str, bool, bool]]:
+    """Yield qualified names, local scope and source docstring presence without rebuilding signatures."""
+
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = prefix + child.name
+            yield name, nested, bool(ast.get_docstring(child))
+            yield from _Symbols(child, name + ".", nested=nested or not isinstance(child, ast.ClassDef))
+
+        else:
+            yield from _Symbols(child, prefix, nested=nested)
+
+
+def _CheckCoverage(reference: Path) -> None:
+    """Require public definitions in both editions and measure omitted implementation details."""
+
+    groups = {key: set() for key in ("public", "private", "dunder", "nested")}
+    covered = set()
+    undocumented = []
+
+    for source in sorted(PACKAGE.rglob("*.py")):
+        path = source.relative_to(ROOT)
+        module = path.parent if source.name == "__init__.py" else path.with_suffix("")
+        pages = [base / module.with_suffix(".html") for base in (reference, reference / "ru")]
+        anchors = set.intersection(*(
+            set(re.findall(r'<(?:section|div) id="([^"]+)"', page.read_text(encoding="utf-8")))
+            if page.is_file() else set() for page in pages
+        ))
+
+        for name, nested, documented in _Symbols(ast.parse(source.read_bytes(), filename=str(path))):
+            symbol = f"{path}#{name}"
+            *parents, leaf = name.split(".")
+
+            if nested:
+                group = "nested"
+
+            elif any(part.startswith("_") for part in (*module.parts, *parents)):
+                group = "private"
+
+            elif leaf.startswith("_") and leaf != "__init__":
+                group = "dunder" if leaf.startswith("__") and leaf.endswith("__") else "private"
+
+            else:
+                group = "public"
+
+            groups[group].add(symbol)  # Property accessors share one HTML anchor.
+
+            if name in anchors:
+                covered.add(symbol)
+
+            if not documented:
+                undocumented.append(symbol)
+
+    summary = ", ".join(f"{key} {len(names & covered)}/{len(names)}" for key, names in groups.items())
+    sys.stdout.write(f"API anchors in both languages: {summary}. Missing source docstrings: {len(undocumented)}.\n")
+
+    if undocumented:
+        sys.stdout.write("\n".join(undocumented) + "\n")
+
+    if missing := groups["public"] - covered:
+        raise ValueError("Missing public API anchors in English or Russian: " + ", ".join(sorted(missing)))
+
+
+def _CheckNavigation(reference: Path) -> None:
+    """Reject missing translations, broken cross-language links and inconsistent API anchors before copying output."""
+
+    russian = reference / "ru"
+    modules = {path.relative_to(reference) for path in (reference / "tksbrokerapi").rglob("*.html")}
+
+    if modules != {path.relative_to(russian) for path in (russian / "tksbrokerapi").rglob("*.html")}:
+        raise ValueError("The English and Russian API module lists differ")
+
+    for page in [Path("tksbrokerapi.html"), *sorted(modules)]:
+        english = (reference / page).read_text(encoding="utf-8")
+        translation = (russian / page).read_text(encoding="utf-8")
+        prefix = "../" * len(page.parent.parts)
+
+        to_russian = f'<a href="{prefix}ru/{page.as_posix()}" lang="ru"'
+        to_english = f'<a href="{prefix}../{page.as_posix()}" lang="en"'
+
+        if to_russian not in english or to_english not in translation:
+            raise ValueError(f"Missing language switch for {page}")
+
+        if re.findall(r' id="([^"]+)"', english) != re.findall(r' id="([^"]+)"', translation):
+            raise ValueError(f"Different API anchors for {page}")
+
+    for directory in (reference, russian):
+        landing = (directory / "tksbrokerapi.html").read_text(encoding="utf-8")
+        docs = reference / "docs"
+        guide = docs / directory.relative_to(reference) / "migration.md"
+        guide_text = guide.read_text(encoding="utf-8")
+        notes = (docs / "ru" if directory == russian else reference) / "CHANGELOG.md"
+        graphic = docs / "media" / "TKSBrokerAPI-architecture.svg"
+        manual = docs / "1.x" / ("README_RU.md" if directory == russian else "README.md")
+        api = (directory / "tksbrokerapi.html").relative_to(guide.parent, walk_up=True).as_posix()
+
+        if f"({api})" not in guide_text:
+            raise ValueError(f"Missing API reference in {guide}")
+
+        for target in (notes, graphic, guide, manual):
+            link = target.relative_to(directory, walk_up=True).as_posix()
+
+            if not target.is_file() or f'href="{link}"' not in landing:
+                raise ValueError(f"Missing {link} in the API reference for {guide}")
+
+            if target in (notes, graphic) and f"({target.relative_to(guide.parent, walk_up=True).as_posix()})" not in guide_text:
+                raise ValueError(f"Missing {target.name} in {guide}")
+
+        for target, anchor in re.findall(r'href="(tksbrokerapi/[^"]+\.html)#([^"]+)"', landing):
+            if f'id="{anchor}"' not in (directory / target).read_text(encoding="utf-8"):
+                raise ValueError(f"Unknown API reference {target}#{anchor}")
 
 
 if __name__ == "__main__":

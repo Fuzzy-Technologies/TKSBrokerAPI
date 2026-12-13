@@ -88,7 +88,7 @@ https://github.com/Tim55667757/TKSBrokerAPI#Пример-реализации-а
 
 from datetime import datetime, timedelta
 from dateutil.tz import tzlocal, tzutc
-from math import ceil
+from math import ceil, isfinite
 
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer, uLogger  # Main module for trading operations: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 from tksbrokerapi.TKSEnums import TKS_PRINT_DATE_TIME_FORMAT
@@ -143,6 +143,21 @@ class TradeScenario(TinkoffBrokerServer):
         """
         self._portfolio = self.Overview(show=False)  # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview
 
+    def _CalculateFreeFunds(self) -> bool:
+        """Require confirmed native cash and RUB valuations before either trading decision."""
+
+        self._funds = self._portfolio["stat"].get("funds") or {}
+        loading = self._portfolio.get("raw", {}).get("positions", {}).get("limitsLoadingInProgress")
+        unknown = any(
+            type(value) not in (int, float) or not isfinite(value)
+            for row in self._funds.values() for value in (row.get("free"), row.get("freeCostRUB"))
+        )
+
+        if loading or not self._funds or unknown or self._portfolio["analytics"].get("allocationComplete") is False:
+            uLogger.warning("Skipping this ticker until the portfolio and available cash are confirmed.")
+
+            return False
+
         uLogger.info("Total portfolio cost: {:.2f} rub; blocked: {:.2f} rub; changes: {}{:.2f} rub ({}{:.2f}%)".format(
             self._portfolio["stat"]["portfolioCostRUB"],
             self._portfolio["stat"]["blockedRUB"],
@@ -150,16 +165,9 @@ class TradeScenario(TinkoffBrokerServer):
             "+" if self._portfolio["stat"]["totalChangesPercentRUB"] > 0 else "", self._portfolio["stat"]["totalChangesPercentRUB"],
         ))
 
-    def _CalculateFreeFunds(self) -> None:
-        """
-        How much money in different currencies do we have (total - blocked)?
-
-        Example: `self._funds = {"rub": {"total": 10000.99, "totalCostRUB": 10000.99, "free": 1234.56, "freeCostRUB": 1234.56},
-                                 "usd": {"total": 250.55, "totalCostRUB": 15375.80, "free": 125.05, "freeCostRUB": 7687.50}, ...}`
-        """
-        self._funds = self._portfolio["stat"]["funds"]
-
         uLogger.info("Available funds free for trading: {}".format("; ".join(["{:.2f} {}".format(self._funds[currency]["free"], currency) for currency in self._funds.keys()])))
+
+        return True
 
     def _GetOrderBook(self, currentTicker: str) -> bool:
         """
@@ -182,7 +190,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         return emptyBook
 
-    def _CalculateDataForOpenRules(self):
+    def _CalculateDataForOpenRules(self) -> bool:
         """
         Gets instrument's data and its currency. And then gets distribution by currencies, cost of previously
         purchased assets and free money in that currency.
@@ -192,8 +200,16 @@ class TradeScenario(TinkoffBrokerServer):
         self._rawIData = self.SearchByTicker(requestPrice=False, show=False)  # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchByTicker
         self._iCurr = self._rawIData["currency"]  # currency of current instrument
         self._distrByCurr = self._portfolio["analytics"]["distrByCurrencies"]  # asset distribution by currencies, cost in rub
-        self._assetsCostInRuble = self._distrByCurr[self._iCurr]["cost"]  # cost of all assets in that currency recalc in rub
+        self._assetsCostInRuble = self._distrByCurr.get(self._iCurr, {}).get("cost")
+
+        if self._iCurr not in self._funds or not self._assetsCostInRuble or self._assetsCostInRuble < 0:
+            uLogger.warning("Skipping entry because the instrument currency lacks a positive valuation.")
+
+            return False
+
         self._currencyFreeCostInRuble = self._funds[self._iCurr]["freeCostRUB"]  # free money in that currency recalc in rub
+
+        return True
 
     def _CalculateDOMSums(self):
         """Calculates current sellers and buyers volumes in the DOM"""
@@ -254,7 +270,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         self._lotsToSell = self._iData["availableLots"]
 
-        if self._iData["direction"] != "Long" or self._lotsToSell < 1:
+        if self._iData["currency"] not in self._funds or self._iData["direction"] != "Long" or self._lotsToSell < 1:
             return False
 
         self._averagePrice = self._iData["average"]  # average price by all lots
@@ -312,7 +328,9 @@ class TradeScenario(TinkoffBrokerServer):
 
         # - Step 1: request the client's current portfolio and determining funds available for trading
         self._GetPortfolio()
-        self._CalculateFreeFunds()
+
+        if not self._CalculateFreeFunds():
+            return
 
         # - Step 2: request a Depth of Market for the selected instruments
         emptyBook = self._GetOrderBook(currentTicker=kwargs["ticker"])
@@ -329,8 +347,8 @@ class TradeScenario(TinkoffBrokerServer):
                 #     - if the buyers volumes in the DOM are at least 10% higher than the sellers volumes, then buy 1 share on the market
                 #       and place the take profit as a stop order 3% higher than the current buy price with expire in 1 hour;
 
-                self._CalculateDataForOpenRules()
-                self._Step3()
+                if self._CalculateDataForOpenRules():
+                    self._Step3()
 
             else:
 
@@ -360,7 +378,7 @@ def TimerDecorator(func):
     """Some technical operations before main scenario started and then after main scenario finished."""
 
     def Wrapper():
-        uLogger.level = 10  # DEBUG (10) log level recommended by default for file `TKSBrokerAPI.log`
+        uLogger.level = 10  # The console handler applies its own threshold.
         uLogger.handlers[0].level = 20  # Log level for STDOUT, INFO (20) recommended by default
 
         start = datetime.now(tzutc())

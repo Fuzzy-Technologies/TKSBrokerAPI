@@ -72,13 +72,33 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
     environment = dict(os.environ, PYTHONUTF8="1")
     environment.pop("PYTHONPATH", None)
 
-    for option, expected in (("--version", f"v{version}\n"), ("--help", "--sandbox")):
-        result = subprocess.run(
-            [cli, option], cwd=work, env=environment, check=True, capture_output=True, encoding="utf-8",
-        )
+    startup = work / "startup"
+    startup.mkdir()
+    blocked = startup / "TKSBrokerAPI.log"
 
-        if result.stderr or expected not in result.stdout:
-            raise RuntimeError(f"{archive.name} {option} failed: {result.stderr or result.stdout}")
+    for read_only in (False, True):
+        if read_only:
+            # Even privileged runners cannot open this directory as a rotating log file.
+            blocked.mkdir()
+
+            if os.name != "nt":
+                startup.chmod(0o555)
+
+        try:
+            for option, expected in (("--version", f"v{version}\n"), ("--help", "--sandbox")):
+                result = subprocess.run(
+                    [cli, option], cwd=startup, env=environment, check=True, capture_output=True, encoding="utf-8",
+                )
+
+                if result.stderr or expected not in result.stdout:
+                    raise RuntimeError(f"{archive.name} {option} failed: {result.stderr or result.stdout}")
+
+                if set(startup.iterdir()) != ({blocked} if read_only else set()):
+                    raise RuntimeError(f"{archive.name} {option} wrote files during startup")
+
+        finally:
+            if read_only and os.name != "nt":
+                startup.chmod(0o700)
 
     subprocess.run([python, "-I", "-c", "from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer"], cwd=work, check=True)
     StageTests(work)

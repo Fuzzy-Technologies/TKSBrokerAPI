@@ -424,7 +424,20 @@ def RunMatrix(client, rpc):
         Check("buy-limit-price", lambda: Crossing("buy"))
         Check("sell-limit-price", lambda: Crossing("sell"))
 
-        Check("zero-lots-default-one", lambda: Change(["--buy", "0"], 1))
+        def RejectInvalidLots():
+            """Reject explicit zero and negative sizes before any sandbox submission."""
+
+            before = Positions()
+
+            for side in ("--buy", "--sell"):
+                for size in ("0", "-1"):
+                    CLI("-t", "SBER", side, size, expected="failure")
+
+            assert not any(method.startswith("Post") for method, _, _ in calls), "invalid size reached broker"
+            assert Positions() == before, "invalid size changed the position"
+
+        Check("invalid-lots-no-submission", RejectInvalidLots)
+        Check("omitted-lots-default-one", lambda: Change(["--buy"], 1))
 
         def Trigger():
             before = Positions()

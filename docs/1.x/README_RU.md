@@ -7,7 +7,7 @@
 
 **[TKSBrokerAPI](https://github.com/Fuzzy-Technologies/TKSBrokerAPI)** — платформа для автоматизации биржевой торговли на Python через REST-интерфейс [T-Invest API](https://developer.tbank.ru/invest/intro/intro/). Платформа объединяет три способа работы с Т-Инвестициями. Из консоли можно посмотреть портфель и управлять заявками. В своём Python-коде можно запрашивать данные и вызывать те же операции через `TinkoffBrokerServer`. Для торгового робота начните с [пошагового сценария](../examples/scenario1.py) или его [варианта с классом стратегии](../examples/scenario1a.py). Сценарии можно запускать из конвейера CI/CD.
 
-[О платформе](../../README.md) · [История изменений](../ru/CHANGELOG.md)
+[О платформе](../../README.md) · [Python API 1.x на английском](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Переход на 2.0](../ru/migration.md) · [История изменений](../ru/CHANGELOG.md)
 
 **Статус сборок и деплоя CI/CD**
 

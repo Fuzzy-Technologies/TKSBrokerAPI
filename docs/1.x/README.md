@@ -7,7 +7,7 @@
 
 **[TKSBrokerAPI](https://github.com/Fuzzy-Technologies/TKSBrokerAPI)** automates trading in Python through the REST interface of the [T-Invest API](https://developer.tbank.ru/invest/intro/intro/). TKSBrokerAPI supports three ways to work with T-Invest. Use the CLI to inspect a portfolio and manage orders. Use `TinkoffBrokerServer` in Python to read data and call the same operations. To build a trading bot, start with the [step-by-step strategy](../examples/scenario1.py) or its [class-based version](../examples/scenario1a.py). These scripts can also run in a CI/CD pipeline.
 
-[Project overview](../../README.md) · [Release notes](../../CHANGELOG.md)
+[Project overview](../../README.md) · [Python API 1.x](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Migration to 2.0](../migration.md) · [Release notes](../../CHANGELOG.md)
 
 **CI/CD Status**
 

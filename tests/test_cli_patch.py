@@ -65,7 +65,7 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
 
 @pytest.mark.parametrize(("args", "receipt", "success"), [
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
-    (["--buy", "0"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
+    (["--buy", "1"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
     (["--buy-limit", "1", "128"], {"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
@@ -195,3 +195,53 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
     assert [(m, r.get("instrumentId") or r["orderId"]) for m, r in calls] == [
         ("CancelOrder", share), ("PostOrder", share),
     ]
+
+
+@pytest.mark.parametrize("command", [
+    ["--buy"], ["--sell"], ["--trade", "Buy"], ["--trade", "Sell"],
+    ["--buy-limit"], ["--sell-limit"], ["--buy-stop"], ["--sell-stop"],
+    ["--order", "Buy", "Limit"], ["--order", "Sell", "Stop"],
+])
+@pytest.mark.parametrize("lots", ["0", "-1", "1.5", "True"])
+def test_RejectInvalidLotsBeforeConnection(sandbox_cli, monkeypatch, caplog, command, lots):
+    """Invalid quantities must fail even when the broker would acknowledge an order."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    market = command[0] in ("--buy", "--sell", "--trade")
+    constructor = Mock(wraps=broker.TinkoffBrokerServer)
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    assert run(*command, lots, *([] if market else ["100"])) != 0, "CLI accepted an invalid size"
+    assert not submitted, "CLI submitted an invalid order"
+    constructor.assert_not_called()
+    assert any(row.levelname == "WARNING" and "lots" in row.message for row in caplog.records)
+
+
+@pytest.mark.parametrize("extra", ["--buy", "--sell", "--buy-limit"])
+def test_RepeatedOptionCannotHideInvalidSize(sandbox_cli, extra):
+    """An invalid first order must not become a default purchase."""
+
+    run, submitted, _ = sandbox_cli
+    assert run("--buy", "0", extra, *(["1", "100"] if extra == "--buy-limit" else [])) != 0
+    assert not submitted, "A later option hid an invalid first order"
+
+
+@pytest.mark.parametrize("lots", [True, False, 1.5, 1.0, None, "1.0", "1_0", "", str(2**63)])
+def test_MainRejectsLossyLotConversion(sandbox_cli, lots):
+    """Direct calls to Main must never truncate a fractional size or coerce a boolean."""
+
+    _, submitted, responses = sandbox_cli
+    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    assert broker.Main(sandbox=True, ticker="DEMO", buy=[lots]) != 0
+    assert not submitted, "Main converted an invalid quantity to a valid integer"
+
+
+@pytest.mark.parametrize("args", [["--buy"], ["--sell"], ["--trade", "Buy"], ["--trade", "Sell"]])
+@pytest.mark.parametrize("size", [[], ["1"], ["2"]])
+def test_CliMarketLots(sandbox_cli, args, size):
+    """Only omitted sizes may default to one lot."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    assert run(*args, *size) == 0
+    assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])

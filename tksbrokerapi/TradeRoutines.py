@@ -1031,6 +1031,8 @@ def HampelCleaner(
 
     # Helper to compute window boundaries for rolling strategies:
     def GetBounds(pos, w):
+        """Clip the centered window to the series and return its start and exclusive stop indices."""
+
         return max(0, pos - w), min(n, pos + w + 1)
 
     # Step 3: Process each outlier individually:
@@ -1567,6 +1569,8 @@ def FastSampEn(series: np.ndarray, embeddingDim: int = 2, tolerance: float = 0.2
 
     # Count the number of matches of dimension m:
     def _Phi(m: int, stdValue: float) -> int:
+        """Count pairs of length-m subsequences whose elementwise differences stay within the scaled tolerance."""
+
         count = 0
         for i in range(length - m):
             for j in range(i + 1, length - m):
