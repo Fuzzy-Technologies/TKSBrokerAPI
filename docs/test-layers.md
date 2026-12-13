@@ -26,4 +26,6 @@ The policy fixtures do not authorize a real run. A separate trusted read-only jo
 4. Only then read that account's portfolio. Stop on any mismatch or transport error. Emit only a fixed pass/fail code. Do not retain identifiers, account data, credentials, reports, logs, artifacts or step summaries.
 5. After completion, independently verify zero artifacts, no step summary and complete job coverage. Each job must still be visible with HTTP 200 while its removed log returns HTTP 404. Missing permissions or missing jobs do not establish deletion.
 
+The synthetic probe requires a trusted, monotonically increasing revision for the entire audit. A connector must increment it on every session, credential or route change, even when it restores the original value. A counter reset on reconnect or supplied by the caller cannot prove isolation. A real job must also bind the route and credential for the duration of each read. A revision mismatch can invalidate a result but cannot undo a request.
+
 The sandbox heartbeat uses `TKS_SANDBOX_TOKEN` only. A missing credential or failed sandbox call ends that check. No layer may switch to a different environment on failure.

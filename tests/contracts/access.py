@@ -52,6 +52,12 @@ class ReadProbe(Protocol):
     """The two allowed fixture responses with their bound account identity."""
 
     @property
+    def revision(self) -> int:
+        """Return a trusted counter incremented on every credential, session or route change."""
+
+        ...
+
+    @property
     def identity(self) -> Identity:
         """Return the resolved provider, environment and immutable account ID."""
 
@@ -85,6 +91,15 @@ def _Approved(run: ManualRun) -> bool:
     )
 
 
+def _Bound(probe: ReadProbe, approved: Identity, revision: int) -> bool:
+    """Detect transient scope changes even when the original account was restored."""
+
+    identity = probe.identity
+    current = probe.revision
+
+    return identity == approved and type(current) is int and current == revision
+
+
 def CheckManualRead(run: ManualRun, approved: Identity, probe: ReadProbe) -> Result:
     """Check all accounts before requesting any holdings. Return fixed codes on every failure."""
 
@@ -100,10 +115,15 @@ def CheckManualRead(run: ManualRun, approved: Identity, probe: ReadProbe) -> Res
         return Result.SCOPE
 
     try:
-        if probe.identity != approved:
+        revision = probe.revision
+
+        if type(revision) is not int or revision < 0 or not _Bound(probe, approved, revision):
             return Result.SCOPE
 
         response = probe.GetAccounts(status="ACCOUNT_STATUS_ALL")
+
+        if not _Bound(probe, approved, revision):
+            return Result.SCOPE
 
         if not isinstance(response, dict) or "code" in response or "error" in response:
             return Result.ACCOUNTS
@@ -118,7 +138,7 @@ def CheckManualRead(run: ManualRun, approved: Identity, probe: ReadProbe) -> Res
 
         account = accounts[0]
 
-        if account.get("id") != approved.account_id or probe.identity != approved:
+        if account.get("id") != approved.account_id:
             return Result.SCOPE
 
         if (
@@ -128,9 +148,12 @@ def CheckManualRead(run: ManualRun, approved: Identity, probe: ReadProbe) -> Res
         ):
             return Result.ACCESS
 
+        if not _Bound(probe, approved, revision):
+            return Result.SCOPE
+
         portfolio = probe.GetPortfolio(account_id=approved.account_id)
 
-        if probe.identity != approved:
+        if not _Bound(probe, approved, revision):
             return Result.SCOPE
 
         if (

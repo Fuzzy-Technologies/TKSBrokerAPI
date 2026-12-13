@@ -21,8 +21,9 @@ _OPEN = {
 def probe():
     """Expose only the two read operations, with no endpoint or credentials."""
 
-    fixture = Mock(spec_set=["identity", "GetAccounts", "GetPortfolio"])
+    fixture = Mock(spec_set=["identity", "revision", "GetAccounts", "GetPortfolio"])
     fixture.identity = _ID
+    fixture.revision = 1
     fixture.GetAccounts.return_value = {"accounts": [_OPEN.copy()]}
     fixture.GetPortfolio.return_value = {"accountId": _ID.account_id, "positions": []}
 
@@ -119,6 +120,40 @@ def test_ScopeChangeDuringAuditStopsPortfolio(probe):
 
     assert CheckManualRead(_RUN, _ID, probe) is Result.SCOPE, "The session changed during account discovery."
     probe.GetPortfolio.assert_not_called()
+
+
+@pytest.mark.parametrize("revision", [None, -1, "1", True, 1.0])
+def test_InvalidSessionRevisionStopsDiscovery(probe, revision):
+    """An absent, invalid or ambiguous revision cannot establish a trusted session."""
+
+    probe.revision = revision
+
+    assert CheckManualRead(_RUN, _ID, probe) is Result.SCOPE, "An invalid revision authorized a read."
+    assert probe.method_calls == [], "An invalid revision reached account discovery."
+
+
+@pytest.mark.parametrize("method", ["GetAccounts", "GetPortfolio"])
+def test_TemporaryRouteChangeInvalidatesRead(probe, method):
+    """A same-ID sandbox detour inside one call must invalidate the entire audit."""
+
+    request = getattr(probe, method)
+
+    def ChangeAndRestore(**kwargs):
+        """Simulate a trusted counter advancing on both route transitions."""
+
+        probe.identity = replace(_ID, environment="sandbox")
+        probe.revision += 1
+        response = request.return_value
+        probe.identity = _ID
+        probe.revision += 1
+
+        return response
+
+    request.side_effect = ChangeAndRestore
+
+    assert CheckManualRead(_RUN, _ID, probe) is Result.SCOPE, "A temporary route change passed the audit."
+    probe.GetAccounts.assert_called_once_with(status="ACCOUNT_STATUS_ALL")
+    assert probe.GetPortfolio.call_count == int(method == "GetPortfolio"), "A rejected read was followed or retried."
 
 
 @pytest.mark.parametrize("portfolio", [
