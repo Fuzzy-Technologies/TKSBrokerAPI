@@ -1,8 +1,12 @@
 # TKSBrokerAPI 2.x design brief
 
-**Proposed for review** · [Architecture](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) · [2.0 scope](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestone/7)
+**Target architecture** · [Architecture](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) · [2.0 scope](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestone/7)
 
-A strategy should be able to ask what it owns, what it can trade and what happened to an order without parsing a broker response or a report. Version 2.0 ships one production connector, T-Invest. A deterministic test connector with different identifiers and fewer capabilities must run the same workflow. A second broker is planned for 2.2.
+A strategy should be able to ask what it owns, what it can trade and what happened to an order without parsing a broker response or a report. Version 2.0 ships one production connector, T-Invest. A deterministic test connector with different identifiers and fewer capabilities must run the same workflow. Additional brokers implement the same contract.
+
+![Sandbox, trading and market data share one connector interface. Reports use a snapshot.](media/TKSBrokerAPI-architecture.svg)
+
+The diagram shows request flow. A broker implements the interface without becoming a dependency of the core. Sandbox account management is separate from trading. Once a session selects its environment, the same trading and portfolio operations use that session. An unsupported operation never falls back to a live account.
 
 ## Public surface
 
@@ -26,12 +30,18 @@ Only the [connector](adr/0001-connectors.md) understands T-Invest wire formats. 
 
 ## First vertical slice
 
-1. Read positions, orders, money and quotes into a timestamped account snapshot. Mark stale or absent inputs. Cache by provider, mode and account where applicable.
+1. Read positions, orders, money and quotes into a timestamped account snapshot. Preserve every reported holding and reservation even when the instrument catalog lacks a match. Mark missing metadata explicitly. Never infer permission to trade from a balance. Cache by provider, mode and account where applicable.
 2. Normalize quantities once. Retain currency, quotation scale, lot size and raw identifiers. Use exact arithmetic for money and explicit tick rounding at the provider boundary. Keep analytical arrays separate.
 3. Build `Overview` from independent positions, orders, totals, analytics and calendar projections. Distinguish zero, unavailable and unsupported values. An absent optional price must never become an executable price.
 4. Return data to Python and render the same totals in the CLI. Formatting an existing snapshot performs no network calls. Support explicit Markdown, HTML, JSON, CSV, XLSX and chart outputs where applicable. Keep an explicit refresh-to-file mode for existing consumers.
 
-Default reports and logs to the console. Separate command results from diagnostics. Make file logging independent of exports, optional and rotatable. Bound buffered writes, flush on shutdown, redact credentials and avoid global stream changes on import. An embedded client must be able to silence diagnostics.
+Print reports and diagnostics to separate console streams by default. Make file logging independent of exports, optional and rotatable. Bound buffered writes, flush on shutdown, redact credentials and avoid global stream changes on import. An embedded client must be able to silence diagnostics.
+
+## Documentation
+
+Open the Python API reference with the shared diagram above. Show it in the user guide with a short explanation and a link to the matching API reference. Reuse the same asset in both languages and supply localized descriptions. Generate signatures from the Python source and keep user guides in Markdown.
+
+Link English release notes to the root `CHANGELOG.md` and the Russian edition to `docs/ru/CHANGELOG.md`. The [milestones](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones) own release sequencing.
 
 ## Migration and acceptance
 
@@ -45,7 +55,7 @@ Default reports and logs to the console. Separate command results from diagnosti
 
 Target 70–80% coverage with focused type, positive and negative cases. Benchmark hot paths separately. A coverage number cannot waive a failed trading case. Each feature carries its acceptance checklist, copyable commands, expected observations and a short result linked to the tested revision in GitHub.
 
-Version 2.1 improves the reference workflows, adds a bond portfolio example and completes offline reporting. Version 2.2 expands providers and interactive use. Analytical changes require a separate decision and a comparison with the preserved baseline.
+Analytical changes require a separate decision and a comparison with the preserved baseline.
 
 ## Decisions before enabling writes
 
