@@ -152,7 +152,7 @@ def test_SubclassAndLegacyConfiguration(monkeypatch, tmp_path, stale):
     monkeypatch.setenv(credential_env["token"], "synthetic-env")
     monkeypatch.setenv(credential_env["accountId"], "env-account")
     catalog = {category: {} for category in TKSBrokerAPI.TKS_INSTRUMENTS}
-    catalog["Shares"]["DEMO"] = {"ticker": "DEMO", "figi": "SYNTHETIC-FIGI"}
+    catalog["Shares"]["DEMO"] = {"ticker": "DEMO", "figi": "SYNTHETIC-FIGI", "lot": 1}
 
     for filename in BASELINE["serialized_outputs"]["catalog_cache"]:
         cache = Path(filename)
@@ -189,7 +189,7 @@ def test_LegacyCandleCsvLoadsWithCombinedTimestamp(tmp_path):
     """Read a headerless 1.x candle CSV with the timestamp and OHLCV values intact."""
 
     constructor_cache = tmp_path / "catalog.json"
-    constructor_cache.write_text('{"Shares": {"DEMO": {"figi": "SYNTHETIC-FIGI"}}}', encoding="utf-8")
+    constructor_cache.write_text('{"Shares": {"DEMO": {"figi": "SYNTHETIC-FIGI", "lot": 1}}}', encoding="utf-8")
     client = TKSBrokerAPI.TinkoffBrokerServer(token="synthetic", accountId="account", defaultCache=str(constructor_cache))
     candles = tmp_path / "candles.csv"
     candles.write_text(
