@@ -39,10 +39,10 @@ Main steps:
 
 All parameters for order grid are configured in two configuration files: [`config.yaml`](./config.yaml) and [`secrets.yaml`](./secrets.yaml), which must be present next to the script [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). All configuration parameters are commented in detail. In fact, the parameters are the same as the command parameters for opening orders using the TKSBrokerAPI platform, only they are applied at once to many specified instruments. See also: "[How to parametrize and open a pending limit or stop order using the TKSBrokerAPI platform](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order)".
 
-Use Python 3.12 or 3.13. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
+Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
+git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
 git checkout develop
@@ -165,10 +165,10 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 Все параметры для сетки ордеров настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и [`secrets.yaml`](./secrets.yaml), которые должны присутствовать рядом со скриптом [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). Все параметры конфигурации подробно прокомментированы. По сути, параметры такие же, как и параметры команды для открытия ордеров с помощью платформы TKSBrokerAPI, только они применяются сразу для множества заданных инструментов. Смотрите также: "[Как параметризовать и открыть отложенный лимит или стоп-ордер с помощью платформы TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order)".
 
-Используйте Python 3.12 или 3.13. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
+Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
+git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
 git checkout develop

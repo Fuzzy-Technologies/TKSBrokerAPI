@@ -1,16 +1,3 @@
-# The order of packages is significant, because pip processes them in the order of appearance.
-# Changing the order has an impact on the overall integration  process, which may cause troubles later.
-
-# Scenario requirements:
-requests >= 2.25.1  # Apache-2.0 license
-pandas >= 1.5.2  # MIT License
-numpy >= 1.23.5  # BSD-3-Clause license
-openpyxl >= 3.0.10  # MIT License
-Mako >= 1.2.4  # MIT License
-python-dateutil >= 2.8.1  # Apache-2.0 license
-PriceGenerator >= 1.4.93  # Apache-2.0 license
-FuzzyRoutines >= 1.0.3  # MIT License
-PyYAML >= 6.0  # MIT License
-
-# Actual TKSBrokerAPI:
-TKSBrokerAPI >= 1.6.dev0, < 1.7  # Apache-2.0 license
+# Install the TKSBrokerAPI wheel from the same checkout alongside this file.
+# The wheel owns the Python, analytics and chart dependency constraints.
+PyYAML >= 6.0, < 7  # MIT License
