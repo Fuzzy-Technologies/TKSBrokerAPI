@@ -4,13 +4,20 @@
 # Build with GitHub Actions.
 
 
-from setuptools import setup, find_packages
 import os
+from pathlib import Path
+import re
 
-verPath = os.path.join(os.path.dirname(__file__), "tksbrokerapi", "_version.py")
-ver = {}
-exec(open(verPath).read(), ver)
-moduleVer = ver["__version__"]
+from setuptools import find_packages, setup
+
+# Read the single literal version assignment without importing the package or running its code.
+verPath = Path(__file__).parent / "tksbrokerapi" / "_version.py"
+versionMatch = re.fullmatch(r"""__version__\s*=\s*(["'])([0-9]+\.[0-9]+)\1""", verPath.read_text(encoding="utf-8").strip())
+
+if versionMatch is None:
+    raise ValueError("Expected a single __version__ assignment with a quoted major.minor value")
+
+moduleVer = versionMatch.group(2)
 
 devStatus = "4 - Beta"  # Default development status.
 
