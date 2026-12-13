@@ -1,0 +1,360 @@
+"""Verify the offline execution boundary with an in-memory order sender and clock."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, localcontext
+from unittest.mock import Mock, call
+
+import pytest
+
+from tksbrokerapi.execution import (
+    ExecutionBatch,
+    FeeObservation,
+    FeeStatus,
+    FillStatus,
+    InstrumentTerms,
+    OrderIntent,
+    ProtectionStatus,
+    Receipt,
+    ReconcileFee,
+)
+
+NOW = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
+LATER = NOW + timedelta(hours=1)
+TERMS = InstrumentTerms("A", 10, Decimal("0.01"), LATER, True)
+ORDER = OrderIntent("entry", "A", 10, 3, "buy", "limit", Decimal("19.99"))
+STOP = OrderIntent("guard", "A", 10, 3, "sell", "stop", trigger=Decimal(18), expires_at=LATER)
+FILL = Receipt("entry", "A", True, "exchange", 3, "RUB", Decimal("0.21"), Decimal(0), 5)
+
+
+class Clock:
+    """Control both wall time and the independent fee polling budget."""
+
+    def __init__(self) -> None:
+        """Start the clock at the fixture instant."""
+
+        self.seconds = 0.0
+
+    def Now(self) -> datetime:
+        """Return the aware timestamp used for expiry validation."""
+
+        return NOW + timedelta(seconds=self.seconds)
+
+    def Read(self) -> float:
+        """Read elapsed virtual seconds."""
+
+        return self.seconds
+
+    def Wait(self, seconds: float) -> None:
+        """Advance time without sleeping."""
+
+        self.seconds += seconds
+
+
+@pytest.mark.parametrize("change", [
+    {"lots": False}, {"lots": 0}, {"lots": -1}, {"lots": 1.5}, {"lot_size": 1}, {"instrument_id": "B"},
+    {"request_id": ""}, {"side": "hold"}, {"kind": "unknown"}, {"kind": "market"}, {"limit": None},
+    {"limit": 1.1}, {"limit": Decimal(0)}, {"limit": Decimal("NaN")}, {"limit": Decimal("Infinity")},
+    {"limit": Decimal(-10)}, {"limit": Decimal("0.00001")}, {"limit": Decimal("1e999999999")},
+    {"trigger": Decimal(20)}, {"expires_at": NOW}, {"expires_at": NOW.replace(tzinfo=None)},
+    {"expires_at": "2026-02-31"}, {"kind": "market", "limit": None, "expires_at": LATER},
+])
+def test_InvalidOrdersNeverReachSender(change):
+    """Reject invalid size, identity, side, type, quotation or expiration before dispatch."""
+
+    send = Mock()
+    batch = ExecutionBatch(send, Clock().Now)
+
+    with pytest.raises(ValueError):
+        batch.Execute(replace(ORDER, **change), TERMS)
+
+    send.assert_not_called()
+    assert not batch.Paused, "A rejected input should leave the batch untouched"
+
+
+@pytest.mark.parametrize("terms", [
+    None, replace(TERMS, tradable=False), replace(TERMS, valid_until=NOW),
+    replace(TERMS, lot_size=10.0), replace(TERMS, lot_size=100_000), replace(TERMS, instrument_id="B"),
+    replace(TERMS, tick=Decimal(0)), replace(TERMS, tick=Decimal("sNaN")),
+])
+def test_InvalidLookupBlocksSubmission(terms):
+    """A missing, stale or mismatched lookup must never be treated as permission to trade."""
+
+    send = Mock()
+
+    with pytest.raises(ValueError):
+        ExecutionBatch(send, Clock().Now).Execute(ORDER, terms)
+
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [
+    {"request_id": "entry"}, {"side": "buy"}, {"instrument_id": "B"}, {"lots": 1}, {"trigger": None},
+    {"expires_at": NOW}, {"trigger": Decimal("0.001")}, {"kind": "market", "trigger": None},
+])
+def test_ValidateProtectionBeforeEntry(change):
+    """Do not open an entry with an invalid stop even when the primary order is valid."""
+
+    send = Mock()
+
+    with pytest.raises(ValueError):
+        ExecutionBatch(send, Clock().Now).Execute(ORDER, TERMS, protection=replace(STOP, **change))
+
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize(("reply", "protection", "covered"), [
+    (Receipt("guard", "A", False), ProtectionStatus.REJECTED, 0),
+    (TimeoutError("lost stop reply"), ProtectionStatus.UNKNOWN, 0),
+    (Receipt("guard", "B", True, "wrong-instrument"), ProtectionStatus.UNKNOWN, 0),
+    (Receipt("guard", "A", True, "working-stop"), ProtectionStatus.ACCEPTED, 1),
+])
+def test_PartialFillStopsBatchBeforeNextInstrument(reply, protection, covered):
+    """One of three lots fills. Send one opposite stop and never flatten or advance to B."""
+
+    send = Mock(side_effect=[replace(FILL, filled_lots=1), reply])
+    batch = ExecutionBatch(send, Clock().Now)
+    result = batch.Execute(ORDER, TERMS, protection=STOP)
+    assert result.fill is FillStatus.PARTIAL, "A partial fill appeared complete"
+    assert result.protection is protection, "The stop outcome is ambiguous"
+    assert (result.FilledLots, result.UnresolvedLots) == (1, 2), "The entry lost its unconfirmed balance"
+    assert (result.ProtectedLots, result.ExposedLots) == (covered, 1 - covered), "Incorrect uncovered exposure"
+    assert batch.Paused, "A partially filled batch cannot advance automatically"
+
+    with pytest.raises(RuntimeError, match="paused"):
+        batch.Execute(replace(ORDER, request_id="next", instrument_id="B"), replace(TERMS, instrument_id="B"))
+
+    assert send.call_args_list == [call(ORDER), call(replace(STOP, lots=1))], "Unexpected retry, flatten or next order"
+
+
+@pytest.mark.parametrize("reply", [
+    TimeoutError("lost reply"), None, replace(FILL, filled_lots=4), replace(FILL, filled_lots=True),
+    replace(FILL, request_id="other"), replace(FILL, order_id=""), replace(FILL, accepted=False),
+])
+def test_AmbiguousEntryPreventsProtectionAndReplay(reply):
+    """Only a matching acknowledgement with a valid quantity can trigger protection."""
+
+    send = Mock(side_effect=[reply])
+    batch = ExecutionBatch(send, Clock().Now)
+    result = batch.Execute(ORDER, TERMS, protection=STOP)
+    assert result.fill is FillStatus.UNKNOWN and result.UnresolvedLots == 3, "An uncertain entry became a fill"
+    assert result.protection is ProtectionStatus.NOT_SENT, "An unconfirmed position triggered a stop"
+
+    with pytest.raises(RuntimeError):
+        batch.Execute(ORDER, TERMS)
+
+    send.assert_called_once_with(ORDER)
+
+
+def test_StopExpiredWhileWaitingForEntry():
+    """Preserve the fill when the planned stop has expired by acknowledgement time."""
+
+    clock = Clock()
+    send = Mock(return_value=FILL)
+    now = Mock(side_effect=[NOW, clock.Now() + timedelta(seconds=2)])
+    batch = ExecutionBatch(send, now)
+    result = batch.Execute(ORDER, TERMS, protection=replace(STOP, expires_at=NOW + timedelta(seconds=1)))
+
+    assert result.ExposedLots == 3 and result.protection is ProtectionStatus.NOT_SENT, "Expired protection was accepted"
+    assert batch.Paused, "A missed protective order permitted continuation"
+    send.assert_called_once_with(ORDER)
+
+
+def test_RejectedEntryAllowsDifferentInstrumentButNeverSameKey():
+    """An explicit rejection leaves no pending balance and cannot be replayed."""
+
+    send = Mock(side_effect=[Receipt("entry", "A", False), Receipt("next", "B", True, "working")])
+    batch = ExecutionBatch(send, Clock().Now)
+    result = batch.Execute(ORDER, TERMS)
+    assert result.fill is FillStatus.REJECTED and not result.UnresolvedLots, "A rejection implies no outstanding fill"
+    assert not batch.Paused, "An explicit unfilled rejection should not lock the account"
+
+    with pytest.raises(RuntimeError):
+        batch.Execute(ORDER, TERMS)
+
+    other = replace(ORDER, request_id="next", instrument_id="B")
+    pending = batch.Execute(other, replace(TERMS, instrument_id="B"))
+    assert pending.fill is FillStatus.WORKING and batch.Paused, "Unfilled working order was treated as final"
+    assert send.call_args_list == [call(ORDER), call(other)], "The previous instrument or key leaked into the next call"
+
+
+def test_InFlightOrderBlocksReentry():
+    """A synchronous gateway callback cannot submit another order before the first returns."""
+
+    def Send(order):
+        """Probe the batch while a request is in flight."""
+
+        with pytest.raises(RuntimeError, match="paused"):
+            batch.Execute(replace(order, request_id="nested"), TERMS)
+
+        return FILL
+
+    batch = ExecutionBatch(Send, Clock().Now)
+    result = batch.Execute(ORDER, TERMS)
+    assert result.fill is FillStatus.FILLED and batch.Paused, "Fill must pause pending a buying-power decision"
+
+
+@pytest.mark.parametrize("lot_size", [1, 10, 100_000])
+def test_ScientificPricePreservedAtLowDecimalPrecision(lot_size):
+    """Check exact grid alignment without rounding valid sub-unit prices into zero."""
+
+    terms = replace(TERMS, tick=Decimal("1e-5"), lot_size=lot_size)
+    order = replace(ORDER, lot_size=lot_size, limit=Decimal("1e-5"))
+    send = Mock(return_value=FILL)
+
+    with localcontext() as context:
+        context.prec = 1
+        ExecutionBatch(send, Clock().Now).Execute(order, terms)
+
+    send.assert_called_once_with(order)
+    assert send.call_args.args[0].limit == Decimal("0.00001"), "The requested price changed before dispatch"
+
+
+@pytest.mark.parametrize(("reported", "posted"), [
+    (None, Decimal("0.20")), (Decimal(0), Decimal("0.21")),
+    (Decimal(0), Decimal("0.22")), (Decimal(0), Decimal(0)),
+])
+def test_FeeTimeoutAndLatePostingPreserveTheFill(reported, posted):
+    """Resume after timeout and accept a discount, unchanged fee, increase or confirmed zero."""
+
+    clock = Clock()
+    receipt = replace(FILL, reported_fee=reported)
+    send = Mock(return_value=receipt)
+    batch = ExecutionBatch(send, clock.Now)
+    result = batch.Execute(ORDER, TERMS)
+    assert result.fee_status is FeeStatus.PENDING and result.fee is None, "A first-read zero was treated as final"
+    interim = FeeObservation("exchange", 7, "RUB", Decimal(0), False)
+    settled = FeeObservation("exchange", 8, "RUB", posted, True)
+    read = Mock(side_effect=[
+        interim,
+        interim,
+        replace(settled, revision=6),
+        settled,
+    ])
+    unresolved = ReconcileFee(result, read, timeout=30, interval=10, clock=clock.Read, wait=clock.Wait)
+    assert clock.seconds == 30 and unresolved.fee_status is FeeStatus.UNRESOLVED, "Polling exceeded the deadline"
+    assert unresolved.fill is FillStatus.FILLED and unresolved.entry == receipt, "Fee timeout changed the confirmed fill"
+    assert unresolved.fee == interim, "An older posted update displaced a newer provisional observation"
+    final = ReconcileFee(unresolved, read, timeout=10, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert final.fee == settled and final.fee_status is FeeStatus.CONFIRMED, "The late posted amount was lost"
+    assert final.entry.estimate == Decimal("0.21"), "Posted commission overwrote the estimate"
+    assert ReconcileFee(final, read, timeout=5, interval=1) is final, "A settled bill was read twice"
+    assert read.call_args_list == [call("exchange", seconds) for seconds in (30, 20, 10, 10)], "Unexpected read budget"
+    assert batch.Paused, "A fee update cannot authorize the next write"
+    send.assert_called_once_with(ORDER)
+
+
+@pytest.mark.parametrize("observation", [
+    None,
+    TimeoutError("lost order-state response"),
+    FeeObservation("exchange", 6, "RUB", None, True),
+    FeeObservation("other", 6, "RUB", Decimal(2), True),
+    FeeObservation("exchange", 4, "RUB", Decimal(2), True),
+    FeeObservation("exchange", 6, "USD", Decimal(2), True),
+    FeeObservation("exchange", 6, "RUB", Decimal("NaN"), True),
+    FeeObservation("exchange", 6, "RUB", Decimal(-1), True),
+])
+def test_IgnoreMissingInvalidOrUnrelatedFees(observation):
+    """A missing or mismatched charge leaves a confirmed execution intact."""
+
+    clock = Clock()
+    read = Mock(side_effect=[observation])
+    result = ExecutionBatch(Mock(return_value=FILL), clock.Now).Execute(ORDER, TERMS)
+    pending = ReconcileFee(result, read, timeout=1, interval=10, clock=clock.Read, wait=clock.Wait)
+    assert pending.fee is None or pending.fee.amount is None, "A malformed fee became a charge"
+    assert pending.fee_status is FeeStatus.UNRESOLVED, "Unreliable evidence settled the fee"
+    assert pending.fill is FillStatus.FILLED and pending.FilledLots == 3, "The fee read changed the completed fill"
+    assert clock.seconds <= 1, "The last wait exceeded the remaining budget"
+    read.assert_called_once_with("exchange", 1)
+
+
+def test_LateResponseAfterDeadlineCannotConfirmFee():
+    """Reject a nominally valid update returned after the time budget expired."""
+
+    clock = Clock()
+
+    def Delayed(order_id, remaining):
+        """Simulate a reader that overruns its budget."""
+
+        clock.Wait(remaining + 1)
+
+        return FeeObservation(order_id, 6, "RUB", Decimal("0.21"), True)
+
+    result = ExecutionBatch(Mock(return_value=FILL), clock.Now).Execute(ORDER, TERMS)
+    pending = ReconcileFee(result, Delayed, timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert pending.fee_status is FeeStatus.UNRESOLVED, "A late response escaped the reconciliation deadline"
+
+
+@pytest.mark.parametrize(("timeout", "interval"), [(-1, 1), (float("inf"), 1), (10, 0), (10, float("nan"))])
+def test_InvalidFeeBudgetPreventsReads(timeout, interval):
+    """Do not start a reconciliation loop with an unbounded or non-progressing budget."""
+
+    result = ExecutionBatch(Mock(return_value=FILL), Clock().Now).Execute(ORDER, TERMS)
+    read = Mock()
+
+    with pytest.raises(ValueError):
+        ReconcileFee(result, read, timeout=timeout, interval=interval)
+
+    read.assert_not_called()
+
+
+def test_MissingLatestFeePreventsOlderConfirmationAfterResume():
+    """A newer missing observation still advances the order-specific revision."""
+
+    result = ExecutionBatch(Mock(return_value=FILL), Clock().Now).Execute(ORDER, TERMS)
+    clock = Clock()
+    reader = Mock(side_effect=[
+        FeeObservation("exchange", 9, "RUB", None, False),
+        FeeObservation("exchange", 8, "RUB", Decimal(1), True),
+    ])
+
+    for _ in range(2):
+        result = ReconcileFee(result, reader, timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
+
+    assert result.fee_status is FeeStatus.UNRESOLVED and result.fee.revision == 9, "Stale read confirmed an obsolete fee"
+
+
+def test_FrozenClockAndNoFillDoNotPollForever():
+    """Avoid polling without a fill or a progressing time source."""
+
+    clock = Clock()
+    read = Mock(return_value=None)
+    pending = ExecutionBatch(Mock(return_value=replace(FILL, filled_lots=0)), clock.Now).Execute(ORDER, TERMS)
+    assert ReconcileFee(pending, read, timeout=1, interval=1) is pending, "A pending order must not create a charge"
+    read.assert_not_called()
+    filled = ExecutionBatch(Mock(return_value=FILL), clock.Now).Execute(ORDER, TERMS)
+    result = ReconcileFee(filled, read, timeout=10, interval=1, clock=clock.Read, wait=Mock())
+
+    assert result.fee_status is FeeStatus.UNRESOLVED, "The unchanged clock was treated as positive fee evidence"
+    read.assert_called_once_with("exchange", 10)
+
+
+def test_RequireOrderAndAwareClockBeforeDispatch():
+    """Reject missing instructions and clocks whose timezone is unknown."""
+
+    send = Mock()
+
+    with pytest.raises(TypeError):
+        ExecutionBatch(send, Clock().Now).Execute(None, TERMS)
+
+    with pytest.raises(ValueError):
+        ExecutionBatch(send, Mock(return_value=NOW.replace(tzinfo=None))).Execute(ORDER, TERMS)
+
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize(("kind", "limit", "trigger", "expiry"), [
+    ("market", None, None, None),
+    ("limit", Decimal(20), None, LATER),
+    ("stop", None, Decimal(18), LATER),
+    ("stop_limit", Decimal(18), Decimal(19), LATER),
+])
+def test_ValidOrderTypesPreserveInputs(kind, limit, trigger, expiry):
+    """Preserve quantity, timing and native prices on every supported order kind."""
+
+    send = Mock(return_value=FILL)
+    order = replace(ORDER, kind=kind, limit=limit, trigger=trigger, expires_at=expiry)
+    result = ExecutionBatch(send, Clock().Now).Execute(order, TERMS)
+
+    assert result.fill is FillStatus.FILLED and result.protection is ProtectionStatus.NOT_REQUESTED, "Unexpected order outcome"
+    send.assert_called_once_with(order)
