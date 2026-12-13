@@ -37,27 +37,8 @@ Only the [connector](adr/0001-connectors.md) understands T-Invest wire formats. 
 
 Print reports and diagnostics to separate console streams by default. Make file logging independent of exports, optional and rotatable. Bound buffered writes, flush on shutdown, redact credentials and avoid global stream changes on import. An embedded client must be able to silence diagnostics.
 
-## Documentation
+## Migration order
 
-Open the Python API reference with the shared diagram above. Show it in the user guide with a short explanation and a link to the matching API reference. Reuse the same asset in both languages and supply localized descriptions. Generate signatures from the Python source and keep user guides in Markdown.
+Start with the 1.6.287 public API, commands, examples and units. Establish the Python 3.14 and 3.15 runtime first. Migrate read workflows and reports before execution. Verify the same behavior on both connectors, then exercise supported operations in the sandbox. Preserve the existing analytical results unless a separate decision changes the model.
 
-Link English release notes to the root `CHANGELOG.md` and the Russian edition to `docs/ru/CHANGELOG.md`. The [milestones](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones) own release sequencing.
-
-## Migration and acceptance
-
-| Step | Evidence required before moving on |
-| ---- | ---------------------------------- |
-| 1. Delivery and baseline | Ordinary pushes cannot publish. Preserve the sandbox heartbeat. Inventory the 1.6.287 API, CLI, examples, units and side effects before moving code. |
-| 2. Runtime | Install the wheel with Python `>=3.14`. Test 3.14 and 3.15 with PriceGenerator charts and FuzzyRoutines. Keep 1.6 support separate. |
-| 3. Read workflows | Run search, info, depth, overview, deals and bond calendars against recorded fixtures and both connectors. Compare Python, CLI and explicit exports. |
-| 4. Trading | Prove identity, reservations, partial fills and recovery offline, then repeat applicable cases in an isolated sandbox. Reconcile all test orders. |
-| 5. Release candidate | Run every shipped example with controlled inputs. Check both languages, migration notes, clean wheel installs and Docker CLI. Test the exact artifacts proposed for release. |
-
-Target 70–80% coverage with focused type, positive and negative cases. Benchmark hot paths separately. A coverage number cannot waive a failed trading case. Each feature carries its acceptance checklist, copyable commands, expected observations and a short result linked to the tested revision in GitHub.
-
-Analytical changes require a separate decision and a comparison with the preserved baseline.
-
-## Decisions before enabling writes
-
-- Decide when the next instrument must see a fresh buying-power snapshot after a fill.
-- Agree the operator recovery policy for partially protected positions. Until then, surface the exposed quantity and stop that workflow for reconciliation. Never infer permission to flatten or resubmit.
+See [migration criteria](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) and [execution safeguards](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177).
