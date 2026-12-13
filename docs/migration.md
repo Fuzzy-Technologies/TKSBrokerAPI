@@ -112,6 +112,8 @@ transport.Post.assert_called_once()
 
 The JSON envelope has its own schema version. Use the decoder for exact decimals. Keep consumers of raw 1.x dictionaries separate until they understand the new fields.
 
+This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. In a checkout with `ReadOverview`, run the synthetic example in `docs/overview.md` from an empty directory without credentials.
+
 ## Application setup and planned work
 
 - The legacy client reads process environment variables. Import `Authentication` from `tksbrokerapi.configuration` for the new connector. Pass an environment mapping explicitly to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. Resolve `TKS_API_TOKEN` inside the trusted transport factory. An explicitly empty token fails. Keep credentials out of exports.

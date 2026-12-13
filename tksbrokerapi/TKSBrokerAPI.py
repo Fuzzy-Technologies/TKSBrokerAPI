@@ -296,6 +296,8 @@ def _PriceText(value, minimum: int = 2) -> str:
 
 
 class RateLimiter:
+    """Coordinate fixed per-method request windows across callers of one client."""
+
     def __init__(self, methodLimits: dict[str, int]):
         """
         Initialize RateLimiter with given method limits (requests per minute).
@@ -2721,6 +2723,8 @@ class TinkoffBrokerServer:
                 ])
 
                 def _SplitStr(CostRUB: float = 0, typeStr: str = "", noTradeStr: str = "") -> list:
+                    """Start an asset class section with its RUB subtotal or a message for an empty position list."""
+
                     return [
                         "|                             |                                 |          |              |              |                     |                              |\n",
                         "| {:<26} |                                 |          |              |              | {:>19} |                              |\n".format(
@@ -2730,6 +2734,8 @@ class TinkoffBrokerServer:
                     ]
 
                 def _InfoStr(data: dict, isCurr: bool = False) -> str:
+                    """Format a position row with held and blocked quantities, prices, value and profit."""
+
                     profit_text = "n/a"
 
                     if data["profit"] is not None:
@@ -3194,6 +3200,8 @@ class TinkoffBrokerServer:
                 info.append(splitLine1)
 
                 def _InfoStr(data1: dict, data2: dict, data3: dict, data4: dict, cur: str = "") -> str:
+                    """Format four cash flow totals for one currency, showing a dash for zero or missing amounts."""
+
                     return "|                            | {:<29} | {:<28} | {:<20} | {:<22} |\n".format(
                             "  {}: {}{:.2f}".format(cur, "+" if data1[cur] > 0 else "", data1[cur]) if cur and cur in data1.keys() and data1[cur] != 0 else "  —",
                             "  {}: {}{:.2f}".format(cur, "+" if data2[cur] > 0 else "", data2[cur]) if cur and cur in data2.keys() and data2[cur] != 0 else "  —",
@@ -5790,9 +5798,13 @@ class Args:
     If the `Main ()` function is imported as module, then this class used to convert arguments from **kwargs as object.
     """
     def __init__(self, **kwargs):
+        """Expose keyword arguments passed to Main as attributes."""
+
         self.__dict__.update(kwargs)
 
     def __getattr__(self, item):
+        """Return None for a command-line option omitted by the caller."""
+
         return None
 
 

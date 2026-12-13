@@ -71,10 +71,14 @@ class LevelFilter(logging.Filter):
     """
 
     def __init__(self, level):
+        """Set the minimum numeric severity accepted by this filter."""
+
         super().__init__()
         self.level = level
 
     def filter(self, record):
+        """Accept records at or above the configured severity."""
+
         return record.levelno >= self.level
 
 

@@ -3,16 +3,17 @@
 
 """Build the English and Russian Python API references with `python tools/PDocBuilder.py`."""
 
+import ast
 import logging
 import re
 import sys
+from collections.abc import Iterator
 from contextlib import chdir
 from pathlib import Path
 from shutil import copyfile, copytree
 from tempfile import TemporaryDirectory
 
 import pdoc
-
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "tksbrokerapi"
@@ -45,6 +46,7 @@ def Main() -> None:
                 _NormalizePages(destination, language, log_dir)
 
             _CopyGuides(reference)
+            _CheckCoverage(reference)
             _CheckNavigation(reference)
             _InstallPreview(reference)
 
@@ -130,6 +132,69 @@ def _NormalizePages(destination: Path, language: str, log_dir: Path) -> None:
             content = content.replace(local_path, ".")
 
         path.write_text(content, encoding="utf-8")
+
+
+def _Symbols(node: ast.AST, prefix: str = "", *, nested: bool = False) -> Iterator[tuple[str, bool, bool]]:
+    """Yield qualified names, local scope and source docstring presence without rebuilding signatures."""
+
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = prefix + child.name
+            yield name, nested, bool(ast.get_docstring(child))
+            yield from _Symbols(child, name + ".", nested=nested or not isinstance(child, ast.ClassDef))
+
+        else:
+            yield from _Symbols(child, prefix, nested=nested)
+
+
+def _CheckCoverage(reference: Path) -> None:
+    """Require public definitions in both editions and measure omitted implementation details."""
+
+    groups = {key: set() for key in ("public", "private", "dunder", "nested")}
+    covered = set()
+    undocumented = []
+
+    for source in sorted(PACKAGE.rglob("*.py")):
+        path = source.relative_to(ROOT)
+        module = path.parent if source.name == "__init__.py" else path.with_suffix("")
+        pages = [base / module.with_suffix(".html") for base in (reference, reference / "ru")]
+        anchors = set.intersection(*(
+            set(re.findall(r'<(?:section|div) id="([^"]+)"', page.read_text(encoding="utf-8")))
+            if page.is_file() else set() for page in pages
+        ))
+
+        for name, nested, documented in _Symbols(ast.parse(source.read_bytes(), filename=str(path))):
+            symbol = f"{path}#{name}"
+            *parents, leaf = name.split(".")
+
+            if nested:
+                group = "nested"
+
+            elif any(part.startswith("_") for part in (*module.parts, *parents)):
+                group = "private"
+
+            elif leaf.startswith("_") and leaf != "__init__":
+                group = "dunder" if leaf.startswith("__") and leaf.endswith("__") else "private"
+
+            else:
+                group = "public"
+
+            groups[group].add(symbol)  # Property accessors share one HTML anchor.
+
+            if name in anchors:
+                covered.add(symbol)
+
+            if not documented:
+                undocumented.append(symbol)
+
+    summary = ", ".join(f"{key} {len(names & covered)}/{len(names)}" for key, names in groups.items())
+    sys.stdout.write(f"API anchors in both languages: {summary}. Missing source docstrings: {len(undocumented)}.\n")
+
+    if undocumented:
+        sys.stdout.write("\n".join(undocumented) + "\n")
+
+    if missing := groups["public"] - covered:
+        raise ValueError("Missing public API anchors in English or Russian: " + ", ".join(sorted(missing)))
 
 
 def _CheckNavigation(reference: Path) -> None:
