@@ -3,7 +3,7 @@
 
 """
 This is simple trade scenario using TKSBrokerAPI module, without using additional technical analysis.
-See: https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Abstract-scenario-implementation-example
+See: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#abstract-scenario-implementation-example
 
 The actions will be the following:
 
@@ -22,13 +22,13 @@ The actions will be the following:
 - request the current user's portfolio after all trades and show changes.
 
 To understand the example, just save and run this script. Before doing this, don't forget to get a token and find out
-your accountId and set up their as environment variables (see the section "Auth" in `README_EN.md`).
+your accountId and set up their as environment variables (see the section "Auth" in `docs/1.x/README.md`).
 
 # In russian (на русском)
 
 Давайте рассмотрим один простой сценарий, основанный на сравнении объёмов текущих покупок и продаж, и реализуем его
 при помощи модуля TKSBrokerAPI, без использования дополнительных методов технического анализа. Смотрите также:
-https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md#Пример-реализации-абстрактного-сценария
+https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md#пример-реализации-абстрактного-сценария
 
 Действия будут следующие:
 

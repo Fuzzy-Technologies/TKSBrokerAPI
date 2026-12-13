@@ -2,7 +2,7 @@
 # Author: Timur Gilmullin
 
 """
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -16,7 +16,7 @@ This script can be set up a grid of orders (limit or stop, buy or sell) with def
 tickers in parallel mode conveyor.
 
 See also, how to parametrize and open a pending limit or stop order using TKSBrokerAPI platform:
-https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order
+https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#open-a-pending-limit-or-stop-order
 """
 
 # Copyright (c) 2022 Gilmillin Timur Mansurovich
@@ -331,8 +331,8 @@ def TradeManager(**kwargs) -> None:
     - en: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 
     The latest documentation on the TKSBrokerAPI platform:
-    - en: https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md
-    - ru: https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md
+    - en: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
+    - ru: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md
 
     The `@ConfigDecorator` received:
     - **config:** str, e.g. `config.yaml`, path to the main configuration YAML-file.

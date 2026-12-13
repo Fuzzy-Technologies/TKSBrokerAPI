@@ -26,21 +26,21 @@ classifiers = [
 [project.readme]
 content-type = "text/markdown"
 text = """
-![TKSBrokerAPI Logo](https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo.png)
+![TKSBrokerAPI Logo](https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png)
 
 *By [Fuzzy Technologies](https://fuzzy-technologies.com/)*
 
 **English documentation**
 
-- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README_EN.md)
+- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)
 - [API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
+- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
 
 **Документация на русском**
 
-- [README и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)
+- [Руководство и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md)
 - [Справочник API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
+- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/ru/CHANGELOG.md)
 """
 
 [project.urls]

@@ -2,7 +2,7 @@
 
 [Документация на русском](#Детектор-аномальных-объёмов)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -23,7 +23,7 @@ The bot monitors the volumes of Buyers and Sellers in the orders book (DOM), loo
 
 The following screenshot illustrates the Depth of Market with the volumes of offers of buyers and sellers, which a trader can visually take as anomalies:
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#Module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Concept
 
@@ -63,7 +63,7 @@ Main steps:
 
 - Connect to the specified TG-bot by token and send a notification through it.
 
-  <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#Module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Bot launch
 
@@ -98,7 +98,7 @@ Use environment variables or the ignored local `secrets.yaml` file. The followin
 
 How to create the Tinkoff Investment API token [see here](https://tinkoff.github.io/investAPI/token/). After creating token, store it to `userToken` variable in `secrets.yaml` or in `TKS_API_TOKEN` environment variable.
 
-You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
+You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --sandbox --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
 
 How to create new Telegram bot and receive token [see here](https://core.telegram.org/bots/features#botfather). After creating bot, store its token to `botToken` variable in `secrets.yaml` or in `TKS_BOT_TOKEN` environment variable. See also, Telegram [auth and some examples](https://core.telegram.org/bots/api#authorizing-your-bot).
 
@@ -142,7 +142,7 @@ How you can find Chat ID for `chatId` variable:
 
 [See doc in English](#Anomaly-Volumes-Detector)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README_RU.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -163,7 +163,7 @@ How you can find Chat ID for `chatId` variable:
 
 Следующий скриншот иллюстрирует стакан цен с объёмами предложений продавцов и покупателей, которые трейдер визуально может принять за аномалии:
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md#Как-Python-API-через-импорт-модуля-TKSBrokerAPI" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Концепция
 
@@ -203,7 +203,7 @@ How you can find Chat ID for `chatId` variable:
 
 - Скрипт подключается к указанному ТГ-боту по токену и отправляет через него оповещение.
 
-  <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md#Как-Python-API-через-импорт-модуля-TKSBrokerAPI" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Запуск бота
 
@@ -238,7 +238,7 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
 
 Как создать API-токен в Тинькофф Инвестиции, смотрите [по ссылке](https://tinkoff.github.io/investAPI/token/). После создания токена, сохраните его в переменной `userToken` (в `secrets.yaml`) или в переменной окружения `TKS_API_TOKEN`.
 
-Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
+Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --sandbox --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
 
 Как создать нового Телеграм-бота и получить токен для него, смотрите [по ссылке](https://core.telegram.org/bots/features#botfather). После создания бота сохраните его токен в переменной `botToken` (в `secrets.yaml`) или в переменной окружения `TKS_BOT_TOKEN`. Смотрите также [примеры](https://core.telegram.org/bots/api#authorizing-your-bot), как авторизоваться в Телеграм для отправки сообщений.
 

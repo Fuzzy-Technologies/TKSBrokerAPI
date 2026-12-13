@@ -7,7 +7,7 @@ consoleVerbosity: 20  # Log level for the console, INFO (20) recommended by defa
 
 # Parameters for `TradeScenario()` class, which are parameters of the trading scenario.
 # When define trade parameters, it is important to know commissions of the broker's tariffs: https://www.tinkoff.ru/invest/account/tariffs/
-# See also, how to parametrize and open a pending limit or stop order using TKSBrokerAPI platform: https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order
+# See also, how to parametrize and open a pending limit or stop order using TKSBrokerAPI platform: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#open-a-pending-limit-or-stop-order
 fields:
   target: 1.5  # Start price target to open orders from current price in percent. It can be `> 0` (upper from current price), `< 0` (lower from current price) or `= 0` (target is current price).
   gridStep: 0.1  # Grid step from target price in percent. It can be `> 0` (new orders will be upper from target price), `< 0` (new orders will be lower from target price). Step cannot be equal to 0.

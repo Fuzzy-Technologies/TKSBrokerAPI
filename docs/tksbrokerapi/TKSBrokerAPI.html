@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="generator" content="pdoc 14.5.1"/>
     <title>tksbrokerapi.TKSBrokerAPI API documentation</title>
-            <link rel="icon" href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/favicon-128x128.png?raw=true"/>
+            <link rel="icon" href="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/favicon-128x128.png"/>
 
     <style>/*! * Bootstrap Reboot v5.0.0 (https://getbootstrap.com/) * Copyright 2011-2021 The Bootstrap Authors * Copyright 2011-2021 Twitter, Inc. * Licensed under MIT (https://github.com/twbs/bootstrap/blob/main/LICENSE) * Forked from Normalize.css, licensed MIT (https://github.com/necolas/normalize.css/blob/master/LICENSE.md) */*,::after,::before{box-sizing:border-box}@media (prefers-reduced-motion:no-preference){:root{scroll-behavior:smooth}}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans","Liberation Sans",sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol","Noto Color Emoji";font-size:1rem;font-weight:400;line-height:1.5;color:#212529;background-color:#fff;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}hr{margin:1rem 0;color:inherit;background-color:currentColor;border:0;opacity:.25}hr:not([size]){height:1px}h1,h2,h3,h4,h5,h6{margin-top:0;margin-bottom:.5rem;font-weight:500;line-height:1.2}h1{font-size:calc(1.375rem + 1.5vw)}@media (min-width:1200px){h1{font-size:2.5rem}}h2{font-size:calc(1.325rem + .9vw)}@media (min-width:1200px){h2{font-size:2rem}}h3{font-size:calc(1.3rem + .6vw)}@media (min-width:1200px){h3{font-size:1.75rem}}h4{font-size:calc(1.275rem + .3vw)}@media (min-width:1200px){h4{font-size:1.5rem}}h5{font-size:1.25rem}h6{font-size:1rem}p{margin-top:0;margin-bottom:1rem}abbr[data-bs-original-title],abbr[title]{-webkit-text-decoration:underline dotted;text-decoration:underline dotted;cursor:help;-webkit-text-decoration-skip-ink:none;text-decoration-skip-ink:none}address{margin-bottom:1rem;font-style:normal;line-height:inherit}ol,ul{padding-left:2rem}dl,ol,ul{margin-top:0;margin-bottom:1rem}ol ol,ol ul,ul ol,ul ul{margin-bottom:0}dt{font-weight:700}dd{margin-bottom:.5rem;margin-left:0}blockquote{margin:0 0 1rem}b,strong{font-weight:bolder}small{font-size:.875em}mark{padding:.2em;background-color:#fcf8e3}sub,sup{position:relative;font-size:.75em;line-height:0;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}a{color:#0d6efd;text-decoration:underline}a:hover{color:#0a58ca}a:not([href]):not([class]),a:not([href]):not([class]):hover{color:inherit;text-decoration:none}code,kbd,pre,samp{font-family:SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;font-size:1em;direction:ltr;unicode-bidi:bidi-override}pre{display:block;margin-top:0;margin-bottom:1rem;overflow:auto;font-size:.875em}pre code{font-size:inherit;color:inherit;word-break:normal}code{font-size:.875em;color:#d63384;word-wrap:break-word}a>code{color:inherit}kbd{padding:.2rem .4rem;font-size:.875em;color:#fff;background-color:#212529;border-radius:.2rem}kbd kbd{padding:0;font-size:1em;font-weight:700}figure{margin:0 0 1rem}img,svg{vertical-align:middle}table{caption-side:bottom;border-collapse:collapse}caption{padding-top:.5rem;padding-bottom:.5rem;color:#6c757d;text-align:left}th{text-align:inherit;text-align:-webkit-match-parent}tbody,td,tfoot,th,thead,tr{border-color:inherit;border-style:solid;border-width:0}label{display:inline-block}button{border-radius:0}button:focus:not(:focus-visible){outline:0}button,input,optgroup,select,textarea{margin:0;font-family:inherit;font-size:inherit;line-height:inherit}button,select{text-transform:none}[role=button]{cursor:pointer}select{word-wrap:normal}select:disabled{opacity:1}[list]::-webkit-calendar-picker-indicator{display:none}[type=button],[type=reset],[type=submit],button{-webkit-appearance:button}[type=button]:not(:disabled),[type=reset]:not(:disabled),[type=submit]:not(:disabled),button:not(:disabled){cursor:pointer}::-moz-focus-inner{padding:0;border-style:none}textarea{resize:vertical}fieldset{min-width:0;padding:0;margin:0;border:0}legend{float:left;width:100%;padding:0;margin-bottom:.5rem;font-size:calc(1.275rem + .3vw);line-height:inherit}@media (min-width:1200px){legend{font-size:1.5rem}}legend+*{clear:left}::-webkit-datetime-edit-day-field,::-webkit-datetime-edit-fields-wrapper,::-webkit-datetime-edit-hour-field,::-webkit-datetime-edit-minute,::-webkit-datetime-edit-month-field,::-webkit-datetime-edit-text,::-webkit-datetime-edit-year-field{padding:0}::-webkit-inner-spin-button{height:auto}[type=search]{outline-offset:-2px;-webkit-appearance:textfield}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-color-swatch-wrapper{padding:0}::file-selector-button{font:inherit}::-webkit-file-upload-button{font:inherit;-webkit-appearance:button}output{display:inline-block}iframe{border:0}summary{display:list-item;cursor:pointer}progress{vertical-align:baseline}[hidden]{display:none!important}</style>
     <style>/*! syntax-highlighting.css */pre{line-height:125%;}span.linenos{color:inherit; background-color:transparent; padding-left:5px; padding-right:20px;}.pdoc-code .hll{background-color:#49483e}.pdoc-code{background:#272822; color:#f8f8f2}.pdoc-code .c{color:#75715e}.pdoc-code .err{color:#960050; background-color:#1e0010}.pdoc-code .esc{color:#f8f8f2}.pdoc-code .g{color:#f8f8f2}.pdoc-code .k{color:#66d9ef}.pdoc-code .l{color:#ae81ff}.pdoc-code .n{color:#f8f8f2}.pdoc-code .o{color:#f92672}.pdoc-code .x{color:#f8f8f2}.pdoc-code .p{color:#f8f8f2}.pdoc-code .ch{color:#75715e}.pdoc-code .cm{color:#75715e}.pdoc-code .cp{color:#75715e}.pdoc-code .cpf{color:#75715e}.pdoc-code .c1{color:#75715e}.pdoc-code .cs{color:#75715e}.pdoc-code .gd{color:#f92672}.pdoc-code .ge{color:#f8f8f2; font-style:italic}.pdoc-code .gr{color:#f8f8f2}.pdoc-code .gh{color:#f8f8f2}.pdoc-code .gi{color:#a6e22e}.pdoc-code .go{color:#66d9ef}.pdoc-code .gp{color:#f92672; font-weight:bold}.pdoc-code .gs{color:#f8f8f2; font-weight:bold}.pdoc-code .gu{color:#75715e}.pdoc-code .gt{color:#f8f8f2}.pdoc-code .kc{color:#66d9ef}.pdoc-code .kd{color:#66d9ef}.pdoc-code .kn{color:#f92672}.pdoc-code .kp{color:#66d9ef}.pdoc-code .kr{color:#66d9ef}.pdoc-code .kt{color:#66d9ef}.pdoc-code .ld{color:#e6db74}.pdoc-code .m{color:#ae81ff}.pdoc-code .s{color:#e6db74}.pdoc-code .na{color:#a6e22e}.pdoc-code .nb{color:#f8f8f2}.pdoc-code .nc{color:#a6e22e}.pdoc-code .no{color:#66d9ef}.pdoc-code .nd{color:#a6e22e}.pdoc-code .ni{color:#f8f8f2}.pdoc-code .ne{color:#a6e22e}.pdoc-code .nf{color:#a6e22e}.pdoc-code .nl{color:#f8f8f2}.pdoc-code .nn{color:#f8f8f2}.pdoc-code .nx{color:#a6e22e}.pdoc-code .py{color:#f8f8f2}.pdoc-code .nt{color:#f92672}.pdoc-code .nv{color:#f8f8f2}.pdoc-code .ow{color:#f92672}.pdoc-code .w{color:#f8f8f2}.pdoc-code .mb{color:#ae81ff}.pdoc-code .mf{color:#ae81ff}.pdoc-code .mh{color:#ae81ff}.pdoc-code .mi{color:#ae81ff}.pdoc-code .mo{color:#ae81ff}.pdoc-code .sa{color:#e6db74}.pdoc-code .sb{color:#e6db74}.pdoc-code .sc{color:#e6db74}.pdoc-code .dl{color:#e6db74}.pdoc-code .sd{color:#e6db74}.pdoc-code .s2{color:#e6db74}.pdoc-code .se{color:#ae81ff}.pdoc-code .sh{color:#e6db74}.pdoc-code .si{color:#e6db74}.pdoc-code .sx{color:#e6db74}.pdoc-code .sr{color:#e6db74}.pdoc-code .s1{color:#e6db74}.pdoc-code .ss{color:#e6db74}.pdoc-code .bp{color:#f8f8f2}.pdoc-code .fm{color:#a6e22e}.pdoc-code .vc{color:#f8f8f2}.pdoc-code .vg{color:#f8f8f2}.pdoc-code .vi{color:#f8f8f2}.pdoc-code .vm{color:#f8f8f2}</style>
@@ -23,7 +23,7 @@
   <path fill-rule="evenodd" d="M4.146 8.354a.5.5 0 0 1 0-.708l3-3a.5.5 0 1 1 .708.708L5.707 7.5H14.5a.5.5 0 0 1 0 1H5.707l2.147 2.146a.5.5 0 0 1-.708.708l-3-3z"/>
 </svg>                &nbsp;tksbrokerapi</a>
 
-            <img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo-text-only.png?raw=true" class="logo" alt="project logo"/>
+            <img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-text-only.png" class="logo" alt="project logo"/>
 
             <input type="search" placeholder="Search..." role="searchbox" aria-label="search"
                    pattern=".+" required>
@@ -403,7 +403,7 @@
                     <h1 class="modulename">
 <a href="./../tksbrokerapi.html">tksbrokerapi</a><wbr>.TKSBrokerAPI    </h1>
 
-                        <div class="docstring"><p><a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a></p>
+                        <div class="docstring"><p><a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a></p>
 
 <p><strong>T</strong>echnologies · <strong>K</strong>nowledge · <strong>S</strong>cience</p>
 
@@ -420,22 +420,22 @@ the necessary information from the broker. It is easy enough to integrate into v
 
 <ul>
 <li><a href="https://www.tbank.ru/invest/account/">Open a brokerage account</a></li>
-<li><strong>TKSBrokerAPI Platform documentation:</strong> <a href="https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html">https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html</a></li>
-<li><strong>CLI examples:</strong> <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Usage-examples">https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Usage-examples</a></li>
-<li><strong>Used constants are in the TKSEnums module:</strong> <a href="https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html">https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html</a></li>
+<li><strong>TKSBrokerAPI Platform documentation:</strong> <a href="https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html">https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html</a></li>
+<li><strong>CLI examples:</strong> <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#usage-examples">https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#usage-examples</a></li>
+<li><strong>Used constants are in the TKSEnums module:</strong> <a href="https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html">https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html</a></li>
 <li><a href="https://developer.tbank.ru/invest/intro/intro/">T-Invest API</a></li>
 <li><a href="https://developer.tbank.ru/invest/intro/developer/protocols/restapi">T-Invest REST API documentation</a></li>
-<li><strong>How to implement trading scenario in Python:</strong> <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Module-import">https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Module-import</a></li>
+<li><strong>How to implement trading scenario in Python:</strong> <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#module-import">https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#module-import</a></li>
 </ul>
 
-<p><a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Module-import">Using the TKSBrokerAPI Platform</a>,
+<p><a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#module-import">Using the TKSBrokerAPI Platform</a>,
 you can implement any trading scenario in Python. Many system used for making trading decisions about buying or selling
 (technical analysis, neural networks, parsing reports or tracking other traders’ transactions), but you still need
 to perform trading operations: place orders, open and close transactions. The <code>TKSBrokerAPI</code> module will act as an
 intermediary between the code with the trading logic and services infrastructure of the Tinkoff Investments broker,
 as well as handle routine tasks in your brokerage account.</p>
 
-<p><a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-flow.png?raw=true" alt="TKSBrokerAPI-flow" width="780" /></a></p>
+<p><a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-flow.png?raw=true" alt="TKSBrokerAPI-flow" width="780" /></a></p>
 
 <p>The scheme of trade scenario automation with TKSBrokerAPI is very simple:</p>
 
@@ -454,13 +454,13 @@ module provide the ability to extend and save data in classic formats: XLSX and 
 Markdown (for readability), and Pandas DataFrame (for data scientists and stock analysts).</p>
 
 <p>The "raw" data can be anything that <a href="https://developer.tbank.ru/invest/intro/developer/protocols/restapi">can be obtained</a> from the broker's
-server. After extends, this data can be used to build, for example, a <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Build-a-bond-payment-calendar">consolidated payment calendar</a>
-for bonds and calculate their <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Get-extended-bonds-data">coupon and current yields</a>,
-or you can generate analytics about the status of the user's portfolio and the <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Get-the-current-portfolio-and-asset-allocation-statistics">distribution of assets</a>
-by types, companies, industries, currencies, and countries. In addition, you can download <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Download-historical-data-in-OHLCV-candles-format">historical data</a>
+server. After extends, this data can be used to build, for example, a <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#build-a-bond-payment-calendar">consolidated payment calendar</a>
+for bonds and calculate their <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#get-extended-bonds-data">coupon and current yields</a>,
+or you can generate analytics about the status of the user's portfolio and the <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#get-the-current-portfolio-and-asset-allocation-statistics">distribution of assets</a>
+by types, companies, industries, currencies, and countries. In addition, you can download <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#download-historical-data-in-ohlcv-candles-format">historical data</a>
 on the prices of any instrument as OHLCV-candlesticks.</p>
 
-<p><a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-extend-data-flow.png?raw=true" alt="TKSBrokerAPI-extend-data-flow" width="780" /></a></p>
+<p><a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-extend-data-flow.png?raw=true" alt="TKSBrokerAPI-extend-data-flow" width="780" /></a></p>
 
 <p>How data is extended and used in TKSBrokerAPI Platform:</p>
 
@@ -493,7 +493,7 @@ dependencies, correlations, make predictions and suggest hypothesis.</li>
                 <section id="packageDir">
                     <div class="attr variable">
             <span class="name">packageDir</span>        =
-<span class="default_value">$PWD</span>
+<span class="default_value">&#39;.&#39;</span>
 
         
     </div>
@@ -1865,7 +1865,8 @@ of calculations and statistics are collected.</p>
 <h6 id="returns">Returns</h6>
 
 <blockquote>
-  <p>dictionary with a client's raw portfolio and some statistics.</p>
+  <p>raw portfolio and statistics. A position has <code>None</code> for unavailable FIFO average,
+      expected profit, or profit percentage when either input is missing.</p>
 </blockquote>
 </div>
 
@@ -2178,8 +2179,8 @@ See more simple methods: <code><a href="#TinkoffBrokerServer.BuyLimit">BuyLimit(
 <p>If orderType is "Limit" then create pending limit-order below current price if operation is "Buy" and above
 current price if operation is "Sell". A limit order has no expiration date, it lasts until the end of the trading day.</p>
 
-<p>Warning! If you try to create limit-order above current price if "Buy" or below current price if "Sell"
-then broker immediately open market order as you can do simple --buy or --sell operations!</p>
+<p>A marketable limit order may fill immediately at its limit price or better.
+The execution report contains the broker's status and confirmed filled quantity.</p>
 
 <p>If orderType is "Stop" then creates stop-order with any direction "Buy" or "Sell".
 When current price will go up or down to target price value then broker opens a limit order.
@@ -2225,8 +2226,7 @@ A limit order has no expiration date, it lasts until the end of the trading day.
     <a class="headerlink" href="#TinkoffBrokerServer.BuyLimit"></a>
     
             <div class="docstring"><p>Create pending <code><a href="#TinkoffBrokerServer.Buy">Buy</a></code> limit-order (below current price). You must specify only 2 parameters:
-<code>lots</code> and <code>target price</code> to open buy limit-order. If you try to create buy limit-order above current price then
-broker immediately open <code><a href="#TinkoffBrokerServer.Buy">Buy</a></code> market order, such as if you do simple <code>--buy</code> operation!
+<code>lots</code> and <code>target price</code> to open buy limit-order. A marketable limit order may fill immediately at its limit price or better.
 See also: <code><a href="#TinkoffBrokerServer.Order">Order()</a></code> docstring.</p>
 
 <h6 id="parameters">Parameters</h6>
@@ -2294,8 +2294,7 @@ This date is converting to UTC format for server.</li>
     <a class="headerlink" href="#TinkoffBrokerServer.SellLimit"></a>
     
             <div class="docstring"><p>Create pending <code><a href="#TinkoffBrokerServer.Sell">Sell</a></code> limit-order (above current price). You must specify only 2 parameters:
-<code>lots</code> and <code>target price</code> to open sell limit-order. If you try to create sell limit-order below current price then
-broker immediately open <code><a href="#TinkoffBrokerServer.Sell">Sell</a></code> market order, such as if you do simple <code>--sell</code> operation!
+<code>lots</code> and <code>target price</code> to open sell limit-order. A marketable limit order may fill immediately at its limit price or better.
 See also: <code><a href="#TinkoffBrokerServer.Order">Order()</a></code> docstring.</p>
 
 <h6 id="parameters">Parameters</h6>
@@ -3190,8 +3189,8 @@ See example at <a href="https://crontab.guru/#*/5_10-23_*_*_1-5">https://crontab
 <p>See examples:</p>
 
 <ul>
-<li>in english: <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md">https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md</a></li>
-<li>in russian: <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md">https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md</a></li>
+<li>in english: <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md">https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md</a></li>
+<li>in russian: <a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md">https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md</a></li>
 </ul>
 
 <p><a href="https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111"><img src="https://badgen.net/badge/gift/donate/green" alt="gift" /></a></p>
