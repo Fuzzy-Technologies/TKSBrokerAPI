@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from openpyxl import load_workbook
@@ -81,6 +82,31 @@ def test_CliReflectsBrokerAcknowledgement(sandbox_cli, args, receipt, success):
     assert (run(*args) == 0) is success
     assert len(submitted) == 1
     assert submitted[0][1]["quantity"] == "1"
+
+
+def test_PythonMainReturnsCommandCodes(sandbox_cli):
+    """Return the success, rejection and command failure codes to Python callers."""
+
+    _, _, responses = sandbox_cli
+    assert broker.Main(version=True) == 0, "A successful Python invocation must return zero"
+    assert broker.Main(sandbox=True, load_history="missing.csv") == 255, "A command failure must return 255"
+    responses.append({"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"})
+    assert broker.Main(sandbox=True, ticker="DEMO", buy=[]) == 1, "A rejected order must return one"
+
+
+@pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("options", [{}, {"list": True}], ids=["cli", "python"])
+def test_MainPropagatesInterruptions(monkeypatch, error_type, options):
+    """Preserve exceptions that request interruption or termination in either entry point."""
+
+    interruption = error_type(17)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--list"])
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(side_effect=interruption))
+
+    with pytest.raises(error_type) as result:
+        broker.Main(**options)
+
+    assert result.value is interruption, "Main replaced an interruption raised by the command"
 
 
 def test_PartialFillAndRejectedProtection(sandbox_cli):

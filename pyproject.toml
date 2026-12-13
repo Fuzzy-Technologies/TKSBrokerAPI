@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tksbrokerapi"
+dynamic = ["version", "dependencies", "optional-dependencies"]
+requires-python = ">=3.14"
+description = "Python library and command-line client for the T-Invest REST API, with production and sandbox support."
+authors = [{name = "Timur Gilmullin", email = "tim55667757@gmail.com"}]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = [
+    "history", "csv", "stock", "prices", "candlesticks", "statistics", "cli", "client",
+    "rest", "rest-api", "api-client", "trading-api", "trading", "trading-platform",
+    "trade", "tinkoff", "tinkoff-api", "python-api", "openapi", "platform",
+]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Topic :: Utilities",
+    "Natural Language :: English",
+    "Programming Language :: Python :: 3",
+]
+
+[project.readme]
+content-type = "text/markdown"
+text = """
+![TKSBrokerAPI Logo](https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo.png)
+
+*By [Fuzzy Technologies](https://fuzzy-technologies.com/)*
+
+**English documentation**
+
+- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README_EN.md)
+- [API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
+- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
+
+**Документация на русском**
+
+- [README и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)
+- [Справочник API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
+- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
+"""
+
+[project.urls]
+Homepage = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI"
+Releases = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases"
+
+[project.scripts]
+tksbrokerapi = "tksbrokerapi.TKSBrokerAPI:Main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["tksbrokerapi", "tksbrokerapi.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+tksbrokerapi = ["certs/russian-trusted-root-ca.pem"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.dynamic.optional-dependencies]
+test = {file = ["requirements-test.txt"]}
+dev = {file = ["requirements-test.txt", "requirements-tools.txt"]}

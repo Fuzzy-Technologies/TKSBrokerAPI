@@ -8,48 +8,51 @@ permissions:
   contents: read
 
 jobs:
-  installed-client:
-    name: installed-client (${{ matrix.python }})${{ matrix.support == 'exploratory' && ' (exploratory)' || '' }}
+  distributions:
     runs-on: ubuntu-latest
-    continue-on-error: ${{ matrix.support == 'exploratory' }}
+    timeout-minutes: 10
+    outputs:
+      package: ${{ steps.package.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - run: python -m pip install 'build>=1.2,<2'
+      - run: python -m build --sdist --wheel
+      - id: package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: runtime-distributions-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+
+  installed-client:
+    needs: distributions
+    name: installed-client (${{ matrix.os }}, ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {python: '3.12', support: required}
-          - {python: '3.13', support: required}
-          - {python: '3.14', support: exploratory}
-          - {python: '3.15', support: exploratory}
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.14', '3.15']
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: ${{ matrix.python }}
-          check-latest: ${{ matrix.support == 'exploratory' }}
-      - name: Check legacy chart dependencies on the candidate runtime
-        if: matrix.support == 'exploratory'
-        run: |
-          python -VV
-          python -m pip install --dry-run --only-binary=numpy,pandas,numba,llvmlite -r requirements.txt
-      - name: Install distribution and test dependencies
-        run: |
-          python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
-          python -m pip install "$RUNNER_TEMP"/wheels/*.whl pytest pytest-socket
-          python -m pip check
-      - name: Run installed CLI and offline regression suite
-        run: |
-          cd "$RUNNER_TEMP"
-          tksbrokerapi --version
-          tksbrokerapi --help | grep -F -- --sandbox
-          cp -r "$GITHUB_WORKSPACE/tests" .
-          python -m pytest -q --disable-socket tests
-
-      - name: Test the wheel in the release container before publication
-        if: matrix.python == '3.13'
-        run: bash .github/scripts/check_docker_cli.sh --wheel "$RUNNER_TEMP"/wheels/*.whl
-
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: matrix.python == '3.13'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: tksbrokerapi-1.x-wheel
-          path: ${{ runner.temp }}/wheels/*.whl
+          artifact-ids: ${{ needs.distributions.outputs.package }}
+          merge-multiple: true
+          path: dist/
+      - name: Verify installed distributions and run offline regressions
+        run: python -I .github/scripts/check_runtime.py dist
+      - name: Test the wheel in the release container
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
+        run: bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl

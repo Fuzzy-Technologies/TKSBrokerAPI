@@ -1221,6 +1221,21 @@ def RollingStd(array: np.ndarray, window: int, ddof: int = 1) -> np.ndarray:
     return result
 
 
+def _FillIndicator(series: pd.Series, method: str) -> None:
+    """Preserve the directional fill names accepted by pandas 2 on pandas 3."""
+
+    direction = method.lower() if isinstance(method, str) else None
+
+    if direction in ("ffill", "pad"):
+        series.ffill(inplace=True)
+
+    elif direction in ("bfill", "backfill"):
+        series.bfill(inplace=True)
+
+    else:
+        raise ValueError("fill_method must be ffill, pad, bfill or backfill")
+
+
 def FastBBands(
     close: Union[pd.Series, np.ndarray],
     length: int = 5,
@@ -1299,7 +1314,7 @@ def FastBBands(
 
     if "fill_method" in kwargs:
         for series in [lowerSeries, midSeries, upperSeries, bandwidthSeries, percentSeries]:
-            series.fillna(method=kwargs["fill_method"], inplace=True)
+            _FillIndicator(series, kwargs["fill_method"])
 
     # Create a final DataFrame:
     dataFrame = pd.DataFrame({
@@ -1464,7 +1479,7 @@ def FastPSAR(
 
     if "fill_method" in kwargs:
         for series in [longSeries, shortSeries, afSeries, reversalSeries]:
-            series.fillna(method=kwargs["fill_method"], inplace=True)
+            _FillIndicator(series, kwargs["fill_method"])
 
     # Create the final DataFrame
     dataFrame = pd.DataFrame({

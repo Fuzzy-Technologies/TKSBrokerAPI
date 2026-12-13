@@ -342,9 +342,18 @@ class TestTKSBrokerAPIMethods:
                 searched["marketOrderAvailableFlag"] = False
                 searched["apiTradeAvailableFlag"] = False
 
+                if searched["type"] == "Bonds":
+                    searched = searched | {"currentPrice": {
+                        "closePrice": 99, "lastPrice": 100, "changes": 1,
+                        "limitDown": 90, "limitUp": 110, "sell": [], "buy": [],
+                    }}
+
                 result = self.server.ShowInstrumentInfo(iJSON=searched, show=False)
 
                 assert test["name"] in result, "Some data in report is incorrect!"
+
+                if searched["type"] == "Bonds":
+                    assert "99% of nominal price (" in result, "Expected the bond price from ticker-indexed data"
 
     def test_SearchByTickerCheckType(self):
         self.server.ticker = "IBM"
