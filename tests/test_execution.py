@@ -1,12 +1,15 @@
 """Verify the offline execution boundary with an in-memory order sender and clock."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, localcontext
+from threading import Event
 from unittest.mock import Mock, call
 
 import pytest
 
+from tksbrokerapi.buying_power import BuyingPowerGate, Positions, RateLimited
 from tksbrokerapi.execution import (
     ExecutionBatch,
     FeeObservation,
@@ -358,3 +361,194 @@ def test_ValidOrderTypesPreserveInputs(kind, limit, trigger, expiry):
 
     assert result.fill is FillStatus.FILLED and result.protection is ProtectionStatus.NOT_REQUESTED, "Unexpected order outcome"
     send.assert_called_once_with(order)
+
+
+def Snapshot(generation: int) -> Positions:
+    """Supply fully reconciled available funds and blocked amounts in one account."""
+
+    return Positions("sandbox/account", generation, Decimal(500), Decimal(30), reconciled=True)
+
+
+def test_BurstFillsAndLaggingPositions():
+    """Measure GetPositions requests and time to reconciliation with a fake clock."""
+
+    clock = Clock()
+    reader = Mock(side_effect=[
+        RateLimited(0.75), Snapshot(1), replace(Snapshot(3), reconciled=False), Snapshot(3),
+    ])
+    gate = BuyingPowerGate("sandbox/account", reader, clock=clock.Read, wait=clock.Wait)
+    send = Mock(side_effect=[FILL, Receipt("next", "B", False)])
+    batch = ExecutionBatch(send, clock.Now, gate=gate)
+    batch.Execute(ORDER, TERMS)
+    gate.Invalidate()
+    gate.Invalidate()
+    assert gate.Generation == 3 and not gate.Current and batch.Paused
+    reader.assert_not_called()
+    order = replace(ORDER, request_id="next", instrument_id="B")
+    batch.Execute(order, replace(TERMS, instrument_id="B"))
+    assert reader.call_args_list == [call("sandbox/account", 3, remaining) for remaining in (3, 2.25, 2, 1.75)]
+    assert clock.seconds == 1.25 and gate.Current
+    assert send.call_args_list == [call(ORDER), call(order)]
+
+    with pytest.raises(RuntimeError):
+        ExecutionBatch(send, clock.Now, gate=gate).Execute(ORDER, TERMS)
+
+    assert send.call_count == 2
+
+
+def test_LostProtectionHaltsAllBatchesEvenAfterRefresh():
+    """A fresh balance cannot repair an unprotected fill or authorize an automatic close."""
+
+    clock = Clock()
+    gate = BuyingPowerGate("sandbox/account", Mock(return_value=Snapshot(1)))
+
+    def Submit(order):
+        """Check invalidation before the protective submission."""
+
+        if order.request_id == "entry":
+            return replace(FILL, filled_lots=1)
+
+        assert gate.Generation == 1 and not gate.Current
+
+        return Receipt("guard", "A", False)
+
+    send = Mock(side_effect=Submit)
+    first = ExecutionBatch(send, clock.Now, gate=gate)
+    second = ExecutionBatch(send, clock.Now, gate=gate)
+    result = first.Execute(ORDER, TERMS, protection=STOP)
+    assert (result.FilledLots, result.ProtectedLots, result.ExposedLots) == (1, 0, 1)
+    assert gate.Refresh() and gate.Current
+    assert first.Paused and second.Paused
+
+    with pytest.raises(RuntimeError):
+        second.Execute(replace(ORDER, request_id="next", instrument_id="B"), replace(TERMS, instrument_id="B"))
+
+    assert send.call_count == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"account": "other"}, {"generation": 2}, {"generation": True}, {"reconciled": False},
+    {"available": None}, {"blocked": None}, {"blocked": Decimal("NaN")}, {"collateral": None},
+])
+def test_UncertainPositionsKeepPurchasePaused(change):
+    """No stale, incomplete or foreign evidence can authorize a purchase."""
+
+    clock = Clock()
+    row = replace(Snapshot(1), collateral=Decimal(0))
+    reader = Mock(return_value=replace(row, **change))
+    gate = BuyingPowerGate("sandbox/account", reader, futures=True, attempts=2, clock=clock.Read, wait=clock.Wait)
+    gate.Invalidate()
+    send = Mock(return_value=Receipt("entry", "A", False))
+    batch = ExecutionBatch(send, clock.Now, gate=gate)
+
+    with pytest.raises(RuntimeError, match="unresolved"):
+        batch.Execute(ORDER, TERMS)
+
+    assert batch.Paused and reader.call_count == 2
+    send.assert_not_called()
+    reader.return_value = row
+    batch.Execute(ORDER, TERMS)
+    send.assert_called_once_with(ORDER)
+
+
+def test_RateLimitStopsAtDeadlineAcrossAttempts():
+    """Share a long server cooldown without sleeping beyond the read budget."""
+
+    clock = Clock()
+    read = Mock(side_effect=RateLimited(8))
+    gate = BuyingPowerGate("sandbox/account", read, timeout=1, clock=clock.Read, wait=clock.Wait)
+    gate.Invalidate()
+    assert not gate.Refresh() and not gate.Refresh()
+    assert read.call_count == 1 and clock.seconds == 0
+
+
+@pytest.mark.parametrize("expires", ["terms", "stop"])
+def test_RevalidateAfterPositionWait(expires):
+    """An expiring instrument or protective stop blocks the primary write after refresh."""
+
+    clock = Clock()
+    read = Mock(side_effect=[RateLimited(1), Snapshot(1)])
+    gate = BuyingPowerGate("sandbox/account", read, clock=clock.Read, wait=clock.Wait)
+    gate.Invalidate()
+    send = Mock()
+    batch = ExecutionBatch(send, clock.Now, gate=gate)
+    expiry = NOW + timedelta(seconds=1)
+    terms = replace(TERMS, valid_until=expiry) if expires == "terms" else TERMS
+    stop = replace(STOP, expires_at=expiry) if expires == "stop" else STOP
+
+    with pytest.raises(ValueError):
+        batch.Execute(ORDER, terms, protection=stop)
+
+    send.assert_not_called()
+
+
+def test_SharedReadCannotPublishAcrossNewFill():
+    """A fill arriving during I/O requires another read before either caller succeeds."""
+
+    entered = Event()
+    release = Event()
+    clock = Clock()
+
+    def Read(account, generation, remaining):
+        """Hold the first read across a new account fill."""
+
+        entered.set()
+        assert release.wait(2)
+
+        return Snapshot(generation)
+
+    reader = Mock(side_effect=Read)
+    gate = BuyingPowerGate("sandbox/account", reader, clock=clock.Read, wait=clock.Wait)
+    gate.Invalidate()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(gate.Refresh)
+        assert entered.wait(2)
+        gate.Invalidate()
+        second = pool.submit(gate.Refresh)
+        release.set()
+        assert first.result(timeout=2) and second.result(timeout=2)
+
+    assert reader.call_args_list == [call("sandbox/account", 1, 3), call("sandbox/account", 2, 2.75)]
+    assert gate.Current and gate.Generation == 2
+
+
+def test_FillDuringFinalValidationBlocksDispatch():
+    """A new account fill can invalidate positions while the wall clock is checked."""
+
+    reader = Mock(side_effect=[Snapshot(1), Snapshot(2)])
+    gate = BuyingPowerGate("sandbox/account", reader)
+    gate.Invalidate()
+    times = []
+
+    def Now():
+        """Inject a fill exactly after the first refresh and before the primary write."""
+
+        times.append(NOW)
+
+        if len(times) == 2:
+            gate.Invalidate()
+
+        return NOW
+
+    send = Mock(return_value=Receipt("entry", "A", False))
+    batch = ExecutionBatch(send, Now, gate=gate)
+
+    with pytest.raises(RuntimeError, match="buying power changed"):
+        batch.Execute(ORDER, TERMS)
+
+    send.assert_not_called()
+    assert batch.Paused
+    batch.Execute(ORDER, TERMS)
+    send.assert_called_once_with(ORDER)
+
+
+def test_ExcessiveRetryAfterNeverRetriesEarly():
+    """Reject an oversized decimal HTTP delay without converting it to a float."""
+
+    clock = Clock()
+    reader = Mock(side_effect=RateLimited(10 ** 400))
+    gate = BuyingPowerGate("sandbox/account", reader, clock=clock.Read, wait=clock.Wait)
+    gate.Invalidate()
+    assert not gate.Refresh() and not gate.Refresh()
+    assert reader.call_count == 1

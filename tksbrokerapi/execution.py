@@ -2,8 +2,8 @@
 
 One batch belongs to one account and environment. The caller binds an order
 sender and supplies current instrument terms from that session. No live adapter
-is enabled here. After a fill, a new batch requires an external buying-power
-decision. Automatic liquidation and automatic recovery writes are excluded.
+is enabled here. Without a shared buying-power gate, fills pause the batch.
+Automatic liquidation and automatic recovery writes are excluded.
 """
 
 from collections.abc import Callable
@@ -15,6 +15,8 @@ from fractions import Fraction
 from math import isfinite
 from threading import Lock
 from time import monotonic, sleep
+
+from tksbrokerapi.buying_power import BuyingPowerGate
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +204,12 @@ class ExecutionResult:
 class ExecutionBatch:
     """Guard a single account against accidental continuation after a fill or a lost reply."""
 
-    def __init__(self, submit: Callable[[OrderIntent], Receipt], now: Callable[[], datetime]) -> None:
-        """Bind the session sender and a timezone-aware clock."""
+    def __init__(
+        self, submit: Callable[[OrderIntent], Receipt], now: Callable[[], datetime], *, gate: BuyingPowerGate | None = None,
+    ) -> None:
+        """Bind the sender, aware clock and optional shared account barrier."""
 
+        self._gate = gate
         self._submit = submit
         self._now = now
         self._lock = Lock()
@@ -213,9 +218,9 @@ class ExecutionBatch:
 
     @property
     def Paused(self) -> bool:
-        """Only an explicit rejection without a fill permits another instrument."""
+        """Report unresolved execution, protection or post-fill buying power."""
 
-        return self._paused
+        return self._paused or (self._gate is not None and (self._gate.Halted or not self._gate.Current))
 
     def _SubmitOnce(self, order: OrderIntent) -> Receipt | None:
         """Treat a lost or inconsistent acknowledgement as unresolved, without retrying."""
@@ -268,7 +273,53 @@ class ExecutionBatch:
 
             # Block re-entry before dispatch. A callback failure must never re-enable writes.
             self._paused = True
+
+        if self._gate is None:
             self._requests.update(keys)
+
+            return self._Dispatch(order, terms, protection)
+
+        try:
+            self._gate.Begin(order.side, keys)
+
+        except RuntimeError:
+            with self._lock:
+                self._paused = False
+
+            raise
+
+        halt = False
+
+        try:
+            # Recheck both legs after waiting for positions and before any mutation.
+            now = self._now()
+            ValidateOrder(order, terms, now)
+
+            if protection is not None:
+                ValidateOrder(protection, terms, now)
+
+            self._gate.Commit(order.side, keys)
+            halt = True
+            self._requests.update(keys)
+            result = self._Dispatch(order, terms, protection)
+            halt = (
+                result.fill in (FillStatus.UNKNOWN, FillStatus.WORKING)
+                or result.protection in (ProtectionStatus.UNKNOWN, ProtectionStatus.REJECTED)
+                or bool(result.FilledLots and result.protection is ProtectionStatus.NOT_SENT)
+            )
+
+            return result
+
+        finally:
+            self._gate.Finish(halt=halt)
+
+            with self._lock:
+                self._paused = halt
+
+    def _Dispatch(
+        self, order: OrderIntent, terms: InstrumentTerms, protection: OrderIntent | None,
+    ) -> ExecutionResult:
+        """Submit the primary leg once and invalidate buying power before protecting it."""
 
         entry = self._SubmitOnce(order)
         stop_receipt = None
@@ -280,14 +331,18 @@ class ExecutionBatch:
         elif not entry.accepted:
             fill = FillStatus.REJECTED
 
-            with self._lock:
-                self._paused = False
+            if self._gate is None:
+                with self._lock:
+                    self._paused = False
 
         elif not entry.filled_lots:
             fill = FillStatus.WORKING
 
         else:
             fill = FillStatus.FILLED if entry.filled_lots == order.lots else FillStatus.PARTIAL
+
+            if self._gate is not None:
+                self._gate.Invalidate()
 
             if protection is not None:
                 protection = replace(protection, lots=entry.filled_lots)
@@ -299,6 +354,9 @@ class ExecutionBatch:
                     return ExecutionResult(order, entry, fill, status, protection, None)
 
                 stop_receipt = self._SubmitOnce(protection)
+
+                if stop_receipt is not None and stop_receipt.filled_lots and self._gate is not None:
+                    self._gate.Invalidate()
 
                 if stop_receipt is None or stop_receipt.filled_lots:
                     status = ProtectionStatus.UNKNOWN
