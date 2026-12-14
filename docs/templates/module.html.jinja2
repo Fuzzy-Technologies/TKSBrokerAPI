@@ -85,6 +85,10 @@
                 <li><a href="tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer">{{ "Продолжить работу с клиентом 1.x" if ru else "Use the existing 1.x client interface" }}</a></li>
             </ul>
         </section>
+        <section class="engineering-reference">
+            <h2>{{ "Инженерные материалы" if ru else "Engineering reference" }}</h2>
+            <p><a href="{{ docs }}adr/README.md" hreflang="en">{{ "Архитектурные решения" if ru else "Architecture decision records" }}</a>{{ " (на английском)" if ru else "" }}</p>
+        </section>
     {% else %}
         {{ super() }}
     {% endif %}

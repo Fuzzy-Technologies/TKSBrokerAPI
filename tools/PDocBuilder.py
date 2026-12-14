@@ -277,6 +277,7 @@ def _CheckNavigation(reference: Path) -> None:
         notes = (docs / "ru" if directory == russian else reference) / "CHANGELOG.md"
         graphic = docs / "media" / "TKSBrokerAPI-architecture.svg"
         manual = docs / "1.x" / ("README_RU.md" if directory == russian else "README.md")
+        decisions = docs / "adr" / "README.md"
         api = (directory / "tksbrokerapi.html").relative_to(guide.parent, walk_up=True).as_posix()
 
         if api not in guide_links:
@@ -287,6 +288,12 @@ def _CheckNavigation(reference: Path) -> None:
 
             if not target.is_file() or f'href="{link}"' not in landing:
                 raise ValueError(f"Missing {link} in the API reference for {guide}")
+
+        engineering = landing.partition('<section class="engineering-reference">')[2].partition("</section>")[0]
+        decision_link = decisions.relative_to(directory, walk_up=True).as_posix()
+
+        if not decisions.is_file() or f'href="{decision_link}" hreflang="en"' not in engineering:
+            raise ValueError(f"Missing English architecture decision records in the engineering section for {guide}")
 
         for target, targets in ((notes, guide_links), (graphic, {src for _, src in guide_images})):
             if target.relative_to(guide.parent, walk_up=True).as_posix() not in targets:
