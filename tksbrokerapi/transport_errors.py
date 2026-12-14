@@ -195,6 +195,17 @@ def _ParseFiniteFloat(value: str) -> float:
     return number
 
 
+def _UniqueFields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Prevent a repeated JSON field from silently replacing a holding or reservation."""
+
+    fields = dict(pairs)
+
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+
+    return fields
+
+
 def ParseSuccessPayload(
     raw_body: str | bytes,
     *,
@@ -202,7 +213,7 @@ def ParseSuccessPayload(
     operation: str | None = None,
     rate_limit: RateLimitHeaders | None = None,
 ) -> dict:
-    """Decode a 2xx JSON object. Empty bodies and other JSON values are payload errors."""
+    """Decode a 2xx JSON object. Reject ambiguous fields, empty bodies and other JSON values."""
 
     error = ClassifyHTTPError(status_code, operation=operation, rate_limit=rate_limit)
 
@@ -210,7 +221,9 @@ def ParseSuccessPayload(
         raise error
 
     try:
-        payload = json.loads(raw_body, parse_constant=_RejectNonJSONNumber, parse_float=_ParseFiniteFloat)
+        payload = json.loads(
+            raw_body, object_pairs_hook=_UniqueFields, parse_constant=_RejectNonJSONNumber, parse_float=_ParseFiniteFloat,
+        )
 
     except (TypeError, ValueError, RecursionError):
         payload = None
