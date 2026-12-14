@@ -28,6 +28,8 @@ The entry points assemble the client. A command and its Python equivalent call t
 
 Only the [connector](adr/0001-connectors.md) understands T-Invest wire formats. New brokers supply adapters without branching on broker names in the core. Keep strategy thresholds, signal selection and portfolio allocation in the caller.
 
+Run `python -m pytest -q --disable-socket tests/test_architecture.py` to check static imports in the package under test. Domain modules use standard Python values and other domain modules. The client, connector contract, execution, ledger and projections can share provider-neutral helpers. Include each new helper in the check before importing it into the core. In `overview.py`, only `ReadOverview` and the command adapter load serialization, and only the command adapter loads renderers.
+
 ## First vertical slice
 
 1. Read positions, orders, money and quotes into a timestamped account snapshot. Preserve every reported holding and reservation even when the instrument catalog lacks a match. Mark missing metadata explicitly. Never infer permission to trade from a balance. Cache by provider, mode and account where applicable.
