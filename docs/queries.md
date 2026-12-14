@@ -92,3 +92,61 @@ assert report["summary"]["opsCount"] == 1, "The fee was counted as an execution"
 
 The example supplies no historical lot terms. The fill keeps two units
 and an unknown `lot_size`. The current catalogue cannot establish a past lot size.
+
+### Verify an existing T-Invest operations window
+
+[ReconcileTInvestOperations](../tksbrokerapi/connectors/tinvest/operations.py)
+checks previously collected [cursor pages](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor)
+against an independent execution journal. It does no network or file I/O.
+Use a single account and period, filtered to executed purchases, sales and
+standalone broker fees. Supply each pair of sent cursor and response in order,
+starting with `None`. A terminal empty page is valid. Missing pages, unsupported
+rows and unconfirmed allocations raise `UnresolvedHistory`.
+
+The [provider warns](https://developer.tbank.ru/invest/services/operations/operations_problems)
+that operation IDs can change and trade IDs can differ between services. Use
+the current operation ID only to locate a row in this window. Supply stable
+order and event keys, execution time, instrument UID, units and signed cash
+per execution from independently matched records. For each revised ID, include
+the same postings with their original keys and the revised `operation_id`.
+Never invent a match from equal prices, dates or totals.
+
+```python
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from tksbrokerapi.connectors.tinvest.operations import ReconcileTInvestOperations
+from tksbrokerapi.ledger import Posting, PostingKind
+from tksbrokerapi.projections import QueryLedgerDeals
+
+fill = Posting(
+    "demo", "order", "fill", "observed", "share-uid", datetime(2026, 3, 1, tzinfo=UTC),
+    PostingKind.BUY, "RUB", Decimal(-100), units=2,
+)
+row = {
+    "brokerAccountId": "demo", "instrumentUid": "share-uid", "instrumentType": "share",
+    "id": "observed", "type": "OPERATION_TYPE_BUY", "state": "OPERATION_STATE_EXECUTED",
+    "quantityDone": "2", "payment": {"currency": "rub", "units": "-100", "nano": 0},
+}
+pages = [(None, {"items": [row], "hasNext": False})]
+ledger = ReconcileTInvestOperations("demo", pages, evidence=[fill])
+summary = QueryLedgerDeals(ledger).data["summary"]
+assert summary["buyTotal"] == {"rub": Decimal(-100)}, "The verified debit changed"
+assert ledger.totals[0].posted_fees is None, "A missing fee was treated as confirmed"
+```
+
+The adapter checks signed payment, currency and `quantityDone` in units.
+It supports cash purchases and sales of shares, ETFs, bonds and currencies.
+Split operations require `tradesInfo.trades`. Every supplied breakdown must
+match execution times and units. Revised identifiers cannot change the
+reported execution prices. A trade number within one order cannot identify
+two allocations. The order date does not establish
+execution time. Trade times that lose sub-microsecond precision are rejected.
+Bonds require explicit `accrued_in_payment` and independently verified accrued
+interest totals. Provide `lot_history` only for documented effective intervals.
+Only a separate posted broker fee can confirm zero or a charge. If the fee
+names a parent purchase or sale in this window, both must refer to the same
+order. A missing parent cannot establish a link to an order. An embedded
+`commission` field cannot verify a fee. The ledger cannot establish that the
+upstream source was complete or that the journal is independent. Verify the
+requested period and filters separately before passing pages to the adapter.

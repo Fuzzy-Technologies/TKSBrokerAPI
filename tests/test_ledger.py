@@ -306,6 +306,42 @@ def test_DealProjectionRefusesMixedAccountsOrDuplicateEvents():
         QueryLedgerDeals(replace(one, movements=one.movements * 2, totals=(doubled,)))
 
 
+@pytest.mark.parametrize("change", ["side", "instrument", "duplicate", "totals"])
+def test_ConsistentCashCannotHideConflictingOrderEvidence(change):
+    """Keep ledger validation, conversion and reporting aligned for reconstructed records."""
+
+    next_fill = replace(BUY, order_key="second", event_key="other", operation_id="another")
+
+    if change == "side":
+        next_fill = replace(next_fill, kind=PostingKind.SELL, payment=BUY.payment.copy_negate())
+
+    elif change == "instrument":
+        next_fill = replace(next_fill, instrument_id="different")
+
+    elif change == "duplicate":
+        next_fill = replace(next_fill, event_key=BUY.event_key)
+
+    ledger = ReconcileLedger("demo", [BUY, next_fill])
+    assert ledger.ConvertCash("RUB", {}) == ledger.totals[0].amount, "Separate orders were combined"
+    first, second = ledger.movements
+
+    if change == "totals":
+        invalid = replace(ledger, totals=())
+
+    else:
+        altered = replace(second, posting=replace(second.posting, order_key=BUY.order_key))
+        invalid = replace(ledger, movements=(first, altered))
+
+    with pytest.raises(UnresolvedHistory):
+        invalid.CheckCash()
+
+    with pytest.raises(UnresolvedHistory):
+        invalid.ConvertCash("RUB", {})
+
+    with pytest.raises(UnresolvedHistory):
+        QueryLedgerDeals(invalid)
+
+
 def test_DealProjectionPreservesEmptyAndExactTotals():
     """A query must handle an empty ledger and the full exact precision accepted by reconciliation."""
 

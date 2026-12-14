@@ -130,13 +130,21 @@ class Ledger:
 
         context = _ExactContext()
         totals: dict[str, CurrencyTotal] = {}
+        instruments: dict[str, str] = {}
+        sides: dict[str, PostingKind] = {}
+        seen: set[tuple[str, PostingKind, str]] = set()
 
         for movement in self.movements:
             if not isinstance(movement, Movement):
                 raise UnresolvedHistory("invalid ledger movement")
 
             posting = movement.posting
-            _CheckPosting(posting, self.account_id)
+            key = _PostingKey(posting, self.account_id, instruments, sides)
+
+            if key in seen:
+                raise UnresolvedHistory("reconciled movements must have unique event identities")
+
+            seen.add(key)
             _UTC(posting.occurred_at)
 
             if type(movement.source_ids) is not tuple or posting.operation_id not in movement.source_ids:
@@ -171,6 +179,7 @@ class Ledger:
         """Convert signed net cash using direct target units per source unit at one valuation time."""
 
         _CheckCurrency(target)
+        self.CheckCash()
         context = _ExactContext()
         result = Decimal(0)
 
@@ -289,6 +298,22 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
             raise ValueError("accrued interest exceeds gross consideration")
 
 
+def _PostingKey(
+    posting: Posting, account_id: str, instruments: dict[str, str], sides: dict[str, PostingKind],
+) -> tuple[str, PostingKind, str]:
+    """Apply the same order identity constraints to raw events and reconstructed movements."""
+
+    _CheckPosting(posting, account_id)
+
+    if instruments.setdefault(posting.order_key, posting.instrument_id) != posting.instrument_id:
+        raise UnresolvedHistory("the same order refers to multiple instruments")
+
+    if posting.kind is not PostingKind.FEE and sides.setdefault(posting.order_key, posting.kind) != posting.kind:
+        raise UnresolvedHistory("the same order cannot be both a purchase and a sale")
+
+    return posting.order_key, posting.kind, posting.event_key
+
+
 def _LotSize(posting: Posting, terms: tuple[LotPeriod, ...]) -> int | None:
     """Resolve the effective lot without rewriting trade units or guessing from current terms."""
 
@@ -362,16 +387,8 @@ def ReconcileLedger(
     evidence: dict[tuple[str, PostingKind, str], set[str]] = {}
 
     for posting in postings:
-        _CheckPosting(posting, account_id)
+        key = _PostingKey(posting, account_id, instruments, sides)
         posting = replace(posting, occurred_at=_UTC(posting.occurred_at))
-
-        if instruments.setdefault(posting.order_key, posting.instrument_id) != posting.instrument_id:
-            raise UnresolvedHistory("the same order refers to multiple instruments")
-
-        if posting.kind is not PostingKind.FEE and sides.setdefault(posting.order_key, posting.kind) != posting.kind:
-            raise UnresolvedHistory("the same order cannot be both a purchase and a sale")
-
-        key = (posting.order_key, posting.kind, posting.event_key)
         previous = events.get(key)
 
         if previous is not None and posting != previous:
