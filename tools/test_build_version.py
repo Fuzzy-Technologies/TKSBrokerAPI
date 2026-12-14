@@ -1,6 +1,5 @@
 """Check source checkout and source archive version derivation without broker dependencies."""
 
-import re
 import runpy
 import shutil
 import sys
@@ -8,6 +7,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
+import CheckPackageDocs as docs
 import pytest
 
 
@@ -80,25 +80,32 @@ def test_RejectInconsistentArchiveVersions(checkout, version):
         checkout()
 
 
-def test_DevelopmentProjectLinks():
-    """Keep the PyPI links on one immutable revision of both 2.0 guides."""
+def test_DevelopmentProjectLinks() -> None:
+    """Check links in the proposed source tree even in shallow CI checkouts."""
 
-    root = Path(__file__).resolve().parents[1]
-    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    card = project["readme"]["text"]
-    revision = project["urls"]["Homepage"].split("/")[-2]
-    assert re.fullmatch(r"[a-f0-9]{40}", revision), "PyPI must not follow a moving documentation branch"
-    base = f"https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/{revision}"
-    assert project["urls"]["Homepage"] == f"{base}/README.md", "The project overview must open in English"
+    project = tomllib.loads((docs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    docs.CheckLinks(
+        project["urls"]["Homepage"], project["readme"]["text"], lambda _, path: (docs.ROOT / path).read_bytes(),
+    )
 
-    for path in (
-        "README.md", "docs/1.x/README_RU.md", "docs/migration.md", "docs/ru/migration.md",
-        "CHANGELOG.md", "docs/ru/CHANGELOG.md",
-    ):
-        assert f"]({base}/{path})" in card, f"Missing development link to {path}"
-        assert (root / path).is_file(), f"The linked document {path} is missing"
 
-    logo = "docs/media/TKSBrokerAPI-Logo-neon.png"
-    raw = f"https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/{revision}"
-    assert f"![TKSBrokerAPI Logo]({raw}/{logo})" in card, "The PyPI card must embed the raw logo"
-    assert (root / logo).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "The PyPI logo must be a PNG"
+@pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
+def test_PinnedGuideCannotUseLocalOutput(path: str) -> None:
+    """Expose a broken published link even if the corresponding checkout file is already fixed."""
+
+    project = tomllib.loads((docs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    homepage = project["urls"]["Homepage"]
+
+    def Read(revision: str, name: str) -> bytes:
+        """Serve the old migration link only from the revision advertised by the installed package."""
+
+        assert revision == homepage.split("/")[-2], "The package revision was ignored"
+        content = (docs.ROOT / name).read_bytes()
+
+        if name == path:
+            return content.replace(b"/tksbrokerapi)", b"/.artifacts/api-reference/tksbrokerapi.html)")
+
+        return content
+
+    with pytest.raises(ValueError, match=path + " -> "):
+        docs.CheckLinks(homepage, project["readme"]["text"], Read)

@@ -1,5 +1,6 @@
 """Exercise the API preview checks without a pdoc or broker installation."""
 
+import re
 import shutil
 import subprocess
 from contextlib import ExitStack
@@ -7,6 +8,29 @@ from pathlib import Path
 
 import PDocBuilder as builder
 import pytest
+
+
+def test_LegacyGuideTopics() -> None:
+    """Keep the paired 1.x inventories and their local contents links intact during the 2.0 migration."""
+
+    outlines = []
+
+    for name in ("README.md", "README_RU.md"):
+        text = (builder.DOCS / "1.x" / name).read_text(encoding="utf-8")
+        # Example reports have their own Markdown headings inside code blocks.
+        prose = re.sub(r"^```.*?^```[^\n]*", "", text, flags=re.MULTILINE | re.DOTALL)
+        headings = re.findall(r"^(#{2,}) (.+)$", prose, flags=re.MULTILINE)
+        contents = re.findall(r"\[([^\]]+)\]\(#([^)]+)\)", prose.partition("\n## ")[0])
+        titles = [title for _, title in headings]
+        assert len(headings) >= 38 and len(contents) >= 30, f"Missing legacy topics in {name}"
+
+        for label, fragment in contents:
+            assert titles.count(label) == 1, f"Missing or ambiguous topic in {name}: {label}"
+            assert fragment.casefold() == label.casefold().replace(" ", "-"), f"Stale link in {name}: {fragment}"
+
+        outlines.append(([level for level, _ in headings], [titles.index(label) for label, _ in contents]))
+
+    assert outlines[0] == outlines[1], "English and Russian guide topics no longer correspond"
 
 
 def test_ClassScopedAnnotations() -> None:
