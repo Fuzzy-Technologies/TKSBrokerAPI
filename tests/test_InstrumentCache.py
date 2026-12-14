@@ -275,6 +275,61 @@ def test_RefreshUpdatesDerivedLotsAndKeepsHistoricalUnits(tmp_path, monkeypatch)
     assert client.iList["Shares"]["DEMO"] == instrument, "Trading terms or stable IDs differ from the refreshed catalogue"
 
 
+def test_OneOldLotWithPartialReservationAcrossMidnight(tmp_path, monkeypatch):
+    """Replay the TGKN lot revision with a synthetic holding and a fixed reserve of 100,000 units."""
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "catalog.json"
+    before = datetime(2024, 2, 29, 23, 59, 59, tzinfo=UTC)
+    change = datetime(2024, 3, 1, tzinfo=UTC)
+    monkeypatch.setattr(cache_module, "time", before.timestamp)
+    Store(path, Catalogue(1_000_000), before.timestamp())
+    client = NewClient(path)
+    figi = client.iList["Shares"]["DEMO"]["figi"]
+    client.RequestPendingOrders = client.RequestStopOrders = list
+    client.GetCurrentPrices = Mock(return_value={"buy": [], "sell": [], "closePrice": 1, "lastPrice": 1})
+    client.SendAPIRequest = Mock(return_value={
+        "orderId": "sold", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "9",
+    })
+
+    def Close(units, reported_lots, expected_lots, available_lots):
+        """Close against one consistent custody observation and the current broker lot count."""
+
+        zero = {"currency": "rub", "units": "0", "nano": 0}
+        portfolio = dict.fromkeys(("totalAmountCurrencies", "totalAmountBonds", "totalAmountEtf", "totalAmountFutures"), zero)
+        portfolio["totalAmountShares"] = portfolio["totalAmountPortfolio"] = dict(zero, units=str(units))
+        portfolio["positions"] = [{
+            "figi": figi, "instrumentType": "share", "currentPrice": dict(zero, units="1"),
+            "quantity": {"units": str(units), "nano": 0}, "quantityLots": {"units": str(reported_lots), "nano": 0},
+        }]
+        custody = {"figi": figi, "balance": str(units - 100_000), "blocked": "100000"}
+        client.RequestPortfolio = Mock(return_value=portfolio)
+        client.RequestPositions = Mock(return_value={"securities": [custody]})
+        snapshot = client.Overview(show=False)
+        share, = snapshot["stat"]["Shares"]
+        assert (share["volume"], share["lots"], share["availableLots"]) == (
+            units, expected_lots, available_lots,
+        ), "The lot revision changed the holding or released reserved units"
+        client.CloseTrades([figi], snapshot)
+
+    Close(1_000_000, 1, 1, 0)
+    monkeypatch.setattr(cache_module, "time", change.timestamp)
+    Store(path, Catalogue(100_000), change.timestamp())
+    # The catalogue changed before the broker updated its lot count.
+    Close(1_000_000, 1, 10, 0)
+    client.SendAPIRequest.assert_not_called()
+    Close(1_000_000, 10, 10, 9)
+    client.SendAPIRequest.assert_called_once()
+    request = client.SendAPIRequest.call_args
+    assert request.args[0].endswith("/PostOrder"), "Unexpected request during close"
+    payload = request.kwargs["_internalBody"]
+    assert (payload["instrumentId"], payload["direction"], payload["quantity"]) == (
+        figi, "ORDER_DIRECTION_SELL", "9",
+    ), "The close must sell only nine newly sized lots"
+    Close(100_000, 1, 1, 0)
+    client.SendAPIRequest.assert_called_once()
+
+
 @pytest.mark.parametrize("force", [False, True])
 def test_FailedRefreshBlocksTradeSizing(tmp_path, force):
     """Fail closed after the UTC rollover or after an explicit refresh fails."""
