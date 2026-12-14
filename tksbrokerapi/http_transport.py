@@ -77,6 +77,21 @@ def _StopRedirect(received: requests.Response, **_options: object) -> None:
         raise _CompleteRedirect(response=received)
 
 
+def _CaptureLegacyResponse(received: requests.Response, **_options: object) -> None:
+    """Keep the original response available to the legacy retry policy even on a broken body."""
+
+    try:
+        _ = received.content
+        _StopRedirect(received)
+
+    except requests.RequestException as error:
+        # A failed body read normally leaves RequestException.response empty.
+        error.response = received
+        received.close()
+
+        raise
+
+
 class HTTPTransport:
     """Bind one endpoint and one owned session to a provider's JSON response handler."""
 

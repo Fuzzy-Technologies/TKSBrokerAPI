@@ -130,6 +130,7 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi.http_transport import _CaptureLegacyResponse
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
 
 
@@ -991,7 +992,7 @@ class TinkoffBrokerServer:
         if isinstance(body, dict):
             body = json.dumps(body)
 
-        request_options = {"allow_redirects": False}
+        request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
@@ -1050,6 +1051,10 @@ class TinkoffBrokerServer:
             payload = response.content if 200 <= status < 300 else b""
 
             return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+
+        if interrupted:
+            # Never ask Requests to read the remainder of a failed legacy error envelope.
+            return {}
 
         if status == 401:
             uLogger.warning("Authentication token is missing or invalid.")

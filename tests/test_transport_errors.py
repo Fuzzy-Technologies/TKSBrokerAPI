@@ -1,10 +1,12 @@
 """Offline tests for the HTTP transport contract and server rate-limit headers."""
 
 from datetime import UTC, datetime
+from io import BytesIO
 from unittest.mock import Mock
 
 import pytest
 import requests
+from urllib3.response import HTTPResponse
 
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
 from tksbrokerapi.transport_errors import (
@@ -117,6 +119,95 @@ def test_StrictRequestException(client, monkeypatch, with_response):
     assert failure.value.kind is expected, "An attached response was treated as a no-response failure."
     assert failure.value.status_code == (404 if with_response else None), "The diagnostic lost the HTTP status."
     assert "private request details" not in str(failure.value), "The diagnostic disclosed raw request details."
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (200, TransportErrorKind.INVALID_PAYLOAD),
+    (307, TransportErrorKind.UNEXPECTED_STATUS),
+    (401, TransportErrorKind.AUTHENTICATION),
+    (403, TransportErrorKind.AUTHORIZATION),
+    (404, TransportErrorKind.NOT_FOUND),
+    (429, TransportErrorKind.RATE_LIMIT),
+    (503, TransportErrorKind.SERVER),
+])
+def test_IncompletePositionReadRetainsStatus(client, monkeypatch, status, kind):
+    """An interrupted body must not discard a received rejection or its cooldown."""
+
+    client.retry = 1
+    raw = HTTPResponse(
+        body=BytesIO(b"{}"), status=status, preload_content=False,
+        headers={"Content-Length": "4", "Retry-After": "120", "Location": "https://example.invalid/other"},
+    )
+    responses = []
+
+    def Send(adapter, request, **kwargs):
+        """Return a complete second response to expose any blind retry."""
+
+        response = _Response(200) if responses else adapter.build_response(request, raw)
+        response.close = Mock(wraps=response.close)
+        responses.append(response)
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+
+    with pytest.raises(TransportError) as failure:
+        client.RequestPositions()
+
+    error = failure.value
+    assert (error.kind, error.status_code) == (kind, status), "An incomplete transfer lost the HTTP failure category"
+    assert error.rate_limit.retry_after == 120, "An interrupted transfer discarded the provider delay"
+    assert error.__context__ is None, "A raw body exception escaped into the public diagnostic"
+
+    if status == 429:
+        with pytest.raises(TransportError) as blocked:
+            client.RequestPositions()
+
+        assert blocked.value.kind is TransportErrorKind.RATE_LIMIT, "A second read bypassed the cooldown"
+
+    assert len(responses) == 1, "An interrupted HTTP response triggered a retry as if no headers arrived"
+    responses[0].close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("location", ["https://[broken.invalid", "/fran\xe7ais"])
+def test_RedirectNeverPreparesAnotherOrder(client, monkeypatch, location):
+    """Reject the original redirect without interpreting the target or replaying a write."""
+
+    response = _Response(307, headers={"Location": location})
+    send = Mock(return_value=response)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    url = f"{client.server}/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
+
+    with pytest.raises(TransportError) as failure:
+        client.SendAPIRequest(url, reqType="POST", _internalBody={"orderId": "synthetic"})
+
+    assert failure.value.status_code == 307, "The original redirect status was lost"
+    assert response.next is None, "An unused redirect target was prepared"
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_IncompleteWriteCannotConfirmOrReplay(client, monkeypatch, status):
+    """Keep the legacy unknown outcome even when the received prefix resembles an order."""
+
+    client.retry = 2
+    body = b'{"orderId":"synthetic"}'
+    raw = HTTPResponse(
+        body=BytesIO(body), status=status, preload_content=False, headers={"Content-Length": str(len(body) + 1)},
+    )
+    raw.stream = Mock(wraps=raw.stream)
+    response = requests.Response()
+    response.status_code = status
+    response.raw = raw
+    send = Mock(return_value=response)
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    url = f"{client.server}/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
+
+    result = client.SendAPIRequest(url, reqType="POST", _internalBody={"orderId": "synthetic"})
+
+    assert result == {}, "A partial acknowledgement looked like a confirmed order"
+    send.assert_called_once()
+    raw.stream.assert_called_once()
 
 
 @pytest.mark.parametrize("network_last", [False, True])
