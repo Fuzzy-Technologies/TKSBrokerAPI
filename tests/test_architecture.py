@@ -12,7 +12,29 @@ import tksbrokerapi
 CORE = (
     "client", "configuration", "connectors.contract", "buying_power", "execution", "ledger", "projections",
 )
-INFRASTRUCTURE = ("socket", "http.client", "urllib.request", "xmlrpc.client", "logging.config", "logging.handlers")
+INFRASTRUCTURE = (
+    "socket", "socketserver", "ssl", "ftplib", "smtplib", "imaplib", "poplib",
+    "http.client", "http.server", "urllib.request", "xmlrpc.client", "xmlrpc.server",
+    "asyncio.*", "asyncio.streams", "asyncio.open_connection", "asyncio.open_unix_connection",
+    "asyncio.start_server", "asyncio.start_unix_server",
+    "logging.*", "logging.basicConfig", "logging.config", "logging.handlers",
+    "logging.FileHandler", "logging.StreamHandler",
+)
+
+
+def _ModuleAliases(tree: ast.Module) -> dict[str, set[str]]:
+    """Keep every module bound to a local name, including aliases reused in separate functions."""
+
+    families = {path.partition(".")[0] for path in INFRASTRUCTURE if "." in path}
+    aliases: dict[str, set[str]] = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for entry in node.names:
+                if entry.name in families:
+                    aliases.setdefault(entry.asname or entry.name, set()).add(entry.name)
+
+    return aliases
 
 
 def _ForbiddenImports(module: str, source: str) -> list[str]:
@@ -25,9 +47,11 @@ def _ForbiddenImports(module: str, source: str) -> list[str]:
         # Every permitted local dependency is itself checked, including the package initializers.
         allowed.extend(f"tksbrokerapi.{name}" for name in CORE)
 
+    tree = ast.parse(source, filename=module)
+    aliases = _ModuleAliases(tree)
     violations = []
 
-    for statement in ast.parse(source, filename=module).body:
+    for statement in tree.body:
         dependencies = allowed.copy()
 
         if module == "tksbrokerapi.overview" and isinstance(statement, ast.FunctionDef):
@@ -44,6 +68,9 @@ def _ForbiddenImports(module: str, source: str) -> list[str]:
             elif isinstance(node, ast.ImportFrom):
                 base = resolve_name("." * node.level + (node.module or ""), package)
                 names = [f"{base}.{entry.name}" for entry in node.names]
+
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
+                names = [f"{name}.{node.attr}" for name in sorted(aliases[node.value.id])]
 
             else:
                 continue
@@ -86,6 +113,20 @@ def test_CoreDependencyDirection() -> None:
     ("execution", "import math, requests as transport", "requests"),
     ("client", "from urllib import request", "urllib.request"),
     ("configuration", "from logging.config import dictConfig", "logging.config.dictConfig"),
+    ("domain.money", "from logging import basicConfig as setup", "logging.basicConfig"),
+    ("domain.money", "import logging as log\nlog.basicConfig()", "logging.basicConfig"),
+    ("client", (
+        'def Setup():\n    """Configure."""\n\n    import logging as lib\n    lib.basicConfig()\n\n\n'
+        'def Lock():\n    """Synchronize."""\n\n    import asyncio as lib\n    return lib.Lock()'
+    ), "logging.basicConfig"),
+    ("client", "from asyncio import open_connection as dial", "asyncio.open_connection"),
+    ("client", "import asyncio as loop\nconnect = loop.open_connection", "asyncio.open_connection"),
+    ("execution", "from smtplib import SMTP", "smtplib.SMTP"),
+    ("ledger", "import ftplib as remote", "ftplib"),
+    ("domain.market", "from socketserver import TCPServer", "socketserver.TCPServer"),
+    ("configuration", "from http import server as endpoint", "http.server"),
+    ("client", "from asyncio.streams import start_server", "asyncio.streams.start_server"),
+    ("client", "from asyncio import *", "asyncio.*"),
     ("projections", "if TYPE_CHECKING:\n    import pricegenerator", "pricegenerator"),
     ("overview", 'def QueryOverview():\n    """Read."""\n\n    from .presentation.renderers import Renderers',
      "tksbrokerapi.presentation.renderers.Renderers"),
@@ -95,3 +136,16 @@ def test_RejectCoupling(module: str, source: str, dependency: str) -> None:
 
     errors = _ForbiddenImports(f"tksbrokerapi.{module}", source)
     assert len(errors) == 1 and errors[0].endswith(f" imports {dependency}"), f"Missed dependency: {source}"
+
+
+def test_AllowNeutralHelpers() -> None:
+    """Leave standard data types, synchronization and URL parsing available to the core."""
+
+    source = (
+        "import logging as log, asyncio as tasks\n"
+        "from urllib.parse import urlsplit\n"
+        "from http import HTTPStatus\n"
+        "from .domain.money import Money as Amount\n"
+        "lock, logger_type = tasks.Lock(), log.Logger"
+    )
+    assert not _ForbiddenImports("tksbrokerapi.client", source), "A neutral import was treated as infrastructure"

@@ -30,6 +30,8 @@ Only the [connector](adr/0001-connectors.md) understands T-Invest wire formats. 
 
 Run `python -m pytest -q --disable-socket tests/test_architecture.py` to check static imports in the package under test. Domain modules use standard Python values and other domain modules. The client, connector contract, execution, ledger and projections can share provider-neutral helpers. Include each new helper in the check before importing it into the core. In `overview.py`, only `ReadOverview` and the command adapter load serialization, and only the command adapter loads renderers.
 
+Keep network clients, servers and logging setup in adapters or application entry points. The check rejects standard network modules, direct stream factories such as `asyncio.open_connection` and logging setup such as `logging.basicConfig`. URL parsing, locks and logger types remain available. The check resolves relative imports and direct module aliases. It does not evaluate dynamic imports or follow assignments at runtime.
+
 ## First vertical slice
 
 1. Read positions, orders, money and quotes into a timestamped account snapshot. Preserve every reported holding and reservation even when the instrument catalog lacks a match. Mark missing metadata explicitly. Never infer permission to trade from a balance. Cache by provider, mode and account where applicable.
