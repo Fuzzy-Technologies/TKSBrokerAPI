@@ -5,6 +5,9 @@ on:
     branches: [develop]
   workflow_call:
     inputs:
+      development_candidate:
+        type: boolean
+        default: false
       release_candidate:
         type: boolean
         default: false
@@ -60,7 +63,7 @@ jobs:
           python-version: '3.14'
       - run: python -m pip install 'build>=1.2,<2' 'twine>=5' pytest pytest-socket
       - name: Test build metadata and release handoff offline
-        run: python -I -m pytest -q --disable-socket tools/test_build_version.py tools/test_release_receipt.py
+        run: python -I -m pytest -q --disable-socket tools/test_*.py
       - name: Build once and validate metadata
         run: |
           test ! -e dist
@@ -205,15 +208,22 @@ jobs:
           sha256sum --strict --check SHA256SUMS
           bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
       - name: Save the checked release image and record its receipt
-        if: github.event_name == 'workflow_dispatch' && inputs.release_candidate
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.release_candidate || (github.ref == 'refs/heads/develop' && inputs.development_candidate))
         id: provenance
         env:
           RELEASE_VERSION: ${{ needs.distributions.outputs.version }}
+          DEVELOPMENT_CANDIDATE: ${{ inputs.development_candidate }}
         run: |
           docker image save --output "$RUNNER_TEMP/release-image.tar" tksbrokerapi:candidate
-          python3 -I .github/scripts/release_receipt.py record "$RUNNER_TEMP/release-image.tar"
+          mode=()
+          if [[ "$DEVELOPMENT_CANDIDATE" == true ]]; then mode=(--development); fi
+          python3 -I .github/scripts/release_receipt.py record "$RUNNER_TEMP/release-image.tar" "${mode[@]}"
       - name: Preserve the approved release candidate image
-        if: github.event_name == 'workflow_dispatch' && inputs.release_candidate
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.release_candidate || (github.ref == 'refs/heads/develop' && inputs.development_candidate))
         id: image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
