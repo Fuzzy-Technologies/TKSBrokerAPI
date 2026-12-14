@@ -1,5 +1,6 @@
 """Reconcile synthetic fills, posted charges, historical terms and independent marks."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
@@ -16,7 +17,11 @@ from tksbrokerapi.ledger import (
     ReconcileLedger,
     UnresolvedHistory,
 )
-from tksbrokerapi.projections import Deal, DealKind, QueryDeals
+from tksbrokerapi.presentation.serialization import (
+    DeserializeProjection,
+    SerializeProjection,
+)
+from tksbrokerapi.projections import Deal, DealKind, QueryDeals, QueryLedgerDeals
 
 CHANGE = datetime(2024, 3, 1, tzinfo=UTC)
 BUY = Posting(
@@ -203,11 +208,176 @@ def test_DealProjectionPreservesReplayedBondCashAcrossLotRevision(fee):
     ), "An overlapping window changed the bond debit"
     assert rub.posted_fees is None and usd.posted_fees == fee, "Fees crossed currency boundaries"
 
-    projection = QueryDeals(
-        Deal(row.posting.event_key, DealKind(row.posting.kind), row, posted=True)
-        for row in ledger.movements
-    )
+    projection = QueryLedgerDeals(ledger)
     summary = projection.data["summary"]
     assert summary["buyTotal"] == {"rub": Decimal("-2010.50")}, "The query counted accrued interest twice"
     assert summary["brokerCom"] == {"usd": fee}, "A fee was omitted or posted twice"
     assert summary["opsCount"] == 2 and len(projection.data["operations"]) == 3, "Replay changed execution counts"
+    details = [row for row in projection.data["operations"] if row["kind"] == "buy"]
+    assert [row["lot_size"] for row in details] == [10, 1], "The query replaced historical terms"
+    assert all(row["units"] == 10 for row in details), "Executed units changed while projecting lots"
+    assert all(row["clean"] == -1000 and row["accrued"] == Decimal("-5.25") for row in details), (
+        "The projection lost the separate clean and accrued components"
+    )
+
+
+@pytest.mark.parametrize("history", [{}, "", b"", bytearray(), memoryview(b""), None, [None], [{}]])
+def test_InvalidLotHistoryCannotBecomeUnknownTerms(history):
+    """Distinguish a broken history response from a valid gap in instrument terms."""
+
+    with pytest.raises(UnresolvedHistory, match="lot"):
+        ReconcileLedger("demo", [BUY], lot_history=history)
+
+
+@pytest.mark.parametrize("instrument", ["", "share ", " share", None])
+def test_InvalidHistoricalInstrumentDoesNotHideConflictingTerms(instrument):
+    """A malformed instrument identity must not disappear during interval selection."""
+
+    old = LotPeriod("share", CHANGE - timedelta(days=1), CHANGE, 10)
+    malformed = replace(old, instrument_id=instrument, lot_size=1)
+
+    with pytest.raises(UnresolvedHistory, match="instrument"):
+        ReconcileLedger("demo", [BUY], lot_history=iter([old, malformed]))
+
+
+def test_LedgerRequiresAnUnambiguousScope():
+    """A padded account key cannot form a second ledger for the same account."""
+
+    with pytest.raises(UnresolvedHistory, match="account"):
+        ReconcileLedger("demo ", [replace(BUY, account_id="demo ")])
+
+
+def test_ValidMissingHistoricalTermsPreservePublishedMovement():
+    """Absence of evidence leaves lots unknown without discarding units or a posted fee."""
+
+    ledger = ReconcileLedger("demo", [BUY, FEE], lot_history=iter(()))
+    fill, charge = ledger.movements
+    assert fill.Lots is None and fill.posting.units == BUY.units, "Missing terms changed the execution"
+    assert charge.amount == FEE.payment, "Missing terms erased the posted fee"
+
+
+@pytest.mark.parametrize("format_name", ["json", "yaml", "csv", "xml"])
+def test_DealIdentitiesSurviveOverlappingWindowsAndExports(format_name):
+    """Keep local event keys unique by order and kind, even when keys contain separators."""
+
+    first = replace(BUY, order_key="order:buy:key", event_key='x,"1"')
+    other = replace(BUY, event_key='key:buy:x,"1"', operation_id="operation-3")
+    third = replace(BUY, order_key="other", event_key=first.event_key, operation_id="operation-4")
+    charge = replace(FEE, order_key=first.order_key, event_key=first.event_key)
+    revision = [replace(first, operation_id="a-revised"), replace(charge, operation_id="b-revised")]
+    rows = (first, other, third, charge)
+    initial = QueryLedgerDeals(ReconcileLedger("demo", rows))
+    projection = QueryLedgerDeals(ReconcileLedger("demo", [*revision, *reversed(rows)]))
+    wire = SerializeProjection(projection.name, projection.data, format=format_name)
+    result = DeserializeProjection(wire, format=format_name)["data"]
+    operations = result["operations"]
+    identities = [row["source_id"] for row in operations]
+    assert len(set(identities)) == len(operations) == 4, "Scoped event keys collided or replay was counted twice"
+    assert identities == [row["source_id"] for row in initial.data["operations"]], "New operation IDs changed identity"
+    assert result["summary"]["buyTotal"] == {"rub": Decimal(-60000)}, "An identical legitimate fill disappeared"
+    assert result["summary"]["brokerCom"] == {"rub": Decimal("-0.20")}, "A charge appeared twice after replay"
+
+    for row in operations:
+        assert json.loads(row["source_id"]) == [row["order_key"], row["kind"], row["event_key"]], (
+            "The original order, kind and event must be recoverable without ambiguous delimiters"
+        )
+        assert row["lot_size"] is None, "A query invented historical lot evidence"
+
+    revised = [row["source_ids"] for row in operations if row["order_key"] == first.order_key]
+    assert revised == [["a-revised", "operation-1"], ["b-revised", "operation-2"]], "The source audit trail changed"
+
+
+def test_DealProjectionRefusesMixedAccountsOrDuplicateEvents():
+    """Reject an assembled ledger that bypasses single-account reconciliation."""
+
+    one = ReconcileLedger("demo", [BUY])
+    other = ReconcileLedger("other", [replace(FEE, account_id="other")])
+
+    with pytest.raises(UnresolvedHistory, match="account"):
+        QueryLedgerDeals(replace(one, movements=one.movements + other.movements))
+
+    with pytest.raises(UnresolvedHistory, match="account"):
+        QueryLedgerDeals(replace(one, account_id=" "))
+
+    total, = one.totals
+    doubled = replace(total, clean=total.clean * 2, amount=total.amount * 2)
+
+    with pytest.raises(ValueError, match="unique"):
+        QueryLedgerDeals(replace(one, movements=one.movements * 2, totals=(doubled,)))
+
+
+def test_DealProjectionPreservesEmptyAndExactTotals():
+    """A query must handle an empty ledger and the full exact precision accepted by reconciliation."""
+
+    assert QueryLedgerDeals(ReconcileLedger("demo", ())) == QueryDeals(()), "Empty summaries diverged"
+    payment = Decimal("-" + "1" * 65)
+    ledger = ReconcileLedger("demo", [replace(BUY, payment=payment)])
+    summary = QueryLedgerDeals(ledger).data["summary"]
+    assert summary["buyTotal"] == {"rub": payment}, "Projection precision differs from the ledger"
+
+
+@pytest.mark.parametrize("reply", [{}, "", b"", bytearray(), memoryview(b""), None, [None]])
+def test_MalformedDealStreamIsNotAnEmptyReport(reply):
+    """Reject invalid response envelopes before generating a successful empty summary."""
+
+    with pytest.raises(UnresolvedHistory, match="deal"):
+        QueryDeals(reply)
+
+
+def test_MalformedDealPaymentIsNotAConfirmedCharge():
+    """Malformed normalized fees must not leak attribute errors or become assumed zeroes."""
+
+    with pytest.raises(ValueError, match="exact amount"):
+        QueryDeals([Deal("fee", DealKind.BROKER_FEE, {}, True)])
+
+
+@pytest.mark.parametrize("change", ["mapping", "missing", "amount", "components", "totals", "source", "duplicate", "lot"])
+def test_DealProjectionRequiresVerifiedMovementAndTotals(change):
+    """Reject missing movements, fabricated amounts and ambiguous evidence even if NAV is unchanged."""
+
+    source = ReconcileLedger("demo", [BUY, FEE])
+    fill, charge = source.movements
+    total, = source.totals
+
+    if change == "mapping":
+        invalid = replace(source, movements={})
+
+    elif change == "missing":
+        invalid = replace(source, movements=())
+
+    elif change == "amount":
+        invalid = replace(source, movements=(replace(fill, amount=Decimal(99)), charge))
+
+    elif change == "components":
+        fake = replace(fill, clean=fill.clean + 1, accrued=fill.accrued - 1)
+        invalid = replace(source, movements=(fake, charge))
+
+    elif change == "totals":
+        invalid = replace(source, totals=(replace(total, amount=total.amount + Decimal("0.000000001")),))
+
+    elif change == "source":
+        invalid = replace(source, movements=(fill, replace(charge, source_ids=("different",))))
+
+    elif change == "duplicate":
+        invalid = replace(source, movements=(fill, replace(charge, source_ids=charge.source_ids * 2)))
+
+    else:
+        invalid = replace(source, movements=(replace(fill, lot_size=True), charge))
+
+    with pytest.raises(UnresolvedHistory):
+        QueryLedgerDeals(invalid)
+
+
+def test_ConfirmedZeroCannotBeReplacedByMissingFee():
+    """Preserve zero evidence even though removing the fee leaves net cash unchanged."""
+
+    source = ReconcileLedger("demo", [BUY, replace(FEE, payment=Decimal(0))])
+    fill, _ = source.movements
+    total, = source.totals
+    assert QueryLedgerDeals(source).data["summary"]["brokerCom"] == {"rub": Decimal(0)}, "Confirmed zero fee missing"
+
+    with pytest.raises(UnresolvedHistory):
+        QueryLedgerDeals(replace(source, movements=(fill,)))
+
+    with pytest.raises(UnresolvedHistory):
+        QueryLedgerDeals(replace(source, totals=(replace(total, posted_fees=None),)))

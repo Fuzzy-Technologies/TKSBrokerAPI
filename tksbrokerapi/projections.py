@@ -1,7 +1,8 @@
 """Build reusable, presentation-independent views from normalized values."""
 
+import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import (
@@ -14,6 +15,8 @@ from decimal import (
 from enum import Enum, StrEnum
 from types import MappingProxyType
 from typing import Protocol
+
+from tksbrokerapi.ledger import LEDGER_PRECISION, Ledger, UnresolvedHistory
 
 
 class View(StrEnum):
@@ -161,13 +164,62 @@ class Deal:
 def QueryDeals(deals: Iterable[Deal]) -> Projection:
     """Summarize posted rows once per category and currency, retaining pending evidence."""
 
-    context = Context(prec=64, traps=[Inexact, InvalidOperation, Overflow])
+    if not isinstance(deals, Iterable) or isinstance(deals, (Mapping, str, bytes, bytearray, memoryview)):
+        raise UnresolvedHistory("expected a stream of normalized deals")
+
+    return _QueryDeals((deal, {}) for deal in deals)
+
+
+def QueryLedgerDeals(ledger: Ledger) -> Projection:
+    """Project one reconciled account without using mutable operation IDs as event keys.
+
+    The source ID encodes order, posting kind and event as a JSON array within
+    this account. Each row retains all observed operation IDs, executed units
+    and historical lot size. Unknown lot sizes remain None. Cash components
+    are signed major currency units and contain no estimated fees.
+    """
+
+    if not isinstance(ledger, Ledger):
+        raise UnresolvedHistory("expected a single account ledger")
+
+    ledger.CheckCash()
+
+    def Rows() -> Iterator[tuple[Deal, Mapping[str, object]]]:
+        """Bind each signed cash movement to its own evidence before grouping totals."""
+
+        for movement in ledger.movements:
+            posting = movement.posting
+            identity = (posting.order_key, posting.kind.value, posting.event_key)
+            source_id = json.dumps(identity, separators=(",", ":"))
+
+            yield Deal(source_id, DealKind(posting.kind), movement, posted=True), {
+                "order_key": posting.order_key,
+                "event_key": posting.event_key,
+                "source_ids": movement.source_ids,
+                "instrument_id": posting.instrument_id,
+                "occurred_at": posting.occurred_at,
+                "units": posting.units,
+                "lot_size": movement.lot_size,
+                "clean": movement.clean,
+                "accrued": movement.accrued,
+            }
+
+    return _QueryDeals(Rows())
+
+
+def _QueryDeals(rows: Iterable[tuple[Deal, Mapping[str, object]]]) -> Projection:
+    """Apply the same posting and aggregation rules to direct and reconciled deals."""
+
+    context = Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])
     totals: dict[str, dict[str, Decimal]] = {field: {} for field in _TOTAL_FIELDS.values()}
     counts = {DealKind.BUY: 0, DealKind.SELL: 0}
     operations = []
     seen: set[str] = set()
 
-    for deal in deals:
+    for deal, evidence in rows:
+        if not isinstance(deal, Deal):
+            raise UnresolvedHistory("expected a normalized deal")
+
         if (
             not isinstance(deal.source_id, str)
             or not deal.source_id
@@ -181,8 +233,8 @@ def QueryDeals(deals: Iterable[Deal]) -> Projection:
 
         seen.add(deal.source_id)
         payment = deal.payment
-        amount = payment.amount if payment is not None else None
-        code = payment.currency if payment is not None else None
+        amount = getattr(payment, "amount", None)
+        code = getattr(payment, "currency", None)
 
         if payment is not None and (
             not isinstance(amount, Decimal)
@@ -208,6 +260,7 @@ def QueryDeals(deals: Iterable[Deal]) -> Projection:
                 counts[deal.kind] += 1
 
         operations.append({
+            **evidence,
             "source_id": deal.source_id,
             "kind": deal.kind.value,
             "posted": deal.posted,

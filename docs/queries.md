@@ -64,3 +64,31 @@ familiar keys with lowercase currency codes. Missing flows leave an
 empty currency map. The query performs no FX conversion. Pass the
 result to as many consumers as needed. Choose console or file output
 in the application after evaluating the query.
+
+### Reconcile overlapping reads
+
+Use `QueryLedgerDeals` for [reconciled executions and charges](../tksbrokerapi/ledger.py).
+The connector must resolve stable order and event keys first. The same
+event key may occur in multiple orders or identify both a fill and a fee.
+Each `source_id` encodes the order key, posting kind and event key within
+one account. The separate `source_ids` list retains every observed operation ID.
+
+```python
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from tksbrokerapi.ledger import Posting, PostingKind, ReconcileLedger
+from tksbrokerapi.projections import QueryLedgerDeals
+
+at = datetime(2026, 3, 1, tzinfo=UTC)
+fill = Posting("demo", "order", "1", "op1", "share", at, PostingKind.BUY, "RUB", Decimal(-100), units=2)
+fee = Posting("demo", "order", "1", "op2", "share", at, PostingKind.FEE, "RUB", Decimal(-1))
+ledger = ReconcileLedger("demo", [fill, fee, replace(fee, operation_id="op3")])
+report = QueryLedgerDeals(ledger).data
+assert report["summary"]["brokerCom"] == {"rub": Decimal(-1)}, "The same fee was counted twice"
+assert report["summary"]["opsCount"] == 1, "The fee was counted as an execution"
+```
+
+The example supplies no historical lot terms. The fill keeps two units
+and an unknown `lot_size`. The current catalogue cannot establish a past lot size.
