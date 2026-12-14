@@ -616,12 +616,16 @@ def test_ExcessiveRetryAfterNeverRetriesEarly():
     assert reader.call_count == 1
 
 
-def test_StopAcceptanceRetiresEarlierReservations():
-    """A read during protection cannot prove the reservation after acceptance."""
+@pytest.mark.parametrize("change", [
+    {"reconciled": False, "revision": 2}, {"revision": None}, {"revision": 1}, {"revision": 3},
+], ids=["unreconciled", "replayed", "stale", "future"])
+def test_StopAcceptanceRetiresEarlierReservations(change):
+    """Neither a replay without a revision nor a different reservation revision can authorize a buy."""
 
     clock = Clock()
+    earlier = Snapshot(1)
     reader = Mock(side_effect=[
-        Snapshot(1), replace(Snapshot(1), reconciled=False), replace(Snapshot(1), blocked=Decimal(35)),
+        earlier, replace(earlier, **change), replace(earlier, available=Decimal(495), blocked=Decimal(35), revision=2),
     ])
     gate = BuyingPowerGate("sandbox/account", reader, attempts=1, clock=clock.Read)
 

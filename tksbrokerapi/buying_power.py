@@ -28,7 +28,7 @@ class Positions:
     blocked: Decimal | None
     collateral: Decimal | None = None
     reconciled: bool = False
-    revision: int | None = None  # When supplied, independently covers accepted stops as well as fills.
+    revision: int | None = None  # Required after the first accepted stop in this session.
 
 
 class RateLimited(RuntimeError):
@@ -121,7 +121,11 @@ class BuyingPowerGate:
         return (
             isinstance(row, Positions) and row.account == self._account
             and type(row.generation) is int and row.generation == generation
-            and (row.revision is None or (type(row.revision) is int and row.revision == self._revision))
+            # The fill count alone cannot distinguish reservations before and after a stop.
+            and (
+                (row.revision is None and generation == self._revision)
+                or (type(row.revision) is int and row.revision == self._revision)
+            )
             and row.reconciled is True and _Amount(row.available) and _Amount(row.blocked)
             and (_Amount(row.collateral) or (row.collateral is None and not self._futures))
         )
