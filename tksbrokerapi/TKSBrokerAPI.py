@@ -238,10 +238,6 @@ def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
     return NanoToFloat(value.get("units", 0), value.get("nano", 0))
 
 
-class UnresolvedOrder(RuntimeError):
-    """The broker has not confirmed the outcome of an earlier order request."""
-
-
 class InvalidSearchPattern(ValueError):
     """An instrument search pattern could not be compiled as a regular expression."""
 
@@ -266,6 +262,10 @@ def _CompileInstrumentSearch(pattern: str) -> re.Pattern[str]:
         raise InvalidSearchPattern("Invalid instrument search regular expression")
 
     return compiled
+
+
+class UnresolvedOrder(RuntimeError):
+    """The broker has not confirmed the outcome of an earlier order request."""
 
 
 def _CancellationConfirmed(receipt: dict) -> bool:
