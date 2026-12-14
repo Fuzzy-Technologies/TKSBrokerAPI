@@ -79,22 +79,24 @@ def test_BondCashAndPostedCommissionAreIndependentOfMarks(posted):
     assert ledger.totals == alternative.totals, "Changing the mark rewrote a posted cash movement"
 
 
-def test_HistoricalLotRevisionUsesActualExecutionTime():
-    """Two million units use two historical lots before the change and twenty after it."""
+@pytest.mark.parametrize(("units", "expected"), [(1_000_000, [1, 10]), (2_000_000, [2, 20])])
+def test_HistoricalLotRevisionUsesActualExecutionTime(units, expected):
+    """Use the lot size at each fill, including a single old lot at the UTC boundary."""
 
     old = LotPeriod("share", CHANGE - timedelta(days=1), CHANGE, 1_000_000)
     current = LotPeriod("share", CHANGE, CHANGE + timedelta(days=1), 100_000)
+    first = replace(BUY, units=units)
     later = replace(
-        BUY, operation_id="operation-3", event_key="fill-2",
+        first, operation_id="operation-3", event_key="fill-2",
         occurred_at=CHANGE.astimezone(timezone(timedelta(hours=3))),
     )
-    rows = (BUY, later, FEE)
+    rows = (first, later, FEE)
     dated = ReconcileLedger("demo", rows, lot_history=[current, old])
     partial = ReconcileLedger("demo", rows, lot_history=[current])
     fills = [row for row in dated.movements if row.posting.kind is PostingKind.BUY]
-    assert [row.Lots for row in fills] == [2, 20], "The new lot size was applied retroactively"
+    assert [row.Lots for row in fills] == expected, "The new lot size was applied retroactively"
     assert partial.movements[0].Lots is None, "An unknown historical lot count was guessed from current terms"
-    assert all(row.posting.units == 2_000_000 for row in fills), "A lot revision changed executed units"
+    assert all(row.posting.units == units for row in fills), "A lot revision changed executed units"
     assert dated.totals == partial.totals, "A lot revision changed posted principal or fees"
     fractional = ReconcileLedger("demo", [replace(BUY, units=1)], lot_history=[old])
     assert fractional.movements[0].Lots == Fraction(1, 1_000_000), "A sub-lot holding was truncated"
