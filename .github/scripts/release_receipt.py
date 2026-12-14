@@ -18,10 +18,14 @@ def FileDigest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def Receipt(dist: Path, image: Path, version: str, commit: str, run_id: str) -> str:
+def Receipt(dist: Path, image: Path, version: str, commit: str, run_id: str, *, development: bool = False) -> str:
     """Bind the contents of the three release files to one build of the approved revision."""
 
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    if development:
+        if not re.fullmatch(r"2\.0\.dev[1-9][0-9]*", version):
+            raise ValueError("Expected a 2.0 development version")
+
+    elif not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Expected a stable, numeric release version")
 
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"[1-9][0-9]*", run_id):
@@ -51,9 +55,15 @@ def Main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "verify"))
     parser.add_argument("image", type=Path)
+    parser.add_argument("--development", action="store_true")
     args = parser.parse_args()
+
+    if args.development and os.environ.get("GITHUB_REF") != "refs/heads/develop":
+        raise ValueError("Development artifacts must come from develop")
+
     receipt = Receipt(
         Path("dist"), args.image, os.environ["RELEASE_VERSION"], os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
+        development=args.development,
     )
 
     if args.action == "record":

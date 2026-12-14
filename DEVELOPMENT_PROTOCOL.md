@@ -17,8 +17,25 @@ For a quick check with development dependencies and pytest-socket installed, run
 
 ## Release ownership
 
-The legacy workflow can publish on a push to `develop` or `master`. Keep 2.0 work in draft until the owner verifies [publication isolation](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/187) on both branches. Keep the scheduled sandbox heartbeat separate.
+On `develop`, pushes, pull requests, scheduled health checks and ordinary manual runs cannot publish. The production branch still contains the legacy 1.6 workflow. Do not select `master` for development runs. Keep the heartbeat independent.
 
-For 2.0, review the `develop` to `master` PR against the full runtime matrix, installed distributions and container. The change owner documents public API, CLI, units and schema changes with replacements. The reviewer checks the migration against the 1.6 baseline.
+### Development delivery
 
-Under the [proposed release workflow](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/279), the release owner selects the full protected `master` SHA in a fresh manual dispatch with sandbox options off. Require independent environment approval for `production-release`. Promote only verified artifacts. Reconcile package hashes and image digests before any retry.
+The release owner (GitHub user ID 7660870) selects the reviewed full SHA at the tip of `develop`. In **Python Package CI/CD**, select **develop**, enable only `publish_development`, enter the same revision in `development_sha` and leave all production and sandbox inputs empty or off. Use a fresh dispatch. The equivalent command is
+
+```bash
+gh workflow run python-package-ci-cd.yml --repo Fuzzy-Technologies/TKSBrokerAPI --ref develop \
+  -f publish_development=true -f development_sha="$reviewed_sha"
+```
+
+The `development-release` job uses `PYPI_API_TOKEN`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` for the main registries. It never uses the production environment or the stable release credentials. The caller's run number plus 200 determines `2.0.devN`. PR and release workflows have independent counters. Identify a build by its version, commit, run and hashes.
+
+The same run must pass quality, the installed matrix and Docker startup. It checks the SHA again before writing, verifies the receipt for both distributions and the saved image, and refuses occupied destinations. A fresh runner compares both PyPI hashes, installs the public wheel, pulls the versioned Docker image by digest and checks the CLI and unchanged `latest`.
+
+Registry writes are independent. If an upload or verification fails, stop and inspect the run receipt, both public files and the versioned tag. A successful login does not guarantee upload rights. Never rerun writes, replace a tag or rebuild missing files under an existing version. Reconcile what was published before authorizing recovery.
+
+### Stable delivery
+
+Before stable 2.0, complete the sandbox trading matrix and separately authorized owner-side live acceptance. Review the `develop` to `master` PR against the full runtime matrix, installed distributions and container. Verify the migration from 1.6 and switch package links to the promoted sources.
+
+Once the 2.0 workflow is on protected `master`, the release owner selects the full master SHA in a fresh manual dispatch with sandbox and development options off. Require independent environment approval for `production-release`. Promote only verified artifacts. Reconcile package hashes and image digests before any retry.
