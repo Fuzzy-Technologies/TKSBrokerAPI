@@ -1,5 +1,6 @@
 """Check source checkout and source archive version derivation without broker dependencies."""
 
+import re
 import runpy
 import shutil
 import sys
@@ -90,8 +91,12 @@ def test_DevelopmentProjectLinks() -> None:
 
 
 @pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
-def test_PinnedGuideCannotUseLocalOutput(path: str) -> None:
-    """Expose a broken published link even if the corresponding checkout file is already fixed."""
+@pytest.mark.parametrize("replacement", [
+    b"[API](.artifacts/api-reference/tksbrokerapi.html)",
+    b"<!-- {link} -->", b"`{link}`", b"\n```markdown\n{link}\n```\n", b"!{link}",
+])
+def test_PinnedGuideRequiresAnActiveLink(path: str, replacement: bytes) -> None:
+    """Reject missing targets, examples, comments and images masquerading as navigation links."""
 
     project = tomllib.loads((docs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     homepage = project["urls"]["Homepage"]
@@ -103,7 +108,10 @@ def test_PinnedGuideCannotUseLocalOutput(path: str) -> None:
         content = (docs.ROOT / name).read_bytes()
 
         if name == path:
-            return content.replace(b"/tksbrokerapi)", b"/.artifacts/api-reference/tksbrokerapi.html)")
+            return re.sub(
+                rb"\[[^\]\n]+\]\((?:\.\./)+tksbrokerapi\)",
+                lambda match: replacement.replace(b"{link}", match[0]), content,
+            )
 
         return content
 

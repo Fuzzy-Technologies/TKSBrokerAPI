@@ -27,6 +27,25 @@ def ReadPinned(revision: str, path: str) -> bytes:
     return result.stdout
 
 
+def _Navigation(text: str) -> tuple[set[str], set[tuple[str, str]]]:
+    """Collect Markdown links and images separately, ignoring examples and HTML comments."""
+
+    from markdown_it import MarkdownIt
+
+    links = set()
+    images = set()
+
+    for block in MarkdownIt().parse(text):
+        for token in block.children or ():
+            if token.type == "link_open":
+                links.add(str(token.attrGet("href")))
+
+            elif token.type == "image":
+                images.add((token.content, str(token.attrGet("src"))))
+
+    return links, images
+
+
 def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> str:
     """Follow both editions from the package description to their local guides, API and release notes."""
 
@@ -38,7 +57,9 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
     revision = pin[1]
     raw = f"https://raw.githubusercontent.com/{REPOSITORY}/{revision}/{LOGO}"
 
-    if f"![TKSBrokerAPI Logo]({raw})" not in card or not read(revision, LOGO).startswith(b"\x89PNG\r\n\x1a\n"):
+    hyperlinks, images = _Navigation(card)
+
+    if ("TKSBrokerAPI Logo", raw) not in images or not read(revision, LOGO).startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError(f"Missing pinned PNG logo at {revision}")
 
     links = {
@@ -54,11 +75,11 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
 
     for path, targets in links.items():
         # The English 1.x guide is reached from the package's English README.
-        if path != "docs/1.x/README.md" and f"]({BLOB}/{revision}/{path})" not in card:
+        if path != "docs/1.x/README.md" and f"{BLOB}/{revision}/{path}" not in hyperlinks:
             missing.append(f"package -> {path}")
 
-        document = read(revision, path).decode("utf-8")
-        missing.extend(f"{path} -> {target}" for target in targets if f"]({target})" not in document)
+        document, _ = _Navigation(read(revision, path).decode("utf-8"))
+        missing.extend(f"{path} -> {target}" for target in targets if target not in document)
 
     # The guides link to the package directory. Its marker is intentionally empty.
     read(revision, "tksbrokerapi/__init__.py")
@@ -80,6 +101,9 @@ def Main() -> None:
 
     except (PackageNotFoundError, ValueError, KeyError, OSError) as error:
         raise SystemExit(str(error)) from None
+
+    except ModuleNotFoundError:
+        raise SystemExit("Install markdown-it-py from requirements-tools.txt before checking package links.") from None
 
     print(f"Verified package {package['Version']} documentation at {revision}")
 
