@@ -99,7 +99,7 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from math import ulp
 from importlib.metadata import version
 from importlib.resources import files
@@ -122,7 +122,7 @@ if packageDir not in sys.path:
 # Local application imports:
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
@@ -285,12 +285,14 @@ def _StopExpiry(value: str | None) -> str:
     return instant.strftime(TKS_DATE_TIME_FORMAT_EXT)
 
 
-def _RequireLots(lots: object) -> int:
+def _RequireLots(lots: object, *, warn: bool = True) -> int:
     """Reject invalid broker int64 sizes without rounding, coercion or a fallback order."""
 
     if type(lots) is not int or not 1 <= lots <= 2**63 - 1:
         message = "Invalid lots. Supply a positive integer within the signed 64-bit range."
-        uLogger.warning(message)
+
+        if warn:
+            uLogger.warning(message)
 
         raise ValueError(message)
 
@@ -6015,46 +6017,99 @@ class _OrderArguments(Action):
         """Prevent a later, empty option from hiding an invalid explicit size."""
 
         if getattr(namespace, self.dest, None) is not None:
-            uLogger.warning("Repeated order option. Specify lots only once.")
-            parser.error("repeated order option")
+            parser.error("Repeated order option. Specify lots only once.")
 
         setattr(namespace, self.dest, values)
 
 
+def _ValidateCommandPrice(value, field: str, *, allow_zero: bool = False, check_wire: bool = True) -> None:
+    """Validate decimal input and any wire representation that requires no instrument metadata."""
+
+    minimum = "non-negative" if allow_zero else "positive"
+    message = f"Invalid {field}. Supply a {minimum} finite decimal price."
+
+    try:
+        price = Decimal(value)
+
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(message) from None
+
+    if not price.is_finite() or price < 0 or (not allow_zero and price == 0):
+        raise ValueError(message)
+
+    if check_wire and price != 0:
+        try:
+            EncodeQuotation(Quotation(price, "native"))
+
+        except (InvalidOperation, ValueError):
+            raise ValueError(f"Invalid {field}. Supply a price representable in signed 64-bit units and billionths.") from None
+
+
 def _CommandLots(args: Args | Namespace) -> int | None:
-    """Check all size-bearing commands before the CLI initializes its broker session."""
+    """Validate the opening command and return its lot count before broker initialization."""
 
     commands = (
-        (args.trade, 1, True), (args.buy, 0, True), (args.sell, 0, True),
-        (args.order, 2, False), (args.buy_limit, 0, False), (args.sell_limit, 0, False),
-        (args.buy_stop, 0, False), (args.sell_stop, 0, False),
+        ("--trade", args.trade, 1, 5, 1),
+        ("--buy", args.buy, 0, 4, 0),
+        ("--sell", args.sell, 0, 4, 0),
+        ("--order", args.order, 4, 7, 2),
+        ("--buy-limit", args.buy_limit, 2, 2, 0),
+        ("--sell-limit", args.sell_limit, 2, 2, 0),
+        ("--buy-stop", args.buy_stop, 2, 5, 0),
+        ("--sell-stop", args.sell_stop, 2, 5, 0),
     )
-    selected = [command for command in commands if command[0] is not None]
-
-    if len(selected) > 1:
-        uLogger.warning("Conflicting order options. Specify a single order and its lots.")
-
-        raise ValueError("conflicting order options")
+    selected = [command for command in commands if command[1] is not None]
 
     if not selected:
         return None
 
-    values, index, market = selected[0]
+    closing = getattr(args, "close_trade", False) or any(
+        getattr(args, name, None) is not None for name in ("close_order", "close_orders", "close_trades", "close_all")
+    )
 
-    if not isinstance(values, (tuple, list)) or len(values) <= index:
-        if market and isinstance(values, (tuple, list)) and len(values) == index:
-            return 1
+    if len(selected) > 1 or closing:
+        raise ValueError("Conflicting order options. Specify a single order or position action.")
 
-        uLogger.warning("Invalid order arguments. Check the direction, type and lots.")
+    option, values, minimum, maximum, index = selected[0]
 
-        raise ValueError("missing order arguments")
+    if not isinstance(values, (tuple, list)) or not minimum <= len(values) <= maximum:
+        count = str(minimum) if minimum == maximum else f"{minimum} to {maximum}"
+
+        raise ValueError(f"{option} requires {count} arguments. See --help for the argument order.")
+
+    if option in ("--trade", "--order") and values[0] not in ("Buy", "Sell"):
+        raise ValueError(f"Invalid {option} direction. Specify Buy or Sell.")
+
+    if option == "--order" and values[1] not in ("Limit", "Stop"):
+        raise ValueError("Invalid --order type. Specify Limit or Stop.")
+
+    if len(values) == index:
+        return 1
 
     raw = values[index]
 
     if type(raw) is str and re.fullmatch(r"[+]?[0-9]{1,19}", raw):
         raw = int(raw)
 
-    return _RequireLots(raw)
+    lots = _RequireLots(raw, warn=False)
+    prices = values[index + 1:]
+
+    if option in ("--trade", "--buy", "--sell"):
+        for value, field in zip(prices, ("take-profit price", "stop-loss price")):
+            _ValidateCommandPrice(value, field, allow_zero=True)
+
+    else:
+        stop_order = option in ("--buy-stop", "--sell-stop") or (option == "--order" and values[1] == "Stop")
+        _ValidateCommandPrice(prices[0], "target price")
+
+        if len(prices) > 1:
+            # The generic limit command historically accepts an unused stop-limit price.
+            _ValidateCommandPrice(prices[1], "limit price", allow_zero=True, check_wire=stop_order)
+
+        if stop_order and len(prices) > 2 and prices[2] not in (None, "", "Limit", "SL", "TP"):
+            raise ValueError(f"Invalid {option} stop type. Specify Limit, SL or TP.")
+
+    return lots
 
 
 def ParseArgs():
@@ -6142,6 +6197,13 @@ def ParseArgs():
     parser.add_argument("--account", "--accounts", "-a", action="store_true", help="Action: show simple table with all available user accounts. Also, you can define `--output` key to save this information to file, default: `accounts.md`.")
 
     cmdArgs = parser.parse_args()
+
+    try:
+        _CommandLots(cmdArgs)
+
+    except ValueError as error:
+        parser.error(str(error))
+
     return cmdArgs
 
 
@@ -6239,6 +6301,12 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
     try:
         command_lots = _CommandLots(args)
 
+    except ValueError as error:
+        uLogger.warning("%s", error)
+
+        return 255
+
+    try:
         if args.version:
             print(
                 f"⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
@@ -6468,60 +6536,40 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     )
 
             elif args.trade is not None:
-                if 1 <= len(args.trade) <= 5:
-                    trader.Trade(
-                        operation=args.trade[0],
-                        lots=command_lots,
-                        tp=Decimal(args.trade[2]) if len(args.trade) >= 3 else 0.,
-                        sl=Decimal(args.trade[3]) if len(args.trade) >= 4 else 0.,
-                        expDate=args.trade[4] if len(args.trade) == 5 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 1 to 5 values after `--trade`: [`Buy` or `Sell`] [lots ≥ 1] [take profit ≥ 0] [stop loss ≥ 0] [TP/SL expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Trade(
+                    operation=args.trade[0],
+                    lots=command_lots,
+                    tp=Decimal(args.trade[2]) if len(args.trade) >= 3 else 0.,
+                    sl=Decimal(args.trade[3]) if len(args.trade) >= 4 else 0.,
+                    expDate=args.trade[4] if len(args.trade) == 5 else "Undefined",
+                )
 
             elif args.buy is not None:
-                if 0 <= len(args.buy) <= 4:
-                    trader.Buy(
-                        lots=command_lots,
-                        tp=Decimal(args.buy[1]) if len(args.buy) >= 2 else 0.,
-                        sl=Decimal(args.buy[2]) if len(args.buy) >= 3 else 0.,
-                        expDate=args.buy[3] if len(args.buy) == 4 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 0 to 4 values after `--buy`: [lots ≥ 1] [take profit ≥ 0] [stop loss ≥ 0] [TP/SL expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Buy(
+                    lots=command_lots,
+                    tp=Decimal(args.buy[1]) if len(args.buy) >= 2 else 0.,
+                    sl=Decimal(args.buy[2]) if len(args.buy) >= 3 else 0.,
+                    expDate=args.buy[3] if len(args.buy) == 4 else "Undefined",
+                )
 
             elif args.sell is not None:
-                if 0 <= len(args.sell) <= 4:
-                    trader.Sell(
-                        lots=command_lots,
-                        tp=Decimal(args.sell[1]) if len(args.sell) >= 2 else 0.,
-                        sl=Decimal(args.sell[2]) if len(args.sell) >= 3 else 0.,
-                        expDate=args.sell[3] if len(args.sell) == 4 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 0 to 4 values after `--sell`: [lots ≥ 1] [take profit ≥ 0] [stop loss ≥ 0] [TP/SL expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Sell(
+                    lots=command_lots,
+                    tp=Decimal(args.sell[1]) if len(args.sell) >= 2 else 0.,
+                    sl=Decimal(args.sell[2]) if len(args.sell) >= 3 else 0.,
+                    expDate=args.sell[3] if len(args.sell) == 4 else "Undefined",
+                )
 
             elif args.order is not None:
-                if 4 <= len(args.order) <= 7:
-                    trader.Order(
-                        operation=args.order[0],
-                        orderType=args.order[1],
-                        lots=command_lots,
-                        targetPrice=Decimal(args.order[3]),
-                        limitPrice=Decimal(args.order[4]) if len(args.order) >= 5 else 0.,
-                        stopType=args.order[5] if len(args.order) >= 6 else "Limit",
-                        expDate=args.order[6] if len(args.order) == 7 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 4 to 7 values after `--order`: [`Buy` or `Sell`] [`Limit` or `Stop`] [lots ≥ 1] [target price > 0] [optional: limit price ≥ 0] [stop type: `Limit`, `SL`, or `TP`] [expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Order(
+                    operation=args.order[0],
+                    orderType=args.order[1],
+                    lots=command_lots,
+                    targetPrice=Decimal(args.order[3]),
+                    limitPrice=Decimal(args.order[4]) if len(args.order) >= 5 else 0.,
+                    stopType=args.order[5] if len(args.order) >= 6 else "Limit",
+                    expDate=args.order[6] if len(args.order) == 7 else "Undefined",
+                )
 
             elif args.buy_limit:
                 trader.BuyLimit(lots=command_lots, targetPrice=Decimal(args.buy_limit[1]))
@@ -6530,32 +6578,22 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader.SellLimit(lots=command_lots, targetPrice=Decimal(args.sell_limit[1]))
 
             elif args.buy_stop is not None:
-                if 2 <= len(args.buy_stop) <= 5:
-                    trader.BuyStop(
-                        lots=command_lots,
-                        targetPrice=Decimal(args.buy_stop[1]),
-                        limitPrice=Decimal(args.buy_stop[2]) if len(args.buy_stop) >= 3 else 0.,
-                        stopType=args.buy_stop[3] if len(args.buy_stop) >= 4 else "Limit",
-                        expDate=args.buy_stop[4] if len(args.buy_stop) == 5 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("You must specify 2-5 parameters for buy stop-order: [lots] [target price] [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%Y-%m-%d %H:%M:%S`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.BuyStop(
+                    lots=command_lots,
+                    targetPrice=Decimal(args.buy_stop[1]),
+                    limitPrice=Decimal(args.buy_stop[2]) if len(args.buy_stop) >= 3 else 0.,
+                    stopType=args.buy_stop[3] if len(args.buy_stop) >= 4 else "Limit",
+                    expDate=args.buy_stop[4] if len(args.buy_stop) == 5 else "Undefined",
+                )
 
             elif args.sell_stop is not None:
-                if 2 <= len(args.sell_stop) <= 5:
-                    trader.SellStop(
-                        lots=command_lots,
-                        targetPrice=Decimal(args.sell_stop[1]),
-                        limitPrice=Decimal(args.sell_stop[2]) if len(args.sell_stop) >= 3 else 0.,
-                        stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
-                        expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 2 to 5 values after `--sell-stop`: [lots ≥ 1] [target price > 0] [optional: limit price ≥ 0] [stop type: `Limit`, `SL`, or `TP`] [expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.SellStop(
+                    lots=command_lots,
+                    targetPrice=Decimal(args.sell_stop[1]),
+                    limitPrice=Decimal(args.sell_stop[2]) if len(args.sell_stop) >= 3 else 0.,
+                    stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
+                    expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
+                )
 
             # elif args.buy_order_grid is not None:
             #     # update order grid work with api v2

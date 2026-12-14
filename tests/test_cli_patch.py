@@ -2,6 +2,7 @@
 
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -203,7 +204,7 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
     ["--order", "Buy", "Limit"], ["--order", "Sell", "Stop"],
 ])
 @pytest.mark.parametrize("lots", ["0", "-1", "1.5", "True"])
-def test_RejectInvalidLotsBeforeConnection(sandbox_cli, monkeypatch, caplog, command, lots):
+def test_RejectInvalidLotsBeforeConnection(sandbox_cli, monkeypatch, capfd, caplog, command, lots):
     """Invalid quantities must fail even when the broker would acknowledge an order."""
 
     run, submitted, responses = sandbox_cli
@@ -214,16 +215,121 @@ def test_RejectInvalidLotsBeforeConnection(sandbox_cli, monkeypatch, caplog, com
     assert run(*command, lots, *([] if market else ["100"])) != 0, "CLI accepted an invalid size"
     assert not submitted, "CLI submitted an invalid order"
     constructor.assert_not_called()
-    assert any(row.levelname == "WARNING" and "lots" in row.message for row in caplog.records)
+    output = capfd.readouterr()
+    assert output.out == "" and output.err.count("Invalid lots.") == 1, "Lot validation wrote duplicate diagnostics"
+    assert not any("Invalid lots." in row.message for row in caplog.records), "The parser also logged the usage error"
 
 
 @pytest.mark.parametrize("extra", ["--buy", "--sell", "--buy-limit"])
-def test_RepeatedOptionCannotHideInvalidSize(sandbox_cli, extra):
+def test_RepeatedOptionCannotHideInvalidSize(sandbox_cli, capfd, extra):
     """An invalid first order must not become a default purchase."""
 
     run, submitted, _ = sandbox_cli
     assert run("--buy", "0", extra, *(["1", "100"] if extra == "--buy-limit" else [])) != 0
     assert not submitted, "A later option hid an invalid first order"
+    output = capfd.readouterr()
+    assert output.out == "" and output.err.count("error:") == 1, "Conflicting options wrote duplicate diagnostics"
+
+
+@pytest.mark.parametrize("entry_point", [broker.ParseArgs, broker.Main], ids=["parser", "cli"])
+@pytest.mark.parametrize(("args", "diagnostic"), [
+    (["--buy", "1", "--sell", "1"], "Specify a single order"),
+    (["--sell", "1", "--buy", "1"], "Specify a single order"),
+    (["--buy", "--close-all"], "Specify a single order"),
+    (["--close-trade", "--sell"], "Specify a single order"),
+    (["--buy", "--close-trades", "DEMO"], "Specify a single order"),
+    (["--cancel-order", "demo-order", "--buy"], "Specify a single order"),
+    (["--sell", "--cancel-orders", "demo-order"], "Specify a single order"),
+    (["--buy-limit", "1.9", "100"], "Supply a positive integer"),
+    (["--sell-limit", "1.9", "100"], "Supply a positive integer"),
+    (["--order", "Sell", "Limit", "1.9", "100"], "Supply a positive integer"),
+    (["--buy-stop", "1"], "--buy-stop requires 2 to 5 arguments"),
+    (["--order", "Buy", "Limit", "1"], "--order requires 4 to 7 arguments"),
+    (["--buy", "1", "0", "0", "Undefined", "extra"], "--buy requires 0 to 4 arguments"),
+    (["--trade", "Hold"], "Specify Buy or Sell"),
+    (["--order", "Buy", "Market", "1", "100"], "Specify Limit or Stop"),
+    (["--buy-limit", "1", "nonsense"], "Supply a positive finite decimal price"),
+    (["--sell-limit", "1", "0"], "Supply a positive finite decimal price"),
+    (["--buy-stop", "1", "NaN"], "Supply a positive finite decimal price"),
+    (["--sell-stop", "1", "100", "Infinity"], "Invalid limit price"),
+    (["--buy-stop", "1", "100", "0", "Typo"], "Specify Limit, SL or TP"),
+    (["--sell-stop", "1", "100", "0", "sl"], "Specify Limit, SL or TP"),
+    (["--order", "Buy", "Stop", "1", "100", "0", "Typo"], "Specify Limit, SL or TP"),
+    (["--trade", "Buy", "1", "-1"], "Invalid take-profit price"),
+    (["--sell", "1", "0", "-0.1"], "Invalid stop-loss price"),
+    (["--order", "Buy", "Stop", "1", "1e-10"], "representable in signed 64-bit units and billionths"),
+    (["--buy-limit", "1", "9223372036854775808"], "representable in signed 64-bit units and billionths"),
+])
+def test_RejectAccidentalOrderInputsDuringParsing(monkeypatch, capfd, caplog, entry_point, args, diagnostic):
+    """Reject conflicting, malformed and unrepresentable orders with a local usage error."""
+
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", *args])
+    constructor = Mock()
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+
+    with pytest.raises(SystemExit) as result:
+        entry_point()
+
+    assert result.value.code == 2, "Invalid trading input did not produce a usage error"
+    output = capfd.readouterr()
+    assert output.out == "" and output.err.count(diagnostic) == 1, "The usage diagnostic must appear once on stderr"
+    assert not any(diagnostic in row.message for row in caplog.records), "The parser also logged the usage error"
+    constructor.assert_not_called()
+
+
+def test_TradingPreflightPreservesPriceInputs(monkeypatch):
+    """Keep raw parsed prices and dispatch valid typed Python arguments unchanged."""
+
+    order = ["Buy", "Limit", "+001", "12.5000", "1e-10", "ignored"]
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--order", *order])
+    assert broker.ParseArgs().order == order, "Preflight changed the public parser namespace"
+
+    constructor = Mock()
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+
+    assert broker.Main(order=("Buy", "Limit", 1, Decimal("12.5000"), "1e-10", "ignored")) == 0
+    constructor.return_value.Order.assert_called_once_with(
+        operation="Buy", orderType="Limit", lots=1, targetPrice=Decimal("12.5000"),
+        limitPrice=Decimal("1e-10"), stopType="ignored", expDate="Undefined",
+    )
+
+
+@pytest.mark.parametrize("options", [
+    {"buy": [], "close_all": []},
+    {"buy_stop": (1,)},
+    {"buy_stop": (1, 100, 0, "Typo")},
+    {"sell_limit": (1, Decimal("NaN"))},
+])
+def test_TradingPreflightValidatesPythonOptions(monkeypatch, caplog, options):
+    """Make the keyword entry point reject malformed or conflicting orders before connection."""
+
+    constructor = Mock()
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+
+    assert broker.Main(**options) != 0, "Invalid Python options returned success"
+    constructor.assert_not_called()
+    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert len(warnings) == 1, "Python callers lost the order validation warning"
+
+
+@pytest.mark.parametrize(("args", "kind"), [
+    (["--buy-stop", "1", "100"], "STOP_LIMIT"),
+    (["--sell-stop", "1", "100", "0", "Limit"], "STOP_LIMIT"),
+    (["--buy-stop", "1", "100", "0", "SL"], "STOP_LOSS"),
+    (["--order", "Sell", "Stop", "1", "100", "0", "TP"], "TAKE_PROFIT"),
+    (["--buy-stop", "1", "100", "0", "", "2099-06-01 12:00:00"], "STOP_LIMIT"),
+])
+def test_TradingPreflightKeepsStopType(sandbox_cli, args, kind):
+    """Send the documented stop type or the default through the synthetic transport."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append({"stopOrderId": "accepted"})
+
+    assert run(*args) == 0, "CLI rejected a documented stop type"
+    assert [payload["stopOrderType"] for _, payload in submitted] == [f"STOP_ORDER_TYPE_{kind}"], "CLI changed the stop type"
+
+    if args[-1] == "2099-06-01 12:00:00":
+        assert submitted[0][1]["expirationType"] == "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE", "CLI dropped the explicit expiry"
 
 
 @pytest.mark.parametrize("lots", [True, False, 1.5, 1.0, None, "1.0", "1_0", "", str(2**63)])
