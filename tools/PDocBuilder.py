@@ -14,6 +14,11 @@ from shutil import copyfile, copytree
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
+if __package__:
+    from .CheckPackageDocs import ParseMarkdownNavigation
+else:
+    from CheckPackageDocs import ParseMarkdownNavigation
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "tksbrokerapi"
 DOCS = ROOT / "docs"
@@ -86,6 +91,7 @@ def _CopyGuides(reference: Path) -> None:
     files = (
         "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/1.x/README.md", "docs/1.x/README_RU.md",
         "docs/compatibility-policy.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
+        "tests/test_connector_contract.py",
     )
 
     for name in files:
@@ -95,12 +101,7 @@ def _CopyGuides(reference: Path) -> None:
 
     copytree(DOCS / "media", reference / "docs" / "media")
 
-    # Keep the design links usable offline without bundling the implementation.
-    for name in ("architecture.md", "adr/0001-connectors.md", "adr/0002-target-probability.md"):
-        text = (DOCS / name).read_text(encoding="utf-8")
-        target = reference / "docs" / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(re.sub(r"(\]\((?:\.\./)+tksbrokerapi/\w+)\.py\)", r"\1.html)", text), encoding="utf-8")
+    _CopyDesign(reference / "docs")
 
     for language in ("", "ru"):
         guide = DOCS / language / "migration.md"
@@ -111,10 +112,26 @@ def _CopyGuides(reference: Path) -> None:
         target = reference / "docs" / language / "migration.md"
         preview_link = (reference / page).relative_to(target.parent, walk_up=True).as_posix()
 
-        if f"]({source_link})" not in text or f"`{local_page}`" not in text:
+        links, _ = ParseMarkdownNavigation(text)
+
+        if source_link not in links or f"`{local_page}`" not in text:
             raise ValueError(f"Missing API reference in {guide}")
 
         target.write_text(text.replace(f"]({source_link})", f"]({preview_link})"), encoding="utf-8")
+
+
+def _CopyDesign(destination: Path) -> None:
+    """Keep the design and its decisions connected to the generated module pages."""
+
+    guides = [DOCS / name for name in ("architecture.md", "client-lifecycle.md", "connector-contract.md")]
+    guides.extend(sorted((DOCS / "adr").glob("*.md")))
+
+    for guide in guides:
+        text = guide.read_text(encoding="utf-8")
+        target = destination / guide.relative_to(DOCS)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        text = re.sub(r"(\]\((?:\.\./)+tksbrokerapi/(?:\w+/)*\w+)\.py\)", r"\1.html)", text)
+        target.write_text(text, encoding="utf-8")
 
 
 def _InstallPreview(reference: Path) -> None:
@@ -256,12 +273,13 @@ def _CheckNavigation(reference: Path) -> None:
         docs = reference / "docs"
         guide = docs / directory.relative_to(reference) / "migration.md"
         guide_text = guide.read_text(encoding="utf-8")
+        guide_links, guide_images = ParseMarkdownNavigation(guide_text)
         notes = (docs / "ru" if directory == russian else reference) / "CHANGELOG.md"
         graphic = docs / "media" / "TKSBrokerAPI-architecture.svg"
         manual = docs / "1.x" / ("README_RU.md" if directory == russian else "README.md")
         api = (directory / "tksbrokerapi.html").relative_to(guide.parent, walk_up=True).as_posix()
 
-        if f"({api})" not in guide_text:
+        if api not in guide_links:
             raise ValueError(f"Missing API reference in {guide}")
 
         for target in (notes, graphic, guide, manual):
@@ -270,7 +288,8 @@ def _CheckNavigation(reference: Path) -> None:
             if not target.is_file() or f'href="{link}"' not in landing:
                 raise ValueError(f"Missing {link} in the API reference for {guide}")
 
-            if target in (notes, graphic) and f"({target.relative_to(guide.parent, walk_up=True).as_posix()})" not in guide_text:
+        for target, targets in ((notes, guide_links), (graphic, {src for _, src in guide_images})):
+            if target.relative_to(guide.parent, walk_up=True).as_posix() not in targets:
                 raise ValueError(f"Missing {target.name} in {guide}")
 
 
@@ -300,7 +319,7 @@ class _PageLinks(HTMLParser):
 
 
 def _CheckLinks(reference: Path) -> None:
-    """Check local HTML fragments and the files linked by API pages and inline Markdown links."""
+    """Check local HTML fragments and the files linked by API pages and Markdown guides."""
 
     anchors = {}
     links = {}
@@ -313,7 +332,8 @@ def _CheckLinks(reference: Path) -> None:
         links[path] = page.links
 
     for path in reference.rglob("*.md"):
-        links[path] = set(re.findall(r"\]\(([^ )\n]+)", path.read_text(encoding="utf-8")))
+        guide_links, guide_images = ParseMarkdownNavigation(path.read_text(encoding="utf-8"))
+        links[path] = guide_links | {src for _, src in guide_images}
 
     for path, urls in sorted(links.items()):
         for url in sorted(urls):

@@ -169,7 +169,7 @@ jobs:
       - name: Build the reference and check user guides against the package
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
         run: |
-          python -m pip install -c requirements-tools.txt pdoc
+          python -m pip install -c requirements-tools.txt pdoc markdown-it-py
           python tools/PDocBuilder.py
           for reference in .artifacts/api-reference .artifacts/api-reference/ru; do
             for page in index.html tksbrokerapi.html search.js; do

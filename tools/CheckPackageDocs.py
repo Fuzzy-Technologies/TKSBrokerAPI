@@ -18,7 +18,7 @@ def ReadPinned(revision: str, path: str) -> bytes:
 
     result = subprocess.run(
         ["git", "cat-file", "blob", f"{revision}^{{commit}}:{path}"], cwd=ROOT, capture_output=True,
-        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        check=False, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
     )
 
     if result.returncode:
@@ -27,7 +27,7 @@ def ReadPinned(revision: str, path: str) -> bytes:
     return result.stdout
 
 
-def _Navigation(text: str) -> tuple[set[str], set[tuple[str, str]]]:
+def ParseMarkdownNavigation(text: str) -> tuple[set[str], set[tuple[str, str]]]:
     """Collect Markdown links and images separately, ignoring examples and HTML comments."""
 
     from markdown_it import MarkdownIt
@@ -57,7 +57,7 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
     revision = pin[1]
     raw = f"https://raw.githubusercontent.com/{REPOSITORY}/{revision}/{LOGO}"
 
-    hyperlinks, images = _Navigation(card)
+    hyperlinks, images = ParseMarkdownNavigation(card)
 
     if ("TKSBrokerAPI Logo", raw) not in images or not read(revision, LOGO).startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError(f"Missing pinned PNG logo at {revision}")
@@ -78,7 +78,7 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
         if path != "docs/1.x/README.md" and f"{BLOB}/{revision}/{path}" not in hyperlinks:
             missing.append(f"package -> {path}")
 
-        document, _ = _Navigation(read(revision, path).decode("utf-8"))
+        document, _ = ParseMarkdownNavigation(read(revision, path).decode("utf-8"))
         missing.extend(f"{path} -> {target}" for target in targets if target not in document)
 
     # The guides link to the package directory. Its marker is intentionally empty.

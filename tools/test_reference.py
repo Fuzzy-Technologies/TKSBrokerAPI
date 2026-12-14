@@ -10,6 +10,14 @@ import PDocBuilder as builder
 import pytest
 
 
+def test_ImportBuilderAsModule() -> None:
+    """Keep the builder importable through the tools package as well as by script path."""
+
+    from tools import PDocBuilder
+
+    assert PDocBuilder.ROOT == builder.ROOT, "The module import changed the source directory"
+
+
 def test_LegacyGuideTopics() -> None:
     """Keep the paired 1.x inventories and their local contents links intact during the 2.0 migration."""
 
@@ -62,7 +70,40 @@ def test_NestedModuleLinks(tmp_path: Path) -> None:
         '<a href="https://example.invalid/data">External</a><!-- <img src="stale.svg"> -->',
         encoding="utf-8",
     )
+    (nested / "guide.md").write_text(
+        "[Read][market]\n\n[market]: ../../market.html#Market.Read\n\n"
+        "<!-- [Comment](missing.md) -->\n\n"
+        "`[Inline example](missing.md)`\n\n"
+        "```markdown\n[Fenced example](missing.md)\n```\n",
+        encoding="utf-8",
+    )
     builder._CheckLinks(tmp_path)
+
+
+def test_OfflineDesignLinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Include the decision index, facade ADR and referenced guides with nested API links."""
+
+    docs = tmp_path / "source"
+    (docs / "adr").mkdir(parents=True)
+    (docs / "architecture.md").write_text("[Facade](adr/0008-broker-facade.md)", encoding="utf-8")
+    (docs / "adr" / "README.md").write_text("[Facade](0008-broker-facade.md)", encoding="utf-8")
+    (docs / "adr" / "0008-broker-facade.md").write_text(
+        "[Client lifecycle](../client-lifecycle.md) · [Operation](../connector-contract.md)", encoding="utf-8",
+    )
+    (docs / "client-lifecycle.md").write_text("# Owning a connector session", encoding="utf-8")
+    (docs / "connector-contract.md").write_text(
+        "[Adapter](../tksbrokerapi/connectors/tinvest/portfolio.py)", encoding="utf-8",
+    )
+    monkeypatch.setattr(builder, "DOCS", docs)
+    preview = tmp_path / "preview"
+    adapter = preview / "tksbrokerapi" / "connectors" / "tinvest" / "portfolio.html"
+    adapter.parent.mkdir(parents=True)
+    adapter.touch()
+
+    builder._CopyDesign(preview / "docs")
+
+    assert (preview / "docs" / "adr" / "README.md").is_file(), "The offline preview lost its decision index"
+    builder._CheckLinks(preview)
 
 
 def test_LanguageSwitchFollowsTheSelectedMember() -> None:
@@ -102,6 +143,7 @@ assert.equal(link.href, "file:///preview/ru/domain/market.html");
     ("market.html", '<a href="../%2E%2E/secret.txt">Outside</a>', "Missing local target"),
     ("architecture.md", "[Design](adr/missing.md)", "Missing local target"),
     ("migration.md", "[API](market.html#OldName)", "Unknown API anchor"),
+    ("migration.md", "[API][ref]\n\n[ref]: market.html#OldName", "Unknown API anchor"),
 ])
 def test_BrokenPreviewLinks(tmp_path: Path, file: str, content: str, problem: str) -> None:
     """A missing file or stale HTML fragment must prevent replacement of the good preview."""

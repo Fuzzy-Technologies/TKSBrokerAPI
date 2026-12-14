@@ -77,8 +77,9 @@
                     through a provider-neutral interface. Use the same snapshot for multiple reports without another broker request.</p>
             {% endif %}
             <h2>{{ "С чего начать" if ru else "Where to start" }}</h2>
+            {% set portfolio = 'tksbrokerapi/tinvest.html#TInvest.ReadPortfolio' if 'tksbrokerapi.tinvest' in all_modules else 'tksbrokerapi/connectors/tinvest/portfolio.html#OpenTInvestPortfolio' %}
             <ul>
-                <li><a href="tksbrokerapi/connectors/tinvest/portfolio.html#OpenTInvestPortfolio">{{ "Получить портфель Т-Инвестиций" if ru else "Read a T-Invest portfolio" }}</a></li>
+                <li><a href="{{ portfolio }}">{{ "Получить портфель Т-Инвестиций" if ru else "Read a T-Invest portfolio" }}</a></li>
                 <li><a href="tksbrokerapi/connectors/contract.html#PortfolioSnapshot">{{ "Проверить позиции в портфеле" if ru else "Inspect portfolio positions" }}</a></li>
                 <li><a href="tksbrokerapi/presentation/renderers.html#Renderers">{{ "Выбрать формат отчёта" if ru else "Choose a report format" }}</a></li>
                 <li><a href="tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer">{{ "Продолжить работу с клиентом 1.x" if ru else "Use the existing 1.x client interface" }}</a></li>
