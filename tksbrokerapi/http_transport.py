@@ -66,6 +66,17 @@ def _JSONValue(value: object) -> object:
     raise TypeError("Request values must already use JSON wire types")
 
 
+class _CompleteRedirect(requests.RequestException):
+    """Return a complete redirect before Requests prepares Response.next despite allow_redirects=False."""
+
+
+def _StopRedirect(received: requests.Response, **_options: object) -> None:
+    """Leave Location untouched for the decoder without interpreting it as another request."""
+
+    if received.is_redirect:
+        raise _CompleteRedirect(response=received)
+
+
 class HTTPTransport:
     """Bind one endpoint and one owned session to a provider's JSON response handler."""
 
@@ -175,11 +186,14 @@ class HTTPTransport:
 
                 try:
                     # Request hooks replace session hooks. Retain the caller's handlers exactly once.
-                    hooks = [BufferResponse, *self._session.hooks.get("response", ())]
+                    hooks = [BufferResponse, *self._session.hooks.get("response", ()), _StopRedirect]
                     response = self._session.request(
                         method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
                         proxies=self._proxies.copy(), allow_redirects=False, hooks={"response": hooks},
                     )
+
+                except _CompleteRedirect as redirect:
+                    response = redirect.response
 
                 except requests.RequestException as error:
                     if response is None:

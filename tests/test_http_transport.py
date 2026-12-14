@@ -19,11 +19,12 @@ _ROUTE = "/tinkoff.public.invest.api.contract.v1.OperationsService/GetPortfolio"
 class RecordingAdapter(requests.adapters.HTTPAdapter):
     """Provide deterministic HTTP responses below the Session redirect handler."""
 
-    def __init__(self, status=200):
+    def __init__(self, status=200, *, location=_ENDPOINT + "/other"):
         """Keep all sent requests and count resource releases."""
 
         super().__init__()
         self.status = status
+        self.location = location
         self.sent = []
         self.closed = 0
 
@@ -39,7 +40,7 @@ class RecordingAdapter(requests.adapters.HTTPAdapter):
         response._content_consumed = True
 
         if 300 <= self.status < 400:
-            response.headers["Location"] = _ENDPOINT + "/other"
+            response.headers["Location"] = self.location
 
         return response
 
@@ -141,6 +142,65 @@ def test_RedirectStopsAfterOneSend(endpoint, status):
     assert adapter.max_retries.total == 0, "A hidden adapter retry can replay the request."
     assert decoder.call_args.args[0].status_code == status, "The result handler did not see the original response."
     assert adapter.closed == 1, "The failing request leaked its session."
+
+
+@pytest.mark.parametrize("location", [TKS_PRODUCTION_REST_URL, "https://[broken.invalid", "/fran\xe7ais"])
+def test_RedirectKeepsStatusWithoutParsingLocation(location):
+    """Keep the original response even if Requests cannot construct an unused redirect target."""
+
+    adapter = RecordingAdapter(307, location=location)
+    session = _Session(adapter)
+    observed = []
+    decoder = Mock(return_value={})
+
+    def Observe(received, **kwargs):
+        """Track the original response and provide a quota hint to the transport."""
+
+        observed.append(received)
+        received.close = Mock(wraps=received.close)
+        received.headers["Retry-After"] = "9"
+
+        return received
+
+    session.hooks["response"].append(Observe)
+
+    with (
+        HTTPTransport(TKS_SANDBOX_REST_URL, decode=decoder, session_factory=lambda: session) as transport,
+        pytest.raises(TransportError) as failure,
+    ):
+        transport.Post(TKS_SANDBOX_REST_URL + _ROUTE, {})
+
+    error = failure.value
+    assert error.kind is TransportErrorKind.UNEXPECTED_STATUS and error.status_code == 307, "Redirect status was lost"
+    assert error.rate_limit == RateLimitHeaders(retry_after=9), "The observer's response headers were lost"
+    assert error.__context__ is None and location not in str(error), "The redirect target escaped into diagnostics"
+    assert len(adapter.sent) == adapter.closed == len(observed) == 1, "Redirect replayed or skipped the observer"
+    response = observed[0]
+    decoder.assert_called_once_with(response)
+    response.close.assert_called_once_with()
+    assert response.headers["Location"] == location and response.next is None, "An unused redirect was prepared"
+
+
+def test_RedirectPreservesObserverFailure():
+    """Keep a caller's own validation exception separate from redirect handling."""
+
+    adapter = RecordingAdapter(307)
+    session = _Session(adapter)
+    error = ValueError("observer failure")
+    observer = Mock(side_effect=error)
+    session.hooks["response"].append(observer)
+    decoder = Mock()
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: session) as transport,
+        pytest.raises(ValueError) as failure,
+    ):
+        transport.Post(_ENDPOINT + _ROUTE, {})
+
+    assert failure.value is error, "Redirect handling hid the observer's exception"
+    assert len(adapter.sent) == adapter.closed == 1, "A failed observer caused a retry or session leak"
+    observer.assert_called_once()
+    decoder.assert_not_called()
 
 
 @pytest.mark.parametrize("url", [
