@@ -153,32 +153,44 @@ class HTTPTransport:
         elif body is not None:
             raise ValueError("GET requests cannot carry a body")
 
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("The broker transport is closed")
+        response = None
+        interrupted = False
 
-            adapter = self._session.get_adapter(url)
+        def BufferResponse(received: requests.Response, **_options: object) -> None:
+            """Keep headers before Requests reads a body or prepares an unfollowed redirect."""
 
-            if isinstance(adapter, requests.adapters.HTTPAdapter) and adapter.max_retries.total != 0:
-                raise ValueError("The HTTP adapter must not perform automatic retries")
-
-            interrupted = False
-
-            try:
-                response = self._session.request(
-                    method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
-                    proxies=self._proxies.copy(), allow_redirects=False,
-                )
-
-            except requests.RequestException as error:
-                response = error.response
-                interrupted = True
-
-        # Raise outside the handler so neither request details nor partial JSON are chained.
-        if response is None:
-            raise TransportError(TransportErrorKind.NETWORK)
+            nonlocal response
+            response = received
+            _ = received.content
 
         try:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("The broker transport is closed")
+
+                adapter = self._session.get_adapter(url)
+
+                if isinstance(adapter, requests.adapters.HTTPAdapter) and adapter.max_retries.total != 0:
+                    raise ValueError("The HTTP adapter must not perform automatic retries")
+
+                try:
+                    # Request hooks replace session hooks. Retain the caller's handlers exactly once.
+                    hooks = [BufferResponse, *self._session.hooks.get("response", ())]
+                    response = self._session.request(
+                        method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
+                        proxies=self._proxies.copy(), allow_redirects=False, hooks={"response": hooks},
+                    )
+
+                except requests.RequestException as error:
+                    if response is None:
+                        response = error.response
+
+                    interrupted = True
+
+            # Raise outside the handler so neither request details nor partial JSON are chained.
+            if response is None:
+                raise TransportError(TransportErrorKind.NETWORK)
+
             if not interrupted:
                 try:
                     result = self._decode(response)
@@ -198,7 +210,8 @@ class HTTPTransport:
             raise TransportError(TransportErrorKind.INVALID_PAYLOAD, status_code=response.status_code, rate_limit=hints)
 
         finally:
-            response.close()
+            if response is not None:
+                response.close()
 
     def Post(self, url: str, body: Mapping[str, object]) -> Mapping[str, object]:
         """Implement the connector's portfolio transport interface."""

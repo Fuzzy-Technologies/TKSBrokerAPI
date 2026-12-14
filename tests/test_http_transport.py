@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 import requests
+from urllib3.exceptions import DecodeError, ProtocolError, ReadTimeoutError
 
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
@@ -63,6 +64,8 @@ def test_PreparedMessagesAndLifecycle():
 
     adapter = RecordingAdapter()
     session = _Session(adapter)
+    observed = []
+    session.hooks["response"].append(lambda response, **kwargs: observed.append(response.status_code))
     factory = Mock(return_value=session)
     headers = {"Authorization": "Bearer synthetic"}
     transport = HTTPTransport(_ENDPOINT + "/", decode=requests.Response.json, headers=headers, session_factory=factory)
@@ -92,6 +95,7 @@ def test_PreparedMessagesAndLifecycle():
 
     transport.Close()
     assert adapter.closed == 1, "The owned session was closed more than once."
+    assert observed == [200, 200, 200], "An existing response hook was lost or registered more than once"
 
     with pytest.raises(RuntimeError, match="closed"):
         transport.Post(route, {})
@@ -262,6 +266,65 @@ def test_InterruptedExchange(status, kind):
     if response is not None:
         assert error.rate_limit == RateLimitHeaders(retry_after=7), "The valid delay was lost"
         response.raw.close.assert_called_once()
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (200, TransportErrorKind.INVALID_PAYLOAD),
+    (307, TransportErrorKind.UNEXPECTED_STATUS),
+    (429, TransportErrorKind.RATE_LIMIT),
+    (503, TransportErrorKind.SERVER),
+])
+@pytest.mark.parametrize("error_type", [ProtocolError, DecodeError, ReadTimeoutError])
+def test_InterruptedBodyAfterHeaders(status, kind, error_type):
+    """Keep the received status when Requests raises a body error without a response attribute."""
+
+    def InterruptedStream(*args, **kwargs):
+        """Simulate a real stream ending after a prefix that already looks like complete JSON."""
+
+        yield b"{}"
+
+        if error_type is ReadTimeoutError:
+            raise ReadTimeoutError(None, _ENDPOINT, "private timeout")
+
+        raise error_type("private body")
+
+    response = requests.Response()
+    response.status_code = status
+    response.url = _ENDPOINT + _ROUTE
+    response.headers["Retry-After"] = "9"
+
+    if status == 307:
+        response.headers["Location"] = _ENDPOINT + "/other"
+
+    response.raw = Mock()
+    response.raw._original_response = None
+    response.raw.stream.side_effect = InterruptedStream
+    adapter = RecordingAdapter()
+    adapter.send = Mock(return_value=response)
+    session = _Session(adapter)
+
+    def ReadContent(received, **kwargs):
+        """A session observer may try to read the body before returning control."""
+
+        _ = received.content
+
+    session.hooks["response"].append(ReadContent)
+    decoder = Mock(return_value={})
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: session) as transport,
+        pytest.raises(TransportError) as failure,
+    ):
+        transport.Post(response.url, {})
+
+    error = failure.value
+    assert (error.kind, error.status_code) == (kind, status), "Reading the body discarded the HTTP status"
+    assert error.rate_limit == RateLimitHeaders(retry_after=9), "The response delay was lost during the read"
+    assert error.__context__ is None and "private" not in str(error), "The raw stream error was disclosed"
+    adapter.send.assert_called_once()
+    response.raw.close.assert_called_once()
+    response.raw.stream.assert_called_once()
+    decoder.assert_not_called()
 
 
 @pytest.mark.parametrize(("status", "malformed", "expected"), [
