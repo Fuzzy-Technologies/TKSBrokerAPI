@@ -16,6 +16,7 @@ from tksbrokerapi.ledger import (
     ReconcileLedger,
     UnresolvedHistory,
 )
+from tksbrokerapi.projections import Deal, DealKind, QueryDeals
 
 CHANGE = datetime(2024, 3, 1, tzinfo=UTC)
 BUY = Posting(
@@ -163,3 +164,50 @@ def test_InvalidPostingNeverProducesTotals(change):
 
     with pytest.raises(ValueError):
         ReconcileLedger("demo", [replace(BUY, **change)])
+
+
+@pytest.mark.parametrize("reply", [{}, "", b"", bytearray(), memoryview(b""), None])
+def test_InvalidWindowCannotBecomeZeroCash(reply):
+    """Distinguish a missing or malformed response from a successful empty posting stream."""
+
+    with pytest.raises(UnresolvedHistory, match="posting"):
+        ReconcileLedger("demo", reply)
+
+    empty = ReconcileLedger("demo", iter(()))
+    assert not empty.movements and not empty.totals, "A valid empty stream produced cash movements"
+
+
+@pytest.mark.parametrize("fee", [Decimal(0), Decimal("-0.000000001")])
+def test_DealProjectionPreservesReplayedBondCashAcrossLotRevision(fee):
+    """Reconcile both sides of a lot revision before projecting fees in a separate currency."""
+
+    old = LotPeriod("bond", CHANGE - timedelta(days=1), CHANGE, 10)
+    current = LotPeriod("bond", CHANGE, CHANGE + timedelta(days=1), 1)
+    first = replace(
+        BUY, instrument_id="bond", units=10, payment=Decimal("-1005.25"),
+        accrued_interest=Decimal("5.25"), accrued_in_payment=True,
+    )
+    second = replace(
+        first, operation_id="operation-3", event_key="fill-2", occurred_at=CHANGE,
+        payment=Decimal(-1000), accrued_in_payment=False,
+    )
+    charge = replace(FEE, instrument_id="bond", currency="USD", payment=fee)
+    replay = (replace(first, operation_id="revised-fill"), replace(charge, operation_id="revised-fee"))
+    ledger = ReconcileLedger("demo", [first, charge, second, *replay], lot_history=[current, old])
+    fills = [row for row in ledger.movements if row.posting.kind is PostingKind.BUY]
+    assert [row.Lots for row in fills] == [1, 10], "Historical lots crossed the revision boundary"
+    assert [row.posting.units for row in fills] == [10, 10], "A lot revision changed executed units"
+    rub, usd = ledger.totals
+    assert (rub.clean, rub.accrued, rub.amount) == (
+        Decimal(-2000), Decimal("-10.50"), Decimal("-2010.50"),
+    ), "An overlapping window changed the bond debit"
+    assert rub.posted_fees is None and usd.posted_fees == fee, "Fees crossed currency boundaries"
+
+    projection = QueryDeals(
+        Deal(row.posting.event_key, DealKind(row.posting.kind), row, posted=True)
+        for row in ledger.movements
+    )
+    summary = projection.data["summary"]
+    assert summary["buyTotal"] == {"rub": Decimal("-2010.50")}, "The query counted accrued interest twice"
+    assert summary["brokerCom"] == {"usd": fee}, "A fee was omitted or posted twice"
+    assert summary["opsCount"] == 2 and len(projection.data["operations"]) == 3, "Replay changed execution counts"

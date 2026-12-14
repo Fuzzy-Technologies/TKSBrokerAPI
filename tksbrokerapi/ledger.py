@@ -253,6 +253,9 @@ def ReconcileLedger(
     if not isinstance(account_id, str) or not account_id.strip():
         raise ValueError("an account scope is required")
 
+    if not isinstance(postings, Iterable) or isinstance(postings, (Mapping, str, bytes, bytearray, memoryview)):
+        raise UnresolvedHistory("expected a stream of normalized postings")
+
     terms = tuple(lot_history)
 
     for period in terms:
