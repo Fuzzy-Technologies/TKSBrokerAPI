@@ -5631,13 +5631,18 @@ class TinkoffBrokerServer:
         """
         Method for parsing and show all available user's data (`accountId`s, common user information, margin status and tariff connections limit).
 
+        In each margin record, `diff` is the broker's `amountOfMissingFunds`. The historical `missing` key
+        holds the selected account's total cash in that currency, including reserved funds. It remains
+        `None` for other accounts or when the balance is unavailable.
+
         See also: `OverviewAccounts()`, `RequestAccounts()`, `RequestUserInfo()`, `RequestMarginStatus()` and `RequestTariffLimits()` methods.
 
         :param show: if `False` then only dictionary returns, if `True` then also print user's data to log.
         :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
         :return: dict with raw parsed data from server and some calculated statistics about it.
         """
-        overview = self.Overview(show=False)  # Request current user portfolio for the ability to calculate missing funds
+
+        overview = self.Overview(show=False)
         rawUserInfo = self.RequestUserInfo()  # Raw response with common user info
         overviewAccount = self.OverviewAccounts(show=False)  # Raw and parsed accounts data
         rawAccounts = overviewAccount["rawAccounts"]  # Raw response with user accounts data
@@ -5739,7 +5744,7 @@ class TinkoffBrokerServer:
                     for label, key in (
                         ("Liquid portfolio", "liquid"), ("Margin starting", "start"),
                         ("Margin minimum", "min"), ("Margin difference", "diff"),
-                        ("Sufficiency level", "level"), ("Not covered funds", "missing"),
+                        ("Sufficiency level", "level"), ("Total cash balance", "missing"),
                     ):
                         value = margin[key]
                         if value is None:
