@@ -21,6 +21,8 @@
 
 The bot monitors the volumes of Buyers and Sellers in the orders book (DOM), looks for anomalies in the number series of volumes and notifies in Telegram. The notification contains: the current price and prices with anomaly volumes.
 
+The detector uses read-only broker data. Its sole action is sending a Telegram alert when it detects an anomaly.
+
 The following screenshot illustrates the Depth of Market with the volumes of offers of buyers and sellers, which a trader can visually take as anomalies:
 
 <a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
@@ -29,9 +31,9 @@ The following screenshot illustrates the Depth of Market with the volumes of off
 
 Main steps: 
 
-- The script enters the market on schedule, e.g. crontab format: `timeToWork: "*/2 10-21 * * 1-5"` (at every 2nd minute past every hour from 10 through 22 (including) on every day-of-week from Monday through Friday). See also [another examples](https://crontab.guru/#*/2_10-21_*_*_1-5).
+- The script scans on the schedule set by `timeToWorkWeekdays`. For example, `"*/2 10-21 * * 1-5"` runs every two minutes from 10:00 through 21:58 on weekdays. [Crontab examples](https://crontab.guru/#*/2_10-21_*_*_1-5)
 
-- In a parallel (multiprocessing) conveyor mode, it requests data on the state of the order book for the specified instruments and with the specified depth of the order book (`depth <= 50`).
+- Parallel threads read the selected instruments' order books at the configured depth (`depth <= 50`).
 
 - For each order book, it searches for all current anomalies in the volumes of Sellers and Buyers (filtering by [Hampel method](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample_EN.ipynb) along the entire length of the current DOM).
 
@@ -125,12 +127,9 @@ How you can find Chat ID for `chatId` variable:
       - starts iteration over all tickers, splits them into sets,
       - each set sends to its own pipeline for parallelization.
 
-* The `TradeScenario()` class contains methods for implementing the trading scenario logic. It has two important methods: `Run()` and `Steps()`.
-    - `Run()` is a runner of trade steps for all given instruments tickers.
-    - `Steps()` is a section for implementing the steps of the trading scenario for one current instrument.
-
-
-🚀 Good luck for you in trade automation! And profit!
+* The `TradeScenario()` class runs the detector. `Run()` scans the specified tickers. `Steps()` detects anomalies and attempts delivery for the current ticker.
+    - `anomalies` contains the findings grouped by `buyers` and `sellers`. Empty lists mean no anomaly was detected. `None` means detection was unavailable.
+    - `notification` records `sent`, `failed` or `not_attempted`. A delivery failure leaves the findings intact. The summary `result` is `partial` when an anomaly was detected and delivery could not be confirmed.
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
@@ -161,6 +160,8 @@ How you can find Chat ID for `chatId` variable:
 
 Бот следит за объёмами покупателей и продавцов в биржевом стакане, ищет аномалии в числовом ряду объёмов и оповещает о них в Телеграм. Оповещение содержит: текущую цену инструмента и цены с аномальными объёмами.
 
+Детектор только читает данные брокера. При обнаружении аномалии он отправляет оповещение в Telegram.
+
 Следующий скриншот иллюстрирует стакан цен с объёмами предложений продавцов и покупателей, которые трейдер визуально может принять за аномалии:
 
 <a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
@@ -169,9 +170,9 @@ How you can find Chat ID for `chatId` variable:
 
 Основные шаги: 
 
-- Скрипт выходит на рынок по расписанию, например, в формате crontab: `timeToWork: "*/2 10-21 * * 1-5"` (c 10:00 утра до 22:00 вечера (включительно) в будние дни, каждые 2 минуты). Можете посмотреть другие [примеры](https://crontab.guru/#*/2_10-21_*_*_1-5).
+- Скрипт проверяет стаканы по расписанию `timeToWorkWeekdays`. Например, `"*/2 10-21 * * 1-5"` запускает проверку каждые две минуты с 10:00 до 21:58 по будням. [Примеры crontab](https://crontab.guru/#*/2_10-21_*_*_1-5)
 
-- В параллельном (мультипроцессном) конвейерном режиме скрипт запрашивает данные по состоянию биржевого стакана по указанным инструментам и с указанной глубиной стакана (`depth <= 50`).
+- Параллельные потоки читают стаканы выбранных инструментов с заданной глубиной (`depth <= 50`).
 
 - Для каждого стакана скрипт ищет все текущие аномалии в объёмах продавцов и покупателей (фильтрация [методом Хампеля](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample.ipynb) по всей длине текущего стакана).
 
@@ -265,11 +266,8 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
       - запускает итерацию по всем тикерам, разбивает их на наборы,
       - каждый набор отправляет на свой конвейер для параллелизации.
 
-* Класс `TradeScenario()` содержит методы для реализации логики торгового сценария. Он содержит два основных метода: `Run()` и `Steps()`.
-    - `Run()` — это метод для запуска сценария итеративно по всем указанным тикерам инструментов.
-    - `Steps()` — это раздел с описанием, реализацией и запуском отдельных шагов торгового сценария для одного указанного инструмента.
-
-
-🚀 Успехов вам в автоматизации биржевой торговли! И профита!
+* Класс `TradeScenario()` запускает детектор. Метод `Run()` проверяет указанные тикеры. Метод `Steps()` ищет аномалии и отправляет оповещение для текущего тикера.
+    - `anomalies` содержит находки по сторонам `buyers` и `sellers`. Пустые списки означают, что аномалий нет. `None` означает, что проверка была недоступна.
+    - `notification` хранит один из статусов `sent`, `failed` или `not_attempted`. При сбое доставки найденные аномалии сохраняются. Сводное поле `result` содержит `partial`, если аномалия обнаружена, а доставка оповещения осталась неподтверждённой.
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
