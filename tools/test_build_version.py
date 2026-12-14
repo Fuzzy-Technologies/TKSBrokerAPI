@@ -1,5 +1,6 @@
 """Check source checkout and source archive version derivation without broker dependencies."""
 
+import re
 import runpy
 import shutil
 import sys
@@ -80,12 +81,14 @@ def test_RejectInconsistentArchiveVersions(checkout, version):
 
 
 def test_DevelopmentProjectLinks():
-    """Keep the PyPI links on the branch that contains both editions of the 2.0 guides."""
+    """Keep the PyPI links on one immutable revision of both 2.0 guides."""
 
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     card = project["readme"]["text"]
-    base = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop"
+    revision = project["urls"]["Homepage"].split("/")[-2]
+    assert re.fullmatch(r"[a-f0-9]{40}", revision), "PyPI must not follow a moving documentation branch"
+    base = f"https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/{revision}"
     assert project["urls"]["Homepage"] == f"{base}/README.md", "The project overview must open in English"
 
     for path in (
@@ -96,6 +99,6 @@ def test_DevelopmentProjectLinks():
         assert (root / path).is_file(), f"The linked document {path} is missing"
 
     logo = "docs/media/TKSBrokerAPI-Logo-neon.png"
-    raw = "https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/develop"
+    raw = f"https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/{revision}"
     assert f"![TKSBrokerAPI Logo]({raw}/{logo})" in card, "The PyPI card must embed the raw logo"
     assert (root / logo).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "The PyPI logo must be a PNG"
