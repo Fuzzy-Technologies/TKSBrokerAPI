@@ -2,7 +2,7 @@
 
 [Документация на русском](#Детектор-аномальных-объёмов)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -23,7 +23,7 @@ The bot monitors the volumes of Buyers and Sellers in the orders book (DOM), loo
 
 The following screenshot illustrates the Depth of Market with the volumes of offers of buyers and sellers, which a trader can visually take as anomalies:
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#Module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Concept
 
@@ -63,22 +63,25 @@ Main steps:
 
 - Connect to the specified TG-bot by token and send a notification through it.
 
-  <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#Module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Bot launch
 
-All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and [`secrets.yaml`](./secrets.yaml), which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py). 
+Create the local file from [the empty credential template](./secrets.example.yaml) before the first run. The command below uses exclusive creation, so it leaves an existing local file intact. Keep the template free of credentials. The example reads `secrets.yaml` even if you supply credentials through environment variables.
 
-Use Python 3.12 or 3.13. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
+All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and `secrets.yaml`, which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py).
+
+Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
+git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
 git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 
@@ -86,7 +89,7 @@ If you're using default names `config.yaml` and `secrets.yaml`, then they can be
 
 ### Auth
 
-All critical secrets must store locally in [`secrets.yaml`](./secrets.yaml) file. You can define there some parameters:
+Use environment variables or the ignored local `secrets.yaml` file. The following settings are available.
 
 * `userToken` — place here the Tinkoff Investment API token (`t.*****`) or stay it empty and use `TKS_API_TOKEN` environment variable;
 * `userAccount` — place here the `accountId` of Tinkoff Investment broker account or stay it empty and use `TKS_ACCOUNT_ID` environment variable;
@@ -95,7 +98,7 @@ All critical secrets must store locally in [`secrets.yaml`](./secrets.yaml) file
 
 How to create the Tinkoff Investment API token [see here](https://tinkoff.github.io/investAPI/token/). After creating token, store it to `userToken` variable in `secrets.yaml` or in `TKS_API_TOKEN` environment variable.
 
-You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
+You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --sandbox --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
 
 How to create new Telegram bot and receive token [see here](https://core.telegram.org/bots/features#botfather). After creating bot, store its token to `botToken` variable in `secrets.yaml` or in `TKS_BOT_TOKEN` environment variable. See also, Telegram [auth and some examples](https://core.telegram.org/bots/api#authorizing-your-bot).
 
@@ -139,7 +142,7 @@ How you can find Chat ID for `chatId` variable:
 
 [See doc in English](#Anomaly-Volumes-Detector)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README_RU.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -160,7 +163,7 @@ How you can find Chat ID for `chatId` variable:
 
 Следующий скриншот иллюстрирует стакан цен с объёмами предложений продавцов и покупателей, которые трейдер визуально может принять за аномалии:
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md#Как-Python-API-через-импорт-модуля-TKSBrokerAPI" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Концепция
 
@@ -200,22 +203,25 @@ How you can find Chat ID for `chatId` variable:
 
 - Скрипт подключается к указанному ТГ-боту по токену и отправляет через него оповещение.
 
-  <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md#Как-Python-API-через-импорт-модуля-TKSBrokerAPI" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Запуск бота
 
-Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и [`secrets.yaml`](./secrets.yaml), которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py). 
+Перед первым запуском создай локальный файл из [шаблона без ключей](./secrets.example.yaml). Команда ниже сохраняет существующий локальный файл. Оставь шаблон пустым. Пример читает `secrets.yaml`, даже если токен и идентификатор счёта заданы через переменные окружения.
 
-Используйте Python 3.12 или 3.13. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
+Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и `secrets.yaml`, которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py).
+
+Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
+git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
 git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 
@@ -223,7 +229,7 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
 
 ### Авторизация
 
-Все критичные секреты должны храниться локально в файле [`secrets.yaml`](./secrets.yaml). Вы можете определить там некоторые параметры:
+Все критичные секреты должны храниться локально в файле `secrets.yaml`. Вы можете определить там некоторые параметры:
 
 * `userToken` — укажите здесь свой API-токен от Тинькофф Инвестиции (`t.*****`) или оставьте пустую строку и используйте переменную окружения `TKS_API_TOKEN`;
 * `userAccount` — укажите здесь свой `accountId`, это счёт пользователя в Тинькофф Инвестиции, или оставьте пустую строку и используйте переменную окружения `TKS_ACCOUNT_ID`;
@@ -232,7 +238,7 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
 
 Как создать API-токен в Тинькофф Инвестиции, смотрите [по ссылке](https://tinkoff.github.io/investAPI/token/). После создания токена, сохраните его в переменной `userToken` (в `secrets.yaml`) или в переменной окружения `TKS_API_TOKEN`.
 
-Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
+Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --sandbox --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
 
 Как создать нового Телеграм-бота и получить токен для него, смотрите [по ссылке](https://core.telegram.org/bots/features#botfather). После создания бота сохраните его токен в переменной `botToken` (в `secrets.yaml`) или в переменной окружения `TKS_BOT_TOKEN`. Смотрите также [примеры](https://core.telegram.org/bots/api#authorizing-your-bot), как авторизоваться в Телеграм для отправки сообщений.
 

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TKSBrokerAPI projection envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "data", "extensions"],
+  "properties": {
+    "version": {"const": 1},
+    "name": {"$ref": "#/$defs/name"},
+    "data": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z_0-9.-]*$"},
+      "additionalProperties": {"$ref": "#/$defs/value"}
+    },
+    "extensions": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/fields"}
+    }
+  },
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9._-]*$"},
+    "fields": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[^$]"},
+      "additionalProperties": {"$ref": "#/$defs/value"}
+    },
+    "value": {
+      "oneOf": [
+        {"type": ["boolean", "null", "string"]},
+        {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+        {"type": "array", "items": {"$ref": "#/$defs/value"}},
+        {"$ref": "#/$defs/fields"},
+        {
+          "type": "object",
+          "required": ["$decimal"],
+          "additionalProperties": false,
+          "properties": {"$decimal": {"type": "string", "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(E[+-][0-9]+)?$"}}
+        },
+        {
+          "type": "object",
+          "required": ["$integer"],
+          "additionalProperties": false,
+          "properties": {"$integer": {"type": "string", "pattern": "^-?[1-9][0-9]{15,}$"}}
+        },
+        {
+          "type": "object",
+          "required": ["$utc"],
+          "additionalProperties": false,
+          "properties": {"$utc": {"type": "string", "format": "date-time", "pattern": "T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"}}
+        }
+      ]
+    }
+  }
+}

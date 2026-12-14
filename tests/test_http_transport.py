@@ -1,0 +1,268 @@
+"""Exercise the actual Requests preparation and redirect handling without a socket."""
+
+from decimal import Decimal
+from types import MappingProxyType
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from tksbrokerapi.http_transport import HTTPTransport
+from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
+
+_ENDPOINT = "https://broker.invalid/rest"
+_ROUTE = "/tinkoff.public.invest.api.contract.v1.OperationsService/GetPortfolio"
+
+
+class RecordingAdapter(requests.adapters.HTTPAdapter):
+    """Provide deterministic HTTP responses below the Session redirect handler."""
+
+    def __init__(self, status=200):
+        """Keep all sent requests and count resource releases."""
+
+        super().__init__()
+        self.status = status
+        self.sent = []
+        self.closed = 0
+
+    def send(self, request, **kwargs):
+        """Record a prepared HTTP message and supply a synthetic reply."""
+
+        self.sent.append((request, kwargs))
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = self.status
+        response._content = b'{"positions":[]}'
+        response._content_consumed = True
+
+        if 300 <= self.status < 400:
+            response.headers["Location"] = _ENDPOINT + "/other"
+
+        return response
+
+    def close(self):
+        """Count calls from the owning session."""
+
+        self.closed += 1
+        super().close()
+
+
+def _Session(adapter):
+    """Keep normal Requests preparation but replace all HTTPS I/O."""
+
+    session = requests.Session()
+    session.mount("https://", adapter)
+
+    return session
+
+
+def test_PreparedMessagesAndLifecycle():
+    """Reuse the connector's session and preserve canonical bytes and credentials."""
+
+    adapter = RecordingAdapter()
+    session = _Session(adapter)
+    factory = Mock(return_value=session)
+    headers = {"Authorization": "Bearer synthetic"}
+    transport = HTTPTransport(_ENDPOINT + "/", decode=requests.Response.json, headers=headers, session_factory=factory)
+    headers["Authorization"] = "Bearer replacement"
+    body = MappingProxyType({"z": [True, None, {"b": 1, "a": "café"}], "a": "007"})
+    route = _ENDPOINT + _ROUTE
+
+    with transport:
+        assert transport.Post(route, body) == {"positions": []}, "The connector lost the decoded result."
+        transport.Request(" post ", route, {"a": "007", "z": body["z"]})
+        transport.Request("gEt", route + "?page=2")
+
+    factory.assert_called_once_with()
+    assert not session.trust_env, "An ambient .netrc or proxy can override the configured session."
+    first, second, third = [message for message, _ in adapter.sent]
+    assert first.body == second.body == '{"a":"007","z":[true,null,{"a":"café","b":1}]}'.encode(), (
+        "Wire JSON changed with mapping order, text encoding or Python literal formatting."
+    )
+    assert first.headers["Content-Type"] == "application/json", "The request lost its JSON media type."
+    assert first.headers["Authorization"] == "Bearer synthetic", "The session followed an external header mutation."
+    assert (third.method, third.body, third.url) == ("GET", None, route + "?page=2"), "The GET inherited POST data."
+    assert "Content-Type" not in third.headers, "The GET inherited the POST media type."
+
+    for _, options in adapter.sent:
+        assert options["timeout"] == 15 and options["verify"] is True, "The default timeout or TLS policy changed."
+        assert not options["proxies"], "An ambient proxy reached the request."
+
+    transport.Close()
+    assert adapter.closed == 1, "The owned session was closed more than once."
+
+    with pytest.raises(RuntimeError, match="closed"):
+        transport.Post(route, {})
+
+    assert len(adapter.sent) == 3, "A closed session was reused."
+
+
+def test_ExplicitConnectionSettings():
+    """Apply the scoped CA, proxy and timeout without modifying global settings."""
+
+    adapter = RecordingAdapter()
+    proxies = {"https": "https://proxy.invalid:8443"}
+    endpoint = "https://broker.invalid:9443/service"
+
+    with HTTPTransport(
+        endpoint, decode=requests.Response.json, session_factory=lambda: _Session(adapter),
+        timeout=2.5, ca_bundle="/ca/custom.pem", proxies=proxies,
+    ) as transport:
+        proxies.clear()
+        transport.Post(endpoint + _ROUTE, {})
+
+    _, options = adapter.sent[0]
+    assert options["verify"] == "/ca/custom.pem" and options["timeout"] == 2.5, "Custom TLS or timeout was ignored."
+    assert options["proxies"]["https"] == "https://proxy.invalid:8443", "The transport lost its configured proxy."
+
+
+@pytest.mark.parametrize("endpoint", [TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL, _ENDPOINT])
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_RedirectStopsAfterOneSend(endpoint, status):
+    """A redirect cannot replay a write even if the decoder accepts its body."""
+
+    adapter = RecordingAdapter(status)
+    route = endpoint + "/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
+    decoder = Mock(return_value={})
+
+    with (
+        pytest.raises(RuntimeError, match=f"HTTP {status}"),
+        HTTPTransport(endpoint, decode=decoder, session_factory=lambda: _Session(adapter)) as transport,
+    ):
+        transport.Post(route, {"orderId": "synthetic"})
+
+    assert len(adapter.sent) == 1 and adapter.sent[0][0].url == route, "The adapter replayed or rerouted a POST."
+    assert adapter.max_retries.total == 0, "A hidden adapter retry can replay the request."
+    assert decoder.call_args.args[0].status_code == status, "The result handler did not see the original response."
+    assert adapter.closed == 1, "The failing request leaked its session."
+
+
+@pytest.mark.parametrize("url", [
+    "https://broker.invalid.evil.invalid/rest/GetPortfolio",
+    "https://broker.invalid@evil.invalid/rest/GetPortfolio",
+    "https://user:pass@broker.invalid/rest/GetPortfolio",
+    "https://broker.invalid:8443/rest/GetPortfolio",
+    "http://broker.invalid/rest/GetPortfolio",
+    "https://broker.invalid/rest-other/GetPortfolio",
+    "https://broker.invalid//rest/GetPortfolio",
+    "https://broker.invalid/rest//evil.invalid",
+    "https://broker.invalid/rest/../other",
+    "https://broker.invalid/rest/./other",
+    "https://broker.invalid/rest/%2e%2e/other",
+    "https://broker.invalid/rest/a%2fb",
+    "https://broker.invalid/rest/\\other",
+    "https://broker.invalid/rest/GetPortfolio#fragment",
+    "https://broker.invalid/rest/\nother",
+    "//evil.invalid/rest/other",
+])
+def test_RequestCannotEscapeItsEndpoint(url):
+    """Reject ambiguous paths, origins and ports before exposing session credentials."""
+
+    adapter = RecordingAdapter()
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=requests.Response.json, session_factory=lambda: _Session(adapter)) as transport,
+        pytest.raises(ValueError),
+    ):
+        transport.Post(url, {})
+
+    assert not adapter.sent, "An unbound target received a request."
+
+
+@pytest.mark.parametrize("options", [
+    {"timeout": 0}, {"timeout": -1}, {"timeout": True}, {"timeout": float("inf")}, {"timeout": float("nan")},
+    {"ca_bundle": False}, {"ca_bundle": " "}, {"headers": {"Host": "other.invalid"}},
+    {"headers": {"Host ": "other.invalid"}}, {"headers": {"content-Type": "text/plain"}}, {"headers": {"Authorization": "Bearer unsafe\r\nvalue"}},
+])
+def test_InvalidSettingsDoNotCreateASession(options):
+    """Refuse invalid connection settings and conflicting HTTP controls."""
+
+    factory = Mock()
+
+    with pytest.raises(ValueError):
+        HTTPTransport(_ENDPOINT, decode=requests.Response.json, session_factory=factory, **options)
+
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize(("method", "body"), [
+    ("GET", {}), ("PUT", {}), ("POST", None), ("POST", "{}"), ("POST", []), ("POST", {1: "not a string"}),
+    ("POST", {"nested": [{1: True}]}), ("POST", {"amount": Decimal("12.34")}),
+    ("POST", {"n": float("inf")}), ("POST", {"n": float("nan")}),
+])
+def test_InvalidRequestsDoNotReachTheAdapter(method, body):
+    """Fail closed on unsupported methods, ambiguous values and nonstandard JSON."""
+
+    adapter = RecordingAdapter()
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=requests.Response.json, session_factory=lambda: _Session(adapter)) as transport,
+        pytest.raises((TypeError, ValueError)),
+    ):
+        transport.Request(method, _ENDPOINT + _ROUTE, body)
+
+    assert not adapter.sent, "An invalid input reached the transport."
+
+
+def test_DecoderFailureIsPreserved():
+    """Let the typed response handler classify errors without another attempt."""
+
+    adapter = RecordingAdapter(401)
+    error = PermissionError("Rejected credentials")
+    decoder = Mock(side_effect=error)
+
+    with (
+        pytest.raises(PermissionError) as failure,
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: _Session(adapter)) as transport,
+    ):
+        transport.Post(_ENDPOINT + _ROUTE, {})
+
+    assert failure.value is error, "The transport replaced the connector error."
+    assert len(adapter.sent) == adapter.closed == 1, "A failed POST was retried or leaked resources."
+
+
+def test_AdapterWithAutomaticRetriesIsRefused():
+    """Never allow an injected Requests adapter to bypass the operation retry policy."""
+
+    adapter = RecordingAdapter()
+    adapter.max_retries = requests.adapters.Retry(total=3)
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=requests.Response.json, session_factory=lambda: _Session(adapter)) as transport,
+        pytest.raises(ValueError, match="automatic retries"),
+    ):
+        transport.Post(_ENDPOINT + _ROUTE, {})
+
+    assert not adapter.sent, "A session with its own retry policy reached the network."
+
+
+def test_NonJSONRedirectPreservesHTTPStatus():
+    """Keep the original redirect status even when a proxy emits a non-JSON body."""
+
+    adapter = RecordingAdapter(308)
+    decoder = Mock(side_effect=requests.JSONDecodeError("invalid", "text", 0))
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: _Session(adapter)) as transport,
+        pytest.raises(RuntimeError, match="HTTP 308"),
+    ):
+        transport.Post(_ENDPOINT + _ROUTE, {})
+
+    assert len(adapter.sent) == 1, "The redirected POST was replayed."
+
+
+@pytest.mark.parametrize("endpoint", [
+    "https://user:pass@broker.invalid/rest", "https://broker.invalid/rest?key=value",
+    "https://broker.invalid/rest#key", "https://broker.invalid:0", "https://broker.invalid:70000",
+    "https://broker.invalid/a/../rest", "https://broker.invalid/rest//", "http://broker.invalid/rest",
+])
+def test_InvalidEndpointRejectedAtConstruction(endpoint):
+    """Stop ambiguous configurations before the transport acquires resources."""
+
+    factory = Mock()
+
+    with pytest.raises(ValueError):
+        HTTPTransport(endpoint, decode=requests.Response.json, session_factory=factory)
+
+    factory.assert_not_called()

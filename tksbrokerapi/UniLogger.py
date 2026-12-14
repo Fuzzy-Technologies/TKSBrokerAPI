@@ -3,14 +3,15 @@
 # Author: Timur Gilmullin
 
 """
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
-This module init standard python logging system with some of pre-defined parameters,
-e.g. debug level for log-file, info level for console, log-rotate and so on.
+Log to the console by default without redirecting the host's streams.
+Use `handler = EnableLogger(path)` to opt into rotating file output and
+call `DisableLogger(handler)` in a finally block to release the file.
 
 Current internal logger name for TKSBrokerAPI module is `TKSBrokerAPI-UniLogger`.
 """
@@ -32,6 +33,7 @@ Current internal logger name for TKSBrokerAPI module is `TKSBrokerAPI-UniLogger`
 
 import sys
 import logging.handlers
+from contextvars import ContextVar, Token
 
 
 # initialize Main Parent Logger:
@@ -39,7 +41,6 @@ UniLogger = logging.getLogger("TKSBrokerAPI-UniLogger")
 formatString = "%(filename)-20sL:%(lineno)-5d%(levelname)-8s[%(asctime)s] %(message)s"
 formatStringWithTag = "%(filename)-20sL:%(lineno)-5d%(levelname)-8s[%(asctime)s] {tag} %(message)s"
 formatter = logging.Formatter(formatString)
-sys.stderr = sys.stdout
 
 
 def SetLevel(vLevel="ERROR"):
@@ -71,10 +72,14 @@ class LevelFilter(logging.Filter):
     """
 
     def __init__(self, level):
+        """Set the minimum numeric severity accepted by this filter."""
+
         super().__init__()
         self.level = level
 
     def filter(self, record):
+        """Accept records at or above the configured severity."""
+
         return record.levelno >= self.level
 
 
@@ -110,17 +115,61 @@ def DisableLogger(handler, parentHandler=UniLogger):
         parentHandler.removeHandler(handler)
 
 
+_COMMAND_LOG: ContextVar[logging.Logger | None] = ContextVar("tksbrokerapi_command_log", default=None)
+
+
+def _StartCommand(path, level: int | None, tag: str | None) -> Token:
+    """Bind a private console and optional rotating file to this invocation only."""
+
+    target = logging.Logger("TKSBrokerAPI-command", logging.DEBUG)
+    target.propagate = False
+    style = logging.Formatter(formatStringWithTag.format(tag=str(tag).replace("%", "%%"))) if tag else formatter
+    console = logging.StreamHandler(streamHandler.stream)
+    console.setLevel(streamHandler.level if level is None else level)
+    console.setFormatter(style)
+    target.addHandler(console)
+
+    if path is not None:
+        EnableLogger(path, parentHandler=target, useFormat=style)
+
+    return _COMMAND_LOG.set(target)
+
+
+def _EndCommand(token: Token) -> None:
+    """Restore the outer invocation and release only the completed command's sinks."""
+
+    target = _COMMAND_LOG.get()
+    _COMMAND_LOG.reset(token)
+
+    for handler in tuple(target.handlers):
+        DisableLogger(handler, parentHandler=target)
+
+
+def _RouteCommand(record: logging.LogRecord) -> bool:
+    """Forward command output while retaining application handlers and propagation."""
+
+    target = _COMMAND_LOG.get()
+
+    if target is not None:
+        target.handle(record)
+
+    return True
+
+
 # --- Main init:
 
 SetLevel("DEBUG")  # set up DEBUG verbosity level by default for UniLogger
 
-streamHandler = logging.StreamHandler()  # initialize STDOUT UniLogger
+streamHandler = logging.StreamHandler(sys.stdout)  # initialize STDOUT UniLogger
 streamHandler.setFormatter(formatter)  # set formatter for STDOUT UniLogger
 streamHandler.level = logging.INFO  # set up INFO verbosity level by default for STDOUT UniLogger
-UniLogger.addHandler(streamHandler)  # adding STDOUT UniLogger handler to Parent UniLogger
+# A command already has its own console. Direct Python calls use the original stream.
+streamHandler.addFilter(lambda record: _COMMAND_LOG.get() is None)
+UniLogger.addHandler(streamHandler)
+UniLogger.addFilter(_RouteCommand)
 
 defaultLogFile = "TKSBrokerAPI.log"
-fileLogHandler = EnableLogger(logFile=defaultLogFile, parentHandler=UniLogger, useFormat=formatter)  # add logging to file
+fileLogHandler = None  # Compatibility name. Only EnableLogger opens a file.
 
 sepWide = "-" * 120  # long-long log separator
 sepLong = "-" * 80  # long log separator

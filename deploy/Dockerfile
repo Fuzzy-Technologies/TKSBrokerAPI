@@ -1,9 +1,9 @@
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 LABEL author="Timur Gilmullin"
 LABEL vendor="Fuzzy Technologies"
-LABEL version="1.6"
-LABEL description="Secure CLI container for TKSBrokerAPI Trading Platform based on Python 3.13-slim"
+LABEL version="2.0"
+LABEL description="Secure CLI container for TKSBrokerAPI Trading Platform based on Python 3.14-slim"
 
 ENV TZ=Europe/Moscow
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -35,7 +35,7 @@ RUN --mount=type=bind,target=/build if [ -n "$TKS_WHEEL" ]; then \
     fi
 
 # Clean image
-RUN find /usr/local/lib/python3.13/site-packages \( -name "*.pyc" -o -type d -name "__pycache__" \) -exec rm -rf {} +
+RUN find /usr/local/lib/python3.14/site-packages \( -name "*.pyc" -o -type d -name "__pycache__" \) -exec rm -rf {} +
 
 # Safe user
 RUN useradd -m -d /home/appuser -s /bin/bash appuser

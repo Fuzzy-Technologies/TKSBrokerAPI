@@ -1,25 +1,25 @@
 # Orders Grid Setter
 
-[Документация на русском](#Установщик-сетки-ордеров)
+[Документация на русском](#установщик-сетки-ордеров)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README.md" target="_blank"><img src="../../media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
-[![task](https://badgen.net/badge/issue/14/red)](https://github.com/Tim55667757/TKSBrokerAPI/issues/14)
+[![task](https://badgen.net/badge/issue/14/red)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/14)
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
-- [Description](#Description)
-  - [Concept](#Concept)
-  - [Launch](#Launch)
-  - [Auth](#Auth)
-  - [Methods](#Methods)
-  - [Run examples](#Run-examples)
+- [Description](#description)
+  - [Concept](#concept)
+  - [Launch](#launch)
+  - [Auth](#auth)
+  - [Methods](#methods)
+  - [Run examples](#run-examples)
 
 
 ## Description
 
-**[Orders Grid Setter](https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/OrdersGridSetter)** scenario can be set up a grid of orders (limit or stop, with buy or sell directions) with defined step and lots. It works on TKSBrokerAPI platform in parallel mode conveyor simultaneously for a lot of instruments defined by tickers. This script is convenient to use when you need to place fast many orders (several tens or hundreds) for various instruments, which would be difficult to do manually through the broker's application.
+**[Orders Grid Setter](./TKSOrdersGridSetter.py)** scenario can be set up a grid of orders (limit or stop, with buy or sell directions) with defined step and lots. It works on TKSBrokerAPI platform in parallel mode conveyor simultaneously for a lot of instruments defined by tickers. This script is convenient to use when you need to place fast many orders (several tens or hundreds) for various instruments, which would be difficult to do manually through the broker's application.
 
 The speed of placing orders is limited by the [broker's limits](https://tinkoff.github.io/investAPI/limits/) for working via the API. In fact, in this scenario it takes ~0.25 ± 0.05 seconds to open one order on average, excluding timeouts for connecting to the broker’s server.
 
@@ -27,7 +27,7 @@ The speed of placing orders is limited by the [broker's limits](https://tinkoff.
 
 It will be easier to understand how the scenario works in the illustration below.
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/OrdersGridSetter.png?raw=true" alt="OrdersGridSetter" width="1200" /></a>
+<a href="../../1.x/README.md" target="_blank"><img src="../../media/OrdersGridSetter.png" alt="OrdersGridSetter" width="1200" /></a>
 
 Main steps: 
 
@@ -37,18 +37,17 @@ Main steps:
 
 ### Launch
 
-All parameters for order grid are configured in two configuration files: [`config.yaml`](./config.yaml) and [`secrets.yaml`](./secrets.yaml), which must be present next to the script [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). All configuration parameters are commented in detail. In fact, the parameters are the same as the command parameters for opening orders using the TKSBrokerAPI platform, only they are applied at once to many specified instruments. See also: "[How to parametrize and open a pending limit or stop order using the TKSBrokerAPI platform](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order)".
+Create the local file from [the empty credential template](./secrets.example.yaml) before the first run. The command below uses exclusive creation, so it leaves an existing local file intact. Keep the template free of credentials. The example reads `secrets.yaml` even if you supply credentials through environment variables.
 
-Use Python 3.12 or 3.13. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
+All parameters for order grid are configured in two configuration files: [`config.yaml`](./config.yaml) and `secrets.yaml`, which must be present next to the script [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). All configuration parameters are commented in detail. In fact, the parameters are the same as the command parameters for opening orders using the TKSBrokerAPI platform, only they are applied at once to many specified instruments. See also: "[How to parametrize and open a pending limit or stop order using the TKSBrokerAPI platform](../../1.x/README.md#open-a-pending-limit-or-stop-order)".
+
+Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Keep `testMode: True` for a dry run. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
-cd TKSBrokerAPI
-git branch
-git checkout develop
-git pull
-cd ./docs/examples/OrdersGridSetter
+git clone --branch develop https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
+cd TKSBrokerAPI/docs/examples/OrdersGridSetter
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 ```
 
@@ -56,14 +55,14 @@ If you're using default names `config.yaml` and `secrets.yaml`, then they can be
 
 ### Auth
 
-All critical secrets must store locally in [`secrets.yaml`](./secrets.yaml) file. You can define there some parameters:
+Use environment variables or the ignored local `secrets.yaml` file. The following settings are available.
 
 * `userToken` — place here the Tinkoff Investment API token (`t.*****`) or stay it empty and use `TKS_API_TOKEN` environment variable;
 * `userAccount` — place here the `accountId` of Tinkoff Investment broker account or stay it empty and use `TKS_ACCOUNT_ID` environment variable.
 
 How to create the Tinkoff Investment API token [see here](https://tinkoff.github.io/investAPI/token/). After creating token, store it to `userToken` variable in `secrets.yaml` or in `TKS_API_TOKEN` environment variable.
 
-You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
+You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --sandbox --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
 
 ### Methods
 
@@ -126,26 +125,26 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 # Установщик сетки ордеров
 
-[See doc in English](#Orders-Grid-Setter)
+[See doc in English](#orders-grid-setter)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README_RU.md" target="_blank"><img src="../../media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
-[![task](https://badgen.net/badge/issue/119/red)](https://github.com/Tim55667757/TKSBrokerAPI/issues/119)
+[![task](https://badgen.net/badge/issue/119/red)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/119)
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
-- [Описание](#Описание)
-  - [Концепция](#Концепция)
-  - [Запуск](#Запуск)
-  - [Авторизация](#Авторизация)
-  - [Основные методы](#Основные-методы)
-  - [Примеры запуска](#Примеры-запуска)
+- [Описание](#описание)
+  - [Концепция](#концепция)
+  - [Запуск](#запуск)
+  - [Авторизация](#авторизация)
+  - [Основные методы](#основные-методы)
+  - [Примеры запуска](#примеры-запуска)
 
 
 ## Описание
 
-**[Установщик сетки ордеров](https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/OrdersGridSetter)** — это сценарий, который позволяет настроить сетку ордеров (лимитных или стоп-ордеров, с указанием направления — покупки или продажи) с определённым шагом и лотностью. Он работает на платформе TKSBrokerAPI и в параллельном режиме конвейера позволяет выставлять ордера одновременно для множества инструментов, заданных своими тикерами. Этот скрипт удобно использовать, когда вам необходимо быстро разместить большое количество ордеров (несколько десятков или сотен) по различным инструментам, что было бы сложно сделать вручную через приложение брокера.
+**[Установщик сетки ордеров](./TKSOrdersGridSetter.py)** — это сценарий, который позволяет настроить сетку ордеров (лимитных или стоп-ордеров, с указанием направления — покупки или продажи) с определённым шагом и лотностью. Он работает на платформе TKSBrokerAPI и в параллельном режиме конвейера позволяет выставлять ордера одновременно для множества инструментов, заданных своими тикерами. Этот скрипт удобно использовать, когда вам необходимо быстро разместить большое количество ордеров (несколько десятков или сотен) по различным инструментам, что было бы сложно сделать вручную через приложение брокера.
 
 Скорость выставления ордеров ограничена [лимитами брокера](https://tinkoff.github.io/investAPI/limits/) на работу через API. По факту, в данном сценарии в среднем получается ~0.25 ± 0.05 секунды на открытие одного ордера (без учёта таймаутов на подключения к серверу брокера).
 
@@ -153,7 +152,7 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 Понять, как работает сценарий, будет легче на иллюстрации ниже.
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/OrdersGridSetter.png?raw=true" alt="OrdersGridSetter" width="1200" /></a>
+<a href="../../1.x/README_RU.md" target="_blank"><img src="../../media/OrdersGridSetter.png" alt="OrdersGridSetter" width="1200" /></a>
 
 Основные шаги: 
 
@@ -163,18 +162,17 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 ### Запуск
 
-Все параметры для сетки ордеров настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и [`secrets.yaml`](./secrets.yaml), которые должны присутствовать рядом со скриптом [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). Все параметры конфигурации подробно прокомментированы. По сути, параметры такие же, как и параметры команды для открытия ордеров с помощью платформы TKSBrokerAPI, только они применяются сразу для множества заданных инструментов. Смотрите также: "[Как параметризовать и открыть отложенный лимит или стоп-ордер с помощью платформы TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order)".
+Перед первым запуском создай локальный файл из [шаблона без ключей](./secrets.example.yaml). Команда ниже сохраняет существующий локальный файл. Оставь шаблон пустым. Пример читает `secrets.yaml`, даже если токен и идентификатор счёта заданы через переменные окружения.
 
-Используйте Python 3.12 или 3.13. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
+Все параметры для сетки ордеров настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и `secrets.yaml`, которые должны присутствовать рядом со скриптом [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). Все параметры конфигурации подробно прокомментированы. По сути, параметры такие же, как и параметры команды для открытия ордеров с помощью платформы TKSBrokerAPI, только они применяются сразу для множества заданных инструментов. Смотрите также: "[Как параметризовать и открыть отложенный лимит или стоп-ордер с помощью платформы TKSBrokerAPI](../../1.x/README_RU.md#открыть-отложенный-лимитный-или-стоп-ордер)".
+
+Для пробного запуска оставьте `testMode: True`. Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
-cd TKSBrokerAPI
-git branch
-git checkout develop
-git pull
-cd ./docs/examples/OrdersGridSetter
+git clone --branch develop https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
+cd TKSBrokerAPI/docs/examples/OrdersGridSetter
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 ```
 
@@ -182,14 +180,14 @@ python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 
 ### Авторизация
 
-Все критичные секреты должны храниться локально в файле [`secrets.yaml`](./secrets.yaml). Вы можете задать там параметры:
+Используй переменные окружения или локальный файл `secrets.yaml`, который Git игнорирует. Доступны следующие параметры.
 
 * `userToken` — укажите здесь свой API-токен от Тинькофф Инвестиции (`t.*****`) или оставьте пустую строку и используйте переменную окружения `TKS_API_TOKEN`;
 * `userAccount` — укажите здесь свой `accountId`, это счёт пользователя в Тинькофф Инвестиции, или оставьте пустую строку и используйте переменную окружения `TKS_ACCOUNT_ID`.
 
 Как создать API-токен в Тинькофф Инвестиции, смотрите [по ссылке](https://tinkoff.github.io/investAPI/token/). После создания токена, сохраните его в переменной `userToken` (в `secrets.yaml`) или в переменной окружения `TKS_API_TOKEN`.
 
-Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
+Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --sandbox --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
 
 ### Основные методы
 

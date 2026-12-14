@@ -1,6 +1,6 @@
 # All available instruments from Tinkoff Broker server for current user token
 
-* **Actual on date:** [2022-11-13 15:00 UTC]
+* **Actual on date:** [2022-11-13 15:00:00 UTC]
 * **Currencies:** [16]
 * **Shares:** [2014]
 * **Bonds:** [642]

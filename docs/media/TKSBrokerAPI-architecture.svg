@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="600" viewBox="0 0 1160 600" role="img" aria-labelledby="title description">
+  <title id="title">TKSBrokerAPI platform architecture</title>
+  <desc id="description">The Python API and CLI share TKSBrokerAPI. Sandbox account operations, trading operations, and portfolio and market data use one connector interface. Other brokers, T-Invest and the test connector implement that interface. Reports and file exports use the same snapshot.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#08172a"/>
+      <stop offset="1" stop-color="#100d25"/>
+    </linearGradient>
+    <linearGradient id="brand">
+      <stop stop-color="#42dfff"/>
+      <stop offset=".5" stop-color="#b4abff"/>
+      <stop offset="1" stop-color="#f178ec"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 8 4 0 8Z" fill="#86cbe6"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", "DejaVu Sans", sans-serif; text-anchor: middle; fill: #f0f7ff; font-weight: 600; font-size: 19px }
+      .detail { fill: #bfd0e1; font-weight: 400; font-size: 16px }
+      .label { font-size: 14px; fill: #a4d5e9; letter-spacing: 2px }
+      .box { fill: #10233b; stroke: #395676; stroke-width: 1.6 }
+      .wire { fill: none; stroke: #86cbe6; stroke-width: 2; marker-end: url(#arrow) }
+      .group { fill: none; stroke: #86cbe6; stroke-width: 2 }
+    </style>
+  </defs>
+  <rect width="1160" height="600" rx="20" fill="url(#background)"/>
+  <g aria-label="Entry points">
+    <rect class="box" x="146" y="32" width="244" height="60" rx="12"/>
+    <rect class="box" x="422" y="32" width="244" height="60" rx="12"/>
+    <text x="268" y="69">Python API</text>
+    <text x="544" y="69">Command line</text>
+    <path class="wire" d="M268 92V131"/>
+    <path class="wire" d="M544 92V131"/>
+  </g>
+  <g aria-label="Shared core">
+    <rect x="146" y="134" width="520" height="78" rx="14" fill="#151d3d" stroke="url(#brand)" stroke-width="2.5"/>
+    <text x="406" y="169" style="font-size:27px">TKSBrokerAPI</text>
+    <text class="detail" x="406" y="194">Session · Shared services · Data model</text>
+    <path class="group" d="M406 212V237M149 237H663"/>
+    <path class="wire" d="M149 237V260"/>
+    <path class="wire" d="M406 237V260"/>
+    <path class="wire" d="M663 237V260"/>
+  </g>
+  <g aria-label="Operations">
+    <rect class="box" x="28" y="263" width="242" height="79" rx="12"/>
+    <rect class="box" x="285" y="263" width="242" height="79" rx="12"/>
+    <rect class="box" x="542" y="263" width="242" height="79" rx="12"/>
+    <text x="149" y="295">Sandbox operations</text>
+    <text class="detail" x="149" y="321">Virtual accounts</text>
+    <text x="406" y="295">Trading operations</text>
+    <text class="detail" x="406" y="321">Orders · Execution</text>
+    <text x="663" y="295">Portfolio &amp; markets</text>
+    <text class="detail" x="663" y="321">Positions · Quotes</text>
+    <path class="wire" d="M149 342V381"/>
+    <path class="wire" d="M406 342V381"/>
+    <path class="wire" d="M663 342V381"/>
+  </g>
+  <g aria-label="Connectors">
+    <rect x="28" y="384" width="756" height="66" rx="12" fill="#0b293b" stroke="#44d9e8" stroke-width="1.8"/>
+    <text x="406" y="424" style="fill:#81f1ff;font-size:21px">Shared connector interface</text>
+    <path class="wire" d="M149 450V490"/>
+    <path class="wire" d="M406 450V490"/>
+    <path class="wire" d="M663 450V490"/>
+    <rect x="28" y="493" width="242" height="78" rx="12" fill="none" stroke="#829bb7" stroke-width="1.6" stroke-dasharray="7 5"/>
+    <rect class="box" x="285" y="493" width="242" height="78" rx="12"/>
+    <rect class="box" x="542" y="493" width="242" height="78" rx="12"/>
+    <text x="149" y="525">Other brokers</text>
+    <text class="detail" x="149" y="550">Future connectors</text>
+    <text x="406" y="525">T-Invest</text>
+    <text class="detail" x="406" y="550">Sandbox · Live</text>
+    <text x="663" y="525">Test connector</text>
+    <text class="detail" x="663" y="550">In memory · Offline</text>
+  </g>
+  <g aria-label="Presentation">
+    <path class="wire" d="M667 173H820"/>
+    <text class="detail" x="745" y="158">Snapshot</text>
+    <rect x="823" y="134" width="309" height="78" rx="13" fill="#241b40" stroke="#ce8bf5" stroke-width="1.8"/>
+    <text x="977" y="167" style="fill:#f4caff;font-size:21px">Shared reports</text>
+    <text class="detail" x="977" y="193">Overview · Calendar</text>
+    <path class="wire" d="M977 212V260"/>
+    <rect class="box" x="823" y="263" width="309" height="187" rx="12"/>
+    <text class="label" x="977" y="296">DISPLAY</text>
+    <text x="977" y="326">Console · .md · .html</text>
+    <path stroke="#395676" d="M845 355H1110"/>
+    <text class="label" x="977" y="391">FILE EXPORTS</text>
+    <text x="977" y="423">.json · .csv · .xlsx · .md</text>
+  </g>
+</svg>
