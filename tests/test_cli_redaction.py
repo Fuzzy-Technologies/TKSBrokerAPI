@@ -198,8 +198,8 @@ def test_ConsoleOnlyStartupAndExplicitLog(monkeypatch, tmp_path):
     assert broker.Main(version=True) == 0
     assert list(tmp_path.iterdir()) == [default], "Version output wrote a diagnostic file"
 
-    for _ in range(2):
-        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--log-file", str(path), "--version"])
+    for options in ([], ["--more"]):
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--log-file", str(path), "--version", *options])
 
         with pytest.raises(SystemExit) as result:
             broker.Main()
@@ -207,7 +207,9 @@ def test_ConsoleOnlyStartupAndExplicitLog(monkeypatch, tmp_path):
         assert result.value.code == 0
         assert tuple(broker.uLogger.handlers) == handlers, "A CLI invocation leaked a handler"
 
-    assert path.read_text(encoding="utf-8").count("Platform started at") == 2, "Log records missing or duplicated"
+    log = path.read_text(encoding="utf-8")
+    assert log.count("Platform started at") == 2, "Log records missing or duplicated"
+    assert log.count("summary code is 0") == 1, "Only the successful verbose run should emit a success summary"
     assert (sys.stdout, sys.stderr) == streams
     path.unlink()
 
@@ -221,21 +223,61 @@ def test_LogOpenFailureStopsCommand(monkeypatch, tmp_path):
         with pytest.raises(SystemExit) as result:
             broker.Main()
 
-        assert result.value.code != 0
+        assert result.value.code == 2, "Log setup failures must retain their CLI status"
+        assert broker.Main(log_file=tmp_path, buy=[]) == 2, "Python must return the same setup status"
         constructor.assert_not_called()
 
 
-def test_LogClosedOnInterrupt(tmp_path):
-    """The owner can release or rename the requested file after interruption."""
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt(MARKER), SystemExit(71)])
+def test_LogClosedOnInterrupt(tmp_path, interruption):
+    """Close the requested file without logging a successful command or the exception text."""
 
     path = tmp_path / "interrupt.log"
     handlers = tuple(broker.uLogger.handlers)
 
-    with patch.object(broker, "TinkoffBrokerServer", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
-        broker.Main(log_file=path, account=True)
+    with patch.object(broker, "TinkoffBrokerServer", side_effect=interruption):
+        with pytest.raises(type(interruption)) as stopped:
+            broker.Main(log_file=path, account=True, more=True)
 
-    assert tuple(broker.uLogger.handlers) == handlers
+    log = path.read_text(encoding="utf-8")
+    assert stopped.value is interruption, "Command diagnostics replaced the original interruption"
+    assert "summary code is 0" not in log, "An interrupted command was logged as successful"
+    assert MARKER not in log, "An interruption exposed its message"
+    assert "Platform work duration" in log, "The interrupted command lost its timing record"
+    assert tuple(broker.uLogger.handlers) == handlers, "An interruption changed the host logger"
     path.unlink()
+
+
+def test_DebugWrapperRestoresOuterCommand(tmp_path):
+    """Nested calls must keep independent log files and return the inner status to Python."""
+
+    outer = tmp_path / "outer.log"
+    inner = tmp_path / "inner.log"
+    options = broker.Args(version=True, log_file=inner, more=True)
+
+    def Run(args):
+        """Nest a parsed command inside the existing dispatch hook."""
+
+        if args is options:
+            broker.uLogger.debug("inner command")
+
+            return 1
+
+        broker.uLogger.debug("before nested command")
+        status = broker.DebugWrapper(options)
+        broker.uLogger.debug("after nested command")
+
+        return status
+
+    with patch.object(broker, "_RunLegacyCommand", side_effect=Run) as dispatch:
+        assert broker.Main(version=True, log_file=outer) == 1, "The wrapper replaced a rejection with success"
+
+    assert dispatch.call_count == 2, "A nested call must dispatch each command exactly once"
+    parent_log = outer.read_text(encoding="utf-8")
+    child_log = inner.read_text(encoding="utf-8")
+    assert parent_log.count("nested command") == 2 and "inner command" not in parent_log, "Lost the outer context"
+    assert "inner command" in child_log and "nested command" not in child_log, "The child recorded its caller"
+    assert "failed with exit code 1" in child_log, "The inner rejection is missing from its own log"
 
 
 def test_ConcurrentCommandsKeepSeparateLogs(monkeypatch, tmp_path):
