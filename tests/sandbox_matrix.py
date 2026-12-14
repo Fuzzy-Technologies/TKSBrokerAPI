@@ -357,7 +357,7 @@ def RunMatrix(client, rpc):
                 return result
 
             with patch.object(scenario["TradeScenario"], "Run", RunAndRecord):
-                scenario["TradeManager"](config=str(config_path), secrets=str(script.with_name("secrets.yaml")))
+                scenario["TradeManager"](config=str(config_path), secrets=str(script.with_name("secrets.example.yaml")))
             assert "TinkoffBrokerServer" in initialized and "TradeScenario" in initialized
             outcomes = {"partial", "cancel"} if script.stem == "TKSAVDetector" else {"success"}
             assert len(worker_results) == 1 and worker_results[0]["result"] in outcomes, "unexpected worker result"
@@ -424,7 +424,26 @@ def RunMatrix(client, rpc):
         Check("buy-limit-price", lambda: Crossing("buy"))
         Check("sell-limit-price", lambda: Crossing("sell"))
 
-        Check("zero-lots-default-one", lambda: Change(["--buy", "0"], 1))
+        def RejectInvalidLots():
+            """Reject explicit zero and negative sizes before any sandbox submission."""
+
+            before = Positions()
+
+            with (
+                patch.object(requests.Session, "send", side_effect=AssertionError("unexpected broker request")) as send_mock,
+                patch.object(api.uLogger, "warning") as warn,
+            ):
+                for side in ("--buy", "--sell"):
+                    for size in ("0", "-1"):
+                        warn.reset_mock()
+                        CLI("-t", "SBER", side, size, expected="failure")
+                        send_mock.assert_not_called()
+                        assert any("lots" in str(call.args[0]) for call in warn.call_args_list), "missing lots warning"
+
+            assert Positions() == before, "invalid size changed the position"
+
+        Check("invalid-lots-no-submission", RejectInvalidLots)
+        Check("omitted-lots-default-one", lambda: Change(["--buy"], 1))
 
         def Trigger():
             before = Positions()

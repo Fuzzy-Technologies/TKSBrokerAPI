@@ -172,7 +172,7 @@ def test_MalformedCredentialsDoNotExposeSecret(delivery, tmp_path):
     config.write_text("{}", encoding="utf-8")
     secrets.write_text(f"botToken: [{TOKEN}", encoding="utf-8")
 
-    with pytest.raises(TypeError, match="credentials file") as error:
+    with pytest.raises(ValueError, match="credentials file") as error:
         detector.TradeManager(config=config, secrets=secrets)
 
     assert error.value.__context__ is None, "A secret-bearing parser error was retained"
@@ -212,6 +212,6 @@ def test_InvalidSecretTagInCLI(value, tmp_path, monkeypatch):
         handler.close()
 
     diagnostics = log.read_text(encoding="utf-8")
-    assert "TradeManager error: Invalid configuration or credentials file" in diagnostics
+    assert "TradeManager failed (ValueError)" in diagnostics
     assert TOKEN not in diagnostics and PRIVATE not in diagnostics, "Credential data reached the CLI log"
     send.assert_not_called()

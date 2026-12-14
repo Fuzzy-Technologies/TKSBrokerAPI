@@ -1,15 +1,35 @@
 # -*- coding: utf-8 -*-
 # Author: Timur Gilmullin
 
+"""Exercise deterministic trade routines and opt-in performance budgets."""
 
-import pytest
-from datetime import datetime, timedelta
-from dateutil.tz import tzutc
-from tksbrokerapi import TradeRoutines
-import pandas as pd
-import numpy as np
 import math
 import time
+from datetime import datetime, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+from dateutil.tz import tzutc
+
+from tksbrokerapi import TradeRoutines
+
+RANDOM_SEED = 42
+
+
+class FixedDateTime(datetime):
+    """Use a fixed UTC instant for relative date-range tests."""
+
+    @classmethod
+    def now(cls, tz=None):
+        """Return the reference instant in the requested timezone."""
+
+        instant = cls(2024, 3, 1, 12, 0, tzinfo=tzutc())
+
+        if tz is None:
+            return instant.astimezone().replace(tzinfo=None)
+
+        return instant.astimezone(tz)
 
 
 class UpdateClassFieldsTestClass:
@@ -21,19 +41,25 @@ class UpdateClassFieldsTestClass:
 
 
 class TestTradeRoutinesMethods:
+    """Exercise numerical and date helpers with independent inputs per test."""
 
     @pytest.fixture(scope="function", autouse=True)
-    def init(self):
-        pass
+    def SeedGenerator(self):
+        """Start each test with a reproducible local random stream."""
 
-    @staticmethod
-    def GenerateSeries(length=100, start=100.0, mu=0.001, sigma=0.01):
-        """Generates synthetic price series based on log returns."""
-        logReturns = np.random.normal(loc=mu, scale=sigma, size=length)
+        self.rng = np.random.default_rng(RANDOM_SEED)
 
-        return pd.Series(start * np.exp(np.cumsum(logReturns)))
+    def GenerateSeries(self, length=100, start=100.0, mu=0.001, sigma=0.01):
+        """Generate synthetic prices from sampled log returns."""
 
-    def test_GetDatesAsStringCheckType(self):
+        log_returns = self.rng.normal(loc=mu, scale=sigma, size=length)
+
+        return pd.Series(start * np.exp(np.cumsum(log_returns)))
+
+    def test_GetDatesAsStringCheckType(self, monkeypatch):
+        """Check the result types when the range defaults to today."""
+
+        monkeypatch.setattr(TradeRoutines, "datetime", FixedDateTime)
         result = TradeRoutines.GetDatesAsString(None, None)
 
         assert isinstance(result, tuple), "Not tuple type returned!"
@@ -45,8 +71,11 @@ class TestTradeRoutinesMethods:
         assert isinstance(result, tuple), f"Expected tuple, got {type(result)}"
         assert all(isinstance(i, str) for i in result), f"Expected tuple of strings, got {result}"
 
-    def test_GetDatesAsStringPositive(self):
-        now = datetime.now(tzutc()).replace(hour=0, minute=0, second=0, microsecond=0)
+    def test_GetDatesAsStringPositive(self, monkeypatch):
+        """Check relative and absolute date ranges on a leap-year month boundary."""
+
+        monkeypatch.setattr(TradeRoutines, "datetime", FixedDateTime)
+        now = datetime(2024, 3, 1, tzinfo=tzutc())
         end = now.replace(hour=23, minute=59, second=59, microsecond=0)
         delta = timedelta(seconds=1)  # diff between expected and actual results must be less than this value
 
@@ -119,34 +148,28 @@ class TestTradeRoutinesMethods:
 
         test_cases = [
             ("today", None,
-             datetime.now(tzutc()).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-03-01T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("yesterday", None,
-             (datetime.now(tzutc()) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             (datetime.now(tzutc()) - timedelta(days=1)).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-02-29T00:00:00Z", "2024-02-29T23:59:59Z"),
 
             ("week", None,
-             (datetime.now(tzutc()) - timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-02-24T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("month", None,
-             (datetime.now(tzutc()) - timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-02-01T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("year", None,
-             (datetime.now(tzutc()) - timedelta(days=364)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2023-03-03T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("2023-01-01", "2023-01-10", "2023-01-01T00:00:00Z", "2023-01-10T23:59:59Z"),
 
             ("2023-01-01", None,
              "2023-01-01T00:00:00Z",
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-03-01T23:59:59Z"),
 
             ("-5", None,
-             (datetime.now(tzutc()) - timedelta(days=4)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"))
+             "2024-02-26T00:00:00Z", "2024-03-01T23:59:59Z"),
         ]
 
         for start, end, expected_start, expected_end in test_cases:
@@ -154,7 +177,10 @@ class TestTradeRoutinesMethods:
             assert result_start == expected_start, f"For start={start}, end={end}, expected start={expected_start}, got {result_start}"
             assert result_end == expected_end, f"For start={start}, end={end}, expected end={expected_end}, got {result_end}"
 
-    def test_GetDatesAsStringNegative(self):
+    def test_GetDatesAsStringNegative(self, monkeypatch):
+        """Reject invalid ranges with a fixed reference date for implicit bounds."""
+
+        monkeypatch.setattr(TradeRoutines, "datetime", FixedDateTime)
         testData = [
             (1, 2, ("", "")), ("1", "2", ("", "")),
             ("", "yesterday", ("", "")), ("", None, ("", "")),
@@ -681,7 +707,10 @@ class TestTradeRoutinesMethods:
         for test in testData:
             assert list(TradeRoutines.HampelFilter(**test[0])) == test[1], "Incorrect output!"
 
+    @pytest.mark.performance
     def test_HampelFilterPerformance(self):
+        """Check Hampel filter throughput across input sizes."""
+
         testCases = [
             (1_00, 0.1),
             (1_000, 0.3),
@@ -697,7 +726,7 @@ class TestTradeRoutinesMethods:
         ]
 
         for size, maxSeconds in testCases:
-            series = pd.Series(np.random.normal(loc=100, scale=5, size=size))
+            series = pd.Series(self.rng.normal(loc=100, scale=5, size=size))
 
             start = time.perf_counter()
             result = TradeRoutines.HampelFilter(series, window=5)
@@ -1187,12 +1216,15 @@ class TestTradeRoutinesMethods:
 
             assert test["expectedMessage"] in str(err.value), f"Unexpected exception: {str(err.value)}"
 
+    @pytest.mark.performance
     def test_HampelCleanerPerformance(self):
+        """Check Hampel cleaning throughput across input sizes."""
+
         sizes = [10, 100, 500, 1000, 5000, 10000, 50000, 100000, 300000, 500000, 1000000]
         strategy = "medianWindow"
 
         for size in sizes:
-            series = self.GenerateSeries(size)
+            series = self.GenerateSeries(size, mu=0.0)
 
             startTime = time.perf_counter()
 
@@ -1288,7 +1320,10 @@ class TestTradeRoutinesMethods:
                 f"Expected fallback (0.0, 'Min'), got: {pIntegral}, {fIntegral}"
             )
 
+    @pytest.mark.performance
     def test_EstimateTargetReachabilityPerformance(self):
+        """Check reachability throughput with chaos and phase modifiers enabled."""
+
         # Warm-up JIT compilation for FastHurst:
         _ = TradeRoutines.FastHurst(np.ones(100))
 
@@ -1305,7 +1340,7 @@ class TestTradeRoutinesMethods:
 
             startTime = time.perf_counter()
 
-            pIntegral, fIntegral = TradeRoutines.EstimateTargetReachability(
+            TradeRoutines.EstimateTargetReachability(
                 seriesLowTF=seriesLowTF,
                 seriesHighTF=seriesHighTF,
                 currentPrice=currentPrice,
@@ -1317,13 +1352,6 @@ class TestTradeRoutinesMethods:
             )
 
             elapsed = time.perf_counter() - startTime
-
-            # print(
-            #     f"Size: {size:>6}, "
-            #     f"Time: {elapsed:.5f}s, "
-            #     f"Prob: {pIntegral:.4f}, "
-            #     f"Fuzzy: {fIntegral}"
-            # )
 
             assert elapsed < 1.0, f"Performance issue for size {size}: took {elapsed:.2f}s"
 
@@ -1579,8 +1607,12 @@ class TestTradeRoutinesMethods:
 
         assert np.isnan(result).all(), "Expected all NaNs for insufficient data!"
 
+    @pytest.mark.performance
     def test_RollingMeanPerformance(self):
-        series = self.GenerateSeries(length=1_000_000).values
+        """Bound the time to calculate a rolling mean over one million values."""
+
+        series = self.GenerateSeries(length=1_000_000, mu=0.0).values
+        TradeRoutines.RollingMean(series[:100], window=5)
 
         start = time.perf_counter()
 
@@ -1613,8 +1645,12 @@ class TestTradeRoutinesMethods:
 
         assert np.isnan(result).all(), "Expected all NaNs for insufficient data!"
 
+    @pytest.mark.performance
     def test_RollingStdPerformance(self):
-        series = self.GenerateSeries(length=1_000_000).values
+        """Bound the time to calculate a rolling deviation over one million values."""
+
+        series = self.GenerateSeries(length=1_000_000, mu=0.0).values
+        TradeRoutines.RollingStd(series[:100], window=5)
 
         start = time.perf_counter()
 
@@ -1646,8 +1682,12 @@ class TestTradeRoutinesMethods:
 
             assert result is None, f"Expected None for invalid input, got {result}"
 
+    @pytest.mark.performance
     def test_FastBBandsPerformance(self):
-        series = self.GenerateSeries(length=1_000_000)
+        """Bound Bollinger Band calculation time over one million values."""
+
+        series = self.GenerateSeries(length=1_000_000, mu=0.0)
+        TradeRoutines.FastBBands(series.iloc[:100], length=20)
 
         start = time.perf_counter()
 
@@ -1689,9 +1729,13 @@ class TestTradeRoutinesMethods:
 
             assert result is None, f"Expected None for invalid input: {badHigh}, {badLow}"
 
+    @pytest.mark.performance
     def test_FastPSARPerformance(self):
-        high = self.GenerateSeries(length=1_000_000)
-        low = self.GenerateSeries(length=1_000_000, start=high.min() - 1.0)
+        """Bound Parabolic SAR calculation time over one million values."""
+
+        high = self.GenerateSeries(length=1_000_000, mu=0.0)
+        low = high * 0.99
+        TradeRoutines.FastPSAR(high.iloc[:100], low.iloc[:100])
 
         start = time.perf_counter()
 
@@ -1836,14 +1880,17 @@ class TestTradeRoutinesMethods:
 
         assert result == 0.5, f"Expected 0.5 for short input, got {result}"
 
+    @pytest.mark.performance
     def test_FastHurstPerformance(self):
-        # Warm-up to trigger Numba JIT compilation:
-        _ = TradeRoutines.FastHurst(np.ones(100))
+        """Check Hurst exponent throughput after JIT warm-up."""
+
+        # Match the dtype and array flags of the timed Pandas inputs for JIT compilation.
+        TradeRoutines.FastHurst(self.GenerateSeries(length=100, mu=0.0).values)
 
         sizes = [10, 100, 500, 1000, 5000, 10000, 50000, 100000, 300000, 500000, 1000000]
 
         for size in sizes:
-            series = self.GenerateSeries(length=size, mu=0.001, sigma=0.01).values
+            series = self.GenerateSeries(length=size, mu=0.0, sigma=0.01).values
 
             startTime = time.perf_counter()
 
@@ -1885,9 +1932,11 @@ class TestTradeRoutinesMethods:
 
         assert result == 0.0 or np.isnan(result), f"Expected 0.0 or NaN for constant input, got {result}"
 
+    @pytest.mark.performance
     def test_FastSampEnPerformance(self):
-        # Warm-up call to avoid import-related overhead:
-        _ = TradeRoutines.FastSampEn(np.ones(100))
+        """Check sample entropy throughput across input sizes."""
+
+        TradeRoutines.FastSampEn(self.GenerateSeries(length=100).values)
 
         sizes = [10, 100, 300, 500, 750, 1000, 1500]
 
@@ -1935,7 +1984,11 @@ class TestTradeRoutinesMethods:
 
         assert isinstance(result, float), "Expected float even for constant input"
 
+    @pytest.mark.performance
     def test_FastDfaPerformance(self):
+        """Check detrended fluctuation analysis throughput across input sizes."""
+
+        TradeRoutines.FastDfa(self.GenerateSeries(length=120).values)
         sizes = [120, 300, 600, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
 
         for size in sizes:
@@ -2191,8 +2244,11 @@ class TestTradeRoutinesMethods:
 
             assert result == 0, f"Expected 0 for empty or invalid input: {series}, Got: {result}"
 
+    @pytest.mark.performance
     def test_DetermineDecimalPrecisionPerformance(self):
-        data = np.random.uniform(0.000001, 1.0, size=1_000_000)
+        """Bound decimal precision detection time over one million values."""
+
+        data = self.rng.uniform(0.000001, 1.0, size=1_000_000)
 
         start = time.perf_counter()
         result = TradeRoutines.DetermineDecimalPrecision(data)

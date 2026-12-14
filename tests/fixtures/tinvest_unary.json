@@ -1,0 +1,66 @@
+{
+  "GetPortfolio": {
+    "accountId": "fixture-account",
+    "positions": [{
+      "instrumentUid": "fixture-security",
+      "figi": "TEST-FIGI",
+      "positionUid": "fixture-holding",
+      "instrumentType": "share",
+      "quantity": {"units": "30", "nano": 0},
+      "quantityLots": {"units": "3", "nano": 0},
+      "currentPrice": {"currency": "rub", "units": "42", "nano": 1}
+    }, {
+      "figi": "TEST-FX",
+      "instrumentType": "currency",
+      "quantity": {"units": "-1", "nano": -2}
+    }]
+  },
+  "GetPositions": {
+    "securities": [{
+      "figi": "TEST-FIGI",
+      "instrumentUid": "fixture-security",
+      "blocked": "10",
+      "balance": "20"
+    }],
+    "limitsLoadingInProgress": false
+  },
+  "GetOrders": {
+    "orders": [{
+      "orderId": "fixture-order",
+      "orderRequestId": "fixture-request",
+      "instrumentUid": "fixture-security",
+      "figi": "TEST-FIGI",
+      "direction": "ORDER_DIRECTION_SELL",
+      "orderType": "ORDER_TYPE_LIMIT",
+      "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL",
+      "lotsRequested": "2",
+      "lotsExecuted": "1"
+    }]
+  },
+  "GetStopOrders": {
+    "stopOrders": [{
+      "stopOrderId": "fixture-stop",
+      "figi": "TEST-FIGI",
+      "direction": "STOP_ORDER_DIRECTION_SELL",
+      "lotsRequested": "1",
+      "orderType": "STOP_ORDER_TYPE_STOP_LOSS",
+      "stopPrice": {"currency": "rub", "units": "35", "nano": 10000}
+    }]
+  },
+  "GetTradingStatus": {
+    "figi": "TEST-FIGI",
+    "tradingStatus": "SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING",
+    "limitOrderAvailableFlag": false,
+    "marketOrderAvailableFlag": false,
+    "apiTradeAvailableFlag": true
+  },
+  "GetWithdrawLimits": {
+    "money": [{"currency": "rub", "units": "100", "nano": 290000000}],
+    "blocked": [{"currency": "rub", "units": "10", "nano": 0}],
+    "blockedGuarantee": []
+  },
+  "GetUserTariff": {
+    "unaryLimits": [{"limitPerMinute": 120, "methods": ["GetPortfolio"]}],
+    "streamLimits": [{"limit": 2, "streams": ["MarketDataStream"]}]
+  }
+}

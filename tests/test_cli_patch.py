@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from openpyxl import load_workbook
@@ -17,7 +18,7 @@ def sandbox_cli(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
-    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "currency": "rub", "currentPrice": {"lastPrice": 100}}
+    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
     catalog["Shares"]["DEMO"] = {**instrument, "nominal": {"units": "1", "nano": 500000000}}
     Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
@@ -64,7 +65,7 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
 
 @pytest.mark.parametrize(("args", "receipt", "success"), [
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
-    (["--buy", "0"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
+    (["--buy", "1"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
     (["--buy-limit", "1", "128"], {"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
@@ -81,6 +82,31 @@ def test_CliReflectsBrokerAcknowledgement(sandbox_cli, args, receipt, success):
     assert (run(*args) == 0) is success
     assert len(submitted) == 1
     assert submitted[0][1]["quantity"] == "1"
+
+
+def test_PythonMainReturnsCommandCodes(sandbox_cli):
+    """Return the success, rejection and command failure codes to Python callers."""
+
+    _, _, responses = sandbox_cli
+    assert broker.Main(version=True) == 0, "A successful Python invocation must return zero"
+    assert broker.Main(sandbox=True, load_history="missing.csv") == 255, "A command failure must return 255"
+    responses.append({"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"})
+    assert broker.Main(sandbox=True, ticker="DEMO", buy=[]) == 1, "A rejected order must return one"
+
+
+@pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("options", [{}, {"list": True}], ids=["cli", "python"])
+def test_MainPropagatesInterruptions(monkeypatch, error_type, options):
+    """Preserve exceptions that request interruption or termination in either entry point."""
+
+    interruption = error_type(17)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--list"])
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(side_effect=interruption))
+
+    with pytest.raises(error_type) as result:
+        broker.Main(**options)
+
+    assert result.value is interruption, "Main replaced an interruption raised by the command"
 
 
 def test_PartialFillAndRejectedProtection(sandbox_cli):
@@ -123,8 +149,8 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
     share = "BBG000BB07P9"
     etf = "BBG00V9V16J8"
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
-    catalog["Shares"]["GOLD"] = {"ticker": "GOLD", "figi": share, "currency": "usd"}
-    catalog["Etfs"]["GOLD"] = {"ticker": "GOLD", "figi": etf, "currency": "rub"}
+    catalog["Shares"]["GOLD"] = {"ticker": "GOLD", "figi": share, "lot": 1, "currency": "usd"}
+    catalog["Etfs"]["GOLD"] = {"ticker": "GOLD", "figi": etf, "lot": 1, "currency": "rub"}
     Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
     client = broker.TinkoffBrokerServer("synthetic", accountId="example", sandbox=True)
     monkeypatch.setattr(client, "GetCurrentPrices", lambda **kwargs: {"closePrice": 100, "lastPrice": 100})
@@ -169,3 +195,62 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
     assert [(m, r.get("instrumentId") or r["orderId"]) for m, r in calls] == [
         ("CancelOrder", share), ("PostOrder", share),
     ]
+
+
+@pytest.mark.parametrize("command", [
+    ["--buy"], ["--sell"], ["--trade", "Buy"], ["--trade", "Sell"],
+    ["--buy-limit"], ["--sell-limit"], ["--buy-stop"], ["--sell-stop"],
+    ["--order", "Buy", "Limit"], ["--order", "Sell", "Stop"],
+])
+@pytest.mark.parametrize("lots", ["0", "-1", "1.5", "True"])
+def test_RejectInvalidLotsBeforeConnection(sandbox_cli, monkeypatch, caplog, command, lots):
+    """Invalid quantities must fail even when the broker would acknowledge an order."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    market = command[0] in ("--buy", "--sell", "--trade")
+    constructor = Mock(wraps=broker.TinkoffBrokerServer)
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    assert run(*command, lots, *([] if market else ["100"])) != 0, "CLI accepted an invalid size"
+    assert not submitted, "CLI submitted an invalid order"
+    constructor.assert_not_called()
+    assert any(row.levelname == "WARNING" and "lots" in row.message for row in caplog.records)
+
+
+@pytest.mark.parametrize("extra", ["--buy", "--sell", "--buy-limit"])
+def test_RepeatedOptionCannotHideInvalidSize(sandbox_cli, extra):
+    """An invalid first order must not become a default purchase."""
+
+    run, submitted, _ = sandbox_cli
+    assert run("--buy", "0", extra, *(["1", "100"] if extra == "--buy-limit" else [])) != 0
+    assert not submitted, "A later option hid an invalid first order"
+
+
+@pytest.mark.parametrize("lots", [True, False, 1.5, 1.0, None, "1.0", "1_0", "", str(2**63)])
+def test_MainRejectsLossyLotConversion(sandbox_cli, lots):
+    """Direct calls to Main must never truncate a fractional size or coerce a boolean."""
+
+    _, submitted, responses = sandbox_cli
+    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    assert broker.Main(sandbox=True, ticker="DEMO", buy=[lots]) != 0
+    assert not submitted, "Main converted an invalid quantity to a valid integer"
+
+
+@pytest.mark.parametrize("args", [["--buy"], ["--sell"], ["--trade", "Buy"], ["--trade", "Sell"]])
+@pytest.mark.parametrize("size", [[], ["1"], ["2"]])
+def test_CliMarketLots(sandbox_cli, args, size):
+    """Only omitted sizes may default to one lot."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    assert run(*args, *size) == 0
+    assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
+
+
+def test_VersionCannotHideInvalidOrder(sandbox_cli):
+    """An invalid trading request must not be reported as a successful version lookup."""
+
+    run, submitted, _ = sandbox_cli
+    assert run("--version", "--buy", "0") != 0
+    assert broker.Main(version=True, buy=[False]) != 0
+    assert not submitted

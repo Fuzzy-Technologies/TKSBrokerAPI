@@ -1,81 +1,82 @@
-![TKSBrokerAPI — The Trade Automation Platform](docs/media/TKSBrokerAPI-Logo-neon.png)
+![TKSBrokerAPI — платформа для автоматизации торговли на бирже](../media/TKSBrokerAPI-Logo-neon.png)
 
-# TKSBrokerAPI Trade Automation Platform
+# TKSBrokerAPI — платформа для автоматизации торговли на бирже
 
-*By [Fuzzy Technologies](https://fuzzy-technologies.github.io/)*<br>
-**T**echnologies · **K**nowledge · **S**cience
+*[Нечёткие технологии](https://fuzzy-technologies.com/)*<br>
+**Т**ехнологии · **З**нания · **Н**аука
 
-**[TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI)** automates trading in Python through the REST interface of the [T-Invest API](https://developer.tbank.ru/invest/intro/intro/). TKSBrokerAPI supports three ways to work with T-Invest. Use the CLI to inspect a portfolio and manage orders. Use `TinkoffBrokerServer` in Python to read data and call the same operations. To build a trading bot, start with the [step-by-step strategy](docs/examples/scenario1.py) or its [class-based version](docs/examples/scenario1a.py). These scripts can also run in a CI/CD pipeline.
+**[TKSBrokerAPI](https://github.com/Fuzzy-Technologies/TKSBrokerAPI)** — платформа для автоматизации биржевой торговли на Python через REST-интерфейс [T-Invest API](https://developer.tbank.ru/invest/intro/intro/). Платформа объединяет три способа работы с Т-Инвестициями. Из консоли можно посмотреть портфель и управлять заявками. В своём Python-коде можно запрашивать данные и вызывать те же операции через `TinkoffBrokerServer`. Для торгового робота начните с [пошагового сценария](../examples/scenario1.py) или его [варианта с классом стратегии](../examples/scenario1a.py). Сценарии можно запускать из конвейера CI/CD.
 
-**CI/CD Status**
+[О платформе](../../README.md) · [Python API 1.x на английском](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Переход на 2.0](../ru/migration.md) · [История изменений](../ru/CHANGELOG.md)
 
-[![pypi](https://img.shields.io/pypi/v/TKSBrokerAPI.svg)](https://pypi.python.org/pypi/TKSBrokerAPI)
-[![CI (develop)](https://github.com/Tim55667757/TKSBrokerAPI/actions/workflows/python-package-ci-cd.yml/badge.svg?branch=develop)](https://github.com/Tim55667757/TKSBrokerAPI/actions/workflows/python-package-ci-cd.yml)
-[![license](https://img.shields.io/pypi/l/TKSBrokerAPI.svg)](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/LICENSE)
-[![release-notes](https://badgen.net/badge/release/notes/orange)](https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/CHANGELOG_EN.md)
-[![ru-doc](https://badgen.net/badge/russian/readme/pink)](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md)
-[![api-doc](https://badgen.net/badge/api-doc/TKSBrokerAPI/blue)](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
+**Статус сборок и деплоя CI/CD**
+
+[![pypi](https://img.shields.io/pypi/v/TKSBrokerAPI.svg)](https://pypi.org/project/tksbrokerapi/1.6.287/)
+[![CI (develop)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/actions/workflows/python-package-ci-cd.yml/badge.svg?branch=develop)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/actions/workflows/python-package-ci-cd.yml)
+[![license](https://img.shields.io/pypi/l/TKSBrokerAPI.svg)](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/LICENSE)
+[![release-notes](https://badgen.net/badge/release/notes/orange)](../ru/CHANGELOG.md)
+[![en-doc](https://badgen.net/badge/english/readme/pink)](README.md)
+[![api-doc](https://badgen.net/badge/api-doc/TKSBrokerAPI/blue)](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
-❗ If you are missing some feature of the platform or some specific example in the documentation to understand how to work with the TKSBrokerAPI module (in the CLI or as a Python API), then describe your case in the section 👉 [**Issues**](https://github.com/Tim55667757/TKSBrokerAPI/issues/new) 👈, please. As far as possible, we will try to implement the desired feature and add examples in the next release.
-
-[![open-issues](http://isitmaintained.com/badge/open/tim55667757/TKSBrokerAPI.svg)](https://github.com/Tim55667757/TKSBrokerAPI/issues?q=is%3Aopen+is%3Aissue+sort%3Acreated-desc)
-[![resolution-time](http://isitmaintained.com/badge/resolution/tim55667757/TKSBrokerAPI.svg)](https://isitmaintained.com/project/tim55667757/TKSBrokerAPI)
-
-**Useful links**
-
-* 📚 [See documentation and examples in russian here (документация и примеры на русском)](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md)
-  * ⚙ [TKSBrokerAPI module documentation](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-  * 🇷🇺 [See release notes in russian here (релиз-ноты на русском)](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/CHANGELOG.md)
-  * 🇺🇸 [Release notes](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)
-    * 💡 [All planned releases and features](https://github.com/Tim55667757/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
-    * 📂 [All open tasks in the backlog](https://github.com/Tim55667757/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
-* 🎁 Support the project with a donation to our yoomoney-wallet: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
-
-**Contents**
-
-1. [Introduction](#Introduction)
-   - [Key features](#Key-features)
-2. [Setup](#Setup)
-3. [Auth](#Auth)
-   - [Token](#Token)
-   - [Sandbox](#sandbox)
-   - [User account ID](#User-account-ID)
-4. [Reference](#Reference)
-5. [Usage examples](#Usage-examples)
-   - [Command line](#Command-line)
-     - [Local cache](#Local-cache)
-     - [Get a list of all instruments available for trading](#Get-a-list-of-all-instruments-available-for-trading)
-     - [Find an instrument](#Find-an-instrument)
-     - [Get information about an instrument](#Get-information-about-an-instrument)
-     - [Request Depth of Market with a specified depth](#Request-Depth-of-Market-with-a-specified-depth)
-     - [Request a table of the latest up-to-date prices for a list of instruments](#Request-a-table-of-the-latest-up-to-date-prices-for-a-list-of-instruments)
-     - [Get the current portfolio and asset allocation statistics](#Get-the-current-portfolio-and-asset-allocation-statistics)
-     - [Get a report on operations with a portfolio for a specified period](#Get-a-report-on-operations-with-a-portfolio-for-a-specified-period)
-     - [Make a deal on the market](#Make-a-deal-on-the-market)
-     - [Open a pending limit or stop order](#Open-a-pending-limit-or-stop-order)
-     - [Cancel orders and close positions](#Cancel-orders-and-close-positions)
-     - [Download historical data in OHLCV-candles format](#Download-historical-data-in-OHLCV-candles-format)
-     - [Find out the balance of funds available for withdrawal](#Find-out-the-balance-of-funds-available-for-withdrawal)
-     - [Get user and account information](#Get-user-and-account-information)
-     - [Get extended bonds data](#Get-extended-bonds-data)
-     - [Build a bond payment calendar](#Build-a-bond-payment-calendar)
-   - [Module import](#Module-import)
-     - [Abstract scenario implementation example](#Abstract-scenario-implementation-example)
-     - [Using in Jupyter Notebook](#Using-in-Jupyter-Notebook)
-     - [Anomaly Volumes Detector](#Anomaly-Volumes-Detector)
+❗ Если вам не хватает возможностей платформы или какого-либо примера в документации, для лучшего понимания работы платформы TKSBrokerAPI (в консоли или как Python API), то опишите ваш случай в разделе 👉 [**Issues**](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/new) 👈, пожалуйста. По мере возможности постараемся реализовать нужную функциональность и добавить примеры в очередном релизе.
 
 
-## Introduction
+**Полезные ссылки**
 
-A trading bot can use the [T-Invest API](https://developer.tbank.ru/invest/intro/intro/) to retrieve quotes, monitor a portfolio and place orders. The [REST API documentation](https://developer.tbank.ru/invest/intro/developer/protocols/restapi) describes the request and response formats.
+* [Переход с 1.6 на 2.0 (предварительная версия)](../ru/migration.md)
+* 📚 [Документация и примеры на английском (documentation and examples in english here)](README.md)
+  * ⚙ [Автоматическая API-документация на английском для модуля TKSBrokerAPI (API documentation here)](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
+  * 🇺🇸 [Релиз-ноты на английском](../../CHANGELOG.md)
+  * 🇷🇺 [Релиз-ноты на русском](../ru/CHANGELOG.md)
+    * 💡 [Все запланированные релизы и вошедшие в них фичи](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
+    * 📂 [Все открытые задачи в беклоге](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
+* 🎁 Поддержать проект донатом на ЮМани-кошелёк: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
-When working with any API, there are always technical difficulties: a high entry threshold, the need to study of the big volume of documentation, writing and debugging code to make network requests using the API format. It will take a long time before you get to the point of implementing a trading algorithm.
+**Содержание документации**
 
-**[TKSBrokerAPI](https://github.com/Tim55667757/TKSBrokerAPI)** is a simple tool that can be used as a Python module or run from the command line, and immediately out of the box get the opportunity to work with an account with a Tinkoff Investments broker: receive information about the state of the portfolio, including elementary analytics, open and close positions, receive general information about the instruments traded on the exchange, request prices and receive reports on operations for the specified period. All data is output immediately to the console: in text view or saved in Markdown format files.
+1. [Введение](#введение)
+   - [Основные возможности](#основные-возможности)
+2. [Как установить](#как-установить)
+3. [Аутентификация](#аутентификация)
+   - [Токен](#токен)
+   - [Песочница](#песочница)
+   - [Идентификатор счёта пользователя](#идентификатор-счёта-пользователя)
+4. [Справка по ключам](#справка-по-ключам)
+5. [Примеры использования](#примеры-использования)
+   - [Из командной строки](#из-командной-строки)
+     - [Локальный кэш данных](#локальный-кэш-данных)
+     - [Получить список всех доступных для торговли инструментов](#получить-список-всех-доступных-для-торговли-инструментов)
+     - [Найти инструмент](#найти-инструмент)
+     - [Получить информацию по инструменту](#получить-информацию-по-инструменту)
+     - [Запросить стакан цен с заданной глубиной](#запросить-стакан-цен-с-заданной-глубиной)
+     - [Запросить таблицу последних актуальных цен для списка инструментов](#запросить-таблицу-последних-актуальных-цен-для-списка-инструментов)
+     - [Получить текущий портфель пользователя и статистику распределения активов](#получить-текущий-портфель-пользователя-и-статистику-распределения-активов)
+     - [Получить отчёт по операциям с портфелем за указанный период](#получить-отчёт-по-операциям-с-портфелем-за-указанный-период)
+     - [Совершить сделку по рынку](#совершить-сделку-по-рынку)
+     - [Открыть отложенный лимитный или стоп-ордер](#открыть-отложенный-лимитный-или-стоп-ордер)
+     - [Отменить ордера и закрыть позиции](#отменить-ордера-и-закрыть-позиции)
+     - [Скачать исторические данные в формате OHLCV-свечей](#скачать-исторические-данные-в-формате-ohlcv-свечей)
+     - [Узнать доступный для вывода остаток средств в различных валютах](#узнать-доступный-для-вывода-остаток-средств-в-различных-валютах)
+     - [Получить информацию о пользователе и счетах](#получить-информацию-о-пользователе-и-счетах)
+     - [Получить обогащённые данные по облигациям](#получить-обогащённые-данные-по-облигациям)
+     - [Построить календарь выплат по облигациям](#построить-календарь-выплат-по-облигациям)
+   - [Как Python API через импорт модуля TKSBrokerAPI](#как-python-api-через-импорт-модуля-tksbrokerapi)
+     - [Пример реализации абстрактного сценария](#пример-реализации-абстрактного-сценария)
+     - [Использование в Jupyter Notebook](#использование-в-jupyter-notebook)
+     - [Детектор аномальных объёмов](#детектор-аномальных-объёмов)
+
+
+## Введение
+
+С помощью [T-Invest API](https://developer.tbank.ru/invest/intro/intro/) торговый робот может получать котировки, следить за портфелем и выставлять заявки. Форматы запросов и ответов описаны в [документации REST API](https://developer.tbank.ru/invest/intro/developer/protocols/restapi).
+
+При работе с любыми API, всегда возникают технические трудности: высокий порог вхождения, необходимость в изучении документации, написание и отладка кода для выполнения сетевых запросов по формату API. Пройдёт много времени, прежде чем у вас дойдёт дело до реализации торгового алгоритма.
+
+Платформа **[TKSBrokerAPI](https://github.com/Fuzzy-Technologies/TKSBrokerAPI)** — это более простой инструмент, который можно использовать как обычный Python модуль или запускать из командной строки, и сразу из коробки получить возможность работать со счётом у брокера Тинькофф Инвестиции: получать информацию о состоянии портфеля, включая элементарную аналитику, открывать и закрывать позиции, получать общую информацию о торгуемых на бирже инструментах, запрашивать цены и получать отчёты об операциях за указанный период. Все данные выводятся сразу в консоль: в текстовом виде или сохраняются в файлах формата Markdown.
 
 <details>
-  <summary>An example of requesting a client portfolio and viewing information in the console</summary>
+  <summary>Пример запроса клиентского портфеля и вывод информации в консоль</summary>
 
 ```commandline
 $ tksbrokerapi --overview
@@ -202,131 +203,131 @@ TKSBrokerAPI.py     L:1827 INFO    [2022-08-10 22:06:27,153] Client's portfolio 
 
 </details>
 
-TKSBrokerAPI allows you to automate routine trading operations and implement your trading scenarios, or just receive the necessary information from the broker. Thanks to the rich system of CLI commands, it is quite easy to integrate it into CI/CD automation systems.
+Платформа TKSBrokerAPI позволяет автоматизировать рутинные торговые операции и реализовать ваши торговые сценарии, либо только получать нужную информацию от брокера. Благодаря богатой системе консольных команд её достаточно просто встроить в системы автоматизации CI/CD.
 
-In the future, based on this module, ready-made trading scenarios and templates for writing your own scenarios in Python will be posted here in open source.
+В будущем, на основе этой платформы, в опенсорс будут выложены готовые торговые сценарии и шаблоны для написания собственных сценариев на языке Python.
 
-### Key features
+### Основные возможности
 
-At the time of the [latest release](https://pypi.org/project/tksbrokerapi/), the TKSBrokerAPI tool can:
+На момент [последнего релиза](https://pypi.org/project/tksbrokerapi/) инструмент TKSBrokerAPI умеет:
 
-- Download historical data from the broker's server in the OHLCV price model (intervals available: `1min`, `5min`, `15min`, `hour` and `day` for any period of time, starting from `1970-01-01`);
-   - common key `--history` and additional keys: `--interval`, `--only-missing` and `--csv-sep`;
-   - API-method: [`History()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.History).
-- Cron-based multithreaded history auto-updater with per-ticker output (with similar options as in previous);
-   - common key `--history-auto-updater` and additional keys: `--crontab`, `--date-start`, `--wait-after-iteration` and `--wait-next`;
-   - API-method: [`HistoryAutoUpdater()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#HistoryAutoUpdater).
-- Cache by default all data on all traded instruments to the `dump.json` cache file and use it in the future, which reduces the number of calls to the broker's server;
-  - key `--no-cache` cancels the use of the local cache, the data is requested from the server at each time;
-  - API-method: [`DumpInstruments()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.DumpInstruments).
-- Receive from the broker's server a list of all instruments available for the specified account: currencies, shares, bonds, funds and futures as a table in Markdown (human-readable format) or in XLSX to further used by data scientists or stock analytics;
-  - key `--list` or `-l` (save as Markdown-file), key `--list-xlsx` or `-x`(save as XLSX-file);
-  - API-methods: [`Listing()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Listing) and [`DumpInstrumentsAsXLSX()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.DumpInstrumentsAsXLSX).
-- Search for instruments by specifying only part of their name, ticker or FIGI identifier, or by define a regular expression;
-  - key `--search` or `-s`;
-  - API-method: [`SearchInstruments()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchInstruments).
-- Request the broker for information about the instrument, knowing its ticker or FIGI ID;
-  - key `--info` or `-i`;
-  - API-methods: [`SearchByTicker()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchByTicker), [`SearchByFIGI()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchByFIGI) and [`ShowInstrumentInfo()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowInstrumentInfo).
-- Request the broker for the current exchange prices for the instrument by its ticker or FIGI ID, also you can specify the depth;
-  - key `--price` together with the key `--depth`;
-  - API-method: [`GetCurrentPrices()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetCurrentPrices).
-- Receive a table of the latest prices from the broker server;
-  - key `--prices` with the list of requested instruments;
-  - API-method: [`GetListOfPrices()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetListOfPrices).
-- Receive information about the user's portfolio and some analytics on it: distribution of the portfolio by assets, companies, sectors, currencies and countries of assets;
-  - key `--overview` or `-o`;
-  - API-method: [`Overview()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview).
-- Receive from the broker server information about completed transactions for the specified period and show it as a table;
-  - key `--deals` or `-d`;
-  - API-method: [`Deals()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Deals).
-- Make market deals, buy or sell assets, satisfying existing orders from sellers or buyers;
-  - common key `--trade` and additional keys: `--buy`, `--sell`;
-  - API-methods: [`Trade()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Trade), [`Buy()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Buy) and [`Sell()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Sell).
-- Open orders of any type: pending limit orders, expire after one trading session, and stop orders, which can be valid until canceled or until a specified date;
-  - common key `--order` and additional keys: `--buy-limit`, `--sell-limit`, `--buy-stop`, `--sell-stop`;
-  - API-methods: [`Order()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Order), [`BuyLimit()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.BuyLimit), [`SellLimit()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SellLimit), [`BuyStop()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.BuyStop) and [`SellStop()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SellStop).
-- Close previously opened orders or lists of orders of any type by their ID;
-  - keys `--close-order` or `--cancel-order`, `--close-orders` or `--cancel-orders`;
-  - API-method: [`CloseOrders()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseOrders).
-- Close previously opened positions completely (except for blocked volumes) by specifying an instrument or a list of instruments through their tickers or FIGI ID;
-  - keys `--close-trade` (`--cancel-trade`) or `--close-trades` (`--cancel-trades`);
-  - API-method: [`CloseTrades()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseTrades).
-- Cancel all previously opened orders and close current positions for all instruments at once, except for blocked volumes and positions for currencies, which must be closed manually;
-  - key `--close-all` (maybe used together with `--ticker` or `--figi` keys), you can also specify orders, asset type or specify several keywords after the key `--close-all` separated by a space: `orders`, `shares`, `bonds`, `etfs` or `futures`;
-  - API-methods: [`CloseAll()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAll), [`CloseAllByTicker()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllByTicker), [`CloseAllByFIGI()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllByFIGI), [`IsInLimitOrders()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.IsInLimitOrders), [`GetLimitOrderIDs()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetLimitOrderIDs), [`IsInStopOrders()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.IsInStopOrders), [`GetStopOrderIDs()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetStopOrderIDs), [`CloseAllOrders()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllOrders) and [`CloseAllTrades()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllTrades).
-- Receive user limits on funds available for withdrawal;
-  - key `--limits` (`--withdrawal-limits`, `-w`);
-  - API-methods: [`RequestLimits()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestLimits) and [`OverviewLimits()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewLimits).
-- Build interactive or static candlestick price charts (using the [PriceGenerator](https://github.com/Tim55667757/PriceGenerator) library), the price source can be either data downloaded from the server or previously saved files in csv-format;
-  - common key `--render-chart`, which must be used with one of the keys `--history` (loads data from server) or `--load-history` (loads data from csv-file);
-  - API-methods: [`ShowHistoryChart()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowHistoryChart), [`History()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.History) and [`LoadHistory()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.LoadHistory).
-- Request general information about the user, a list of accounts (including the `accountId`s), available funds for margin trading and connection limits for the current tariff;
-  - common key `--user-info` (`-u`) to request general information or key `--account` (`--accounts`, `-a`) to request list of accounts;
-  - API-methods: [`RequestAccounts()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestAccounts), [`RequestUserInfo()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestUserInfo), [`RequestMarginStatus()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestMarginStatus), [`RequestTariffLimits()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestTariffLimits), [`OverviewUserInfo()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewUserInfo) and [`OverviewAccounts()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewAccounts).
-- Request raw bonds data, extend it and creating Pandas DataFrame with more information for datascientists or stock analytics: main info, current prices, bonds payment calendar, coupon yields, current yields and some statistics, and also saves this data to XLSX-file;
-  - common key `--bonds-xlsx` (`-b`) to extend data for all at once or for specified bonds;
-  - API-methods: [`RequestBondCoupons()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestBondCoupons) and [`ExtendBondsData()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ExtendBondsData).
-- Generate bonds payment calendar for all at once or for a list of bonds and save it to a Markdown-file or XLSX-file;
-  - common key `--calendar` (`-c`) to generate bonds payment calendar;
-  - API-methods: [`CreateBondsCalendar()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CreateBondsCalendar) and [`ShowBondsCalendar()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowBondsCalendar).
-- Generate HTML reports from any Markdown reports;
-  - common key `--html` (`--HTML`) with any of commands: `--list`, `--info`, `--search`, `--prices`, `--deals`, `--limits`, `--calendar`, `--account`, `--user-info`, `--overview`, `--overview-digest`, `--overview-positions`, `--overview-orders`, `--overview-analytics` and `--overview-calendar`;
-  - API-methods: [`Listing()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Listing), [`ShowInstrumentInfo()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowInstrumentInfo), [`SearchInstruments()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchInstruments), [`GetListOfPrices()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetListOfPrices), [`Deals()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Deals), [`OverviewLimits()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewLimits), [`CreateBondsCalendar()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CreateBondsCalendar), [`OverviewAccounts()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewAccounts), [`OverviewUserInfo()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewUserInfo) and [`Overview()`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview) with enabled parameter `TinkoffBrokerServer.useHTMLReports = True`.
+- Скачивать с сервера брокера исторические данные в ценовой модели OHLCV (доступны интервалы: `1min`, `5min`, `15min`, `hour` и `day` за любой период времени, начиная с `1970-01-01`);
+  - общий ключ `--history` и дополнительные ключи: `--interval`, `--only-missing` и `--csv-sep`;
+  - API-метод: [`History()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.History).
+- Параллельно скачивать историю тикеров по крону с сохранением в отдельные CSV-файлы (с аналогичными опциями как выше);
+   - общий ключ `--history-auto-updater` и дополнительные ключи: `--crontab`, `--date-start`, `--wait-after-iteration` и `--wait-next`;
+   - API-метод: [`HistoryAutoUpdater()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#HistoryAutoUpdater).
+- Кэшировать по умолчанию все данные по всем торгуемым инструментам в файл `dump.json` и использовать его в дальнейшем, что позволяет уменьшить число обращений на сервер брокера;
+  - ключ `--no-cache` отменяет использование локального кэша, данные запрашиваются с сервера при каждом запуске;
+  - API-метод: [`DumpInstruments()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.DumpInstruments).
+- Получать с сервера брокера список всех доступных для указанного аккаунта инструментов: валют, акций, облигаций, фондов и фьючерсов, в табличном виде в формате Markdown (человеко-читаемая таблица) или в формате XLSX, для дальнейшего использования датасайнтистами или биржевыми аналитиками;
+  - ключ `--list` или `-l` для Markdown-файла, ключ `--list-xlsx` или `-x` для XLSX-файла;
+  - API-методы: [`Listing()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Listing) и [`DumpInstrumentsAsXLSX()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.DumpInstrumentsAsXLSX).
+- Выполнять поиск инструментов, указав только часть их имени, тикера или FIGI идентификатора, либо задав регулярное выражение;
+  - ключ `--search` или `-s`;
+  - API-метод: [`SearchInstruments()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchInstruments).
+- Запрашивать у брокера информацию об инструменте, зная его тикер или идентификатор FIGI;
+  - ключ `--info` или `-i`;
+  - API-методы: [`SearchByTicker()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchByTicker), [`SearchByFIGI()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchByFIGI) и [`ShowInstrumentInfo()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowInstrumentInfo).
+- Запрашивать у брокера стакан актуальных биржевых цен для указанного по тикеру или FIGI инструмента, при этом можно указать глубину стакана;
+  - ключ `--price` совместно с ключом `--depth`;
+  - API-метод: [`GetCurrentPrices()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetCurrentPrices).
+- Получать с сервера брокера таблицу последних цен;
+  - ключ `--prices` с перечислением списка интересующих инструментов;
+  - API-метод: [`GetListOfPrices()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetListOfPrices).
+- Получать информацию о состоянии портфеля пользователя и аналитику по нему: распределение портфеля по активам, компаниям, секторам, валютам и странам активов;
+  - ключ `--overview` или `-o`;
+  - API-метод: [`Overview()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview).
+- Получать с сервера брокера информацию о совершённых сделках за указанный период и представлять её в табличном виде;
+  - ключ `--deals` или `-d`;
+  - API-метод: [`Deals()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Deals).
+- Совершать сделки по рынку, покупая или продавая активы в стакане, удовлетворяя имеющиеся заявки от продавцов или покупателей;
+  - общий ключ `--trade` и дополнительные ключи: `--buy`, `--sell`;
+  - API-методы: [`Trade()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Trade), [`Buy()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Buy) и [`Sell()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Sell).
+- Открывать ордера любого типа: отложенные лимитные, действующие в пределах одной торговой сессии, и стоп-ордера, которые могут действовать до отмены или до указанной даты;
+  - общий ключ `--order` и дополнительные ключи: `--buy-limit`, `--sell-limit`, `--buy-stop`, `--sell-stop`;
+  - API-методы: [`Order()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Order), [`BuyLimit()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.BuyLimit), [`SellLimit()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SellLimit), [`BuyStop()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.BuyStop) и [`SellStop()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SellStop).
+- Закрывать открытые ранее ордера или списки ордеров любого типа по их ID;
+  - ключи `--close-order` или `--cancel-order`, `--close-orders` или `--cancel-orders`;
+  - API-метод: [`CloseOrders()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseOrders).
+- Закрывать ранее открытые позиции полностью (кроме заблокированных объёмов), указав конкретный инструмент или список инструментов через их тикеры или FIGI;
+  - ключи `--close-trade` (`--cancel-trade`) или `--close-trades` (`--cancel-trades`);
+  - API-метод: [`CloseTrades()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseTrades).
+- Отменять все открытые ранее ордера и закрывать текущие позиции по всем инструментам сразу, кроме заблокированных объёмов и позиций по валютам, которые необходимо закрывать отдельно;
+  - ключ `--close-all` (возможно использовать совместно с ключами `--ticker` или `--figi`), также можно конкретизировать ордера, тип актива или указать через пробел сразу несколько ключевых слов после ключа `--close-all`: `orders`, `shares`, `bonds`, `etfs` или `futures`;
+  - API-методы: [`CloseAll()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAll), [`CloseAllByTicker()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllByTicker), [`CloseAllByFIGI()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllByFIGI), [`IsInLimitOrders()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.IsInLimitOrders), [`GetLimitOrderIDs()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetLimitOrderIDs), [`IsInStopOrders()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.IsInStopOrders), [`GetStopOrderIDs()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetStopOrderIDs), [`CloseAllOrders()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllOrders) и [`CloseAllTrades()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CloseAllTrades).
+- Получать лимиты пользователя на доступные для вывода средства;
+  - ключ `--limits` (`--withdrawal-limits`, `-w`);
+  - API-методы: [`RequestLimits()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestLimits) и [`OverviewLimits()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewLimits).
+- Строить интерактивные или статические свечные графики цен (используя библиотеку [PriceGenerator](https://github.com/Tim55667757/PriceGenerator)), источником цен при этом могут быть как загруженные с сервера данные, так и ранее сохранённые файлы в csv-формате;
+  - общий ключ `--render-chart`, который используется совместно с одним из ключей `--history` (загрузка данных с сервера) или `--load-history` (загрузка из csv-файла);
+  - API-методы: [`ShowHistoryChart()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowHistoryChart), [`History()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.History) и [`LoadHistory()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.LoadHistory).
+- Запрашивать общую информацию о пользователе, список аккаунтов (в том числе `accountId` всех счетов), доступные средства для маржинальной торговли и лимиты подключений через API для текущего тарифа;
+  - общий ключ `--user-info` (`-u`) для получения всей информации или ключ `--account` (`--accounts`, `-a`) для получения списка аккаунтов;
+  - API-методы: [`RequestAccounts()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestAccounts), [`RequestUserInfo()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestUserInfo), [`RequestMarginStatus()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestMarginStatus), [`RequestTariffLimits()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestTariffLimits), [`OverviewUserInfo()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewUserInfo) и [`OverviewAccounts()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewAccounts).
+- Запрашивать данные об облигациях, обогащать их и превращать в Pandas DataFrame с большим количеством дополнительной информации для будущего использования датасайнтистами или биржевыми аналитиками: основные данные, текущая цена, календарь выплат по облигациям, купонный доход, текущая доходность и некоторая статистика, а также сохранять эти данные в XLSX-файл;
+  - общий ключ `--bonds-xlsx` (`-b`) для обогащения данных по всем сразу или по указанным облигациям;
+  - API-методы: [`RequestBondCoupons()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.RequestBondCoupons) и [`ExtendBondsData()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ExtendBondsData).
+- Генерировать календарь выплат по всем сразу или по списку облигаций и сохранять его в файл формата Markdown или в XLSX-файл;
+  - общий ключ `--calendar` (`-c`) для построения календаря выплат по купонам;
+  - API-методы: [`CreateBondsCalendar()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CreateBondsCalendar) и [`ShowBondsCalendar()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowBondsCalendar).
+- Генерировать HTML-отчёты из любых отчётов формата Markdown;
+  - общий ключ `--html` (`--HTML`), который можно указать с любой из команд: `--list`, `--info`, `--search`, `--prices`, `--deals`, `--limits`, `--calendar`, `--account`, `--user-info`, `--overview`, `--overview-digest`, `--overview-positions`, `--overview-orders`, `--overview-analytics` и `--overview-calendar`;
+  - API-методы: [`Listing()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Listing), [`ShowInstrumentInfo()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.ShowInstrumentInfo), [`SearchInstruments()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchInstruments), [`GetListOfPrices()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetListOfPrices), [`Deals()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Deals), [`OverviewLimits()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewLimits), [`CreateBondsCalendar()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.CreateBondsCalendar), [`OverviewAccounts()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewAccounts), [`OverviewUserInfo()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.OverviewUserInfo) и [`Overview()`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview) с включенным параметром `TinkoffBrokerServer.useHTMLReports = True`.
 
 
-## Setup
+## Как установить
 
-The easiest way is to install via PyPI:
+Проще всего использовать установку через PyPI:
 
 ```commandline
 pip install tksbrokerapi
 ```
 
-After that, you can check the installation with the command:
+После этого можно проверить установку командой:
 
 ```commandline
 pip show tksbrokerapi
 tksbrokerapi --version
 ```
 
-You can also use the TKSBrokerAPI module by downloading it directly from [repository](https://github.com/Tim55667757/TKSBrokerAPI/) via `git clone` and taking the codebase of any tested [release](https://github.com/Tim55667757/TKSBrokerAPI/releases).
+Также можно использовать модуль TKSBrokerAPI, скачав его напрямую из [репозитория](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/) через `git clone` и взяв кодовую базу любого протестированного [релиза](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases).
 
-In the first case, the tool will be available in the console through the `tksbrokerapi` command, and in the second case, you will have to run it as a Python script, through `python TKSBrokerAPI.py` from the source directory.
+В первом случае инструмент будет доступен в консоли через команду `tksbrokerapi`, а во втором случае вам придётся запускать его как обычный Python-скрипт, через `python TKSBrokerAPI.py` из каталога с исходным кодом.
 
-The 1.x maintenance build supports Python 3.12 and 3.13 and uses PriceGenerator 1.x (1.4.93 or later) for the original charts. [1.6 patch digest](CHANGELOG_EN.md#release-16-patch1--unreleased)
+Восстановительная сборка 1.x поддерживает Python 3.12 и 3.13. Для привычных графиков она использует PriceGenerator 1.x, начиная с 1.4.93. [Дайджест патча 1.6](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287)
 
-## Auth
+## Аутентификация
 
-### Token
+### Токен
 
-For requests to the two official T-Invest REST hosts, the client combines the standard Requests trust roots with the Russian Trusted Root CA distributed by the Russian government. A custom `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` takes precedence. The SHA-256 fingerprint of the bundled root (DER) is `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [T-Bank certificate instructions](https://www.tbank.ru/bank/help/certificates/)
+Для двух официальных REST-адресов Т-Инвестиций клиент использует стандартные доверенные сертификаты Requests и корневой сертификат НУЦ Минцифры России. Если задать собственный набор через `REQUESTS_CA_BUNDLE` или `CURL_CA_BUNDLE`, он получит приоритет. Отпечаток SHA-256 включённого корневого сертификата в формате DER — `D26D2D0231B7C39F92CC738512BA54103519E4405D68B5BD703E9788CA8ECF31`. [Инструкция Т-Банка](https://www.tbank.ru/bank/help/certificates/)
 
-The TINKOFF INVEST API service uses a token for authentication. A token is a set of characters that encodes information about the owner, access rights, and other information required for authorization in the service. The token must be passed to the server with every network request.
+Сервис TINKOFF INVEST API использует для аутентификации токен. Токен — это набор символов, в котором зашифрованы данные о владельце, правах доступ и прочая информация, необходимая для авторизации в сервисе. Токен необходимо передавать на сервер с каждым сетевым запросом.
 
-The TKSBrokerAPI module takes care of all the work with tokens. There are three options for setting a user token:
+Платформа TKSBrokerAPI берёт всю работу с токенами на себя. Есть три варианта задания токена пользователя:
 
-- when calling `tksbrokerapi` in the console, specify the key: `--token "your_token_here"`;
-- either specify `token` when initializing the class in a Python script: [`TKSBrokerAPI.TinkoffBrokerServer(token="your_token_here", ...)`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
-- or you can pre-set a special variable in the user environment: `TKS_API_TOKEN=your_token_here`.
+- при вызове `tksbrokerapi` в консоли укажите ключ: `--token "your_token_here"`;
+- либо укажите `token` при инициализации класса в Python-скрипте: [`TKSBrokerAPI.TinkoffBrokerServer(token="your_token_here", ...)`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
+- или же можно заранее установить специальную переменную в пользовательском окружении: `TKS_API_TOKEN=your_token_here`.
 
-❗ **The T-Invest API requires a token.** If you already have a T-Invest brokerage account, go straight to the instructions for creating a token.
+❗ **Для работы с T-Invest API нужен токен.** Если у вас уже есть брокерский счёт в Т-Инвестициях, сразу переходите к инструкции по выпуску токена.
 
-[Open a brokerage account](https://www.tbank.ru/invest/account/) · [How to create a token](https://developer.tbank.ru/invest/intro/intro/token)
+[Открыть брокерский счёт](https://www.tbank.ru/invest/account/) · [Как выпустить токен](https://developer.tbank.ru/invest/intro/intro/token)
 
-❗ **Important note:** never share your tokens with anyone, don't use them in examples, and don't save them in public code. Anyone can use the token, but all transactions with the broker will be displayed on your behalf. If you want to use your tokens for automation in CI/CD systems, then be sure to use hidden environment variables ([example](https://docs.travis-ci.com/user/environment-variables/#defining-variables-in-repository-settings) of setting "hidden variables" for Travis CI, and [example](https://docs.gitlab.com/ee/ci/variables/#protected-cicd-variables) of setting "protected variables" for GitLab CI).
+❗ **Важное замечание:** никогда и никому не передавайте свои токены, не используйте их в примерах, а также не сохраняйте их в пабликах и в коде. Токеном может воспользоваться кто угодно, но все операции у брокера будут отображаться от вашего имени. Если вы хотите использовать свои токены для автоматизации в CI/CD-системах, то обязательно пользуйтесь сокрытием переменных окружения ([пример](https://docs.travis-ci.com/user/environment-variables/#defining-variables-in-repository-settings) установки "hidden variables" для Travis CI, и [пример](https://docs.gitlab.com/ee/ci/variables/#protected-cicd-variables) установки "protected variables" для GitLab CI).
 
-### Sandbox
+### Песочница
 
-The CLI connects to production by default. Add `--sandbox` to **each** sandbox command. Set `TKS_API_TOKEN` to a Sandbox token. In this repository, GitHub Actions maps the secret `TKS_SANDBOX_TOKEN` to that variable for the sandbox job.
+По умолчанию CLI подключается к боевому серверу. Для работы в песочнице добавляйте `--sandbox` к **каждой** команде. В переменной `TKS_API_TOKEN` укажите токен типа Sandbox. При проверке этого репозитория GitHub Actions подставляет в неё секрет `TKS_SANDBOX_TOKEN`.
 
 ```console
 tksbrokerapi --sandbox --accounts
 ```
 
-This command lists virtual accounts without requiring an account ID. An empty list means the sandbox has no open account yet. Open one with `SandboxService/OpenSandboxAccount` and add virtual funds with `SandboxPayIn`. Use the returned sandbox account ID with `--account-id` for portfolio and order commands. [T-Invest sandbox service](https://developer.tbank.ru/invest/api/sandbox-service)
+Команда выводит виртуальные счета и работает без ID счёта. Пустой список означает, что в песочнице пока нет открытых счетов. Создать виртуальный счёт можно методом `SandboxService/OpenSandboxAccount`, а пополнить виртуальными рублями — методом `SandboxPayIn`. Для просмотра портфеля и подачи заявок укажите полученный ID счёта песочницы в `--account-id`. [Сервис песочницы Т-Инвестиций](https://developer.tbank.ru/invest/api/sandbox-service)
 
-In position rows returned by `Overview()`, `blocked` retains the numeric reservation reported by the broker. `availableLots` is the whole-lot quantity available to close at snapshot time. If the broker omits the FIFO price, `average` is `None` and the report shows `n/a`. The trading examples default to the sandbox.
+В строках позиций, которые возвращает `Overview()`, поле `blocked` сохраняет числовое значение блокировки брокера, а `availableLots` — целое число лотов, доступных для закрытия на момент снимка. При отсутствии FIFO-цены поле `average` равно `None`, а в отчёте выводится `n/a`. Торговые примеры по умолчанию используют песочницу.
 
 ```python
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
@@ -335,172 +336,172 @@ client = TinkoffBrokerServer(token=None, sandbox=True)
 accounts = client.RequestAccounts()["accounts"]
 ```
 
-The client uses `dump.sandbox.json` for the sandbox instrument catalog and `dump.json` for production. [T-Invest REST endpoints](https://developer.tbank.ru/invest/intro/developer/protocols/)
+Каталог инструментов песочницы хранится в `dump.sandbox.json`, боевого сервера — в `dump.json`. [REST-адреса Т-Инвестиций](https://developer.tbank.ru/invest/intro/developer/protocols/)
 
-### User account ID
+### Идентификатор счёта пользователя
 
-The second important parameter for the operation of TKSBrokerAPI is the user's account ID. It is not mandatory, but without specifying it, it will be impossible to perform many operations through the API (view a portfolio on a brokerage account, perform trading operations, view withdrawal limits and many others).
+Второй важный параметр для работы TKSBrokerAPI — это идентификатор конкретного счёта пользователя. Он не является обязательным, но без его указания будет невозможно выполнить многие операции через API (посмотреть портфель по брокерскому счёту, выполнить торговые операции, узнать лимиты на вывод средств и многие другие).
 
-You can find this number in any brokerage report, which can be ordered either from the Tinkoff Investments mobile application or in your account on their website. Usually the user account ID is located at the top, in the "header" of reports. You can also request this number from the Tinkoff Investments technical support chat.
+Вы можете найти этот идентификатор в любом брокерском отчёте (их можно заказать либо из мобильного приложения Тинькофф Инвестиции, либо в личном кабинете на сайте). Обычно идентификатор счёта пользователя находится сверху, в "шапке" отчётов. Также можно узнать этот номер спросив в чате техподдержки Тинькофф Инвестиции.
 
-But the easiest way is to use the `--user-info` key and TKSBrokerAPI will show you a list of all available user accounts and their IDs (the token must be set, see section ["Get user and account information"](#Get-user-and-account-information)).
+Но самый простой способ — это воспользоваться командой `--user-info` и TKSBrokerAPI покажет вам список всех доступных счетов пользователя и их идентификаторы (токен должен быть задан, см. раздел ["Получить информацию о пользователе и счетах"](#получить-информацию-о-пользователе-и-счетах)).
 
-There are three options for setting the user account ID:
+Есть три варианта задания идентификатора счёта пользователя:
 
-- when calling `tksbrokerapi` in the console, specify the key: `--account-id your_id_number`;
-- either specify `accountId` when initializing the class in a Python script: [`TKSBrokerAPI.TinkoffBrokerServer(token="...", accountId=your_id_number, ...)`](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
-- or you can pre-set a special variable in the user environment: `TKS_ACCOUNT_ID=your_id_number`.
+- при вызове `tksbrokerapi` в консоли укажите ключ: `--account-id your_id_number`;
+- либо укажите `accountId` при инициализации класса в Python-скрипте: [`TKSBrokerAPI.TinkoffBrokerServer(token="...", accountId=your_id_number, ...)`](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__);
+- или же можно заранее установить специальную переменную в пользовательском окружении: `TKS_ACCOUNT_ID=your_id_number`.
 
 
-## Reference
+## Справка по ключам
 
-The `--help` (`-h`) key is used, no action need to specify. The list of keys relevant for this release and their description will be shown in the console.
+Используется ключ `--help` (`-h`), действие не указывается. В консоль будет выведен актуальный для данного релиза список ключей и их краткое описание.
 
 ```commandline
 tksbrokerapi --help
 ```
 
-### 🚀 How to launch
+### 🚀 Как запустить
 
-You can use the platform in two ways:
+Платформу можно использовать двумя способами:
 
 ```bash
-# As Python module
+# Как модуль Python
 python TKSBrokerAPI.py [options] [command]
 
-# As CLI tool (if installed with entry point)
+# Как CLI-инструмент (если установлен с entry point)
 tksbrokerapi [options] [command]
 ```
 
-### 💡 Platform Overview
+### 💡 Обзор платформы
 
-**TKSBrokerAPI** is a trading platform designed to automate and simplify trading scenarios. It works with the **Tinkoff Invest API (REST)** and supports full-cycle trading, data fetching, order management, and signal execution.
+**TKSBrokerAPI** — это торговая платформа, предназначенная для автоматизации и упрощения торговых сценариев. Она работает с **Tinkoff Invest API (REST)** и поддерживает полный цикл: торговлю, получение данных, управление ордерами и исполнение сигналов.
 
-Explore [usage examples](#Usage-examples).
+См. [примеры использования](#примеры-использования).
 
-### ⚙️ Options
+### ⚙️ Опции
 
-| Option                          | Description                                                                   | Example                         |
+| Option                          | Описание                                                                      | Пример                          |
 |---------------------------------|-------------------------------------------------------------------------------|---------------------------------|
-| `--token TOKEN`                 | API token. If not provided, uses env `TKS_API_TOKEN`.                         | `--token abc123`                |
-| `--sandbox` | Use the T-Invest sandbox for this command. Requires a Sandbox token. | `--sandbox --accounts` |
-| `--account-id ACCOUNT_ID`       | Account ID. Can be taken from broker reports and set to env `TKS_ACCOUNT_ID`. | `--account-id 123456789`        |
-| `--ticker TICKER`, `-t TICKER`  | Ticker name, e.g. `GAZP`, `SBER`, `USD`.                                      | `--ticker YNDX`                 |
-| `--figi FIGI`, `-f FIGI`        | Instrument FIGI code.                                                         | `--figi BBG000TJ6F42`           |
-| `--depth DEPTH`                 | Depth of Market (DOM), integer ≥1.                                            | `--depth 10`                    |
-| `--output OUTPUT`               | Filepath to save output data (CSV, MD, XLSX).                                 | `--output deals.md`             |
-| `--interval INTERVAL`           | Candlestick interval: `1min`, `5min`, `15min`, `hour`, `day`.                 | `--interval hour`               |
-| `--date-start DATE`, `-ds DATE` | Start date for historical data.                                               | `--date-start 2024-01-01`       |
-| `--only-missing`                | Append only new candles to history files.                                     | `--only-missing`                |
-| `--html`                        | Generate HTML reports from Markdown.                                          | `--html`                        |
-| `--debug-level N`, `-v N`       | Logging level: 10=DEBUG, 20=INFO, etc.                                        | `-v 20`                         |
-| `--more`                        | Enable extended logging including HTTP headers.                               | `--more`                        |
-| `--tag TAG`                     | Optional tag to distinguish parallel runs.                                    | `--tag "Backtest#1"`            |
-| `--crontab CRON`                | Cron expression in pycron format.                                             | `--crontab "*/5 10-23 * * 1-5"` |
-| `--wait-after-iteration SECS`   | Pause after each cron iteration.                                              | `--wait-after-iteration 60`     |
-| `--wait-next SECS`              | Pause before next cron check.                                                 | `--wait-next 2`                 |
-| `--no-cache`                    | Ignore local `dump.json` cache.                                               | `--no-cache`                    |
-| `--csv-sep SEP`                 | CSV separator, default `,`.                                                   | `--csv-sep ;`                   |
-| `--no-cancelled`                | Do not show cancelled deals.                                                  | `--no-cancelled`                |
-| `--version`, `--ver`            | Show version of TKSBrokerAPI.                                                 | `--version`                     |
+| `--token TOKEN`                 | API токен. Если не задан — используется переменная окружения `TKS_API_TOKEN`. | `--token abc123`                |
+| `--sandbox` | Подключиться к песочнице Т-Инвестиций для этой команды. Требуется токен Sandbox. | `--sandbox --accounts` |
+| `--account-id ACCOUNT_ID`       | ID счёта. Можно узнать из отчётов брокера и установить в `TKS_ACCOUNT_ID`.    | `--account-id 123456789`        |
+| `--ticker TICKER`, `-t TICKER`  | Тикер инструмента, например: `GAZP`, `SBER`, `USD`.                           | `--ticker YNDX`                 |
+| `--figi FIGI`, `-f FIGI`        | FIGI-код инструмента.                                                         | `--figi BBG000TJ6F42`           |
+| `--depth DEPTH`                 | Глубина стакана (DOM), целое число ≥1.                                        | `--depth 10`                    |
+| `--output OUTPUT`               | Путь к файлу для сохранения (CSV, MD, XLSX).                                  | `--output deals.md`             |
+| `--interval INTERVAL`           | Интервал свечей: `1min`, `5min`, `15min`, `hour`, `day`.                      | `--interval hour`               |
+| `--date-start DATE`, `-ds DATE` | Дата начала для исторических данных.                                          | `--date-start 2024-01-01`       |
+| `--only-missing`                | Добавлять только недостающие свечи в файл.                                    | `--only-missing`                |
+| `--html`                        | Генерировать HTML-отчёты из Markdown.                                         | `--html`                        |
+| `--debug-level N`, `-v N`       | Уровень логов: 10=DEBUG, 20=INFO и т.д.                                       | `-v 20`                         |
+| `--more`                        | Включить расширенное логирование, включая HTTP-заголовки.                     | `--more`                        |
+| `--tag TAG`                     | Опциональный тег для различения параллельных запусков.                        | `--tag "Backtest#1"`            |
+| `--crontab CRON`                | Cron-выражение в формате pycron.                                              | `--crontab "*/5 10-23 * * 1-5"` |
+| `--wait-after-iteration SECS`   | Пауза после каждой итерации cron.                                             | `--wait-after-iteration 60`     |
+| `--wait-next SECS`              | Пауза перед следующим cron-запросом.                                          | `--wait-next 2`                 |
+| `--no-cache`                    | Игнорировать локальный кеш `dump.json`.                                       | `--no-cache`                    |
+| `--csv-sep SEP`                 | Разделитель CSV, по умолчанию `,`.                                            | `--csv-sep ;`                   |
+| `--no-cancelled`                | Не показывать отменённые сделки.                                              | `--no-cancelled`                |
+| `--version`, `--ver`            | Показать версию TKSBrokerAPI.                                                 | `--version`                     |
 
-### 🛠 Commands
+### 🛠 Команды
 
-#### 🔍 Market Data
+#### 🔍 Рыночные данные
 
-| Command               | Description                          | Example                   |
-|-----------------------|--------------------------------------|---------------------------|
-| `--list`, `-l`        | Show all available instruments.      | `--list`                  |
-| `--search NAME`, `-s` | Search instruments by name/ticker.   | `--search "Gazpr"`        |
-| `--info`, `-i`        | Get full info for ticker or FIGI.    | `--ticker YDEX --info`    |
-| `--calendar`, `-c`    | Show bonds payment calendar.         | `--calendar SBER`         |
-| `--price`             | Show price for a single instrument.  | `--ticker GAZP --price`   |
-| `--prices`, `-p`      | Get prices for multiple instruments. | `--prices GAZP SBER YDEX` |
+| Command               | Описание                               | Пример                    |
+|-----------------------|----------------------------------------|---------------------------|
+| `--list`, `-l`        | Показать все доступные инструменты.    | `--list`                  |
+| `--search NAME`, `-s` | Найти инструмент по названию/тикеру.   | `--search "Газпр"`        |
+| `--info`, `-i`        | Подробная информация по тикеру/FIGI.   | `--ticker YDEX --info`    |
+| `--calendar`, `-c`    | Календарь выплат по облигациям.        | `--calendar SBER`         |
+| `--price`             | Актуальная цена по одному инструменту. | `--ticker GAZP --price`   |
+| `--prices`, `-p`      | Цены по нескольким инструментам.       | `--prices GAZP SBER YDEX` |
 
-#### 📊 Reports and History
+#### 📊 Отчёты и история
 
-| Command                | Description                  | Example                |
-|------------------------|------------------------------|------------------------|
-| `--deals`, `-d`        | Show all deals for a period. | `--deals week`         |
-| `--overview`, `-o`     | Full portfolio snapshot.     | `--overview`           |
-| `--overview-digest`    | Short summary.               | `--overview-digest`    |
-| `--overview-positions` | Open positions only.         | `--overview-positions` |
-| `--overview-orders`    | Open limit and stop orders.  | `--overview-orders`    |
-| `--limits`, `-w`       | Withdrawal limits table.     | `--limits`             |
-| `--user-info`, `-u`    | User and account info.       | `--user-info`          |
-| `--account`, `-a`      | All available accounts.      | `--account`            |
+| Command                | Описание                          | Пример                 |
+|------------------------|-----------------------------------|------------------------|
+| `--deals`, `-d`        | Все сделки за указанный период.   | `--deals week`         |
+| `--overview`, `-o`     | Полный снимок портфеля.           | `--overview`           |
+| `--overview-digest`    | Краткая сводка.                   | `--overview-digest`    |
+| `--overview-positions` | Только открытые позиции.          | `--overview-positions` |
+| `--overview-orders`    | Только лимитные и стоп-заявки.    | `--overview-orders`    |
+| `--limits`, `-w`       | Таблица лимитов на вывод средств. | `--limits`             |
+| `--user-info`, `-u`    | Информация о пользователе/счетах. | `--user-info`          |
+| `--account`, `-a`      | Перечень всех аккаунтов.          | `--account`            |
 
-#### 📈 Historical Data
+#### 📈 Исторические данные
 
-| Command                             | Description                                 | Example                                                |
-|-------------------------------------|---------------------------------------------|--------------------------------------------------------|
-| `--history`, `--get-history`, `-gh` | Download candles.                           | `--ticker GAZP --history today`                        |
-| `--load-history`, `-lh`             | Load from file and print as table.          | `--load-history mydata.csv`                            |
-| `--render-chart`                    | Render chart: `interact` or `non-interact`. | `--render-chart i`                                     |
-| `--history-auto-updater`, `-hu`     | Run cron-based history downloader.          | `--history-auto-updater GAZP SBER YDEX--date-start -3` |
+| Command                             | Описание                                         | Пример                                                  |
+|-------------------------------------|--------------------------------------------------|---------------------------------------------------------|
+| `--history`, `--get-history`, `-gh` | Скачать свечи по инструменту.                    | `--ticker GAZP --history today`                         |
+| `--load-history`, `-lh`             | Загрузить данные из файла и вывести таблицу.     | `--load-history mydata.csv`                             |
+| `--render-chart`                    | Построить график: `interact` или `non-interact`. | `--render-chart i`                                      |
+| `--history-auto-updater`, `-hu`     | Автообновление истории по расписанию (cron).     | `--history-auto-updater GAZP SBER YDEX --date-start -3` |
 
-#### 📤 Trading Operations
+#### 📤 Торговые операции
 
-| Command                             | Description                       | Example                       |
-|-------------------------------------|-----------------------------------|-------------------------------|
-| `--trade`                           | Open market position.             | `--trade Buy 1 200.0 180.0`   |
-| `--buy`, `--sell`                   | Instant market Buy/Sell.          | `--buy 2 220.0 190.0`         |
-| `--order`                           | Universal limit/stop order.       | `--order Buy Limit 1 190.0`   |
-| `--buy-limit`, `--sell-limit`       | Place limit order.                | `--buy-limit 2 180.0`         |
-| `--buy-stop`, `--sell-stop`         | Place stop order.                 | `--sell-stop 1 150.0`         |
-| `--close-order`, `--cancel-order`   | Cancel a single order by ID.      | `--close-order abc123`        |
-| `--close-orders`, `--cancel-orders` | Cancel multiple orders.           | `--close-orders id1 id2`      |
-| `--close-trade`, `--cancel-trade`   | Close a single position.          | `--ticker YNDX --close-trade` |
-| `--close-trades`, `--cancel-trades` | Close list of positions.          | `--close-trades GAZP SBER`    |
-| `--close-all`, `--cancel-all`       | Close all non-currency positions. | `--close-all`                 |
+| Command                             | Описание                              | Пример                        |
+|-------------------------------------|---------------------------------------|-------------------------------|
+| `--trade`                           | Открыть рыночную позицию.             | `--trade Buy 1 200.0 180.0`   |
+| `--buy`, `--sell`                   | Мгновенная покупка/продажа.           | `--buy 2 220.0 190.0`         |
+| `--order`                           | Универсальный лимит/стоп-ордер.       | `--order Buy Limit 1 190.0`   |
+| `--buy-limit`, `--sell-limit`       | Лимитная заявка.                      | `--buy-limit 2 180.0`         |
+| `--buy-stop`, `--sell-stop`         | Стоп-заявка.                          | `--sell-stop 1 150.0`         |
+| `--close-order`, `--cancel-order`   | Отмена одного ордера по ID.           | `--close-order abc123`        |
+| `--close-orders`, `--cancel-orders` | Отмена нескольких ордеров по ID.      | `--close-orders id1 id2`      |
+| `--close-trade`, `--cancel-trade`   | Закрыть одну позицию.                 | `--ticker YNDX --close-trade` |
+| `--close-trades`, `--cancel-trades` | Закрыть список позиций.               | `--close-trades GAZP SBER`    |
+| `--close-all`, `--cancel-all`       | Закрыть все (кроме валютных) позиции. | `--close-all`                 |
 
 
-## Usage examples
+## Примеры использования
 
-Next, consider some scenarios for using the TKSBrokerAPI module: when it is launched in the console or as a Python script.
+Далее рассмотрим некоторые сценарии использования платформы TKSBrokerAPI: при её запуске в консоли или как Python-скрипт.
 
-❗ By default, level `INFO` information is displayed in the console. In case of any errors, it is recommended to increase the logging level to `DEBUG`. To do this, specify any of the keys together with the command: `--debug-level=10`, `--log-level=10`, `--verbosity=10` or `-v 10`. After that, copy the logs with the problem and create a new bug in the section 👉 [**Issues**](https://github.com/Tim55667757/TKSBrokerAPI/issues/new) 👈, please. It is useful to specify the version of the problem build, which can be found by the `--version` (or `--ver`) key.
+❗ По умолчанию в консоль выводится информация уровня `INFO`. В случае возникновения каких-либо ошибок, рекомендуется повысить уровень логирования до `DEBUG`. Для этого укажите вместе с командой любой из ключей: `--debug-level=10`, `--verbosity=10` или `-v 10`. После этого скопируйте логи с проблемой и создайте новый баг в разделе 👉 [**Issues**](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/new) 👈, пожалуйста. Желательно указывать версию проблемной сборки, которую можно узнать по ключу `--version` (или `--ver`).
 
-Also, `DEBUG` level information is always output to the log-file `TKSBrokerAPI.log` (it is created in the working directory where `tksbrokerapi` or `python TKSBrokerAPI.py` script is called). Starting from TKSBrokerAPI v1.5.120 the `--more` (`--more-debug`) key additionally includes debugging information in all methods and displays it in the logs, for example, network requests, responses and their headers.
+Также информация уровня `DEBUG` всегда выводится в служебный файл `TKSBrokerAPI.log` (он создаётся в рабочей директории, где происходит вызов `tksbrokerapi` или скрипта `python TKSBrokerAPI.py`). Начиная с TKSBrokerAPI v1.5.120 можно использовать ключ `--more` (`--more-debug`), который дополнительно включает во всех методах отладочную информацию и выводит её в логи, например, сетевые запросы, ответы и их заголовки.
 
-If you run TKSBrokerAPI platform instances in parallel mode, you can use additional tag in log messages to simplify instance identifying and debugging. It enables with the `--tag` key (since TKSBrokerAPI v1.6.*).
+Если вы запускаете несколько экземпляров платформы TKSBrokerAPI в параллельном режиме, можно использовать дополнительный тег для упрощения отладки и идентификации экземпляров в логах. Тег добавляется ключом `--tag` (начиная с TKSBrokerAPI v1.6.*).
 
-### Command line
+### Из командной строки
 
-When you run the platform in the console, you can specify many parameters and perform one action. The format of any commands is as follows:
+При запуске платформы TKSBrokerAPI в консоли можно указать множество параметров и выполнить одно действие. Формат команд следующий:
 
 ```commandline
-tksbrokerapi [optional keys and parameters] [one action]
+tksbrokerapi [необязательные ключи и параметры] [одно действие]
 ```
 
-❗ To execute most commands, you must each time specify your token through the `--token` key and the account ID through the `--account-id` key, or set them once with the `TKS_API_TOKEN` and `TKS_ACCOUNT_ID` environment variables (see section ["Auth"](#Auth)).
+❗ Для выполнения большинства команд вы должны каждый раз указывать свой токен через ключ `--token` и идентификатор пользователя через ключ `--account-id`, либо один раз установить их через переменные окружения `TKS_API_TOKEN` и `TKS_ACCOUNT_ID` (см. раздел ["Аутентификация"](#аутентификация)).
 
-*Note: in the examples below, the access token and account ID were pre-set via the `TKS_API_TOKEN` and `TKS_ACCOUNT_ID` environment variables, so the `--token` and `--account-id` keys do not appear in the logs.*
+*Примечание: в примерах ниже токен доступа и ID счёта были заранее заданы через переменные окружения `TKS_API_TOKEN` и `TKS_ACCOUNT_ID`, поэтому ключи `--token` и `--account-id` не фигурируют в логах.*
 
-Historical console transcripts below show the service addresses in use when recorded. For the sandbox, add `--sandbox` to every command.
+В архивных примерах ниже сохранены адреса серверов на дату записи. Для повторения команд в песочнице добавляйте `--sandbox` при каждом вызове.
 
-#### Local cache
+#### Локальный кэш данных
 
-Starting with TKSBrokerAPI v1.2.62 the ability to use the local cache `dump.json` with data on traded instruments has been added, which allows you to avoid constant requests for this data from the broker's server and significantly save time. The cache is used by default when executing any command, there is no need to specifically set it.
+Начиная с версии TKSBrokerAPI v1.2.62 добавлена возможность использования локального кэша `dump.json` с данными по торгуемым инструментам, что позволяет избежать постоянных запросов этих данных с сервера брокера и существенно сэкономить время. Кэш используется по умолчанию при исполнении любой команды, специально задавать его не требуется.
 
-If the current day differs from the day the cache was last modified, it will be automatically updated at the next time when the TKSBrokerAPI platform is started. If the `dump.json` file does not exist in the local directory, it will also be created automatically.
+Если текущий день отличается от дня последнего изменения кэша, то он автоматически обновится при очередном запуске программы. Если файл `dump.json` не существует в локальном каталоге, он также будет создан автоматически.
 
-Usually, share exchanges rarely experience critical changes in instruments during the day, and updating the cache at least once a day is justified. But if you want to be completely sure about the consistency of the data, you can specify the `--no-cahce` key together with each command. In this case, data on instruments will be requested every time.
+Обычно на биржах редко происходят критические изменения по инструментам в течение дня и обновление кэша минимум раз в день оправданно. Но если вы хотите быть полностью уверены в консистентности данных, то можете указывать ключ `--no-cahce` вместе с каждой командой. В этом случае данные по инструментам будут запрашиваться каждый раз.
 
-#### Get a list of all instruments available for trading
+#### Получить список всех доступных для торговли инструментов
 
-The `--list` (`-l`) key is used. At the same time, information is requested from the broker's server on the instruments available for the current account. Additionally, you can use the `--output` key to specify the file where you want to save the received raw data as a table in human-readable Markdown format (by default, `instruments.md` in the current working directory). Data from the local `dump.json` cache is used to generate the `instruments.md` file.
+Используется ключ `--list` (`-l`). При этом запрашивается информация с сервера брокера по инструментам, доступным для текущего аккаунта. Дополнительно можно использовать ключ `--output` для указания файла, куда следует сохранить полученные данные в виде таблицы в человеко-читаемом формате Markdown (по умолчанию `instruments.md` в текущей рабочей директории). Для генерации файла `instruments.md` используются данные из локального кеша `dump.json`.
 
-The `--debug-level=10` key (or `--log-level 10`, `--verbosity 10`, `-v 10`) will output all debugging information to the console (not necessary to specify it).
+Ключ `--debug-level=10` (или `--verbosity 10`, `-v 10`) выведет всю отладочную информацию в консоль (можно его не указывать).
 
-Starting with TKSBrokerAPI v1.4.90, you can use the `--list-xlsx` (`-x`) key to save raw data for available instruments in XLSX-format suitable for further processing by data scientists or stock analysts. By default, data from the local `dump.json` cache is used, which is converted to XLSX-format and saved to the `dump.xlsx` file.
+Начиная с TKSBrokerAPI v1.4.90 вы можете использовать ключ `--list-xlsx` (`-x`), чтобы сохранить сырые данные по доступным инструментам в формате XLSX, пригодном для дальнейшей обработки датасайнтистами или биржевыми аналитиками. По умолчанию используются данные из локального кеша `dump.json`, которые трансформируются в XLSX-формат и сохраняются в файл `dump.xlsx`.
 
-Output is an XLSX-file with raw data, you can see the example of that file here: [./docs/media/dump.xlsx](./docs/media/dump.xlsx). Which mean headers in XLSX-file, see here: "[Get extended bonds data](#Get-extended-bonds-data)" and "[Builds a bond payment calendar](#Builds-a-bond-payment-calendar)".
+На выходе получится XLSX-файл, содержащий сырые данные и заголовки, полученные с сервера брокера. Пример можно посмотреть в файле [./docs/media/dump.xlsx](../media/dump.xlsx). Что означают заголовки в XLSX-файле, смотрите в разделах "[Получить обогащённые данные по облигациям](#получить-обогащённые-данные-по-облигациям)" и "[Построить календарь выплат по облигациям](#построить-календарь-выплат-по-облигациям)".
 
-![](./docs/media/dump.xlsx.png)
+![](../media/dump.xlsx.png)
 
 <details>
-  <summary>Command to get a list of all available instruments in Markdown format</summary>
+  <summary>Команда для получения списка всех доступных инструментов в формате Markdown</summary>
 
 ```commandline
 $ tksbrokerapi --debug-level=10 --list --output ilist.md
@@ -533,11 +534,11 @@ TKSBrokerAPI.py     L:925  INFO    [2022-07-26 22:04:40,400] # All available ins
 | USDCHF_TOM   | Швейцарский франк - Доллар США                                 | BBG0013HPJ07 | chf | 1000   | 1e-05
 | EUR_RUB__TOM | Евро                                                           | BBG0013HJJ31 | rub | 1000   | 0.0025
 | CNYRUB_TOM   | Юань                                                           | BBG0013HRTL0 | rub | 1000   | 0.0001
-| ...          | ...                                                            | ...          | ... | ...    | ...   
+| ...          | ...                                                            | ...          | ... | ...    | ...
 | RUB000UTSTOM | Российский рубль                                               | RUB000UTSTOM | rub | 1      | 0.0025
 | USD000UTSTOM | Доллар США                                                     | BBG0013HGFT4 | rub | 1000   | 0.0025
 
-[... SKIPPED ...]
+[... далее идёт аналогичная информация по другим инструментам ...]
 
 TKSBrokerAPI.py     L:931  INFO    [2022-07-26 22:04:41,211] All available instruments are saved to file: [ilist.md]
 TKSBrokerAPI.py     L:3034 DEBUG   [2022-07-26 22:04:41,213] All operations with Tinkoff Server using Open API are finished success (summary code is 0).
@@ -548,7 +549,7 @@ TKSBrokerAPI.py     L:3042 DEBUG   [2022-07-26 22:04:41,215] TKSBrokerAPI module
 </details>
 
 <details>
-  <summary>Command to get raw data of all available instruments in XLSX format</summary>
+  <summary>Команда для получения сырых данных по всем доступным инструментам в XLSX-формате</summary>
 
 ```commandline
 $ tksbrokerapi -v 10 --list-xlsx
@@ -569,62 +570,26 @@ TKSBrokerAPI.py     L:3814 DEBUG   [2022-10-19 01:20:37,279] >>> TKSBrokerAPI mo
 
 </details>
 
-#### Find an instrument
+#### Найти инструмент
 
-To work with exchange instruments, receive information on them, request prices and make deals, you usually need to specify a ticker (key `--ticker`) or FIGI (key `--figi`). But there are hardly many people who know them by heart. Most often, there is only an assumption about a part of the ticker or the name of the company. In this case, you can use the search by pattern: part of the name, ticker or FIGI, or by specifying a regular expression. The search is performed by the standard Python module [`re`](https://docs.python.org/3/library/re.html#re.compile), case-insensitive.
+Чтобы работать с биржевыми инструментами, получать информацию по ним, запрашивать цены и совершать сделки, обычно требуется указать тикер (ключ `--ticker`) или FIGI (ключ `--figi`). Но вряд ли есть много людей, кто знает их наизусть. Чаще всего имеется лишь предположение о части символов тикера или примерного названия компании. В этом случае можно воспользоваться поиском по паттерну: части имени, тикера или FIGI, либо указав регулярное выражение. Поиск осуществляется стандартным Python модулем [`re`](https://docs.python.org/3/library/re.html#re.compile), без учёта регистра.
 
-Starting with TKSBrokerAPI v1.2.62 the `--search` key has been added, after which you need to specify the pattern. For example, you want to find all the instruments of the Russian Sber group of companies, then you can try to specify a part of the word: `tksbrokerapi --search "sber"`. Or you want to know all the instruments of companies whose names contain the word "United" with "medical" or "rent". In this case, you can try to specify a regular expression: `tksbrokerapi --search "(United.*).*(?:.*medical|rent)"`.
+Начиная с версии TKSBrokerAPI v1.2.62 добавлен ключ `--search`, после которого нужно указать паттерн. Например, требуется найти все инструменты группы компаний Сбер, тогда можно попробовать задать часть слова: `tksbrokerapi --search "sbe"` (или по-русски `"сбер"`). Или же хочется узнать все инструменты компаний, в названии которых встречаются слова "Российские", "акции" и "облигации". В этом случае можно попробовать скомбинировать слова и задать регулярное выражение: `tksbrokerapi --search "(Росс.*).*(?:.*ции)"`.
 
-In addition to the `--search` key, you can specify the `--output` key and define the file name where to save the search results. By default, full search results are stored in `search-results.md`. Only the first 5 found instruments of each type are shown in the console.
+Дополнительно к ключу `--search` можно указать ключ `--output` и задать имя файла, куда сохранить результаты поиска. По умолчанию полные результаты поиска сохраняются в `search-results.md`. В консоли отображаются только первые 5 найденных инструмента каждого типа.
 
-After the desired instrument has been found and its ticker and FIGI have become known, you can view more detailed information with the command `tksbrokerapi -t TICKER --info` or `tksbrokerapi -f FIGI --info` ([more](https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Get-information-about-an-instrument)).
-
-<details>
-  <summary>Command to search for an instrument by part of its name</summary>
-
-```commandline
-$ tksbrokerapi --search "sber"
-
-TKSBrokerAPI.py     L:1067 INFO    [2022-08-11 23:42:54,569] # Search results
-
-* **Search pattern:** [sber]
-* **Found instruments:** [7]
-
-**Note:** you can view info about found instruments with key `--info`, e.g.: `tksbrokerapi -t TICKER --info` or `tksbrokerapi -f FIGI --info`.
-
-### Shares: [3]
-
-| Type       | Ticker       | Full name                                                      | FIGI         |
-|------------|--------------|----------------------------------------------------------------|--------------|
-| Shares     | SBER         | Сбер Банк                                                      | BBG004730N88 |
-| Shares     | SBERP        | Сбер Банк - привилегированные акции                            | BBG0047315Y7 |
-| Shares     | SBER@GS      | Sberbank of Russia PJSC                                        | BBG001VBZR00 |
-
-### Bonds: [4]
-
-| Type       | Ticker       | Full name                                                      | FIGI         |
-|------------|--------------|----------------------------------------------------------------|--------------|
-| Bonds      | RU000A102CU4 | Сбер Банк 001P-SBER19                                          | BBG00Y9B45C2 |
-| Bonds      | RU000A102RS6 | Сбер Банк 001P-SBER24                                          | BBG00ZZ927H8 |
-| Bonds      | RU000A101C89 | Сбер Банк 001P-SBER15                                          | BBG00RKBQ4D2 |
-| Bonds      | RU000A103G75 | Сбер Банк 001P-SBER32                                          | BBG0122KNFZ0 |
-
-TKSBrokerAPI.py     L:1068 INFO    [2022-08-11 23:42:54,569] You can view info about found instruments with key `--info`, e.g.: `tksbrokerapi -t IBM --info` or `tksbrokerapi -f BBG000BLNNH6 --info`
-TKSBrokerAPI.py     L:1074 INFO    [2022-08-11 23:42:54,569] Full search results were saved to file: [search-results.md]
-```
-
-</details>
+После того как нужный инструмент был найден и стали известны его тикер и FIGI, посмотреть более подробную информацию можно командой `tksbrokerapi -t TICKER --info` или `tksbrokerapi -f FIGI --info` ([подробнее](https://github.com/Fuzzy-Technologies/TKSBrokerAPI#Получить-информацию-по-инструменту)).
 
 <details>
-  <summary>Command to search for an instrument by regular expression</summary>
+  <summary>Команда для поиска инструмента по части названия</summary>
 
 ```commandline
-$ tksbrokerapi --search "(United.*).*(?:.*medical|rent)"
+$ tksbrokerapi --search "сбер"
 
-TKSBrokerAPI.py     L:1067 INFO    [2022-08-12 00:08:08,944] # Search results
+TKSBrokerAPI.py     L:1065 INFO    [2022-08-11 22:00:31,171] # Search results
 
-* **Search pattern:** [(United.*).*(?:.*medical|rent)]
-* **Found instruments:** [2]
+* **Search pattern:** [сбер]
+* **Found instruments:** [21]
 
 **Note:** you can view info about found instruments with key `--info`, e.g.: `tksbrokerapi -t TICKER --info` or `tksbrokerapi -f FIGI --info`.
 
@@ -632,23 +597,85 @@ TKSBrokerAPI.py     L:1067 INFO    [2022-08-12 00:08:08,944] # Search results
 
 | Type       | Ticker       | Full name                                                      | FIGI         |
 |------------|--------------|----------------------------------------------------------------|--------------|
-| Shares     | GEMC         | United medical group                                           | BBG011MCM288 |
-| Shares     | URI          | United Rentals                                                 | BBG000BXMFC3 |
+| Shares     | SBER         | Сбер Банк                                                      | BBG004730N88 |
+| Shares     | SBERP        | Сбер Банк - привилегированные акции                            | BBG0047315Y7 |
 
-TKSBrokerAPI.py     L:1068 INFO    [2022-08-12 00:08:08,944] You can view info about found instruments with key `--info`, e.g.: `tksbrokerapi -t IBM --info` or `tksbrokerapi -f BBG000BLNNH6 --info`
-TKSBrokerAPI.py     L:1074 INFO    [2022-08-12 00:08:08,945] Full search results were saved to file: [search-results.md]
+### Bonds: [8]
+
+| Type       | Ticker       | Full name                                                      | FIGI         |
+|------------|--------------|----------------------------------------------------------------|--------------|
+| Bonds      | RU000A101QW2 | Сбер Банк                                                      | BBG00V9STNC5 |
+| Bonds      | RU000A103YM3 | Сбер Банк 002P выпуск 1                                        | BBG013J0F816 |
+| Bonds      | RU000A101C89 | Сбер Банк 001P-SBER15                                          | BBG00RKBQ4D2 |
+| Bonds      | RU000A102FR3 | Сбербанк                                                       | BBG00YHVQ768 |
+| Bonds      | RU000A103G75 | Сбер Банк 001P-SBER32                                          | BBG0122KNFZ0 |
+| ...        | ...          | ...                                                            | ...          |
+
+### Etfs: [1]
+
+| Type       | Ticker       | Full name                                                      | FIGI         |
+|------------|--------------|----------------------------------------------------------------|--------------|
+| Etfs       | RU000A104172 | ЗПИФ ПАРУС-Сберлог                                             | TCS00A104172 |
+
+### Futures: [10]
+
+| Type       | Ticker       | Full name                                                      | FIGI         |
+|------------|--------------|----------------------------------------------------------------|--------------|
+| Futures    | SPH2         | SBPR-3.22 Сбер Банк (привилегированные)                        | FUTSBPR03220 |
+| Futures    | SRU2         | SBRF-9.22 Сбер Банк (обыкновенные)                             | FUTSBRF09220 |
+| Futures    | SRH3         | SBRF-3.23 Сбер Банк (обыкновенные)                             | FUTSBRF03230 |
+| Futures    | SRH2         | SBRF-3.22 Сбер Банк (обыкновенные)                             | FUTSBRF03220 |
+| Futures    | SPM2         | SBPR-6.22 Сбер Банк (привилегированные)                        | FUTSBPR06220 |
+| ...        | ...          | ...                                                            | ...          |
+
+TKSBrokerAPI.py     L:1066 INFO    [2022-08-11 22:00:31,172] You can view info about found instruments with key `--info`, e.g.: `tksbrokerapi -t IBM --info` or `tksbrokerapi -f BBG000BLNNH6 --info`
+TKSBrokerAPI.py     L:1072 INFO    [2022-08-11 22:00:31,172] Full search results were saved to file: [search-results.md]
 ```
 
 </details>
 
-#### Get information about an instrument
+<details>
+  <summary>Команда для поиска инструмента по регулярному выражению</summary>
 
-The key `--info` (`-i`) is used, and one of the two parameters must be specified: the instrument's ticker, or its FIGI ID. They are specified by the `--ticker` (`-t`) and `--figi` (`-f`) keys, respectively. The information displayed to the user is the same for both keys. The difference is in the content and number of fields displayed in the information table, depending on the type of instrument found: it is a currency, share, bond, fund or futures.
+```commandline
+$ tksbrokerapi --search "(Росс.*).*(?:.*ции)"
 
-In addition, you can use the `--output` key and define the file name where to save the received information. By default, the results are stored in `info.md`.
+TKSBrokerAPI.py     L:1067 INFO    [2022-08-11 22:41:39,039] # Search results
+
+* **Search pattern:** [(Росс.*).*(?:.*ции)]
+* **Found instruments:** [5]
+
+**Note:** you can view info about found instruments with key `--info`, e.g.: `tksbrokerapi -t TICKER --info` or `tksbrokerapi -f FIGI --info`.
+
+### Shares: [1]
+
+| Type       | Ticker       | Full name                                                      | FIGI         |
+|------------|--------------|----------------------------------------------------------------|--------------|
+| Shares     | RSTIP        | Российские сети - акции привилегированные                      | BBG000KTF667 |
+
+### Etfs: [4]
+
+| Type       | Ticker       | Full name                                                      | FIGI         |
+|------------|--------------|----------------------------------------------------------------|--------------|
+| Etfs       | AMRE         | АТОН Российские акции +                                        | TCS00A102XX4 |
+| Etfs       | AMRB         | АТОН Российские облигации +                                    | TCS00A102XY2 |
+| Etfs       | SBCB         | Первая - Фонд Российские еврооблигации                         | BBG00NB6KGN0 |
+| Etfs       | AKME         | Альфа-Капитал Управляемые Российские Акции                     | BBG00YRW4B42 |
+
+TKSBrokerAPI.py     L:1068 INFO    [2022-08-11 22:41:39,039] You can view info about found instruments with key `--info`, e.g.: `tksbrokerapi -t IBM --info` or `tksbrokerapi -f BBG000BLNNH6 --info`
+TKSBrokerAPI.py     L:1074 INFO    [2022-08-11 22:41:39,040] Full search results were saved to file: [search-results.md]
+```
+
+</details>
+
+#### Получить информацию по инструменту
+
+Используется ключ `--info` (`-i`), а также необходимо указать одно из двух: тикер инструмента, либо его FIGI идентификатор. Они задаются ключами `--ticker` (`-t`) и `--figi` (`-f`) соответственно. Выводимая пользователю информация при этом не отличается для обоих ключей. Разница имеется в содержании и количестве полей, отображаемых в информационной таблице, в зависимости от типа найденного инструмента: это валюта, акция, облигация, фонд или фьючерс.
+
+Дополнительно можно указать ключ `--output` и указать имя файла, куда сохранить полученную информацию. По умолчанию результаты сохраняются в `info.md`.
 
 <details>
-  <summary>Command to get currency information (using ticker alias, minimal logs)</summary>
+  <summary>Команда для получения информации по валюте (используя алиас тикера, минимальные логи)</summary>
 
 ```commandline
 $ tksbrokerapi -t CNY -i
@@ -694,7 +721,7 @@ TKSBrokerAPI.py     L:939  INFO    [2022-11-18 13:58:40,121] Info about instrume
 </details>
 
 <details>
-  <summary>Command to get information about the share (using ticker, detailed logs)</summary>
+  <summary>Команда для получения информации по акции (используя тикер, подробные логи)</summary>
 
 ```commandline
 $ tksbrokerapi -v 10 --ticker IBM --info
@@ -757,7 +784,7 @@ TKSBrokerAPI.py     L:4934 DEBUG   [2022-11-18 14:05:01,204] =-=-=-=-=-=-=-=-=-=
 </details>
 
 <details>
-  <summary>Command for obtaining information on a bond (with the FIGI ID of the instrument)</summary>
+  <summary>Команда для получения информации по облигации (зная FIGI инструмента)</summary>
 
 ```commandline
 $ tksbrokerapi -f TCS00A101YV8 --info
@@ -839,7 +866,7 @@ TKSBrokerAPI.py     L:939  INFO    [2022-11-18 14:07:20,661] Info about instrume
 </details>
 
 <details>
-  <summary>Command for obtaining information about the ETF (with the FIGI ID)</summary>
+  <summary>Команда для получения информации по фонду (зная FIGI инструмента)</summary>
 
 ```commandline
 $ tksbrokerapi --figi BBG222222222 -i
@@ -887,7 +914,7 @@ TKSBrokerAPI.py     L:939  INFO    [2022-11-18 14:11:05,795] Info about instrume
 </details>
 
 <details>
-  <summary>Command to get information about the futures (using its ticker, detailed logs)</summary>
+  <summary>Команда для получения информации по фьючерсу (зная его тикер, подробные логи)</summary>
 
 ```commandline
 $ tksbrokerapi --verbosity=10 --ticker PZH2 --info
@@ -897,7 +924,7 @@ TKSBrokerAPI.py     L:4546 DEBUG   [2022-11-18 14:12:29,029] >>> TKSBrokerAPI mo
 TKSBrokerAPI.py     L:4560 DEBUG   [2022-11-18 14:12:29,030] TKSBrokerAPI major.minor.build version used: [1.5.dev0]
 TKSBrokerAPI.py     L:4561 DEBUG   [2022-11-18 14:12:29,030] Host CPU count: [8]
 TKSBrokerAPI.py     L:212  DEBUG   [2022-11-18 14:12:29,030] Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/
-TKSBrokerAPI.py     L:225  DEBUG   [2022-11-18 14:12:29,030] Main account ID [2000096541] set up from environment variable `TKS_ACCOUNT_ID`
+TKSBrokerAPI.py     L:225  DEBUG   [2022-11-18 14:12:29,030] Main account ID [**********] set up from environment variable `TKS_ACCOUNT_ID`
 TKSBrokerAPI.py     L:277  DEBUG   [2022-11-18 14:12:29,030] Broker API server: https://invest-public-api.tinkoff.ru/rest
 TKSBrokerAPI.py     L:444  DEBUG   [2022-11-18 14:12:29,051] Local cache with raw instruments data is used: [dump.json]. Last modified: [2022-11-18 08:28:22] UTC
 TKSBrokerAPI.py     L:1161 DEBUG   [2022-11-18 14:12:29,051] Requesting current prices: ticker [PZH2], FIGI [FUTPLZL03220]. Wait, please...
@@ -953,12 +980,12 @@ TKSBrokerAPI.py     L:4934 DEBUG   [2022-11-18 14:12:29,303] =-=-=-=-=-=-=-=-=-=
 
 </details>
 
-#### Request Depth of Market with a specified depth
+#### Запросить стакан цен с заданной глубиной
 
-The `--price` key is used, and one of the two parameters must be specified: the instrument's ticker (the `--ticker` or `-t` key), or its FIGI identifier (the `--figi` or `-f` key), respectively . Additionally, you can specify the `--depth` key to set the "depth of the order book". The actual given depth is determined by the broker's policies for a particular instrument, it can be much less than the requested one.
+Используется ключ `--price`, а также необходимо указать одно из двух: тикер инструмента (ключ `--ticker` или `-t`), либо его FIGI идентификатор (ключ `--figi` или `-f`) соответственно. Дополнительно можно указать ключ `--depth` для задания "глубины стакана" с актуальными ценами. Фактическая отдаваемая глубина определяется политиками брокера для конкретного инструмента, она может быть значительно меньше запрашиваемой.
 
 <details>
-  <summary>Command for getting Depth of Market</summary>
+  <summary>Команда для получения стакана цен</summary>
 
 ```commandline
 $ tksbrokerapi -t TRUR --depth 10 --price
@@ -999,12 +1026,12 @@ Ticker: [TRUR], FIGI: [BBG000000001], Depth of Market: [10]
 
 </details>
 
-#### Request a table of the latest up-to-date prices for a list of instruments
+#### Запросить таблицу последних актуальных цен для списка инструментов
 
-The `--prices` (`-p`) key is used, and it is also necessary to list the tickers of the instruments or their FIGI identifiers, separated by a space. Additionally, you can specify the `--output` key and specify the name of the file where the price table will be saved in Markdown format (by default, `prices.md` in the current working directory).
+Используется ключ `--prices` (`-p`), а также необходимо перечислить тикеры инструментов или их FIGI идентификаторы, разделяя пробелом. Дополнительно можно указать ключ `--output` и задать имя файла, куда будет сохранена таблица цен в формате Markdown (по умолчанию `prices.md` в текущей рабочей директории).
 
 <details>
-  <summary>Command to request prices for specified instruments</summary>
+  <summary>Команда для запроса цен указанных инструментов</summary>
 
 ```commandline
 $ tksbrokerapi --prices EUR IBM MSFT GOOGL UNKNOWN_TICKER TCS00A101YV8 POSI BBG000000001 PTZ2 --output some-prices.md
@@ -1029,23 +1056,23 @@ TKSBrokerAPI.py     L:1024 INFO    [2022-07-27 00:25:43,611] Price list for all 
 
 </details>
 
-#### Get the current portfolio and asset allocation statistics
+#### Получить текущий портфель пользователя и статистику распределения активов
 
-To view portfolio status and asset allocation statistics (by types, companies, sectors, currencies, and countries), use the `--overview` (`-o`) key. Additionally, you can specify the `--output` key and specify the file name where to save the portfolio in Markdown format (by default `overview.md` in the current working directory). The `--verbosity=10` key will output all debugging information to the console (not necessary to specify it).
+Чтобы посмотреть состояние портфеля и статистику распределения активов (по типам, компаниям, секторам, валютам и странам), используется ключ `--overview` (`-o`). Дополнительно можно указать ключ `--output` и задать имя файла, куда сохранить отчёт о состоянии портфеля в формате Markdown (по умолчанию `overview.md` в текущей рабочей директории). Ключ `--verbosity=10` выведет всю отладочную информацию в консоль (можно его не указывать).
 
-Also, you can use another keys instead of the `--overview` key, since TKSBrokerAPI v1.3.70:
-- the `--overview-digest` key shows a short digest of the portfolio status,
-- the `--overview-positions` key shows only open positions, without everything else,
-- the `--overview-orders` shows only section of open limits and stop orders,
-- the `--overview-analytics` key shows only the analytics section and the distribution of the portfolio by various categories.
+Также вы можете использовать дополнительные ключи вместо ключа `--overview`, начиная с TKSBrokerAPI v1.3.70:
+- ключ `--overview-digest` показывает краткий дайджест состояния портфеля,
+- ключ `--overview-positions` показывает только открытые позиции, без всего остального,
+- ключ `--overview-orders` показывает только секцию открытых лимитных и стоп ордеров,
+- ключ `--overview-analytics` показывает только секцию аналитики и распределения портфеля по различным категориям.
 
-Starting from TKSBrokerAPI v1.5.* one more key has been added:
-- `--overview-calendar`, which only shows the bond payments calendar section (if bonds are present in the user's portfolio, see also sections "[Get extended bonds data](#Get-extended-bonds-data)" and "[Build a bond payment calendar](#Build-a-bond-payment-calendar)").
+Начиная с TKSBrokerAPI v1.5.* добавлен ещё один ключ:
+- `--overview-calendar`, который показывает только секцию календаря выплат по облигациям (если они присутствуют в портфеле пользователя, смотрите также разделы "[Получить обогащённые данные по облигациям](#получить-обогащённые-данные-по-облигациям)" и "[Построить календарь выплат по облигациям](#построить-календарь-выплат-по-облигациям)").
 
-Key `--output` also overrides the output file for all of additional keys.
+Ключ `--output` также переопределяет выходной файл и для дополнительных ключей.
 
 <details>
-  <summary>Command to show user's portfolio</summary>
+  <summary>Команда для отображения портфеля пользователя</summary>
 
 ```commandline
 $ tksbrokerapi --verbosity=10 --overview --output portfolio.md
@@ -1242,16 +1269,16 @@ TKSBrokerAPI.py     L:3138 DEBUG   [2022-08-10 22:06:27,154] TKSBrokerAPI module
 
 </details>
 
-#### Get a report on operations with a portfolio for a specified period
+#### Получить отчёт по операциям с портфелем за указанный период
 
-The key `--deals` (`-d`) is used, after which you need to specify two dates: the start and end dates of the report. They must be in the format `%Y-%m-%d` and separated by a space, e.g. `--deals 2022-07-01 2022-07-27`. In this case, the report will include all transactions from 0:00:00 on the first date to 23:59:59 on the second date.
+Используется ключ `--deals` (`-d`), после которого нужно указать две даты: начальную и конечную даты отчёта. Они должны быть в формате `%Y-%m-%d` и разделены пробелом, например, `--deals 2022-07-01 2022-07-27`. В этом случае в отчёт войдут все операции с 0:00:00 часов первой даты и до 23:59:59 второй даты.
 
-Instead of the start date, you can specify a negative number — the number of previous days from the current date (`--deals -1`, `-d -2`, `-d -3`, ...), then you do not need to specify the end date. Also, instead of the start date, you can specify one of the keywords: `today`, `yesterday` (-1 day), `week` (-7 days), `month` (-30 days), `year` (-365 days) . In all these cases, a report will be issued for the specified number of previous days up to today and the current time.
+Вместо начальной даты можно указать отрицательное число — количество предыдущих дней от текущей даты (`--deals -1`, `-d -2`, `-d -3`, ...), тогда конечную дату указывать не нужно. Также вместо начальной даты можно указать одно из ключевых слов: `today`, `yesterday` (-1 день), `week` (-7 дней), `month` (-30 дней), `year` (-365 дней). Во всех этих случаях будет выдан отчёт за указанное количество предыдущих дней и вплоть до сегодняшнего числа и текущего времени.
 
-In additional, you can specify the `--output` key to specify the file where to save the report on deals in Markdown format (by default, `deals.md` in the current working directory). Also, the `--no-cancelled` key can remove information about cancelled operations from the report to reduce its volume.
- 
+Дополнительно можно указать ключ `--output` для указания файла, куда сохранить отчёт по операциям в формате Markdown (по умолчанию `deals.md` в текущей рабочей директории). А также ключ `--no-cancelled` может удалить информацию об отмененных операциях из отчёта, чтобы уменьшить его объё м.
+
 <details>
-  <summary>Command to get a report on operations between two specified dates</summary>
+  <summary>Команда для получения отчёта по операциям между двумя указанными датами</summary>
 
 ```commandline
 $ tksbrokerapi --deals 2022-07-01 2022-07-28 --output deals.md
@@ -1378,7 +1405,7 @@ TKSBrokerAPI.py     L:1978 INFO    [2022-07-28 18:13:18,975] History of a client
 </details>
 
 <details>
-  <summary>Command to get a report on operations for the previous three days</summary>
+  <summary>Команда для получения отчёта по операциям за три предыдущих дня</summary>
 
 ```commandline
 $ tksbrokerapi -d -3
@@ -1389,7 +1416,7 @@ TKSBrokerAPI.py     L:1972 INFO    [2022-07-28 18:29:15,026] # Client's operatio
 
 ## Summary (operations executed only)
 
-| Report sections            |                               |                              |                      |                        |                   
+| Report sections            |                               |                              |                      |                        |
 |----------------------------|-------------------------------|------------------------------|----------------------|------------------------|
 | **Actions:**               | Operations executed: 13       | Trading volumes:             |                      |                        |
 |                            |   Buy: 9 (69.2%)              |   rub, buy: -23138.58        |                      |                        |
@@ -1451,7 +1478,7 @@ TKSBrokerAPI.py     L:1978 INFO    [2022-07-28 18:29:15,032] History of a client
 </details>
 
 <details>
-  <summary>Command to get a report on operations for the last week</summary>
+  <summary>Команда для получения отчёта по операциям за прошлую неделю</summary>
 
 ```commandline
 $ tksbrokerapi -d week
@@ -1462,7 +1489,7 @@ TKSBrokerAPI.py     L:1972 INFO    [2022-07-28 18:29:59,035] # Client's operatio
 
 ## Summary (operations executed only)
 
-| Report sections            |                               |                              |                      |                        |                   
+| Report sections            |                               |                              |                      |                        |
 |----------------------------|-------------------------------|------------------------------|----------------------|------------------------|
 | **Actions:**               | Operations executed: 15       | Trading volumes:             |                      |                        |
 |                            |   Buy: 10 (66.7%)             |   rub, buy: -23138.58        |                      |                        |
@@ -1532,26 +1559,26 @@ TKSBrokerAPI.py     L:1978 INFO    [2022-07-28 18:29:59,045] History of a client
 
 </details>
 
-#### Make a deal on the market
+#### Совершить сделку по рынку
 
-At the beginning, you should specify the `--ticker` or `--figi` key to specify the instrument for which there will be a market order. To make a deal "at the market", that is, at current prices in the order book, use the common key `--trade`, after which you need to specify from 1 to 5 parameters in the strict order of their sequence:
+В начале следует указать ключ `--ticker` или `--figi`, чтобы конкретизировать инструмент, для которого будет рыночный ордер. Для совершения сделки "по рынку", то есть по текущим ценам в стакане, используется общий ключ `--trade`, после которого нужно указать от 1 до 5 параметров в строгом порядке их следования:
 
-- direction: `Buy` or `Sell` — required parameter;
-- optional parameters:
-  - number of instrument lots, integer >= 1, default 1;
-  - take profit level, fractional number >= 0, default 0 (if 0, no take profit order will be placed);
-  - stop loss level, fractional number >= 0, default 0 (if 0, stop loss order will not be placed);
-  - expiration date of take profit and stop loss orders, by default the string `Undefined` (in this case orders will be valid until canceled) or you can set the date in the format `%Y-%m-%d %H:%M:%S`.
+- направление: `Buy`или `Sell` — обязательный параметр;
+- необязательные параметры:
+  - количество лотов инструмента, целое число >= 1, по умолчанию 1;
+  - уровень тейк-профит, дробное число >= 0, по умолчанию 0 (если 0 — тейк-профит ордер установлен не будет);
+  - уровень стоп-лосс, дробное число >= 0, по умолчанию 0 (если 0 — стоп-лосс ордер установлен не будет);
+  - дата отмены ордеров тейк-профит и стоп-лосс, по умолчанию строка `Undefined` (в этом случае ордера будут действовать до отмены) или можно задать дату в формате `%Y-%m-%d %H:%M:%S`.
 
-You can also use more simple keys to perform buy and sell operations on the market `--buy` or `--sell`, for which you can set up to 4 optional parameters:
+Также можно использовать более простые ключи для совершения операций покупки и продажи по рынку `--buy` или `--sell`, для которых можно задать до 4 необязательных параметров:
 
-- number of instrument lots, integer >= 1, default 1;
-- take profit level, fractional number >= 0, default 0 (if 0, no take profit order will be placed);
-- stop loss level, fractional number >= 0, default 0 (if 0, stop loss order will not be placed);
-- expiration date of take profit and stop loss orders, by default the string `Undefined` (in this case orders will be valid until canceled) or you can set the date in the format `%Y-%m-%d %H:%M:%S`.
- 
+- количество лотов инструмента, целое число >= 1, по умолчанию 1;
+- уровень тейк-профит, дробное число >= 0, по умолчанию 0 (если 0 — тейк-профит ордер установлен не будет);
+- уровень стоп-лосс, дробное число >= 0, по умолчанию 0 (если 0 — стоп-лосс ордер установлен не будет);
+- дата отмены ордеров тейк-профит и стоп-лосс, по умолчанию строка `Undefined` (в этом случае ордера будут действовать до отмены) или можно задать дату в формате `%Y-%m-%d %H:%M:%S`.
+
 <details>
-  <summary>Command for buying and placing take profit and stop loss orders</summary>
+  <summary>Команда для покупки и выставления ордеров тейк-профит и стоп-лосс</summary>
 
 ```commandline
 $ tksbrokerapi --ticker IBM --trade Buy 1 131.5 125.1 "2022-07-28 12:00:00"
@@ -1564,7 +1591,7 @@ TKSBrokerAPI.py     L:2476 INFO    [2022-07-27 18:56:49,683] Stop-order [4ca044e
 </details>
 
 <details>
-  <summary>Command for selling a previously purchased instrument (without specifying SL/TP orders, with detailed logs)</summary>
+  <summary>Команда для продажи ранее купленного инструмента (без указания SL/TP ордеров, с подробными логами)</summary>
 
 ```commandline
 $ tksbrokerapi -v 10 --ticker IBM --sell 1
@@ -1590,39 +1617,39 @@ TKSBrokerAPI.py     L:3042 DEBUG   [2022-07-27 19:00:41,204] TKSBrokerAPI module
 
 </details>
 
-#### Open a pending limit or stop order
+#### Открыть отложенный лимитный или стоп-ордер
 
-At the beginning, you should specify the `--ticker` or `--figi` key to specify the instrument for which the order will be placed. To open a pending order of any type, you can use the common key `--order`, after which you need to specify from 4 to 7 parameters in strict order:
+В начале следует указать ключ `--ticker` или `--figi`, чтобы конкретизировать инструмент, для которого будет выставлен ордер. Чтобы открыть отложенный ордер любого типа, можно использовать общий ключ `--order`, после которого нужно указать от 4 до 7 параметров в строгом порядке их следования:
 
-- direction: `Buy` or `Sell` — required parameter;
-- order type: `Limit` (valid until the end of the trading session) or `Stop` (valid until canceled or until the specified date) — required parameter;
-- number of instrument lots, integer >= 1 — required parameter;
-- target trigger price of the initial order, fractional number >= 0 — required parameter;
-- optional parameters and only for stop orders:
-  - price of the opened limit order, fractional number >= 0, default 0 (if 0, a market order will be immediately placed instead of a limit order, when the trigger price of the initial stop order is reached);
-  - type of order opened upon reaching the trigger price of the initial stop order, by default it is the string `Limit` or you can specify `SL`, `TP` to open a stop loss or take profit order;
-    - stop-loss order is always opened at the market price;
-  - date of cancellation of take profit and stop loss orders, by default the string `Undefined` (in this case orders will be valid until canceled) or you can set the date in the format `%Y-%m-%d %H:%M:%S`.
+- направление: `Buy`или `Sell` — обязательный параметр;
+- тип ордера: `Limit` (действуют до конца торговой сессии) или `Stop` (действуют до отмены, либо до указанной даты) — обязательный параметр;
+- количество лотов инструмента, целое число >= 1 — обязательный параметр;
+- целевая цена срабатывания начального ордера, дробное число >= 0 — обязательный параметр;
+- необязательные параметры и только для стоп-ордеров:
+  - цена открываемого лимитного ордера, дробное число >= 0, по умолчанию 0 (если 0 — вместо лимитного будет немедленно выставлен рыночный ордер, при достижении цены срабатывания начального стоп-ордера);
+  - тип ордера, открываемого по достижении цены срабатывания начального стоп-ордера, по умолчанию это строка `Limit` или можно указать `SL`, `TP`, для открытия стоп-лосс или тейк-профит ордера;
+    - стоп-лосс ордер всегда открывается по рыночной цене;
+  - дата отмены ордеров тейк-профит и стоп-лосс, по умолчанию строка `Undefined` (в этом случае ордера будут действовать до отмены) или можно задать дату в формате `%Y-%m-%d %H:%M:%S`.
 
-You can use more simple keys to place pending limit orders (valid until the end of the trading session) `--buy-limit` or `--sell-limit`, for which you need to specify only 2 required parameters:
+Можно использовать более простые ключи для выставления отложенных лимитных ордеров (действуют до конца торговой сессии) `--buy-limit` или `--sell-limit`, для которых нужно указать только 2 обязательных параметра:
 
-- number of instrument lots, integer >= 1 — required parameter;
-- target price for triggering a limit order, fractional number >= 0 — required parameter;
-  - for a `--buy-limit` order, the target price must be lower than the current price, and if it is higher, the broker will immediately open a market order to buy, as if the `--buy` command was executed;
-  - for a `--sell-limit` order, the target price must be higher than the current price, and if it is lower, the broker will immediately open a market order to sell, as if the `--sell` command was executed.
+- количество лотов инструмента, целое число >= 1 — обязательный параметр;
+- целевая цена срабатывания лимитного ордера, дробное число >= 0 — обязательный параметр;
+  - для ордера типа `--buy-limit` целевая цена должна быть ниже текущей цены, а если она будет выше, то брокер немедленно откроет рыночный ордер на покупку, как если бы исполнилась команда `--buy`;
+  - для ордера типа `--sell-limit` целевая цена должна быть выше текущей цены, а если она будет ниже, то брокер немедленно откроет рыночный ордер на продажу, как если бы исполнилась команда `--sell`.
 
-You can use more simple keys to place pending stop orders (valid until canceled or until a specified date) `--buy-stop` or `--sell-stop`, for which you only need to specify 2 required parameters and 3 optional:
+Можно использовать более простые ключи для выставления отложенных стоп-ордеров (действуют до отмены, либо до указанной даты) `--buy-stop` (на покупку) или `--sell-stop` (на продажу), для которых нужно указать только 2 обязательных параметра и 3 необязательных:
 
-- number of instrument lots, integer >= 1 — required parameter;
-- target stop order trigger price, fractional number >= 0 — required parameter;
-- optional parameters:
-  - price of the opened limit order, fractional number >= 0, default 0 (if 0, a market order will be immediately placed instead of a limit order, when the trigger price of the initial stop order is reached);
-  - type of order opened upon reaching the trigger price of the initial stop order, by default it is the string `Limit` or you can specify `SL`, `TP` to open a stop loss or take profit order;
-    - stop-loss order is always opened at the market price;
-  - date of cancellation of take profit and stop loss orders, by default the string `Undefined` (in this case orders will be valid until canceled) or you can set the date in the format `%Y-%m-%d %H:%M:%S`.
+- количество лотов инструмента, целое число >= 1 — обязательный параметр;
+- целевая цена срабатывания стоп-ордера, дробное число >= 0 — обязательный параметр;
+- необязательные параметры:
+  - цена открываемого лимитного ордера, дробное число >= 0, по умолчанию 0 (если 0 — вместо лимитного будет немедленно выставлен рыночный ордер, при достижении цены срабатывания начального стоп-ордера);
+  - тип ордера, открываемого по достижении цены срабатывания начального стоп-ордера, по умолчанию это строка `Limit` или можно указать `SL`, `TP`, для открытия стоп-лосс или тейк-профит ордера;
+    - стоп-лосс ордер всегда открывается по рыночной цене;
+  - дата отмены ордеров тейк-профит и стоп-лосс, по умолчанию строка `Undefined` (в этом случае ордера будут действовать до отмены) или можно задать дату в формате `%Y-%m-%d %H:%M:%S`.
 
 <details>
-  <summary>Command for placing a stop order of the take profit type for sale with the date of cancellation</summary>
+  <summary>Команда для выставления стоп-ордера типа тейк-профит на продажу, с указанием даты отмены</summary>
 
 ```commandline
 $ tksbrokerapi -v 10 --ticker IBM --order Sell Stop  1 130.2 130.1 TP  "2022-07-28 12:20:00"
@@ -1649,7 +1676,7 @@ TKSBrokerAPI.py     L:3042 DEBUG   [2022-07-27 22:15:21,675] TKSBrokerAPI module
 </details>
 
 <details>
-  <summary>Command for placing a take-profit stop order with a sale at the market price, when the target level is reached</summary>
+  <summary>Команда для выставления тейк-профит стоп-ордера с продажей по рыночной цене, при достижении целевого уровня</summary>
 
 ```commandline
 $ tksbrokerapi -t IBM --sell-stop 2 140 0 TP
@@ -1660,7 +1687,7 @@ TKSBrokerAPI.py     L:2476 INFO    [2022-07-27 23:29:29,614] Stop-order [*******
 </details>
 
 <details>
-  <summary>Command for placing a buy limit order</summary>
+  <summary>Команда для выставления лимитного ордера на покупку</summary>
 
 ```commandline
 $ tksbrokerapi --debug-level=10 --ticker IBM --buy-limit 1 128.8
@@ -1686,30 +1713,30 @@ TKSBrokerAPI.py     L:3042 DEBUG   [2022-07-27 22:18:42,359] TKSBrokerAPI module
 
 </details>
 
-#### Cancel orders and close positions
+#### Отменить ордера и закрыть позиции
 
-Order IDs and instrument tickers for which positions are open can be found in the client's portfolio by running the `tksbrokerapi --overview` command. They will be needed for the operations below.
+Идентификаторы ордеров и тикеры инструментов, по которым открыты позиции, можно узнать в портфеле клиента, запустив команду `tksbrokerapi --overview`. Они будут нужны для операций ниже.
 
-To close one order of any type by its ID, you can use the `--close-order` (`--cancel-order`) key followed by a unique order ID. To close orders by list, you can use the similar key `--close-orders` (`--cancel-orders`), after which followed all order identifiers.
+Для закрытия одного ордера любого типа по его ID можно использовать ключ `--close-order` (`--cancel-order`), после которого указать уникальный идентификатор ордера. Для закрытия ордеров по списку, можно использовать аналогичный ключ `--close-orders` (`--cancel-orders`), после которого перечислить все идентификаторы ордеров.
 
-To close a previously opened position (both "long" or "short") use the `--close-trade` (`--cancel-trade`) key, preceded by the instrument with the `--ticker` (priority) or `--figi` keys. In fact, a market order is opened with the direction opposite to the open position. To close positions for several instruments, you can use the similar key `--close-trades` (`--cancel-trades`), after which define the required tickers or FIGIs (the `--ticker` or `--figi` keys are no longer required).
+Для закрытия ранее открытой позиции (как в "лонг", так и в "шорт") используется ключ `--close-trade` (`--cancel-trade`), перед которым следует указать тикер инструмента с ключом `--ticker` или FIGI с ключом `--figi`. По факту открывается рыночный ордер с направлением, противоположным открытой позиции. Для закрытия позиций по нескольким инструментам, можно использовать аналогичный ключ `--close-trades` (`--cancel-trades`), после которого перечислить нужные тикеры или FIGI (ключи `--ticker` или `--figi` уже не требуются).
 
-You can also use the common key `--close-all` (`--cancel-all`). If you specify it without parameters, then an attempt will be made to close all instruments and orders, except for those that are blocked or not available for trading. First, all orders will be closed, otherwise, for example, limit orders may block the closing of part of the available volumes for instruments. Then, in order, positions will be closed for all instruments: shares, bonds, ETFs and futures. This key is more convenient when you need to urgently close all positions than to perform these operations one by one.
+Также можно использовать более общий ключ `--close-all` (`--cancel-all`). Если указать его без параметров, то будет выполнена попытка закрытия всех инструментов и ордеров, кроме заблокированных или недоступных для торгов. Сначала будут закрыты все ордера, иначе, например, лимитные ордера могут блокировать закрытие части доступных объёмов у инструментов. Затем по-порядку будут закрываться позиции по всем инструментам: акциям, облигациям, фондам и фьючерсам. Этот ключ более удобен, когда требуется экстренно закрыть все позиции, чем выполнять эти операции по очереди.
 
-❗ It is important to note that in the current version of TKSBrokerAPI, open currency positions will not be closed with the `--close-all` (`--cancel-all`) key. This is because other instruments may use different base currencies. In addition, the user may not want to reduce their currency positions in order to buy other instruments with these funds in the future. If necessary, currency positions can be closed manually using the keys `--buy`, `--sell`, `--close-trade` or `--close-trades`.
+❗ Важно отметить, что в текущей версии TKSBrokerAPI открытые позиции по валютам не будут закрыты с ключом `--close-all` (`--cancel-all`). Это связано с тем, что остальные инструменты могут использовать различные базовые валюты. Кроме того, пользователь может не хотеть сокращения своих валютных позиций, чтобы покупать на эти средства другие инструменты в будущем. При необходимости позиции по валютам можно закрыть вручную, используя ключи `--buy`, `--sell`, `--close-trade` или `--close-trades`.
 
-To selectively reduce positions, you can use the `--close-all` (`--cancel-all`) key, followed by one or more instrument's types, separated by spaces:
-- `orders` — close all orders (both limit and stop orders),
-- `shares` — close all share positions,
-- `bonds` — close all positions on bonds,
-- `etfs` — close all ETFs positions,
-- `futures` — close all futures positions,
-- but, you can not specify `currencies` — to close all positions in currencies, due to the reasons described above.
+Для выборочного сокращения позиций, можно использовать ключ `--close-all` (`--cancel-all`), после которого перечислить один или более типов инструментов, разделённых пробелами:
+- `orders` — закрыть все ордера (и лимитные, и стоп-ордера),
+- `shares` — закрыть все позиции по акциям,
+- `bonds` — закрыть все позиции по облигациям,
+- `etfs` — закрыть все позиции по фондам,
+- `futures` — закрыть все позиции по фьючерсам,
+- но, нельзя указывать `currencies` — закрыть все позиции по валютам, из-за причин, описанных выше.
 
-Since TKSBrokerAPI v1.5.* it is possible to use the `--close-all` key with the `--ticker` or `--figi` keys. In this case, positions and all open limit and stop orders for the specified instrument are closed.
+Начиная с TKSBrokerAPI v1.5.* появилась возможность использовать ключ `--close-all` совместно с ключами `--ticker` или `--figi`. В этом случае происходит закрытие позиций и всех открытых лимитных и стоп ордеров только для указанного инструмента.
 
 <details>
-  <summary>Command to cancel one stop order by its ID</summary>
+  <summary>Команда для отмены одного стоп-ордера по его идентификатору</summary>
 
 ```commandline
 $ tksbrokerapi -v 10 --cancel-order ********-****-****-****-************
@@ -1740,7 +1767,7 @@ TKSBrokerAPI.py     L:3042 DEBUG   [2022-07-27 23:16:57,320] TKSBrokerAPI module
 </details>
 
 <details>
-  <summary>Command to close a position on ETF (an example of an unsuccessful attempt, since the market is already closed)</summary>
+  <summary>Команда для закрытия позиции по фонду (пример неудачной попытки, так как рынок уже закрыт)</summary>
 
 ```commandline
 $ tksbrokerapi -v 10 --ticker TGLD --close-trade
@@ -1784,7 +1811,7 @@ TKSBrokerAPI.py     L:3042 DEBUG   [2022-07-27 23:20:35,488] TKSBrokerAPI module
 </details>
 
 <details>
-  <summary>Command to cancel all orders and close positions on non-blocked shares</summary>
+  <summary>Команда для отмены всех ордеров и закрытия позиций по незаблокированным акциям</summary>
 
 ```commandline
 $ tksbrokerapi --debug-level=10 --close-all orders shares
@@ -1854,18 +1881,19 @@ TKSBrokerAPI.py     L:3042 DEBUG   [2022-07-27 23:25:40,687] TKSBrokerAPI module
 
 </details>
 
-#### Download historical data in OHLCV-candles format
+#### Скачать исторические данные в формате OHLCV-свечей
 
-With TKSBrokerAPI you can get the history price data in OHLCV-candlestics format. You have to specify current instrument by `--ticker` key or `--figi` key (FIGI id), candle's interval by `--interval` key and `--only-missing` key if you want downloads only last missing candles in file. If `--output` key present then TKSBrokerAPI save history to file, otherwise return only Pandas DataFrame. `--csv-sep` key define separator in csv-files.
+Используя TKSBrokerAPI вы можете получать исторические ценовые данные в формате OHLCV-свечей. Для этого нужно указать инструмент с помощью ключа `--ticker` или ключа `--figi` (FIGI id), задать интервал свечи возможно с помощью ключа `--interval`. Кроме того, используется ключ `--only-missing`, чтобы указать TKSBrokerAPI загружать только последние недостающие свечи в ранее скачанном файле. Если ключ `--output` присутствует, то TKSBrokerAPI сохраняет историю в файл, в противном случае возвращает только Pandas DataFrame. Ключ `--csv-sep` определяет разделитель в csv-файлах.
 
-History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`. **Warning!** Broker server use ISO UTC time by default.
+История скачивается между двумя заданными датами: `start` и `end`. Минимальная дата в прошлом, начиная с которой сервер отдаёт историю, это `1970-01-01`. **Важно!** Сервер брокера по умолчанию использует время в формате ISO UTC.
 
-Also, you can use TKSBrokerAPI as a fully automated, cron-driven history updater for multiple tickers with multithreading support using `--history-auto-updater` key. Each ticker's history is downloaded in parallel using a thread pool, and the process is triggered periodically according to a configurable crontab expression. Example:
+Вы также можете использовать TKSBrokerAPI как полностью автоматизированный загрузчик истории с поддержкой cron и многопоточности, запуская его с ключом `--history-auto-updater`. История по каждому тикеру загружается параллельно с помощью пула потоков, а сам процесс запускается периодически в соответствии с заданным cron-выражением. Пример:
 
 ```shell
 tksbrokerapi -v 20 --history-auto-updater SBER YDEX GAZP --date-start today --interval hour --wait-after-iteration 60 --wait-next 1 --only-missing --crontab "*/1 10-23 * * 1-5" --output history
 ```
-Each ticker history in this example will be saved to:
+
+В этом примере история по каждому тикеру будет сохранена в отдельный файл:
 
 ```
 ./history/SBER_hour.csv
@@ -1873,19 +1901,19 @@ Each ticker history in this example will be saved to:
 ./history/GAZP_hour.csv
 ```
 
-Also with TKSBrokerAPI you can optionally build interactive or static candlestick price charts (using the [PriceGenerator](https://github.com/Tim55667757/PriceGenerator) library). In this case, the source of prices can be both data downloaded from the server, and previously saved files in csv-format. To build price charts, the common key `--render-chart` is used, which must be set together with one of the keys `--history` (loads data from server) or `--load-history` (loads data from a csv-file).
+Также вы можете дополнительно построить интерактивные или статические свечные графики цен (используя библиотеку [PriceGenerator](https://github.com/Tim55667757/PriceGenerator)). Источником цен при этом могут быть как загруженные с сервера данные, так и ранее сохранённые файлы в csv-формате. Для построения графиков цен используется общий ключ `--render-chart`, который нужно задать совместно с одним из ключей `--history` (загрузка данных с сервера) или `--load-history` (загрузка из csv-файла).
 
-The generated graphs of various types will look like below (see also real examples under the spoilers). By default, they are saved to the `index.html` file. The charts additionally display some statistical values and indicators, however, they are presented only for a quick review of the price behavior in a given range. To conduct full analytical research and technical analysis, it is recommended to use other professional tools.
+Построенные графики различного типа будут выглядеть как показано ниже (смотрите также реальные примеры под спойлерами). По умолчанию они сохраняются в файл `index.html`. На графиках дополнительно отображаются некоторые статистические значения и индикаторы, однако они представлены лишь для быстрого ознакомления с поведением цены в заданном диапазоне. Для проведения полноценных аналитических исследований и технического анализа рекомендуется использовать иные профессиональные средства.
 
-| Interactive chart                                                                            | Static chart                                                                                        |
+| Интерактивный график                                                                         | Статический график                                                                                  |
 |----------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
 | ![](https://github.com/Tim55667757/PriceGenerator/blob/master/media/index.html.png?raw=true) | ![](https://github.com/Tim55667757/PriceGenerator/blob/master/media/index_google.html.png?raw=true) |
 
 <details>
-  <summary>Command to request today's history by hour candles</summary>
+  <summary>Команда для запроса сегодняшних цен часовыми свечами</summary>
 
 ```commandline
-$ tksbrokerapi -v 10 -t GAZP --interval hour --history today 
+$ tksbrokerapi -v 10 -t GAZP --interval hour --history today
 
 TKSBrokerAPI.py     L:3108 DEBUG   [2022-09-04 14:08:40,443] TKSBrokerAPI module started at: [2022-09-04 11:08:40] UTC, it is [2022-09-04 14:08:40] local time
 TKSBrokerAPI.py     L:207  DEBUG   [2022-09-04 14:08:40,443] Bearer token for Tinkoff OpenApi set up from environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/
@@ -1929,7 +1957,7 @@ TKSBrokerAPI.py     L:3360 DEBUG   [2022-09-04 14:08:42,026] TKSBrokerAPI module
 </details>
 
 <details>
-  <summary>Command to request day-by-day history between two dates</summary>
+  <summary>Команда для запроса дневных свечей между двумя указанными датами</summary>
 
 ```commandline
 $ tksbrokerapi -t IBM --history 2022-08-01 2022-08-31 --interval day
@@ -1964,7 +1992,7 @@ TKSBrokerAPI.py     L:2343 INFO    [2022-09-04 14:21:05,788] Here's requested hi
 </details>
 
 <details>
-  <summary>Command to update only missing values in previous download history file</summary>
+  <summary>Команда для запроса только последних пропущенных свечей в ранее скачанном файле истории</summary>
 
 ```commandline
 $ tksbrokerapi --ticker GAZP --interval day --history 2022-08-15 2022-09-01 --only-missing --output GAZP_day.csv --verbosity 10
@@ -2013,10 +2041,10 @@ TKSBrokerAPI.py     L:3361 DEBUG   [2022-09-04 14:31:27,708] TKSBrokerAPI module
 </details>
 
 <details>
-  <summary>Command to request last 2 days prices by 15 min candles and save it to file</summary>
+  <summary>Команда для запроса цен за последние 2 дня в виде 15-минутных свечей и их сохранения в csv-файл</summary>
 
 ```commandline
-$ tksbrokerapi -v 10 --history -2 -t GAZP --interval 15min --output GAZP_15min.csv 
+$ tksbrokerapi -v 10 --history -2 -t GAZP --interval 15min --output GAZP_15min.csv
 
 TKSBrokerAPI.py     L:3109 DEBUG   [2022-09-04 14:49:45,559] TKSBrokerAPI module started at: [2022-09-04 11:49:45] UTC, it is [2022-09-04 14:49:45] local time
 TKSBrokerAPI.py     L:207  DEBUG   [2022-09-04 14:49:45,559] Bearer token for Tinkoff OpenApi set up from environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/
@@ -2106,11 +2134,11 @@ TKSBrokerAPI.py     L:3361 DEBUG   [2022-09-04 14:49:45,876] TKSBrokerAPI module
 </details>
 
 <details>
-  <summary>Command for downloading candles from the server and drawing a non-interactive price chart</summary>
+  <summary>Команда для загрузки свечей с сервера и отрисовки не интерактивного графика цен</summary>
 
-An example of uploaded data can be found in the file [./docs/media/GAZP_hour.csv](./docs/media/GAZP_hour.csv), and the generated chart in the file [./docs/media/index_GAZP_google_chart.html](./docs/media/index_GAZP_google_chart.html).
+Пример загруженных данных можно посмотреть в файле [./docs/media/GAZP_hour.csv](../media/GAZP_hour.csv), а сгенерированный график в файле [./docs/media/index_GAZP_google_chart.html](../media/index_GAZP_google_chart.html).
 
-![](./docs/media/index_GAZP_google_chart.png)
+![](../media/index_GAZP_google_chart.png)
 
 ```commandline
 $ tksbrokerapi -t GAZP --history 2022-10-15 2022-10-17 --output GAZP_hour.csv --render-chart ni
@@ -2156,11 +2184,11 @@ TKSBrokerAPI.py     L:2601 INFO    [2022-10-18 15:23:35,418] Rendered candles ch
 </details>
 
 <details>
-  <summary>Command for loading the history of candles from a file and drawing an interactive price chart</summary>
+  <summary>Команда для загрузки истории свечей из файла и отрисовки интерактивного графика цен</summary>
 
-An example of uploaded data can be found in the file [./docs/media/POSI_15min.csv](./docs/media/POSI_15min.csv), and the generated chart in the file [./docs/media/index_POSI_bokeh_chart.html](./docs/media/index_POSI_bokeh_chart.html).
+Пример загруженных данных можно посмотреть в файле [./docs/media/POSI_15min.csv](../media/POSI_15min.csv), а сгенерированный график в файле [./docs/media/index_POSI_bokeh_chart.html](../media/index_POSI_bokeh_chart.html).
 
-![](./docs/media/index_POSI_bokeh_chart.png)
+![](../media/index_POSI_bokeh_chart.png)
 
 ```commandline
 $ tksbrokerapi --load-history POSI_15min.csv --render-chart i
@@ -2182,25 +2210,25 @@ TKSBrokerAPI.py     L:2601 INFO    [2022-10-18 15:40:40,565] Rendered candles ch
 
 </details>
 
-#### Find out the balance of funds available for withdrawal
+#### Узнать доступный для вывода остаток средств в различных валютах
 
-Starting with TKSBrokerAPI v1.4.90, the `--limits` (`--withdrawal-limits`, `-w`) key is available in the CLI to get a table of funds available for withdrawal in various currencies. If the `--output` key is present, then the table will be saved to the specified file, and if the switch is not present, then the standard `limits.md` file will be used.
+Начиная с TKSBrokerAPI v1.4.90 в CLI доступна команда `--limits` (`--withdrawal-limits`, `-w`), чтобы получить таблицу доступных для вывода средств в различных валютах. Если присутствует ключ `--output`, то таблица будет сохранена в указанный файл, а если ключа нет, то будет использоваться стандартный файл `limits.md`.
 
 <details>
-  <summary>In the table, the columns mean:</summary>
+  <summary>В таблице столбцы означают:</summary>
 
-- `Currencies` — the currency available in the user's portfolio;
-- `Total` — the total amount of funds in the specified currency;
-- `Available for withdrawal` — how much is available for withdrawal in the specified currency;
-- `Blocked for trade` — the amount of funds in the specified currency that are blocked for trading, for example, to secure transactions on placed limit orders;
-- `Futures guarantee` — the amount of funds in the specified currency that are blocked to secure futures transactions.
+- `Currencies` — валюта, имеющаяся в портфеле пользователя;
+- `Total` — общий объём средств в указанной валюте;
+- `Available for withdrawal` — сколько доступно на вывод средств в указанной валюте;
+- `Blocked for trade` — объём средств в указанной валюте, которые заблокированы для торгов, например, на обеспечение сделок по выставленным лимитным ордерам;
+- `Futures guarantee` — объём средств в указанной валюте, которые заблокированы для обеспечения сделок по фьючерсам.
 
 </details>
 
-You can also use `--account-id` key to find out the available limits for a specific user account. You can get all `accountId` of a user using the keys `--user-info` or `--accounts` (see: ["Get user and account information"](#Get-user-and-account-information)).
+Дополнительно можно указать ключ `--account-id`, чтобы узнать доступные лимиты по конкретному аккаунту пользователя. Узнать все `accountId` пользователя можно при помощи ключей `--user-info` или `--accounts` (подробнее: ["Получить информацию о пользователе и счетах"](#получить-информацию-о-пользователе-и-счетах)).
 
 <details>
-  <summary>Command to query available balance for withdrawal</summary>
+  <summary>Команда для запроса доступных остатков</summary>
 
 ```commandline
 $ tksbrokerapi --limits --output my-limits.md
@@ -2225,61 +2253,61 @@ TKSBrokerAPI.py     L:3233 INFO    [2022-10-07 16:59:56,797] Client's withdrawal
 
 </details>
 
-#### Get user and account information
+#### Получить информацию о пользователе и счетах
 
-TKSBrokerAPI v1.4.90 contains a new console command `--user-info` (`-u`). It allows you to find out general information about the user, a list of accounts, available funds for margin trading and connection limits via API for the current tariff. It is also possible to find out the `accountId`s of all accounts, even if they are not opened yet.
+В TKSBrokerAPI v1.4.90 появилась новая консольная команда `--user-info` (`-u`). Она позволяет узнать общую информацию о пользователе, список аккаунтов, доступные средства для маржинальной торговли и лимиты подключений через API для текущего тарифа. В том числе возможно узнать `accountId` всех счетов, даже если они находятся в процессе открытия.
 
-The `accountId` parameter (also, `Account ID`, `ID` or `--account-id`) is a string with the ID of a particular account and must be specified for any trading operations (see the ["User account ID"](#User-account-ID) section).
+Параметр `accountId` (он же `Account ID`, `ID` или `--account-id`) — это строка с идентификатором конкретного счёта пользователя. Его необходимо указывать для любых торговых операций (см. раздел ["Идентификатор счёта пользователя"](#идентификатор-счёта-пользователя)).
 
-To execute the `--user-info` command via TKSBrokerAPI, it is sufficient that any user token be specified (see the ["Token"](#Token) section). Also, if the `--output` key is present, then all information will be saved to the specified file, or the default file `user-info.md` will be used.
+Для выполнения через TKSBrokerAPI команды `--user-info` достаточно, чтобы был указан любой токен пользователя (см. раздел ["Токен"](#токен)). Также, если присутствует ключ `--output`, то вся информация будет сохранена в указанный файл, либо будет использоваться файл по умолчанию `user-info.md`.
 
-[Main user information section](https://tinkoff.github.io/investAPI/users/#getinforesponse).
+Раздел [основной информации о пользователе](https://tinkoff.github.io/investAPI/users/#getinforesponse).
 
 <details>
-  <summary>Parameters mean:</summary>
+  <summary>Параметры означают:</summary>
 
-- `Qualified user` — a sign of a qualified investor;
-- `Tariff name` — user's tariff name;
-- `Premium user` — a sign of a premium client;
-- `Allowed to work with instruments` — [a set of instruments and features](https://tinkoff.github.io/investAPI/faq_users/#qualified_for_work_with) with which the user can work (depends on the tests passed in the Tinkoff Investments application).
+- `Qualified user` — признак квалифицированного инвестора;
+- `Tariff name` — наименование тарифа пользователя;
+- `Premium user` — признак премиум клиента;
+- `Allowed to work with instruments` — [набор инструментов и возможностей](https://tinkoff.github.io/investAPI/faq_users/#qualified_for_work_with), с которыми может работать пользователь (зависит от тестов, пройденных в приложении Тинькофф Инвестиции).
 
 </details>
 
-[User accounts section](https://tinkoff.github.io/investAPI/users/#account).
+Раздел [аккаунтов пользователя](https://tinkoff.github.io/investAPI/users/#account).
 
 <details>
-  <summary>Parameters mean:</summary>
+  <summary>Параметры означают:</summary>
 
-- `ID` — user account identifier;
-- `Account type` — [type of account](https://tinkoff.github.io/investAPI/users/#accounttype): Tinkoff brokerage account, IIS account or Investment "piggy bank";
-- `Account name` — account name that can be changed on the website or in the Tinkoff Investments app;
-- `Account status` — [current state of account](https://tinkoff.github.io/investAPI/users/#accountstatus): new (in the process of opening), open and active or closed account;
-- `Access level` — [access level of current token](https://tinkoff.github.io/investAPI/users/#accesslevel) under which requests are made through TKSBrokerAPI to the account: full access, read only or no access;
-- `Date opened` — account opening date (UTC);
-- `Date closed` — account closing date (UTC) or a dash if it is active;
-- `Margin status` — [margin attributes](https://tinkoff.github.io/investAPI/users/#getmarginattributesresponse) if trading using leverage is allowed for this account:
-  - `Liquid portfolio` — liquid portfolio value ([more](https://www.tinkoff.ru/invest/account/help/margin/about/#q4)),
-  - `Margin starting` — initial margin to ensure the completion of a new transaction ([more](https://www.tinkoff.ru/invest/account/help/margin/about/#q6)),
-  - `Margin minimum` — minimum margin to maintain positions that are already open ([more](https://www.tinkoff.ru/invest/account/help/margin/about/#q6)),
-  - `Sufficiency level` — the level of sufficiency of funds, calculated as the ratio of the value of the liquid portfolio to the initial margin,
-  - `Missing funds` — the amount of missing funds, calculated as the difference between the starting margin and the liquid value of the portfolio.
+- `ID` — идентификатор счёта пользователя;
+- `Account type` — [тип аккаунта](https://tinkoff.github.io/investAPI/users/#accounttype): брокерский счёт Тинькофф, ИИС счёт или инвесткопилка;
+- `Account name` — название аккаунта (его можно поменять на сайте или в приложении Тинькофф Инвестиции);
+- `Account status` — [состояние аккаунта](https://tinkoff.github.io/investAPI/users/#accountstatus): новый (в процессе открытия), открытый и активный или закрытый счёт;
+- `Access level` — [уровень доступа](https://tinkoff.github.io/investAPI/users/#accesslevel) к счёту для текущего токена, под которым выполняются запросы через TKSBrokerAPI: полный доступ, только чтение или доступ отсутствует;
+- `Date opened` — дата открытия счёта (UTC);
+- `Date closed` — дата закрытия счёта (UTC) или прочерк, если он активный;
+- `Margin status` — [маржинальные показатели](https://tinkoff.github.io/investAPI/users/#getmarginattributesresponse), если торговля с использованием плеча разрешена для данного аккаунта:
+  - `Liquid portfolio` — ликвидная стоимость портфеля ([подробнее](https://www.tinkoff.ru/invest/account/help/margin/about/#q4)),
+  - `Margin starting` — начальная маржа для обеспечения совершения новой сделки ([подробнее](https://www.tinkoff.ru/invest/account/help/margin/about/#q6)),
+  - `Margin minimum` — минимальная маржа для поддержания позиций, которые уже открыты ([подробнее](https://www.tinkoff.ru/invest/account/help/margin/about/#q6)),
+  - `Sufficiency level` — уровень достаточности средств, рассчитывается как отношение стоимости ликвидного портфеля к начальной марже,
+  - `Missing funds` — объём недостающих средств, рассчитывается как разница между стартовой маржой и ликвидной стоимостью портфеля.
 
 </details>
 
-[Tariff limit section](https://tinkoff.github.io/investAPI/limits/).
+Раздел [лимитов по тарифу](https://tinkoff.github.io/investAPI/limits/).
 
 <details>
-  <summary>Parameters mean:</summary>
+  <summary>Параметры означают:</summary>
 
-- `Unary limits` — maximum [number of unary requests](https://tinkoff.github.io/investAPI/users/#unarylimit) per minute;
-- `Stream limits` — maximum [number of stream connections](https://tinkoff.github.io/investAPI/users/#streamlimit).
+- `Unary limits` — максимальное [количество unary-запросов](https://tinkoff.github.io/investAPI/users/#unarylimit) в минуту;
+- `Stream limits` — максимальное [количество stream-соединений](https://tinkoff.github.io/investAPI/users/#streamlimit).
 
 </details>
 
-If you need to know only user accounts, without other details, then you can use the `--account` key (`--accounts`, `-a`). It will show a simple table with all available `accountId` of the user (by default the table will be saved to `accounts.md` file or override it with the `--output` key).
+Если вам нужно узнать только аккаунты пользователя, без остальных подробностей, то можно воспользоваться ключом `--account` (`--accounts`, `-a`). Он покажет простую таблицу со всеми доступными `accountId` пользователя (по умолчанию таблица сохранится в файл `accounts.md` или переназначьте его с ключом `--output`).
 
 <details>
-  <summary>Command to request all user data and limits</summary>
+  <summary>Команда для получения всех данных о пользователе и лимитах</summary>
 
 ```commandline
 $ tksbrokerapi --user-info --output user-account-info.md
@@ -2434,7 +2462,7 @@ TKSBrokerAPI.py     L:3804 INFO    [2022-10-25 01:04:57,541] User data was saved
 </details>
 
 <details>
-  <summary>Command to request short accounts info</summary>
+  <summary>Команда для получения краткой информации об аккаунтах</summary>
 
 ```commandline
 $ tksbrokerapi --accounts --output user-accounts.md
@@ -2454,100 +2482,100 @@ TKSBrokerAPI.py     L:3641 INFO    [2022-10-24 00:09:47,102] User accounts were 
 
 </details>
 
-#### Get extended bonds data
+#### Получить обогащённые данные по облигациям
 
-TKSBrokerAPI v1.4.90 contains a new console command `--bonds-xlsx` (`-b`). This action get all available bonds if only key present or list of bonds with FIGIs or tickers and transform it to the wider Pandas DataFrame with more information about bonds: main info, current prices, bonds payment calendar, coupon yields, current yields and some statistics etc.
+TKSBrokerAPI v1.4.90 содержит новую консольную команду `--bonds-xlsx` (`-b`). При запуске будут получены все доступные облигации (если указать только ключ) или список облигаций (если перечислить FIGI или тикеры), а затем обогащены данными и преобразованы в более широкий Pandas DataFrame с дополнительной информацией об облигациях: основная информация, текущие цены, календарь платежей по облигациям, купонные доходности, текущие доходности зависящие от цены и некоторые другие статистические данные.
 
-Also, at the end data exports to XLSX-file, for the further used by datascientists or stock analytics. Default `ext-bonds.xlsx` or you can change it with the `--output` key.
+Затем данные экспортируются в XLSX-файл, пригодный для дальнейшего анализа датасайнтистами или биржевыми аналитиками, по умолчанию: `ext-bonds.xlsx`. Его можно изменить его с помощью ключа `--output`.
 
-❗ WARNING: this is too long operation if a lot of bonds requested from broker server (~90-120 extended data bonds per minute, depends on speed limit rate).
+❗ **Внимание**: это долгая операция, если с сервера брокера запрашивается слишком много или все облигации (ограничение: ~90-120 обогащённых информацией облигаций в минуту, в зависимости от лимитов ограничения скорости).
 
-Which mean headers in XLSX-file, see here: "[Main bond information](https://tinkoff.github.io/investAPI/instruments/#bond)" and "[Coupon information](https://tinkoff.github.io/investAPI/instruments/#coupon)".
+Что означают заголовки в обогащённом XLSX-файле или в Pandas DataFrame: часть из них описаны в секции [основной информации об облигациях](https://tinkoff.github.io/investAPI/instruments/#bond), а другая часть в секции [информации о купонах](https://tinkoff.github.io/investAPI/instruments/#coupon).
 
 <details>
-  <summary>Headers in XLSX-file or Pandas DataFrame:</summary>
+  <summary>Заголовки в XLSX-файле или в Pandas DataFrame:</summary>
 
-- `actualDateTime` — the date and time at which the extended data on the bond was received;
-- `figi` — FIGI identifier of the instrument;
-- `ticker` — instrument ticker;
-- `classCode` — [Class Code](https://tinkoff.github.io/investAPI/faq_instruments/#class_code) (exchange section where instrument is traded);
-- `isin` — ISIN identifier of the instrument;
-- `lot` — [lot of the instrument](https://tinkoff.github.io/investAPI/glossary/#lot) (you can trade operation only with [volumes of the instrument](https://tinkoff.github.io/investAPI/faq_marketdata/#_3) multiple of this parameter);
-- `currency` — settlement currency (for buying and selling an instrument);
-- `shortEnabledFlag` — availability flag for short operations;
-- `name` — human-understandable name of the instrument;
-- `exchange` — trading platform (`MOEX` — Moscow Exchange, `SPBEX` — St. Petersburg Exchange, `OTC` — over-the-counter transactions);
-- `couponQuantityPerYear` — number of coupon payments per year;
-- `maturityDate` — bond maturity date in UTC time zone;
-- `nominal` — current nominal price of a bond;
-- `stateRegDate` — bond state registration date in UTC time zone;
-- `placementDate` — bond placement date in UTC time zone;
-- `placementPrice` — bond placement price;
-- `aciValue` — current accumulated coupon income;
-- `countryOfRisk` — country risk code (the country in which the company keep its main business);
-- `countryOfRiskName` — name of the country risk (the country in which the company keep its main business);
-- `sector` — sector of the economy;
-- `issueKind` — bond issue kind (`documentary`  or `non_documentary`);
-- `issueSize` — actual issue size;
-- `issueSizePlan` — planned issue size;
-- `tradingStatus` — [current instrument trading status](https://tinkoff.github.io/investAPI/instruments/#securitytradingstatus) at the moment of `actualDateTime`;
-- `otcFlag` — flag of an over-the-counter security;
-- `buyAvailableFlag` — buy available flag;
-- `sellAvailableFlag` — sell available flag;
-- `floatingCouponFlag` — flag of floating coupon bond;
-- `perpetualFlag` — flag of a perpetual bond;
-- `amortizationFlag` — flag of a bond with debt amortization;
-- `apiTradeAvailableFlag` — flag of the ability to trade the instrument through the API (including through the TKSBrokerAPI);
-- `realExchange` — [real platform for settlements](https://tinkoff.github.io/investAPI/instruments/#realexchange);
-- `forIisFlag` — availability indicator for individual investment account;
-- `first1minCandleDate` — date and time of the first available minute candle of the instrument in the UTC time zone;
-- `first1dayCandleDate` — date of the first available daily candle of the instrument in the UTC time zone;
-- `type` — instrument type (`Currencies`, `Shares`, `Bonds`, `Etfs` and `Futures`);
-- `step` — [minimal step of changes](https://tinkoff.github.io/investAPI/faq_marketdata/);
-- `nominalCurrency` — nominal currency;
-- `aciCurrency` — currency of coupon payments for bonds;
-- `klong` — risk rate coefficient for a long position;
-- `kshort` — risk rate coefficient for a short position;
-- `dlong` — [risk rate](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) of minimum margin per long;
-- `dshort` — [risk rate](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) of minimum margin per short;
-- `dlongMin` — [risk rate](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) of start margin per long;
-- `dshortMin` — [risk rate](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) of start margin per short;
-- `limitUpPercent` — the upper limit of the prices set by the stock exchange for a bond, as a percentage of the nominal price;
-- `limitDownPercent` — the lower limit of the prices set by the stock exchange for a bond, as a percentage of the nominal price;
-- `lastPricePercent` — last bond price, as a percentage of the nominal price;
-- `closePricePercent` — last day close price, as a percentage of the nominal price;
-- `changes` — the difference between the last price of a bond and the closing price of the previous trading day, measured as a percentage;
-- `limitUp` — the upper limit of the prices set by the exchange for a bond in the settlement `currency`;
-- `limitDown` — the lower limit of the prices set by the exchange for a bond in the settlement `currency`;
-- `lastPrice` — last bond price in the settlement `currency`;
-- `closePrice` — last day close price in the settlement `currency`;
-- `changesDelta` — the difference between the last price of a bond and the closing price of the previous trading day in the settlement `currency`;
-- `sumCoupons` — the sum of all declared coupons for payment on the bond during the entire period of its validity;
-- `periodDays` — the total number of days for all coupon periods of the bond;
-- `couponsYield` — annual coupon yield on a bond (average daily yield, assuming all coupons paid, multiplied by 365 days);
-- `daysToMaturity` — number of days remaining until full redemption of the bond;
-- `sumLastCoupons` — amount of remaining coupon payments (in the currency of `aciCurrency` coupon payments);
-- `lastPayments` — the amount of payments remaining on the current date `actualDateTime` `sumLastCoupons`, reduced by the ACI value `aciValue`;
-- `currentYield` — current yield at the time of `actualDateTime` (the current price is taken, the average daily yield is calculated and multiplied by 365 days);
-- `calendar` — bond payments calendar is a Python list of dictionaries, which contains [all coupons data](https://tinkoff.github.io/investAPI/instruments/#coupon), where fields mean:
-  - `couponDate` — coupon payment date;
-  - `couponNumber` — coupon number;
-  - `fixDate` — date of fixing the register, before which, inclusive, you need to have to buy a bond to receive payments;
-  - `payCurrency` — the currency in which the coupon will be paid (usually the same as `aciCurrency`);
-  - `payOneBond` — pay one bond in payment currency `payCurrency`;
-  - `couponType` — [coupon type](https://tinkoff.github.io/investAPI/instruments/#coupontype) (`Constant`, `Floating`, `Discount`, `Mortgage`, `Fixed`, `Variable` and `Other`);
-  - `couponStartDate` — start date of coupon period in UTC time zone;
-  - `couponEndDate` — end date of coupon period in UTC time zone;
-  - `couponPeriod` — days count in coupon period.
+- `actualDateTime` — момент времени, на который были получены обогащённые данные по облигации;
+- `figi` — FIGI-идентификатор инструмента;
+- `ticker` — тикер инструмента;
+- `classCode` — [класс-код](https://tinkoff.github.io/investAPI/faq_instruments/#class_code) (секция биржи, на которой торгуется данный инструмент);
+- `isin` — ISIN-идентификатор инструмента;
+- `lot` — [лотность инструмента](https://tinkoff.github.io/investAPI/glossary/#lot) (возможно совершение операций только на [количество ценной бумаги](https://tinkoff.github.io/investAPI/faq_marketdata/#_3), кратное этому параметру);
+- `currency` — валюта расчётов (для покупки и продажи инструмента);
+- `shortEnabledFlag` — признак доступности для операций в шорт;
+- `name` — человеко-понятное название инструмента;
+- `exchange` — торговая площадка (`MOEX` — Московская биржа, `SPBEX` — Санкт-Петербургская биржа и `OTC` — внебиржевые сделки);
+- `couponQuantityPerYear` — количество выплат по купонам в год;
+- `maturityDate` — дата погашения облигации в часовом поясе UTC;
+- `nominal` — текущая номинальная стоимость облигации;
+- `stateRegDate` — дата выпуска облигации в часовом поясе UTC;
+- `placementDate` — дата размещения облигации в часовом поясе UTC;
+- `placementPrice` — цена облигации, по которой она была размещена;
+- `aciValue` — значение НКД (накопленный купонный доход, ACI) на текущую дату;
+- `countryOfRisk` — код страны риска (той страны, в которой компания ведёт основной бизнес);
+- `countryOfRiskName` — название страны риска (в которой компания ведёт основной бизнес);
+- `sector` — сектор экономики;
+- `issueKind` — форма выпуска облигации (`documentary` — документарная, `non_documentary` — бездокументарная);
+- `issueSize` — фактический размер выпуска;
+- `issueSizePlan` — плановый размер выпуска;
+- `tradingStatus` — [режим торгов инструмента](https://tinkoff.github.io/investAPI/instruments/#securitytradingstatus) на текущий момент времени, указанный в поле `actualDateTime`;
+- `otcFlag` — признак внебиржевой ценной бумаги;
+- `buyAvailableFlag` — признак доступности для покупки;
+- `sellAvailableFlag` — признак доступности для продажи;
+- `floatingCouponFlag` — признак облигации с плавающим купоном;
+- `perpetualFlag` — признак бессрочной облигации;
+- `amortizationFlag` — признак облигации с амортизацией долга;
+- `apiTradeAvailableFlag` — признак возможности торговать инструментом через API (в том числе через TKSBrokerAPI);
+- `realExchange` — [реальная площадка исполнения расчётов](https://tinkoff.github.io/investAPI/instruments/#realexchange);
+- `forIisFlag` — признак доступности для ИИС (индивидуальный инвестиционный счёт);
+- `first1minCandleDate` — дата и время первой доступной минутной свечи инструмента в часовом поясе UTC;
+- `first1dayCandleDate` — дата первой доступной дневной свечи инструмента в часовом поясе UTC;
+- `type` — тип инструмента (`Currencies` — валюта, `Shares` — акции, `Bonds` — облигации (бонды), `Etfs` — ETF-ы (фонды) и `Futures` — фьючерсы);
+- `step` — [минимальный шаг изменения цены](https://tinkoff.github.io/investAPI/faq_marketdata/);
+- `nominalCurrency` — валюта номинала, в которой оценена облигация при выпуске;
+- `aciCurrency` — валюта платежей по купону для облигаций;
+- `klong` — коэффициент ставки риска для длинной позиции по инструменту;
+- `kshort` — коэффициент ставки риска для короткой позиции по инструменту;
+- `dlong` — [ставка риска](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) минимальной маржи в лонг;
+- `dshort` — [ставка риска](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) минимальной маржи в шорт;
+- `dlongMin` — [ставка риска](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) начальной маржи в лонг;
+- `dshortMin` — [ставка риска](https://www.tinkoff.ru/invest/account/help/margin/about/#q5) начальной маржи в шорт;
+- `limitUpPercent` — верхняя граница установленных биржей цен на облигацию, в процентах от номинала;
+- `limitDownPercent` — нижняя граница установленных биржей цен на облигацию, в процентах от номинала;
+- `lastPricePercent` — последняя цена облигации, в процентах от номинала;
+- `closePricePercent` — цена облигации на закрытии предыдущего торгового дня, в процентах от номинала;
+- `changes` — разница между последней ценой облигации и ценой закрытия предыдущего торгового дня, измеряется в процентах;
+- `limitUp` — верхняя граница установленных биржей цен на облигацию, в валюте расчётов `currency`;
+- `limitDown` — нижняя граница установленных биржей цен на облигацию, в валюте расчётов `currency`;
+- `lastPrice` — последняя цена облигации, в валюте расчётов `currency`;
+- `closePrice` — цена облигации на закрытии предыдущего торгового дня, в валюте расчётов `currency`;
+- `changesDelta` — разница между последней ценой облигации и ценой закрытия предыдущего торгового дня, измеряется в валюте расчётов `currency`;
+- `sumCoupons` — сумма всех заявленных купонов для выплаты по облигации в течение всего периода её действия;
+- `periodDays` — суммарное количество дней по всем купонным периодам облигации;
+- `couponsYield` — годовой купонный доход по облигации (средняя дневная доходность, при условии выплаты всех купонов, умноженная на 365 дней);
+- `daysToMaturity` — количество дней, оставшихся до полного погашения облигации;
+- `sumLastCoupons` — сумма оставшихся купонных выплат (в валюте платежей по купону `aciCurrency`);
+- `lastPayments` — сумма оставшихся на текущую дату `actualDateTime` выплат `sumLastCoupons`, уменьшенная на величину НКД `aciValue`;
+- `currentYield` — текущая годовая доходность на момент времени `actualDateTime` (учитывается текущая цена, считается средняя ежедневная доходность и умножается на 365 дней);
+- `calendar` — календарь платежей по облигации — это лист словарей Python, содержащий [информацию по всем купонным выплатам](https://tinkoff.github.io/investAPI/instruments/#coupon), в котором поля означают:
+  - `couponDate` — дата выплаты купона;
+  - `couponNumber` — номер купона;
+  - `fixDate` — дата фиксации реестра, до которой включительно нужно успеть купить облигацию, чтобы получить выплаты;
+  - `payCurrency` — валюта, в которой будет выплачен купон (обычно совпадает с `aciCurrency`);
+  - `payOneBond` — выплата на одну облигацию (в валюте платежа `payCurrency`);
+  - `couponType` — [тип купона](https://tinkoff.github.io/investAPI/instruments/#coupontype) (`Constant` — постоянный, `Floating` — плавающий, `Discount` — дисконт, `Mortgage` — ипотечный, `Fixed` — фиксированный, `Variable` — переменный и `Other` — прочее);
+  - `couponStartDate` — начало купонного периода в часовом поясе UTC;
+  - `couponEndDate` — окончание купонного периода в часовом поясе UTC;
+  - `couponPeriod` — количество дней в купонном периоде.
 
 </details>
 
-An example of the generated XLSX file, with extended bond data, can be viewed here: [./docs/media/ext-bonds.xlsx](./docs/media/ext-bonds.xlsx). 
+Пример генерируемого XLSX-файла, с обогащёнными данными по облигациям, можно посмотреть здесь: [./docs/media/ext-bonds.xlsx](../media/ext-bonds.xlsx).
 
-![](./docs/media/ext-bonds.xlsx.png)
+![](../media/ext-bonds.xlsx.png)
 
 <details>
-  <summary>Command to generate extended data for multiple bonds</summary>
+  <summary>Команда для генерации обогащённых данных по нескольким облигациям</summary>
 
 ```commandline
 $ tksbrokerapi -v 10 --bonds-xlsx RU000A1002C2 RU000A102CK5 RU000A101YV8 BBG00JS9D851 --output ext-bonds--2022-11-05.xlsx
@@ -2556,7 +2584,7 @@ TKSBrokerAPI.py     L:4451 DEBUG   [2022-11-05 17:54:31,756] >>> TKSBrokerAPI mo
 TKSBrokerAPI.py     L:4465 DEBUG   [2022-11-05 17:54:31,757] TKSBrokerAPI major.minor.build version used: [1.4.dev0]
 TKSBrokerAPI.py     L:4466 DEBUG   [2022-11-05 17:54:31,757] Host CPU count: [8]
 TKSBrokerAPI.py     L:210  DEBUG   [2022-11-05 17:54:31,757] Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://tinkoff.github.io/investAPI/token/
-TKSBrokerAPI.py     L:223  DEBUG   [2022-11-05 17:54:31,757] Main account ID [2000096541] set up from environment variable `TKS_ACCOUNT_ID`
+TKSBrokerAPI.py     L:223  DEBUG   [2022-11-05 17:54:31,757] Main account ID [**********] set up from environment variable `TKS_ACCOUNT_ID`
 TKSBrokerAPI.py     L:272  DEBUG   [2022-11-05 17:54:31,757] Broker API server: https://invest-public-api.tinkoff.ru/rest
 TKSBrokerAPI.py     L:430  DEBUG   [2022-11-05 17:54:31,780] Local cache with raw instruments data is used: [dump.json]
 TKSBrokerAPI.py     L:431  DEBUG   [2022-11-05 17:54:31,780] Dump file was last modified [2022-11-05 09:56:11] UTC
@@ -2587,45 +2615,45 @@ TKSBrokerAPI.py     L:4818 DEBUG   [2022-11-05 17:54:32,953] >>> TKSBrokerAPI mo
 
 </details>
 
-#### Build a bond payment calendar
+#### Построить календарь выплат по облигациям
 
-Since TKSBrokerAPI v1.4.90 you can use a new console command `--calendar` (`-c`). This action show bond payment calendar as a table. Calendar build for one or list of given tickers or FIGIs, or for all bonds if only key present without values.
+Начиная с TKSBrokerAPI v1.4.90 вы можете использовать новую консольную команду `--calendar` (`-c`). Это действие отображает календарь платежей по облигациям в виде таблицы. Календарь строится для одной облигации или списка заданных тикеров или FIGI, либо для всех облигаций сразу, если после ключа не указывать никаких значений.
 
-Also, the calendar exports to XLSX-file, for the further used by datascientists or stock analytics, `calendar.xlsx`by default. If the `--output` key present then calendar also saves to Markdown file `calendar.md` by default, or you can change it with the `--output` key.
+Также календарь экспортируется в XLSX-файл для дальнейшего использования датасайнтистами или биржевыми аналитиками, по умолчанию используется файл `calendar.xlsx`. Если присутствует ключ `--output`, то календарь также сохраняется в файл Markdown `calendar.md`, его можно изменить с помощью ключа `--output`.
 
-❗ WARNING: this is too long operation if a lot of bonds requested from broker server (~90-120 extended data bonds per minute, depends on speed limit rate).
+❗ **Внимание**: это долгая операция, если с сервера брокера запрашивается слишком много или все облигации (ограничение: ~90-120 обогащённых информацией облигаций в минуту, в зависимости от лимитов ограничения скорости).
 
-Coupons data are described here in [the main coupon information](https://tinkoff.github.io/investAPI/instruments/#coupon). For the Pandas DataFrame calendar, the data headers are the same as those described in the `calendar` field in the section "[Get extended bonds data](#Get-extended-bonds-data)", below the spoiler. The titles for the calendar as an XLSX file are converted to a more human-readable format before being saved.
+Данные, получаемые по купонам, описаны в секции [общей информации о купонах](https://tinkoff.github.io/investAPI/instruments/#coupon). Для календаря в виде Pandas DataFrame заголовки данных аналогичны тем, которые описаны в поле `calendar` в разделе "[Получить обогащённые данные по облигациям](#получить-обогащённые-данные-по-облигациям)", под спойлером. Заголовки для календаря в виде XLSX-файла перед сохранением приводятся в более человеко-читаемый формат.
 
 <details>
-  <summary>Headers in XLSX-file:</summary>
+  <summary>Заголовки в XLSX-файле:</summary>
 
-- `Paid` — whether the coupon has already been paid (information for the convenience of the user);
-- `Payment date` — coupon payment date;
-- `FIGI` — FIGI identifier of the instrument;
-- `Ticker` — instrument ticker;
-- `Name` — human-understandable name of the company;
-- `No.` — coupon number;
-- `Value` — pay one bond;
-- `Currency` — payment currency;
-- `Coupon type` — coupon type (`Constant`, `Floating`, `Discount`, `Mortgage`, `Fixed`, `Variable` and `Other`);
-- `Period` — days count in coupon period;
-- `End registry date` — date of fixing the register, before which, inclusive, you need to have to buy a bond to receive payments;
-- `Coupon start date` — start date of coupon period in UTC time zone;
-- `Coupon end date` — end date of coupon period in UTC time zone.
+- `Paid` — выплачен ли уже купон (информация для удобства пользователя);
+- `Payment date` — дата платежа по купону;
+- `FIGI` — FIGI инструмента;
+- `Ticker` — тикер инструмента;
+- `Name` — человеко-читаемое название компании, которая выпустила облигации;
+- `No.` — номер купона;
+- `Value` — выплата на одну облигацию;
+- `Currency` — валюта, в которой будет выплачен купон;
+- `Coupon type` — тип купона (`Constant` — постоянный, `Floating` — плавающий, `Discount` — дисконт, `Mortgage` — ипотечный, `Fixed` — фиксированный, `Variable` — переменный и `Other` — прочее);
+- `Period` — количество дней в купонном периоде;
+- `End registry date` — дата фиксации реестра, до которой включительно нужно успеть купить облигацию, чтобы получить выплаты;
+- `Coupon start date` — начало купонного периода в часовом поясе UTC;
+- `Coupon end date` — окончание купонного периода в часовом поясе UTC.
 
 </details>
 
-An example of a generated XLSX file with a bond payment calendar can be viewed here: [./docs/media/calendar.xlsx](./docs/media/calendar.xlsx), and also as Markdown file here: [./docs/media/calendar.md](./docs/media/calendar.md). If the calendar is built for more than one bond, then payments in the same month are grouped.
+Пример генерируемого XLSX-файла с календарём выплат по облигациям, можно посмотреть здесь: [./docs/media/calendar.xlsx](../media/calendar.xlsx), а в виде Markdown-файла, здесь: [./docs/media/calendar.md](../media/calendar.md). В случае, если календарь строится более чем для одной облигации, то платежи в один и тот же месяц группируются.
 
-![](./docs/media/calendar.xlsx.png)
+![](../media/calendar.xlsx.png)
 
-If you run `--calendar` command with additional key `--html`, then calendar generates in HTML will be looks like this:
+При запуске команды `--calendar` с дополнительным ключом `--html`, генерируемый календарь в HTML-формате будет выглядеть примерно так:
 
-![](./docs/media/calendar.html.png)
+![](../media/calendar.html.png)
 
 <details>
-  <summary>Command for building a payment calendar for several bonds</summary>
+  <summary>Команда для построения календаря выплат по нескольким облигациям</summary>
 
 ```commandline
 $ tksbrokerapi --calendar RU000A1002C2 IBM RU000A101YV8 BBG00JS9D851 ISSUANCEBRUS
@@ -2709,59 +2737,59 @@ TKSBrokerAPI.py     L:4116 INFO    [2022-11-05 21:56:24,404] Bond payment calend
 
 </details>
 
-### Module import
+### Как Python API через импорт модуля TKSBrokerAPI
 
-Full documentation of all available properties and methods of the `TKSBrokerAPI.TinkoffBrokerServer()` class can be found [by the link](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html). You can also see the correspondence between keys and methods in the ["Key features"](#Key-features) section.
+Полная документация по всем доступным свойствам и методам класса `TKSBrokerAPI.TinkoffBrokerServer()` находится [по ссылке](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html). Соответствие ключей и методов также можно посмотреть в разделе ["Основные возможности"](#основные-возможности).
 
-Using the TKSBrokerAPI module, you can implement any trading scenario in Python. Many system used for making trading decisions about buying or selling (technical analysis, neural networks, parsing reports or tracking other traders’ transactions), but you still need to perform trading operations: place orders, open and close transactions. The `TKSBrokerAPI` module will act as an intermediary between the code with the trading logic and services infrastructure of the Tinkoff Investments broker, as well as handle routine tasks in your brokerage account.
+С помощью платформы TKSBrokerAPI вы можете реализовать на языке Python любой торговый сценарий. Что бы не использовалось вами в качестве основной системы принятия торговых решений о покупке или продаже (технический анализ, нейросети, парсинг отчётов или слежение за сделками других трейдеров), всё равно вам потребуется выполнять базовые торговые операции: выставлять ордера, открывать и закрывать сделки. Модуль `TKSBrokerAPI` будет выступать как посредник между кодом с логикой торгов и сервисной инфраструктурой брокера Тинькофф Инвестиции, а также выполнять рутинные задачи от вашего имени на вашем брокерском счёте.
 
-❗ **Important note:** the TKSBrokerAPI module is not intended for high-frequency (HFT) trading, due to the system of dynamic limit generation for TINKOFF INVEST API users (for more details [see the link](https://tinkoff.github.io/investAPI/limits/)). On average, this is 50-300 requests per second, depending on their type, which is very low for the requirements for HFT speeds (there are [several recommendations](https://tinkoff.github.io/investAPI/speedup/) to speed up execution orders). However, you can use it to automate your intraday, short, medium and long term trading strategies.
+❗ **Важное замечание:** платформа TKSBrokerAPI не предназначена для высокочастотной (HFT) торговли, из-за системы динамического формирования лимитов для пользователей TINKOFF INVEST API (подробнее [по ссылке](https://tinkoff.github.io/investAPI/limits/)). В среднем, это 50-300 запросов в секунду, в зависимости от их типа, что очень мало для требований к скоростям HFT (есть [несколько рекомендаций](https://tinkoff.github.io/investAPI/speedup/) по ускорению исполнения поручений). Однако вы вполне можете использовать её для автоматизации своих интрадей, кратко-, средне- и долгосрочных торговых стратегий.
 
-![](./docs/media/TKSBrokerAPI-flow.png)
+![](../media/TKSBrokerAPI-flow.png)
 
-The scheme of trade scenario automation with TKSBrokerAPI is very simple:
-1. You come up with a brilliant trading algorithm.
-2. Write it down step by step in the form of some kind of plan or trading scenario.
-3. Automate scenario as a Python script using TKSBrokerAPI.
-4. TKSBrokerAPI takes care of all the work with the Tinkoff Investments broker infrastructure.
-5. Profit!
+Схема автоматизации торговых сценариев с помощью TKSBrokerAPI очень простая:
+1. Вы придумываете гениальный торговый алгоритм.
+2. Записываете его пошагово в виде некоторого плана или торгового сценария.
+3. Автоматизируете сценарий на Python при помощи TKSBrokerAPI.
+4. TKSBrokerAPI берёт на себя всю работу с инфраструктурой брокера Тинькофф Инвестиции.
+5. Профит!
 
-But where to get this "brilliant trading algorithm"? The TKSBrokerAPI platform will also help you solve the problem of obtaining primary, "raw" data on trading instruments (shares, bonds, funds, futures and currencies) from the broker server, for their future analysis in any analytical tool convenient for you. To do this, the methods of the TKSBrokerAPI module provide the ability to extend and save data in classic formats: XLSX and CSV (for analysis in spreadsheet editors), Markdown (for readability), and Pandas DataFrame (for data scientists and stock analysts). Some methods can be found in section "[Key features](#Key-features)" or in the full "[API documentation](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)".
+Но откуда же взять этот "гениальный торговый алгоритм"? Платформа TKSBrokerAPI поможет вам и для решения задачи получения первичных, "сырых" данных по торговым инструментам (акции, облигации, фонды, фьючерсы и валюты) с сервера брокера, для их последующего анализа в любом удобном для вас аналитическом инструменте. Для этого в методах модуля TKSBrokerAPI предусмотрена возможность обогащения, расширения и сохранения данных в классических форматах: XLSX и CSV (для анализа в табличных редакторах), Markdown (для удобства чтения), а также Pandas DataFrame (для датасайнтистов и биржевых аналитиков). Некоторые методы можно найти в разделе "[Основные возможности](#основные-возможности)" или в полной "[API-документации](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)" на модуль TKSBrokerAPI.
 
-The "raw" data can be anything that [can be obtained](https://developer.tbank.ru/invest/intro/developer/protocols/restapi) from the broker's server. After extends, this data can be used to build, for example, a [consolidated payment calendar](#Build-a-bond-payment-calendar) for bonds and calculate their [coupon and current yields](#Get-extended-bonds-data), or you can generate analytics about the status of the user's portfolio and the [distribution of assets](#Get-the-current-portfolio-and-asset-allocation-statistics) by types, companies, industries, currencies, and countries. In addition, you can download [historical data](#Download-historical-data-in-OHLCV-candles-format) on the prices of any instrument as OHLCV-candlesticks.
+В качестве "сырых" данных может быть всё, что [возможно получить](https://developer.tbank.ru/invest/intro/developer/protocols/restapi) с сервера брокера. После обогащения из этих данных можно построить, например, [сводный календарь](#построить-календарь-выплат-по-облигациям) выплат по облигациям и подсчитать их [купонные и текущие доходности](#получить-обогащённые-данные-по-облигациям), или можно сформировать аналитику о состоянии портфеля пользователя и [распределении активов](#получить-текущий-портфель-пользователя-и-статистику-распределения-активов) по типам, компаниям, отраслям, валютам и странам. Кроме того, можно скачать [исторические данные](#скачать-исторические-данные-в-формате-ohlcv-свечей) по ценам любого инструмента в виде OHLCV-свечей.
 
-![](./docs/media/TKSBrokerAPI-extend-data-flow.png)
+![](../media/TKSBrokerAPI-extend-data-flow.png)
 
-How data is extended and used in TKSBrokerAPI:
-1. You request the data you need from the Tinkoff Investments broker server using the TKSBrokerAPI module:
-   - in this module, almost all methods return "raw" data from the server in the form of a Python dictionary.
-2. Then they are processed and extended:
-   - with various statistics, parameters and some analytical reports.
-3. After that, the data is stored in a form suitable for further analysis:
-   - most of the methods return extended data in the form of a Python dictionary or Pandas DataFrame;
-   - if you launched the TKSBrokerAPI platform in the console, then the data will be saved in XLSX, CSV or Markdown formats.
-4. Next, you can load the data into analytical system and use various data analysis methods to find and highlight dependencies, correlations, make predictions and suggest hypothesis.
-5. Further, based on data analysis, you come up with the same "brilliant trading algorithm".
-6. Automate the trading scenario (according to the previous scheme).
-7. Profit!
+Как обогащаются и используются данные в TKSBrokerAPI:
+1. Вы запрашиваете нужные вам данные с сервера брокера Тинькофф Инвестиции с помощью модуля TKSBrokerAPI:
+   - в этом модуле почти все методы возвращают "сырые" данные с сервера в виде словаря Python.
+2. Далее происходит их обработка, обогащение и расширение:
+   - добавляются различные статистические данные, параметры и некоторые аналитические отчёты.
+3. После обогащения данные сохраняются в пригодном для дальнейшего анализа виде:
+   - большинство методов возвращают обогащённые данные в виде словаря Python или Pandas DataFrame;
+   - если вы запускали платформу TKSBrokerAPI в консоли, то данные будут сохранены в форматах XLSX, CSV или Markdown.
+4. Далее можно загрузить данные в привычную вам аналитическую систему и использовать различные методы анализа данных для поиска и выделения в них зависимостей, корреляций, делать прогнозы и строить предположения.
+5. Далее, на основе анализа данных, вы придумываете тот самый "гениальный торговый алгоритм".
+6. Автоматизируете торговый сценарий (по предыдущей схеме).
+7. Профит!
 
-#### Abstract scenario implementation example
+#### Пример реализации абстрактного сценария
 
-In this documentation, we do not want to focus on specific trading scenarios, but only show the possibilities for automating them. Therefore, let's consider one simple scenario based on comparing the volumes of current buys and sales, and implement it with the TKSBrokerAPI module only, without using additional technical analysis. The actions will be the following:
+В данной документации не хочется акцентировать внимание на конкретных торговых сценариях, а только лишь указать возможности для их автоматизации. Поэтому, давайте рассмотрим один простой сценарий, основанный на сравнении объёмов текущих покупок и продаж, и реализуем его при помощи модуля TKSBrokerAPI, без использования дополнительных методов технического анализа. Действия будут следующие:
 
-- request the client's current portfolio and determining funds available for trading;
-- request for a Depth of Market with a depth of 20 for the selected instruments, e.g. shares with the tickers `YNDX`, `IBM` and `GOOGLE`;
-- if the instrument was not purchased earlier, then checking:
-  - if the reserve of funds (free cash) in the currency of the instrument more than 5% of the total value of all instruments in this currency, then check:
-    - if the buyers volumes in the DOM are at least 10% higher than the sellers volumes, then buy 1 share on the market and place the take profit as a stop order 3% higher than the current buy price with expire in 1 hour;
-- if the instrument is in the list of open positions, then checking:
-   - if the current price is 2.5% already higher than the average position price, then place pending limit order with all volumes 0.1% higher than the current price so that the position is closed with a profit with a high probability during the current trade session;
-- request the current user's portfolio after all trades and show changes.
+- запросить текущий портфель клиента и определить доступные для торговли средства;
+- запросить стакан цен с глубиной 20 для выбранных инструментов, например, акции с тикерами `YNDX`, `IBM` и `GOOGLE`;
+- если инструмент ранее ещё не был куплен, то проверить:
+  - если резерв денежных средств (свободный кеш) в валюте инструмента больше, чем 5% от общей стоимости всех инструментов в этой валюте, то проверить:
+    - если в стакане объёмы на покупку больше объёмов на продажу минимум на 10%, то купить 1 акцию по рынку и выставить тейк-профит как стоп-ордер на 3% выше текущей цены покупки со сроком действия 1 час;
+- если инструмент имеется в списке открытых позиций, то проверить:
+   - если текущая цена уже выше средней цены позиции хотя бы на 2.5%, то выставить отложенный лимитный ордер на весь объём, но ещё чуть-чуть выше (на 0.1%) от текущей цены, чтобы позиция закрылась с профитом с большой вероятностью в течении текущей торговой сессии;
+- после всех торговых операций напечатать в консоль текущее состояние портфеля пользователя.
 
-To understand the example, just save and run the script [./docs/examples/scenario1.py](./docs/examples/scenario1.py). Before doing this, don't forget to get a token and find out your accountId (see the section ["Auth"](#Auth)). Most of the code is commented in detail and links to the relevant API methods are given.
+Для понимания примера сохраните и запустите скрипт [./docs/examples/scenario1.py](../examples/scenario1.py). Не забудьте перед этим подставить свой token и accountId в разделе инициализации в коде (см. раздел ["Аутентификация"](#аутентификация)). Большая часть кода подробно прокомментирована и даны ссылки на соответствующие методы API.
 
 <details>
-  <summary>Scenario run results example</summary>
+  <summary>Пример результатов запуска сценария</summary>
 
 ```commandline
 scenario1.py        L:83   INFO    [2022-08-23 17:35:55,631] --- Ticker [YNDX], data analysis...
@@ -2789,42 +2817,43 @@ TKSBrokerAPI.py     L:1922 INFO    [2022-08-23 17:35:59,958] Statistics of clien
 
 </details>
 
-As you can see, in the example a linear script is actually written that sequentially executes the trading script. Parameterization occurs at the beginning of the script, then there are many trading steps and commands. That is, the classical imperative programming paradigm is used. One of the advantages of this approach is that the logic of the trading scenario is described step by step, and you can see what is being done and why. If the trade logic is simple, you can take a look all code on one screen. The same plus becomes a minus when the logic of the trading scenario is too complicated, with many variances. In this case, the script can turn into a hard-to-read code.
+Как вы могли заметить, в примере выше фактически написан линейный скрипт, последовательно выполняющий торговый сценарий. Параметризация происходит в начале скрипта, далее идут множество торговых шагов-команд. То есть используется классическая императивная парадигма программирования. Из плюсов такого подхода, что логика торгового сценария описывается в скрипте подряд, шаг за шагом, и сразу видно, что и для чего выполняется. Если сценарий простой, можно окинуть взглядом его код целиком. Этот же плюс становится минусом, когда логика торгового сценария слишком сложная, с множеством ветвлений. В этом случае скрипт может превратиться в "портянку" трудно-читаемого кода.
 
-If you're more of an object-oriented programming fan, the same scenario can be implemented with classes. At the same time, the previous disadvantage will disappear: the logic of individual steps will be moved to class methods, which will simplify their debugging, and the final scenario of trading steps can be described with short constructions like `if ... else`.
+Если вы поклонник больше объектно-ориентированного подхода к программированию, тот же самый сценарий можно реализовать классами. При этом исчезнет предыдущий минус: логика отдельных шагов будет вынесена в методы класса, что упростит их отладку, а финальный сценарий торговых шагов можно будет описать короткими конструкциями вида `if ... else`.
 
-In this case, it is better to create a class `TradeScenario(TinkoffBrokerServer)` inherited from the main API class `TinkoffBrokerServer()`. As class fields, you can take the names of constants from the first example, write separate methods for each step and logical checks, and then combine the call of all conditions and trading operations in the `run()` method. In the main block `if __name__ == "__main__:"` when running the script, it will be enough to create an instance of the class and initialize it with constants from the first example, and then just call the `run()` method.
+В этом случае лучше создать унаследованный от основного API-класса `TinkoffBrokerServer()` класс `TradeScenario(TinkoffBrokerServer)`. В качестве полей класса можно взять имена констант из первого примера, написать отдельные методы для каждого шага и логических проверок, и затем объединить вызов всех условий и торговых операций в методе `run()`. В основном блоке `if __name__ == "__main__:"` при запуске скрипта будет достаточно создать экземпляр класса-сценария и параметризовать его константами из первого примера, а затем вызвать метод `run()`.
 
-Trading script from the first example, rewritten with classes, can be viewed here: [./docs/examples/scenario1a.py](./docs/examples/scenario1a.py). Don't forget to set up your token and accountId when class initialization (see the section ["Auth"](#Auth)).
+Пример первого торгового сценария, написанный классами, можно посмотреть в [./docs/examples/scenario1a.py](../examples/scenario1a.py). Не забудьте при инициализации класса указать свой token и accountId (см. раздел ["Аутентификация"](#аутентификация)).
 
-The output of the script to the console will be completely the same as in the first example.
-
-#### Using in Jupyter Notebook
-
-All methods in TKSBrokerAPI ([api-doc](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) on main functions, e.g., data loading) and in TradeRoutines ([api-doc](https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TradeRoutines.html) on support functions, e.g., data filtering) — available for using in Jupyter Notebook. Together with these methods, you can use methods from [PriceGenerator](https://github.com/Tim55667757/PriceGenerator/blob/master/README.md) — this module can generate time series with data similar to random stock prices with anomalies, as well as build price charts.
-
-How to use them in Jupyter Notebook, on the example of the problem of filtering abnormal price outliers, see here: [HampelFilteringExample_EN.ipynb](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample_EN.ipynb).
-
-See also:
-- [How to quickly find anomalies in number series using the Hampel method](https://forworktests.blogspot.com/2023/01/how-to-quickly-find-anomalies-in-number.html).
-- (RU) [How to receive and expand stock data using TKSBrokerAPI — the platform for automation of trading scenarios](https://forworktests.blogspot.com/2022/11/tksbrokerapi.html)
-- [Python script example: how to use Hampel Filter to determine anomalies in time series](https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/TestAnomalyFilter.py)
+Вывод скрипта в консоль будет полностью аналогичен, как в первом примере.
 
 
-#### Anomaly Volumes Detector
+#### Использование в Jupyter Notebook
 
-**[Anomaly Volumes Detector](https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/AnomalyVolumesDetector)** is a simple Telegram bot, based on the TKSBrokerAPI platform, for detecting anomaly volumes in Buyers and Sellers orders.
+Все методы TKSBrokerAPI ([документация](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) на основные функции, в том числе на загрузку данных) и TradeRoutines ([документация](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TradeRoutines.html) на вспомогательные функции, в том числе на фильтрацию данных) — доступны для использования в Jupyter Notebook. Совместно с этими методами можно использовать методы из [PriceGenerator](https://fuzzy-technologies.com/PriceGenerator/ru/) — этот модуль умеет генерировать временные ряды с данными, похожими на случайные биржевые цены с аномалиями, а также строить графики цен.
 
-The bot monitors the volumes of Buyers and Sellers in the orders book (DOM), looks for anomalies in the number series of volumes and notifies in Telegram. The notification contains: the current price and prices with anomaly volumes.
+Как использовать их в ноутбуках, на примере задачи фильтрации аномальных выбросов цен, смотрите тут: [HampelFilteringExample.ipynb](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample.ipynb).
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#Module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+Статьи по теме:
+- [Как быстро найти аномалии в числовых рядах с помощью метода Хампеля](https://forworktests.blogspot.com/2022/12/blog-post.html).
+- [Получаем и расширяем биржевые данные с помощью TKSBrokerAPI — платформы для автоматизации торговых сценариев](https://forworktests.blogspot.com/2022/11/tksbrokerapi.html)
+- (EN) [Пример скрипта на Python: как использовать фильтр Хампеля для фильтрации аномалий во временных рядах](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/tree/develop/docs/examples/TestAnomalyFilter.py)
 
-More details about the bot and instructions for launching you can be finding here: [./docs/examples/AnomalyVolumesDetector](https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/AnomalyVolumesDetector#Anomaly-Volumes-Detector).
+
+#### Детектор аномальных объёмов
+
+**[Детектор аномальных объёмов](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/tree/develop/docs/examples/AnomalyVolumesDetector)** — это простой Телеграм бот, созданный на базе платформы TKSBrokerAPI, для анализа объёмов спроса и предложения покупателей и продавцов.
+
+Бот следит за объёмами покупателей и продавцов в биржевом стакане, ищет аномалии в числовом ряду объёмов и оповещает о них в Телеграм. Оповещение содержит: текущую цену инструмента и цены с аномальными объёмами.
+
+<a href="#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="../media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+
+Подробности о боте и инструкцию по его запуску можно найти в каталоге: [./docs/examples/AnomalyVolumesDetector](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/tree/develop/docs/examples/AnomalyVolumesDetector#Детектор-аномальных-объёмов).
 
 ---
 
-That's all, ask questions in the section 👉 [**Issues**](https://github.com/Tim55667757/TKSBrokerAPI/issues/new) 👈, please.
+На этом всё, вопросы задавайте в разделе 👉 [**Issues**](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/new) 👈, пожалуйста.
 
-🚀 Good luck for you in trade automation! And profit!
+🚀 Успехов вам в автоматизации биржевой торговли! И профита!
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
