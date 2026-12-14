@@ -94,7 +94,7 @@ class BrokerClient[Session: _Session]:
         """Require initial connection instead of implicitly opening a broker account."""
 
         if self._session is None:
-            raise RuntimeError("Call Connect before using the broker client")
+            raise RuntimeError("Connect by entering a with block before using the broker client")
 
         return self._session
 

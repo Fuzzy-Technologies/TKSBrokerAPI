@@ -8,6 +8,8 @@
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+For portfolio reads in 2.x, import `TInvest` from this module. See `tksbrokerapi.tinvest.TInvest` for the session lifecycle and `ReadPortfolio()`.
+
 **TKSBrokerAPI** is the trading platform for automation and simplifying the implementation of trading scenarios,
 as well as working with Tinkoff Invest API server via the REST protocol. The TKSBrokerAPI Platform may be used in two ways:
 from the console, it has a rich keys and commands, or you can use it as Python module with `python import`.
@@ -94,7 +96,7 @@ import traceback as tb
 import threading
 from time import sleep, monotonic
 from uuid import UUID, uuid4
-from argparse import Action, ArgumentParser
+from argparse import Action, ArgumentParser, Namespace
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -102,7 +104,6 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from math import ulp
 from importlib.metadata import version
-from importlib.resources import files
 from multiprocessing import cpu_count
 
 # Third-party library imports:
@@ -130,7 +131,10 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi._certificates import WriteBankTrustBundle as _WriteBankTrustBundle
+from tksbrokerapi.http_transport import _CaptureLegacyResponse
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
+from tksbrokerapi.tinvest import TInvest as TInvest
 
 
 from tksbrokerapi.transport_errors import ClassifyHTTPError
@@ -162,9 +166,7 @@ def _BankTrustDirectory() -> TemporaryDirectory:
     """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
 
     directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
-    default_roots = Path(requests.certs.where()).read_bytes()
-    bank_root = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
-    Path(directory.name, "ca.pem").write_bytes(default_roots + b"\n" + bank_root)
+    _WriteBankTrustBundle(directory.name)
 
     return directory
 
@@ -991,7 +993,7 @@ class TinkoffBrokerServer:
         if isinstance(body, dict):
             body = json.dumps(body)
 
-        request_options = {"allow_redirects": False}
+        request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
@@ -1050,6 +1052,10 @@ class TinkoffBrokerServer:
             payload = response.content if 200 <= status < 300 else b""
 
             return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+
+        if interrupted:
+            # Never ask Requests to read the remainder of a failed legacy error envelope.
+            return {}
 
         if status == 401:
             uLogger.warning("Authentication token is missing or invalid.")
@@ -6016,7 +6022,7 @@ class _OrderArguments(Action):
         setattr(namespace, self.dest, values)
 
 
-def _CommandLots(args: Args) -> int | None:
+def _CommandLots(args: Args | Namespace) -> int | None:
     """Check all size-bearing commands before the CLI initializes its broker session."""
 
     commands = (
@@ -6142,7 +6148,7 @@ def ParseArgs():
 
 def Main(**kwargs):
     """
-    Main function for work with TKSBrokerAPI Platform in the console.
+    Run a keyword command and return its status, or parse the CLI and exit with that status.
 
     See examples:
     - in english: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
@@ -6150,12 +6156,25 @@ def Main(**kwargs):
 
     [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
     """
-    if not kwargs and sys.argv[1:2] == ["overview"]:
+
+    if kwargs:
+        return DebugWrapper(Args(**kwargs))
+
+    if sys.argv[1:2] == ["overview"]:
         from tksbrokerapi.overview import _RunCommand
 
         raise SystemExit(_RunCommand(sys.argv[2:]))
 
-    args = Args(**kwargs) if kwargs else ParseArgs()
+    raise SystemExit(DebugWrapper(ParseArgs()))
+
+
+def DebugWrapper(args: Args | Namespace) -> int:
+    """Run one legacy command from `Args` or `ParseArgs()` with isolated diagnostics.
+
+    This executes the selected action, including orders. Return its status or
+    2 if logging cannot start. Release command-owned handlers on every exit and
+    propagate interruptions without logging a successful completion.
+    """
 
     try:
         log_token = uLog._StartCommand(args.log_file, args.debug_level, args.tag)
@@ -6163,36 +6182,47 @@ def Main(**kwargs):
     except (OSError, ValueError, TypeError):
         uLogger.error("Cannot initialize the requested log. Check its path, permissions and verbosity.")
 
-        if not kwargs:
-            raise SystemExit(2) from None
-
         return 2
 
     try:
-        exit_code = _RunLegacyCommand(args)
+        start = datetime.now(tzutc())
+
+        if args.more:
+            uLogger.debug("=-" * 50)
+
+        uLogger.debug("🚀 TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
+                      start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
+                      start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
+
+        try:
+            exit_code = _RunLegacyCommand(args)
+
+            if exit_code != 0:
+                uLogger.error("TKSBrokerAPI command failed with exit code %s.", exit_code)
+
+            elif args.more:
+                uLogger.debug("All operations were finished success (summary code is 0).")
+
+            return exit_code
+
+        finally:
+            finish = datetime.now(tzutc())
+            uLogger.debug("🕒 TKSBrokerAPI Platform work duration: [%s]", finish - start)
+            uLogger.debug("🛬 TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
+                          finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
+                          finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
+
+            if args.more:
+                uLogger.debug("=-" * 50)
 
     finally:
         uLog._EndCommand(log_token)
 
-    if not kwargs:
-        raise SystemExit(exit_code)
 
-    return exit_code
-
-
-def _RunLegacyCommand(args: Args) -> int:
+def _RunLegacyCommand(args: Args | Namespace) -> int:
     """Return one legacy command status without owning the caller's file handlers."""
 
     exitCode = 0
-    start = datetime.now(tzutc())
-
-    if args.more:
-        uLogger.debug("=-" * 50)
-
-    uLogger.debug("🚀 TKSBrokerAPI Platform started at: [{}] UTC, it is [{}] local time".format(
-        start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-        start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
-    ))
 
     # trying to calculate full current version:
     buildVersion = __version__
@@ -6617,24 +6647,6 @@ def _RunLegacyCommand(args: Args) -> int:
 
         uLogger.debug("🛠️ Please, check existing issues or request a new one at https://github.com/Tim55667757/TKSBrokerAPI/issues")
         exitCode = 255  # an error occurred, must be open a ticket for this issue
-
-    finally:
-        finish = datetime.now(tzutc())
-
-        if exitCode == 0:
-            if args.more:
-                uLogger.debug("All operations were finished success (summary code is 0).")
-
-        else:
-            uLogger.error("TKSBrokerAPI command failed with exit code %s.", exitCode)
-
-        uLogger.debug("🕒 TKSBrokerAPI Platform work duration: [{}]".format(finish - start))
-        uLogger.debug("🛬 TKSBrokerAPI Platform finished: [{} UTC], it is [{}] local time".format(
-            finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-            finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
-        ))
-        if args.more:
-            uLogger.debug("=-" * 50)
 
     return exitCode
 

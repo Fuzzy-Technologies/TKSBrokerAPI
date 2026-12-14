@@ -1,8 +1,9 @@
 """One synchronous HTTPS session per connector, with an injected response decoder.
 
 The connector factory binds the endpoint, request headers and trust settings.
-The decoder receives every HTTP response, including failures, so it can apply
-the connector's typed error policy. Retry decisions belong to the caller.
+The decoder receives every complete HTTP response, including failures. The
+transport classifies interrupted exchanges without exposing partial bodies.
+Retry decisions belong to the caller.
 """
 
 import json
@@ -15,6 +16,8 @@ from typing import Self
 from urllib.parse import urlsplit
 
 import requests
+
+from tksbrokerapi.transport_errors import ClassifyHTTPError, ParseRateLimitHeaders, TransportError, TransportErrorKind
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
@@ -61,6 +64,32 @@ def _JSONValue(value: object) -> object:
         return value
 
     raise TypeError("Request values must already use JSON wire types")
+
+
+class _CompleteRedirect(requests.RequestException):
+    """Return a complete redirect before Requests prepares Response.next despite allow_redirects=False."""
+
+
+def _StopRedirect(received: requests.Response, **_options: object) -> None:
+    """Leave Location untouched for the decoder without interpreting it as another request."""
+
+    if received.is_redirect:
+        raise _CompleteRedirect(response=received)
+
+
+def _CaptureLegacyResponse(received: requests.Response, **_options: object) -> None:
+    """Keep the original response available to the legacy retry policy even on a broken body."""
+
+    try:
+        _ = received.content
+        _StopRedirect(received)
+
+    except requests.RequestException as error:
+        # A failed body read normally leaves RequestException.response empty.
+        error.response = received
+        received.close()
+
+        raise
 
 
 class HTTPTransport:
@@ -150,40 +179,68 @@ class HTTPTransport:
         elif body is not None:
             raise ValueError("GET requests cannot carry a body")
 
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("The broker transport is closed")
+        response = None
+        interrupted = False
 
-            adapter = self._session.get_adapter(url)
+        def BufferResponse(received: requests.Response, **_options: object) -> None:
+            """Keep headers before Requests reads a body or prepares an unfollowed redirect."""
 
-            if isinstance(adapter, requests.adapters.HTTPAdapter) and adapter.max_retries.total != 0:
-                raise ValueError("The HTTP adapter must not perform automatic retries")
-
-            response = self._session.request(
-                method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
-                proxies=self._proxies.copy(), allow_redirects=False,
-            )
+            nonlocal response
+            response = received
+            _ = received.content
 
         try:
-            try:
-                result = self._decode(response)
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("The broker transport is closed")
 
-            except (requests.JSONDecodeError, json.JSONDecodeError):
-                if 200 <= response.status_code < 300:
-                    raise
+                adapter = self._session.get_adapter(url)
 
-                raise RuntimeError(f"Broker request failed with HTTP {response.status_code}") from None
+                if isinstance(adapter, requests.adapters.HTTPAdapter) and adapter.max_retries.total != 0:
+                    raise ValueError("The HTTP adapter must not perform automatic retries")
 
-            if not 200 <= response.status_code < 300:
-                raise RuntimeError(f"Broker request failed with HTTP {response.status_code}")
+                try:
+                    # Request hooks replace session hooks. Retain the caller's handlers exactly once.
+                    hooks = [BufferResponse, *self._session.hooks.get("response", ()), _StopRedirect]
+                    response = self._session.request(
+                        method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
+                        proxies=self._proxies.copy(), allow_redirects=False, hooks={"response": hooks},
+                    )
 
-            if not isinstance(result, Mapping):
-                raise TypeError("Expected a decoded broker response object")
+                except _CompleteRedirect as redirect:
+                    response = redirect.response
 
-            return result
+                except requests.RequestException as error:
+                    if response is None:
+                        response = error.response
+
+                    interrupted = True
+
+            # Raise outside the handler so neither request details nor partial JSON are chained.
+            if response is None:
+                raise TransportError(TransportErrorKind.NETWORK)
+
+            if not interrupted:
+                try:
+                    result = self._decode(response)
+
+                except (requests.JSONDecodeError, json.JSONDecodeError):
+                    result = None
+
+                if 200 <= response.status_code < 300 and isinstance(result, Mapping):
+                    return result
+
+            hints = ParseRateLimitHeaders(response.headers)
+            failure = ClassifyHTTPError(response.status_code, rate_limit=hints)
+
+            if failure is not None:
+                raise failure
+
+            raise TransportError(TransportErrorKind.INVALID_PAYLOAD, status_code=response.status_code, rate_limit=hints)
 
         finally:
-            response.close()
+            if response is not None:
+                response.close()
 
     def Post(self, url: str, body: Mapping[str, object]) -> Mapping[str, object]:
         """Implement the connector's portfolio transport interface."""

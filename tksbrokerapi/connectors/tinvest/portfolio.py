@@ -12,7 +12,6 @@ from decimal import Decimal
 from typing import Protocol
 from urllib.parse import unquote, urlsplit
 
-from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.connectors.contract import (
     READ_PORTFOLIO,
     ConnectorSession,
@@ -24,6 +23,7 @@ from tksbrokerapi.connectors.contract import (
     PortfolioSnapshot,
     SessionConfig,
 )
+from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 
 _PROVIDER = "t-invest"
 _OFFICIAL_ENDPOINTS = {
@@ -81,11 +81,37 @@ def _DecodeQuantity(payload: object) -> Decimal:
     return Decimal(f"{units * _NANOS_PER_UNIT + nano}e-9")
 
 
+def _CheckPortfolioScope(
+    config: SessionConfig, payload: Mapping[str, object], *amount_fields: str, envelope: bool = False,
+) -> None:
+    """Reject explicit errors and account conflicts in the response and its consumed amounts."""
+
+    account = config.account.account_id
+
+    for item in (payload, *(payload.get(field) for field in amount_fields)):
+        if not isinstance(item, Mapping):
+            continue
+
+        if "code" in item or "error" in item:
+            raise RuntimeError("T-Invest returned a portfolio error")
+
+        if item.get("accountId", account) != account or item.get("brokerAccountId", account) != account:
+            raise ValueError("T-Invest portfolio account does not match the session")
+
+    if envelope and (
+        payload.get("hasNext", False) is not False
+        or payload.get("nextPageToken", "") != "" or payload.get("nextCursor", "") != ""
+    ):
+        raise ValueError("T-Invest portfolio is incomplete")
+
+
 def _NormalizePosition(config: SessionConfig, payload: object) -> PortfolioPosition:
     """Retain native IDs and unknown classes while normalizing the holding."""
 
     if not isinstance(payload, Mapping):
         raise TypeError("T-Invest position must be an object")
+
+    _CheckPortfolioScope(config, payload, "quantity", "quantityLots")
 
     identifiers = tuple(
         NativeIdentifier(namespace, value)
@@ -162,11 +188,10 @@ def OpenTInvestPortfolio(
         payload = transport.Post(url, {"accountId": config.account.account_id})
         observed_at = datetime.now(UTC)
 
-        if "code" in payload:
-            raise RuntimeError("T-Invest returned a portfolio error")
+        if not isinstance(payload, Mapping):
+            raise TypeError("T-Invest portfolio must be an object")
 
-        if payload.get("accountId", config.account.account_id) != config.account.account_id:
-            raise ValueError("T-Invest portfolio account does not match the session")
+        _CheckPortfolioScope(config, payload, "totalAmountPortfolio", envelope=True)
 
         positions = payload.get("positions")
 

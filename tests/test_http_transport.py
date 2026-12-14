@@ -6,9 +6,11 @@ from unittest.mock import Mock
 
 import pytest
 import requests
+from urllib3.exceptions import DecodeError, ProtocolError, ReadTimeoutError
 
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
+from tksbrokerapi.transport_errors import RateLimitHeaders, TransportError, TransportErrorKind
 
 _ENDPOINT = "https://broker.invalid/rest"
 _ROUTE = "/tinkoff.public.invest.api.contract.v1.OperationsService/GetPortfolio"
@@ -17,11 +19,12 @@ _ROUTE = "/tinkoff.public.invest.api.contract.v1.OperationsService/GetPortfolio"
 class RecordingAdapter(requests.adapters.HTTPAdapter):
     """Provide deterministic HTTP responses below the Session redirect handler."""
 
-    def __init__(self, status=200):
+    def __init__(self, status=200, *, location=_ENDPOINT + "/other"):
         """Keep all sent requests and count resource releases."""
 
         super().__init__()
         self.status = status
+        self.location = location
         self.sent = []
         self.closed = 0
 
@@ -37,7 +40,7 @@ class RecordingAdapter(requests.adapters.HTTPAdapter):
         response._content_consumed = True
 
         if 300 <= self.status < 400:
-            response.headers["Location"] = _ENDPOINT + "/other"
+            response.headers["Location"] = self.location
 
         return response
 
@@ -62,6 +65,8 @@ def test_PreparedMessagesAndLifecycle():
 
     adapter = RecordingAdapter()
     session = _Session(adapter)
+    observed = []
+    session.hooks["response"].append(lambda response, **kwargs: observed.append(response.status_code))
     factory = Mock(return_value=session)
     headers = {"Authorization": "Bearer synthetic"}
     transport = HTTPTransport(_ENDPOINT + "/", decode=requests.Response.json, headers=headers, session_factory=factory)
@@ -91,6 +96,7 @@ def test_PreparedMessagesAndLifecycle():
 
     transport.Close()
     assert adapter.closed == 1, "The owned session was closed more than once."
+    assert observed == [200, 200, 200], "An existing response hook was lost or registered more than once"
 
     with pytest.raises(RuntimeError, match="closed"):
         transport.Post(route, {})
@@ -136,6 +142,65 @@ def test_RedirectStopsAfterOneSend(endpoint, status):
     assert adapter.max_retries.total == 0, "A hidden adapter retry can replay the request."
     assert decoder.call_args.args[0].status_code == status, "The result handler did not see the original response."
     assert adapter.closed == 1, "The failing request leaked its session."
+
+
+@pytest.mark.parametrize("location", [TKS_PRODUCTION_REST_URL, "https://[broken.invalid", "/fran\xe7ais"])
+def test_RedirectKeepsStatusWithoutParsingLocation(location):
+    """Keep the original response even if Requests cannot construct an unused redirect target."""
+
+    adapter = RecordingAdapter(307, location=location)
+    session = _Session(adapter)
+    observed = []
+    decoder = Mock(return_value={})
+
+    def Observe(received, **kwargs):
+        """Track the original response and provide a quota hint to the transport."""
+
+        observed.append(received)
+        received.close = Mock(wraps=received.close)
+        received.headers["Retry-After"] = "9"
+
+        return received
+
+    session.hooks["response"].append(Observe)
+
+    with (
+        HTTPTransport(TKS_SANDBOX_REST_URL, decode=decoder, session_factory=lambda: session) as transport,
+        pytest.raises(TransportError) as failure,
+    ):
+        transport.Post(TKS_SANDBOX_REST_URL + _ROUTE, {})
+
+    error = failure.value
+    assert error.kind is TransportErrorKind.UNEXPECTED_STATUS and error.status_code == 307, "Redirect status was lost"
+    assert error.rate_limit == RateLimitHeaders(retry_after=9), "The observer's response headers were lost"
+    assert error.__context__ is None and location not in str(error), "The redirect target escaped into diagnostics"
+    assert len(adapter.sent) == adapter.closed == len(observed) == 1, "Redirect replayed or skipped the observer"
+    response = observed[0]
+    decoder.assert_called_once_with(response)
+    response.close.assert_called_once_with()
+    assert response.headers["Location"] == location and response.next is None, "An unused redirect was prepared"
+
+
+def test_RedirectPreservesObserverFailure():
+    """Keep a caller's own validation exception separate from redirect handling."""
+
+    adapter = RecordingAdapter(307)
+    session = _Session(adapter)
+    error = ValueError("observer failure")
+    observer = Mock(side_effect=error)
+    session.hooks["response"].append(observer)
+    decoder = Mock()
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: session) as transport,
+        pytest.raises(ValueError) as failure,
+    ):
+        transport.Post(_ENDPOINT + _ROUTE, {})
+
+    assert failure.value is error, "Redirect handling hid the observer's exception"
+    assert len(adapter.sent) == adapter.closed == 1, "A failed observer caused a retry or session leak"
+    observer.assert_called_once()
+    decoder.assert_not_called()
 
 
 @pytest.mark.parametrize("url", [
@@ -220,6 +285,136 @@ def test_DecoderFailureIsPreserved():
 
     assert failure.value is error, "The transport replaced the connector error."
     assert len(adapter.sent) == adapter.closed == 1, "A failed POST was retried or leaked resources."
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (None, TransportErrorKind.NETWORK),
+    (200, TransportErrorKind.INVALID_PAYLOAD),
+    (401, TransportErrorKind.AUTHENTICATION),
+    (403, TransportErrorKind.AUTHORIZATION),
+    (404, TransportErrorKind.NOT_FOUND),
+    (429, TransportErrorKind.RATE_LIMIT),
+    (503, TransportErrorKind.SERVER),
+])
+def test_InterruptedExchange(status, kind):
+    """Keep the received status without decoding a partial body or leaking the request exception."""
+
+    response = None
+
+    if status is not None:
+        response = requests.Response()
+        response.status_code = status
+        response.headers.update({"Retry-After": "7", "X-RateLimit-Reset": "invalid"})
+        response.raw = Mock()
+
+    adapter = RecordingAdapter()
+    adapter.send = Mock(side_effect=requests.ConnectionError("private endpoint", response=response))
+    decoder = Mock(return_value={})
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: _Session(adapter)) as transport,
+        pytest.raises(TransportError) as failure,
+    ):
+        transport.Post(_ENDPOINT + _ROUTE, {})
+
+    error = failure.value
+    assert (error.kind, error.status_code) == (kind, status), "An interrupted response lost its status"
+    assert error.__context__ is None and "private" not in str(error), "The request exception escaped"
+    adapter.send.assert_called_once()
+    decoder.assert_not_called()
+
+    if response is not None:
+        assert error.rate_limit == RateLimitHeaders(retry_after=7), "The valid delay was lost"
+        response.raw.close.assert_called_once()
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (200, TransportErrorKind.INVALID_PAYLOAD),
+    (307, TransportErrorKind.UNEXPECTED_STATUS),
+    (429, TransportErrorKind.RATE_LIMIT),
+    (503, TransportErrorKind.SERVER),
+])
+@pytest.mark.parametrize("error_type", [ProtocolError, DecodeError, ReadTimeoutError])
+def test_InterruptedBodyAfterHeaders(status, kind, error_type):
+    """Keep the received status when Requests raises a body error without a response attribute."""
+
+    def InterruptedStream(*args, **kwargs):
+        """Simulate a real stream ending after a prefix that already looks like complete JSON."""
+
+        yield b"{}"
+
+        if error_type is ReadTimeoutError:
+            raise ReadTimeoutError(None, _ENDPOINT, "private timeout")
+
+        raise error_type("private body")
+
+    response = requests.Response()
+    response.status_code = status
+    response.url = _ENDPOINT + _ROUTE
+    response.headers["Retry-After"] = "9"
+
+    if status == 307:
+        response.headers["Location"] = _ENDPOINT + "/other"
+
+    response.raw = Mock()
+    response.raw._original_response = None
+    response.raw.stream.side_effect = InterruptedStream
+    adapter = RecordingAdapter()
+    adapter.send = Mock(return_value=response)
+    session = _Session(adapter)
+
+    def ReadContent(received, **kwargs):
+        """A session observer may try to read the body before returning control."""
+
+        _ = received.content
+
+    session.hooks["response"].append(ReadContent)
+    decoder = Mock(return_value={})
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: session) as transport,
+        pytest.raises(TransportError) as failure,
+    ):
+        transport.Post(response.url, {})
+
+    error = failure.value
+    assert (error.kind, error.status_code) == (kind, status), "Reading the body discarded the HTTP status"
+    assert error.rate_limit == RateLimitHeaders(retry_after=9), "The response delay was lost during the read"
+    assert error.__context__ is None and "private" not in str(error), "The raw stream error was disclosed"
+    adapter.send.assert_called_once()
+    response.raw.close.assert_called_once()
+    response.raw.stream.assert_called_once()
+    decoder.assert_not_called()
+
+
+@pytest.mark.parametrize(("status", "malformed", "expected"), [
+    (200, False, None),
+    (200, True, TransportErrorKind.INVALID_PAYLOAD),
+    (404, False, TransportErrorKind.NOT_FOUND),
+    (503, True, TransportErrorKind.SERVER),
+])
+def test_TransportFallbackWithPlainDecoder(status, malformed, expected):
+    """Only a successful and complete exchange can yield an empty object."""
+
+    adapter = RecordingAdapter(status)
+    decoder = Mock(return_value={})
+
+    if malformed:
+        decoder.side_effect = requests.JSONDecodeError("invalid", "private body", 0)
+
+    with HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: _Session(adapter)) as transport:
+        if expected is None:
+            assert transport.Post(_ENDPOINT + _ROUTE, {}) == {}, "A valid empty object was rejected"
+
+        else:
+            with pytest.raises(TransportError) as failure:
+                transport.Post(_ENDPOINT + _ROUTE, {})
+
+            assert failure.value.kind is expected and failure.value.status_code == status, "Wrong failure category"
+            assert failure.value.__context__ is None, "A parser exception retained the private body"
+
+    decoder.assert_called_once()
+    assert len(adapter.sent) == 1, "The transport repeated the request"
 
 
 def test_AdapterWithAutomaticRetriesIsRefused():
