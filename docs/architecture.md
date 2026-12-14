@@ -11,6 +11,7 @@ The diagram shows request flow. A broker implements the interface without becomi
 ## Public surface
 
 - Keep [TKSBrokerAPI.py](../tksbrokerapi/TKSBrokerAPI.py) as the Python entry point. Preserve `TinkoffBrokerServer`, subclassing, familiar method names and all existing CLI operations and aliases. New broker clients can add typed provider-specific methods.
+- Require the [T-Invest facade](adr/0008-broker-facade.md) for 2.0. A strategy opens one session and calls `ReadPortfolio()` without assembling a connector. Re-export `TInvest` from the entry point and keep its implementation in a separate module.
 - Keep the callable implementations and import path in [TradeRoutines.py](../tksbrokerapi/TradeRoutines.py). Preserve formulas, defaults, fuzzy labels and the FuzzyRoutines integration. See [target probabilities](adr/0002-target-probability.md).
 - Maintain every shipped [example](examples), including both Hampel notebooks, throughout migration. Record intentional signature, return value, default and file changes with a runnable replacement. Private and third-party robots may require migration.
 
@@ -20,6 +21,7 @@ The entry points assemble the client. A command and its Python equivalent call t
 
 | Boundary       | Responsibility                                                                    |
 | -------------- | --------------------------------------------------------------------------------- |
+| Broker facade  | Offer familiar Python methods and assemble a provider-specific client session.      |
 | Client session | Bind provider, environment, account and endpoint. Own the transport and caches.     |
 | Connector      | Resolve identifiers, map payloads and declare capabilities for the selected mode.   |
 | Domain         | Carry instruments, quantities, money, timestamps, order states and source identity. |

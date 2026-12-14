@@ -1,6 +1,6 @@
 # Architecture decisions
 
-The [design brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/architecture.md) describes the system. Each architecture decision record (ADR) explains one choice that affects several components or public contracts.
+The [design brief](../architecture.md) describes the system. Each architecture decision record (ADR) explains one choice that affects several components or public contracts.
 
 | ADR | Decision | Status |
 | --- | --- | --- |
@@ -11,8 +11,9 @@ The [design brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f
 | [0005](0005-test-boundaries.md) | Separate offline checks from broker access | Proposed |
 | [0006](0006-session-settings.md) | Scope settings and authentication to a session | Proposed |
 | [0007](0007-public-contracts.md) | Version public behavior and document replacements | Proposed |
+| [0008](0008-broker-facade.md) | Open a T-Invest session and read a portfolio through a public facade | Accepted |
 
-The [architecture issue](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) records acceptance of 0001 and 0002. The links preserve the reviewed versions from [PR #277](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/277).
+The [architecture issue](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) records acceptance of 0001 and 0002. Their links and the [original brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/architecture.md) preserve the reviewed versions from [PR #277](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/277). The [owner decision in #200](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/200#issuecomment-7713175325) makes the first usable facade mandatory for 2.0.
 
 ## Record a decision
 
