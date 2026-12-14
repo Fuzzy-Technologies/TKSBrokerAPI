@@ -14,6 +14,12 @@
 * 🎁 Поддержать проект: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
+### TKSBrokerAPI 2.0 · Предварительная версия
+
+* **Breaking** · Используйте Python 3.14 или 3.15. При переходе учтите [новые правила проверки лотов, передачи цен через CLI, записи журнала и расчёта индикаторов](migration.md#что-меняется).
+* **Compatible** · Получите снимок портфеля один раз и [экспортируйте его в разных форматах](migration.md#экспорт-одного-снимка). Новая команда `tksbrokerapi overview snapshot.json` работает без сети и требует отдельного снимка с оценкой позиций. Ключ `--overview` по-прежнему запрашивает данные у брокера.
+
+
 ### [TKSBrokerAPI v1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287)
 
 [PyPI v1.6.287](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker 1.6.287](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287)

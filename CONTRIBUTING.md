@@ -2,6 +2,8 @@
 
 Start with the [open issues](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues). Describe the behavior you want to change and how someone else can verify it. Follow the [engineering language policy](#engineering-language-policy) from the first report through review.
 
+For a public change, follow the [2.x compatibility policy](docs/compatibility-policy.md). Use the same **Compatible**, **Deprecated** or **Breaking** label in the [release notes](CHANGELOG.md) and [migration guide](docs/migration.md). Include the replacement and a reproducible before-and-after check for each breaking change.
+
 ## Engineering language policy
 
 Use English for new engineering work. This applies to

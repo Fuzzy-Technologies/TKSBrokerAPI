@@ -8,21 +8,21 @@ The diagram shows the target design. Start with the portfolio workflow. A connec
 
 To browse the API for this checkout, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open the generated [Python API reference](../.artifacts/api-reference/tksbrokerapi.html) locally.
 
-These examples target the combined 2.0 candidate. They require the [portfolio connector](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/287), [configuration](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/301), [projections](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/296), [serialization](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/297) and [renderers](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/300). The standalone 1.6 distribution cannot run the new imports.
-
-Start with one portfolio read in a separate environment. Compare account scope, instrument IDs and quantities before switching your reports. Keep your 1.6 environment intact during the comparison.
+Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
 
 ## What changes
 
-The labels follow the proposed [compatibility policy](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/342) (`docs/compatibility-policy.md` after integration).
+The [2.x compatibility policy](compatibility-policy.md) defines the labels used here and in the release notes.
 
 | Status | Impact and action |
 | --- | --- |
 | Breaking | The 2.0 build requires Python 3.14 or later. Use 3.14 or 3.15 for this checkout. Keep 1.6 on 3.12 or 3.13. |
-| Breaking | Market orders still default to one lot when the size is omitted. Explicit sizes for market, limit and stop orders must be positive integers. Invalid input logs a warning before submission. Python order methods raise `ValueError` and the CLI exits with a nonzero status. |
-| Breaking | File logging is opt-in. Use `--log-file PATH` for one command or pair `UniLogger.EnableLogger(path)` with `UniLogger.DisableLogger(handler)` in Python. |
-| Added | Run `tksbrokerapi overview snapshot.json` on a saved [overview snapshot](overview.md). The classic `--overview` still requests account data. |
+| Breaking | Only an omitted market order size defaults to one lot. For market, limit and stop orders, pass a built-in Python `int` from 1 through `2**63 - 1`. Explicit `None`, booleans and floats fail. Invalid sizes trigger a warning and prevent submission. Python raises `ValueError` and the CLI exits with a nonzero status. |
+| Breaking | File logging is opt-in. Use `--log-file PATH` for one command. In Python, save `handler = UniLogger.EnableLogger(path)` and call `UniLogger.DisableLogger(handler)` when finished. |
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
+| Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
+| Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
+| Compatible | Run `tksbrokerapi overview snapshot.json` offline on a [saved overview snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot). The classic `--overview` still requests account data. |
 | Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
 
 ### Check a CLI wrapper offline
@@ -115,7 +115,7 @@ transport.Post.assert_called_once()
 
 The JSON envelope has its own schema version. Use the decoder for exact decimals. Keep consumers of raw 1.x dictionaries separate until they understand the new fields.
 
-This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. In a checkout with `ReadOverview`, run the synthetic example in `docs/overview.md` from an empty directory without credentials.
+This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
 
 ## Application setup and planned work
 
