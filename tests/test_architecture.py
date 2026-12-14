@@ -31,8 +31,11 @@ def _ModuleAliases(tree: ast.Module) -> dict[str, set[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for entry in node.names:
-                if entry.name in families:
-                    aliases.setdefault(entry.asname or entry.name, set()).add(entry.name)
+                # Without an alias, importing a submodule binds its top-level package.
+                bound = entry.name if entry.asname else entry.name.partition(".")[0]
+
+                if bound in families:
+                    aliases.setdefault(entry.asname or bound, set()).add(bound)
 
     return aliases
 
@@ -121,6 +124,8 @@ def test_CoreDependencyDirection() -> None:
     ), "logging.basicConfig"),
     ("client", "from asyncio import open_connection as dial", "asyncio.open_connection"),
     ("client", "import asyncio as loop\nconnect = loop.open_connection", "asyncio.open_connection"),
+    ("ledger", "import asyncio.locks\nconnect = asyncio.open_connection", "asyncio.open_connection"),
+    ("client", "import asyncio.events\nserve = asyncio.start_server", "asyncio.start_server"),
     ("execution", "from smtplib import SMTP", "smtplib.SMTP"),
     ("ledger", "import ftplib as remote", "ftplib"),
     ("domain.market", "from socketserver import TCPServer", "socketserver.TCPServer"),
@@ -143,9 +148,10 @@ def test_AllowNeutralHelpers() -> None:
 
     source = (
         "import logging as log, asyncio as tasks\n"
+        "import asyncio.locks as sync\n"
         "from urllib.parse import urlsplit\n"
         "from http import HTTPStatus\n"
         "from .domain.money import Money as Amount\n"
-        "lock, logger_type = tasks.Lock(), log.Logger"
+        "lock, event, logger_type = tasks.Lock(), sync.Event(), log.Logger"
     )
     assert not _ForbiddenImports("tksbrokerapi.client", source), "A neutral import was treated as infrastructure"
