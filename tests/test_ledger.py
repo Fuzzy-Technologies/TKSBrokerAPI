@@ -163,6 +163,7 @@ def test_EmptyLedgerAndAmbiguousExecutionEvidence():
     {"units": True}, {"units": 0}, {"payment": 0.1}, {"payment": Decimal("NaN")},
     {"payment": Decimal(10)}, {"kind": PostingKind.FEE}, {"kind": PostingKind.SELL},
     {"accrued_interest": Decimal(30000), "accrued_in_payment": True},
+    {"accrued_in_payment": "false"}, {"accrued_in_payment": 0},
 ])
 def test_InvalidPostingNeverProducesTotals(change):
     """Malformed identity, precision and inconsistent signs must abort reconciliation."""

@@ -203,6 +203,113 @@ def test_TradeValueSurvivesRevisedIdentifiers(price):
             ReconcileTInvestOperations("demo", _Page(original, replay), evidence=evidence)
 
 
+@pytest.mark.parametrize("price", [10, 11])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_TradePriceCannotChangeWhenReplayRegroupsExecutions(price, reverse):
+    """Compare one identifiable fill across overlapping operation groups."""
+
+    other = replace(FILL, event_key="other", occurred_at=CHANGE)
+    trade = {"num": "A", "quantity": "10", "date": FILL.occurred_at.isoformat(), "price": _Money(10)}
+    original = _Buy(
+        quantityDone="20", payment=_Money(-202), accruedInt=_Money(2),
+        tradesInfo={"trades": [trade, dict(trade, num="B", date=other.occurred_at.isoformat())]},
+    )
+    replay = _Buy(id="revised", tradesInfo={"trades": [dict(trade, num="C", price=_Money(price))]})
+    evidence = [FILL, other, replace(FILL, operation_id="revised")]
+    first, second = (replay, original) if reverse else (original, replay)
+    pages = [
+        (None, {"items": [first], "hasNext": True, "nextCursor": "next"}),
+        ("next", {"items": [second], "hasNext": False}),
+    ]
+
+    if price == 11:
+        with pytest.raises(UnresolvedHistory, match="trade values changed"):
+            ReconcileTInvestOperations("demo", pages, evidence=evidence)
+
+    else:
+        ledger = ReconcileTInvestOperations("demo", pages, evidence=evidence)
+        assert len(ledger.movements) == 2, "Regrouped fills must still be counted once"
+        assert ledger.totals[0].amount == -202, "The replay changed booked cash"
+
+
+@pytest.mark.parametrize("price", [10, 11])
+def test_TradePricesForIdenticalExecutionTimesAndUnits(price):
+    """A partial replay needs prices that can be attributed to individual fills."""
+
+    other = replace(FILL, event_key="other")
+    trade = {"num": "A", "quantity": "10", "date": FILL.occurred_at.isoformat(), "price": _Money(10)}
+    original = _Buy(
+        quantityDone="20", payment=_Money(-202), accruedInt=_Money(2),
+        tradesInfo={"trades": [trade, dict(trade, num="B", price=_Money(price))]},
+    )
+    replay = _Buy(id="revised", tradesInfo={"trades": [dict(trade, num="C")]})
+    evidence = [FILL, other, replace(FILL, operation_id="revised")]
+
+    if price == 11:
+        with pytest.raises(UnresolvedHistory, match="ambiguous trade price"):
+            ReconcileTInvestOperations("demo", _Page(original, replay), evidence=evidence)
+
+    else:
+        ledger = ReconcileTInvestOperations("demo", _Page(original, replay), evidence=evidence)
+        assert ledger.totals[0].amount == -202, "Uniform trade prices must permit the same executions to be regrouped"
+
+
+@pytest.mark.parametrize("change", ["compatible", "different_fill", "duplicate_fill"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_RegroupedTradeNumbersCanNarrowButCannotContradictAllocations(change, reverse):
+    """Keep distinct trade numbers consistent when their reported group is refined."""
+
+    other = replace(FILL, event_key="other")
+    trade = {"num": "A", "quantity": "10", "date": FILL.occurred_at.isoformat(), "price": _Money(10)}
+    original = _Buy(
+        quantityDone="20", payment=_Money(-202), accruedInt=_Money(2),
+        tradesInfo={"trades": [trade, dict(trade, num="B")]},
+    )
+    first = _Buy(id="first-only", tradesInfo={"trades": [trade]})
+    number = "A" if change == "different_fill" else "B"
+    second = _Buy(id="second-only", tradesInfo={"trades": [dict(trade, num=number)]})
+    second_fill = FILL if change == "duplicate_fill" else other
+    evidence = [FILL, other, replace(FILL, operation_id="first-only"), replace(second_fill, operation_id="second-only")]
+    rows = (second, first, original) if reverse else (original, first, second)
+
+    if change == "compatible":
+        ledger = ReconcileTInvestOperations("demo", _Page(*rows), evidence=evidence)
+        assert len(ledger.movements) == 2, "Regrouped trade numbers changed the number of executions"
+        assert ledger.totals[0].amount == -202, "Narrowed trade numbers changed booked cash"
+
+    else:
+        with pytest.raises(UnresolvedHistory, match="distinct allocations"):
+            ReconcileTInvestOperations("demo", _Page(*rows), evidence=evidence)
+
+
+def test_NarrowedTradeGroupsMustHaveEnoughDistinctCandidates():
+    """Reject three co-occurring trades narrowed to only two possible executions."""
+
+    other = replace(FILL, event_key="other")
+    third = replace(FILL, event_key="third")
+    trade = {"num": "A", "quantity": "10", "date": FILL.occurred_at.isoformat(), "price": _Money(10)}
+    pair = [trade, dict(trade, num="B")]
+    original = _Buy(
+        quantityDone="30", payment=_Money(-303), accruedInt=_Money(3),
+        tradesInfo={"trades": [*pair, dict(trade, num="C")]},
+    )
+    narrowed = _Buy(
+        id="first-two", quantityDone="20", payment=_Money(-202), accruedInt=_Money(2), tradesInfo={"trades": pair},
+    )
+    last = _Buy(id="single", tradesInfo={"trades": [dict(trade, num="C")]})
+    evidence = [FILL, other, third, replace(FILL, operation_id="first-two"), replace(other, operation_id="first-two")]
+
+    with pytest.raises(UnresolvedHistory, match="distinct allocations"):
+        ReconcileTInvestOperations(
+            "demo", _Page(original, narrowed, last), evidence=[*evidence, replace(FILL, operation_id="single")],
+        )
+
+    ledger = ReconcileTInvestOperations(
+        "demo", _Page(original, narrowed, last), evidence=[*evidence, replace(third, operation_id="single")],
+    )
+    assert ledger.totals[0].amount == -303, "A feasible matching changed the executed cash"
+
+
 @pytest.mark.parametrize("parent", ["first", "other", "outside"])
 def test_PostedFeeMustAgreeWithKnownParent(parent):
     """A parent available later in the same window cannot identify a different order."""

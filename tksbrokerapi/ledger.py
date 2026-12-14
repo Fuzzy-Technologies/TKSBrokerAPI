@@ -279,6 +279,9 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
     if type(posting.units) is not int or not _Amount(posting.accrued_interest) or posting.accrued_interest < 0:
         raise ValueError("invalid units or accrued interest")
 
+    if posting.accrued_in_payment is not None and type(posting.accrued_in_payment) is not bool:
+        raise UnresolvedHistory("accrued interest treatment must be boolean when supplied")
+
     if posting.kind is PostingKind.FEE:
         if posting.units or posting.accrued_interest or posting.payment > 0:
             raise ValueError("a broker charge must be nonpositive and carry no units or accrued interest")
@@ -291,7 +294,7 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
         raise ValueError("execution needs positive units and a payment signed by side")
 
     if posting.accrued_interest:
-        if type(posting.accrued_in_payment) is not bool:
+        if posting.accrued_in_payment is None:
             raise UnresolvedHistory("unknown treatment of accrued interest in executed payment")
 
         if posting.accrued_in_payment and posting.payment.copy_abs() < posting.accrued_interest:

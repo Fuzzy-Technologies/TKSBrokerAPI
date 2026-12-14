@@ -138,10 +138,13 @@ assert ledger.totals[0].posted_fees is None, "A missing fee was treated as confi
 The adapter checks signed payment, currency and `quantityDone` in units.
 It supports cash purchases and sales of shares, ETFs, bonds and currencies.
 Split operations require `tradesInfo.trades`. Every supplied breakdown must
-match execution times and units. Revised identifiers cannot change the
-reported execution prices. A trade number within one order cannot identify
-two allocations. The order date does not establish
-execution time. Trade times that lose sub-microsecond precision are rejected.
+match execution times and units. Revised identifiers and regrouped
+operations cannot change the reported execution prices. Fills with identical
+times and units and different prices must stay together for replay checks.
+A replay can narrow the candidate executions for a repeated trade number.
+The remaining candidates must still allow distinct executions for the trades
+reported together. The order date does not establish execution time. Trade
+times that lose sub-microsecond precision are rejected.
 Bonds require explicit `accrued_in_payment` and independently verified accrued
 interest totals. Provide `lot_history` only for documented effective intervals.
 Only a separate posted broker fee can confirm zero or a charge. If the fee

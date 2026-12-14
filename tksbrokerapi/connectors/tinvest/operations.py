@@ -9,7 +9,15 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
-from decimal import Context, Decimal, DecimalException, Inexact, InvalidOperation, Overflow, localcontext
+from decimal import (
+    Context,
+    Decimal,
+    DecimalException,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 
 from tksbrokerapi.connectors.tinvest.mapping import _Count, _Required, _Text
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
@@ -25,8 +33,10 @@ from tksbrokerapi.ledger import (
 )
 
 type _Row = Mapping[str, object]
-type _Trade = tuple[datetime, int, Money | None]
-type _Trades = dict[str, _Trade]
+type _Execution = tuple[datetime, int]
+type _Trade = tuple[_Execution, Money | None]
+type _Allocation = tuple[frozenset[str], _Trade]
+type _Trades = dict[str, _Allocation]
 _KINDS = {
     "OPERATION_TYPE_BUY": PostingKind.BUY,
     "OPERATION_TYPE_SELL": PostingKind.SELL,
@@ -90,7 +100,7 @@ def _Items(account_id: str, pages: Iterable[tuple[str | None, _Row]]) -> Iterabl
 
 
 def _CheckTrades(info: object, matches: list[Posting]) -> _Trades:
-    """Verify each trade's units and time without equating trade numbers across services."""
+    """Match trades to stable event groups by independently verified time and units."""
 
     account_id = matches[0].account_id
     trades = _Record(info, account_id).get("trades")
@@ -98,7 +108,7 @@ def _CheckTrades(info: object, matches: list[Posting]) -> _Trades:
     if not isinstance(trades, list) or len(trades) != len(matches):
         raise UnresolvedHistory("incomplete trade breakdown")
 
-    observed: _Trades = {}
+    observed: dict[str, _Trade] = {}
 
     for value in trades:
         trade = _Record(value, account_id)
@@ -114,14 +124,21 @@ def _CheckTrades(info: object, matches: list[Posting]) -> _Trades:
 
         instant = datetime.fromisoformat(stamp)
         price = DecodeMoney(_Record(trade["price"], account_id)) if "price" in trade else None
-        observed[number] = instant.astimezone(UTC), units, price
+        observed[number] = (instant.astimezone(UTC), units), price
 
-    actual = sorted((instant, units) for instant, units, _ in observed.values())
+    expected: defaultdict[_Execution, set[str]] = defaultdict(set)
 
-    if actual != sorted((row.occurred_at, row.units) for row in matches):
+    for row in matches:
+        expected[row.occurred_at, row.units].add(row.event_key)
+
+    actual = Counter(execution for execution, _ in observed.values())
+
+    if actual != {execution: len(events) for execution, events in expected.items()}:
         raise UnresolvedHistory("trade times or quantities differ from allocations")
 
-    return observed
+    groups = {execution: frozenset(events) for execution, events in expected.items()}
+
+    return {number: (groups[trade[0]], trade) for number, trade in observed.items()}
 
 
 def _CheckOperation(item: _Row, matches: list[Posting]) -> _Trades:
@@ -199,6 +216,41 @@ def _CheckOperation(item: _Row, matches: list[Posting]) -> _Trades:
     return {}
 
 
+def _CheckDistinctBindings(choices: list[frozenset[str]]) -> None:
+    """Require a different candidate event for every trade in one observed breakdown."""
+
+    assigned: list[str | None] = [None] * len(choices)
+    owners: dict[str, int] = {}
+
+    for index in range(len(choices)):
+        # A previous choice can move to another candidate to free an event.
+        pending = [index]
+        predecessors: dict[str, int] = {}
+        free = None
+
+        for contender in pending:
+            for event in choices[contender] - predecessors.keys():
+                predecessors[event] = contender
+                owner = owners.get(event)
+
+                if owner is None:
+                    free = event
+                    break
+
+                pending.append(owner)
+
+            if free is not None:
+                break
+
+        if free is None:
+            raise UnresolvedHistory("order trades do not have distinct allocations")
+
+        while free is not None:
+            contender = predecessors[free]
+            owners[free] = contender
+            free, assigned[contender] = assigned[contender], free
+
+
 def ReconcileTInvestOperations(
     account_id: str, pages: Iterable[tuple[str | None, _Row]], *, evidence: Iterable[Posting],
     lot_history: Iterable[LotPeriod] = (),
@@ -223,8 +275,8 @@ def ReconcileTInvestOperations(
 
         unmatched = set(index)
         details: dict[tuple[PostingKind, str], _Trades] = {}
-        allocations: dict[tuple[str, str], tuple[frozenset[str], _Trade]] = {}
-        executions: dict[tuple[str, frozenset[str]], Counter[_Trade]] = {}
+        allocations: dict[tuple[str, str], _Allocation] = {}
+        execution_prices: dict[tuple[str, str], tuple[frozenset[str], Counter[Money | None]]] = {}
 
         with localcontext(Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])):
             for item in _Items(account_id, pages):
@@ -252,24 +304,47 @@ def ReconcileTInvestOperations(
                 if details.setdefault(key, trades) != trades:
                     raise UnresolvedHistory("inconsistent trade breakdown on replay")
 
-                events = frozenset(row.event_key for row in matches)
+                prices: defaultdict[frozenset[str], Counter[Money | None]] = defaultdict(Counter)
 
-                if trades:
-                    values = Counter(trades.values())
+                for number, (events, trade) in trades.items():
+                    binding = order, number
+                    previous_events, previous_trade = allocations.get(binding, (events, trade))
+                    common = events & previous_events
 
-                    if executions.setdefault((order, events), values) != values:
-                        raise UnresolvedHistory("trade values changed under revised identifiers")
-
-                for number, trade in trades.items():
-                    allocation = events, trade
-
-                    if allocations.setdefault((order, number), allocation) != allocation:
+                    if not common or trade != previous_trade:
                         raise UnresolvedHistory("one order trade points to distinct allocations")
+
+                    allocations[binding] = common, trade
+                    prices[events][trade[1]] += 1
+
+                for events, values in prices.items():
+                    # A uniform price is attributable to each fill. Distinct prices can only
+                    # be compared as a group when their execution times and units coincide.
+                    uniform = len(values) == 1
+                    observed = Counter(values.keys()) if uniform else values
+
+                    for event in events:
+                        scope = frozenset({event}) if uniform else events
+                        previous_scope, previous_prices = execution_prices.setdefault((order, event), (scope, observed))
+
+                        if previous_scope != scope:
+                            raise UnresolvedHistory("ambiguous trade price for overlapping executions")
+
+                        if previous_prices != observed:
+                            raise UnresolvedHistory("trade values changed under revised identifiers")
 
                 unmatched.discard(key)
 
         if unmatched:
             raise UnresolvedHistory("posting evidence is absent from the operations window")
+
+        for key, trades in details.items():
+            order = index[key][0].order_key
+            original = [events for events, _ in trades.values()]
+            narrowed = [allocations[order, number][0] for number in trades]
+
+            if original != narrowed:
+                _CheckDistinctBindings(narrowed)
 
         return ledger
 
