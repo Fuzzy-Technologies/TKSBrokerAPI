@@ -26,25 +26,28 @@ classifiers = [
 [project.readme]
 content-type = "text/markdown"
 text = """
-![TKSBrokerAPI Logo](https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png)
+![TKSBrokerAPI Logo](https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/develop/docs/media/TKSBrokerAPI-Logo-neon.png)
 
 *By [Fuzzy Technologies](https://fuzzy-technologies.com/)*
 
 **English documentation**
 
-- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)
+- [Moving from 1.6 to 2.0 with offline examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/docs/migration.md)
+- [Project overview and 1.6 quick start](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/README.md)
 - [Published 1.x API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)
+- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/CHANGELOG.md)
 
 **Документация на русском**
 
-- [Руководство и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md)
+- [Переход с 1.6 на 2.0 с примерами без подключения к брокеру](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/docs/ru/migration.md)
+- [Руководство и примеры для 1.x](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/docs/1.x/README_RU.md)
 - [Справочник API 1.x на английском](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/ru/CHANGELOG.md)
+- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/docs/ru/CHANGELOG.md)
 """
 
 [project.urls]
-Homepage = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI"
+Homepage = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/README.md"
+Source = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI"
 Releases = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases"
 
 [project.scripts]

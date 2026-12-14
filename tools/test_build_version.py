@@ -3,6 +3,7 @@
 import runpy
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,3 +77,25 @@ def test_RejectInconsistentArchiveVersions(checkout, version):
 
     with pytest.raises(ValueError):
         checkout()
+
+
+def test_DevelopmentProjectLinks():
+    """Keep the PyPI links on the branch that contains both editions of the 2.0 guides."""
+
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    card = project["readme"]["text"]
+    base = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop"
+    assert project["urls"]["Homepage"] == f"{base}/README.md", "The project overview must open in English"
+
+    for path in (
+        "README.md", "docs/1.x/README_RU.md", "docs/migration.md", "docs/ru/migration.md",
+        "CHANGELOG.md", "docs/ru/CHANGELOG.md",
+    ):
+        assert f"]({base}/{path})" in card, f"Missing development link to {path}"
+        assert (root / path).is_file(), f"The linked document {path} is missing"
+
+    logo = "docs/media/TKSBrokerAPI-Logo-neon.png"
+    raw = "https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/develop"
+    assert f"![TKSBrokerAPI Logo]({raw}/{logo})" in card, "The PyPI card must embed the raw logo"
+    assert (root / logo).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "The PyPI logo must be a PNG"
