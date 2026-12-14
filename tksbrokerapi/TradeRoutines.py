@@ -1223,6 +1223,25 @@ def RollingStd(array: np.ndarray, window: int, ddof: int = 1) -> np.ndarray:
     return result
 
 
+def _IndicatorValues(values: pd.Series | np.ndarray) -> np.ndarray | pd.api.extensions.ExtensionArray | None:
+    """Unwrap complete nullable numeric columns without coercing unsupported prices."""
+
+    if not pd.api.types.is_numeric_dtype(values.dtype):
+        return None
+
+    if isinstance(values, np.ndarray):
+        return values
+
+    if isinstance(values.dtype, (pd.Float64Dtype, pd.Int64Dtype)):
+        array = values.to_numpy(copy=False)
+
+        # Check the emitted values because the extension mask can miss a floating NaN.
+        if not pd.isna(array).any():
+            return array.astype(values.dtype.numpy_dtype, copy=False)
+
+    return values.values
+
+
 def _FillIndicator(series: pd.Series, method: str) -> None:
     """Preserve the directional fill names accepted by pandas 2 on pandas 3."""
 
@@ -1249,6 +1268,7 @@ def FastBBands(
     """
     Calculates Bollinger Bands (BBANDS) using a fast NumPy-based implementation.
     The output keeps the source Series index. Arrays use a positional index.
+    Complete nullable Float64 and Int64 Series use their native NumPy dtype.
 
     :param close: Series or array of closing prices.
     :param length: Rolling window size for the moving average and standard deviation. The default is `5`.
@@ -1274,7 +1294,10 @@ def FastBBands(
     if close is None or not isinstance(close, (pd.Series, np.ndarray)):
         return None
 
-    closeArray = close.values if isinstance(close, pd.Series) else close
+    closeArray = _IndicatorValues(close)
+
+    if closeArray is None:
+        return None
 
     lengthParam = int(length) if length and length > 0 else 5
     stdParam = float(std) if std and std > 0 else 2.0
@@ -1432,8 +1455,8 @@ def FastPSAR(
     Preserve the Series index when either argument supplies one. Two Series
     must have matching labels in the same order. Arrays use a positional index.
 
-    :param high: Series or array of high prices.
-    :param low: Series or array of low prices.
+    :param high: Series or array of high prices. Complete nullable Float64 and Int64 Series use their native NumPy dtype.
+    :param low: Series or array of low prices, with the same nullable dtype support as high prices.
     :param af0: Initial Acceleration Factor. The default is `0.02`.
     :param af: Acceleration Factor (not used separately, defaults to `af0`). Default is `None`.
     :param maxAf: Maximum Acceleration Factor. The default is `0.2`.
@@ -1456,10 +1479,10 @@ def FastPSAR(
     if high is None or low is None or not isinstance(high, (pd.Series, np.ndarray)) or not isinstance(low, (pd.Series, np.ndarray)):
         return None
 
-    highArray = high.values if isinstance(high, pd.Series) else high
-    lowArray = low.values if isinstance(low, pd.Series) else low
+    highArray = _IndicatorValues(high)
+    lowArray = _IndicatorValues(low)
 
-    if highArray.size != lowArray.size or highArray.size < 2:
+    if highArray is None or lowArray is None or highArray.size != lowArray.size or highArray.size < 2:
         return None
 
     if isinstance(high, pd.Series) and isinstance(low, pd.Series) and not high.index.equals(low.index):
