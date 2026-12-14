@@ -1,5 +1,7 @@
 """Exercise the API preview checks without a pdoc or broker installation."""
 
+import shutil
+import subprocess
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -37,6 +39,36 @@ def test_NestedModuleLinks(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     builder._CheckLinks(tmp_path)
+
+
+def test_LanguageSwitchFollowsTheSelectedMember() -> None:
+    """Run the actual template script against browser URL semantics and simulated navigation events."""
+
+    node = shutil.which("node")
+
+    if node is None:
+        pytest.skip("The language switch script requires Node.js")
+
+    template = (builder.DOCS / "templates/module.html.jinja2").read_text(encoding="utf-8")
+    script = template.partition('<script id="language-anchor">')[2].partition("</script>")[0]
+    setup = """
+const assert = require("node:assert/strict");
+const link = new URL("file:///preview/ru/domain/market.html");
+const events = {};
+const listen = (event, handler) => events[event] = handler;
+const document = {currentScript: {previousElementSibling: link}, addEventListener: listen};
+const window = {location: new URL("file:///preview/domain/market.html#Market.Read"), addEventListener: listen};
+"""
+    checks = """
+assert.equal(link.href, "file:///preview/ru/domain/market.html#Market.Read");
+window.location.hash = "#Market.Enrich";
+events.hashchange();
+assert.equal(link.hash, "#Market.Enrich");
+window.location.hash = "";
+events.input();
+assert.equal(link.href, "file:///preview/ru/domain/market.html");
+"""
+    subprocess.run([node, "-e", setup + script + checks], check=True, timeout=10)
 
 
 @pytest.mark.parametrize(("file", "content", "problem"), [

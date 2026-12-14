@@ -27,6 +27,19 @@
     <p>
         <a href="{{ root }}tksbrokerapi.html">{{ title }}</a> ·
         <a href="{{ alternate }}" lang="{{ other }}" hreflang="{{ other }}">{{ "English" if ru else "Русский" }}</a>
+        <script id="language-anchor">
+            (() => {
+                const link = document.currentScript.previousElementSibling;
+                function SyncLanguageLink() {
+                    link.hash = window.location.hash;
+                }
+                SyncLanguageLink();
+                window.addEventListener("hashchange", SyncLanguageLink);
+                window.addEventListener("pageshow", SyncLanguageLink);
+                // pdoc clears the fragment with replaceState when a search starts.
+                document.addEventListener("input", SyncLanguageLink);
+            })();
+        </script>
     </p>
     <ul>
         <li><a href="{{ docs }}{{ 'ru/' if ru else '' }}migration.md">{{ "Переход на 2.0" if ru else "Migrate to 2.0" }}</a></li>
