@@ -1,6 +1,6 @@
 # ADR 0006 · Scope settings and authentication to a session
 
-**Proposed** · [Configuration and diagnostics](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/199)
+**Accepted** · [Configuration and diagnostics](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/199)
 
 ## Context
 

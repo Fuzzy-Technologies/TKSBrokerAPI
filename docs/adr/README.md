@@ -6,14 +6,16 @@ The [design brief](../architecture.md) describes the system. Each architecture d
 | --- | --- | --- |
 | [0001](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/adr/0001-connectors.md) | One trading workflow across providers | Accepted |
 | [0002](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/adr/0002-target-probability.md) | Preserve the terminal target estimate | Accepted |
-| [0003](0003-snapshot-views.md) | Derive reports from one account snapshot | Proposed |
-| [0004](0004-monetary-values.md) | Preserve monetary units through conversion and export | Proposed |
-| [0005](0005-test-boundaries.md) | Separate offline checks from broker access | Proposed |
-| [0006](0006-session-settings.md) | Scope settings and authentication to a session | Proposed |
-| [0007](0007-public-contracts.md) | Version public behavior and document replacements | Proposed |
+| [0003](0003-snapshot-views.md) | Derive reports from one account snapshot | Accepted |
+| [0004](0004-monetary-values.md) | Preserve monetary units through conversion and export | Accepted |
+| [0005](0005-test-boundaries.md) | Separate offline checks from broker access | Accepted |
+| [0006](0006-session-settings.md) | Scope settings and authentication to a session | Accepted |
+| [0007](0007-public-contracts.md) | Version public behavior and document replacements | Accepted |
 | [0008](0008-broker-facade.md) | Open a T-Invest session and read a portfolio through a public facade | Accepted |
 
-The [architecture issue](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) records acceptance of 0001 and 0002. Their links and the [original brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/architecture.md) preserve the reviewed versions from [PR #277](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/277). The [owner decision in #200](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/200#issuecomment-7713175325) makes the first usable facade mandatory for 2.0.
+The [architecture issue](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) records acceptance of 0001 and 0002. Their links and the [original brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/architecture.md) preserve the reviewed versions from [PR #277](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/277).
+
+[PR #361](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/361) records the project owner’s acceptance of 0003 through 0007. The [owner decision in #200](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/200#issuecomment-7713175325) makes the first usable facade mandatory for 2.0.
 
 ## Record a decision
 
