@@ -95,6 +95,7 @@ import threading
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentParser, Namespace
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -239,6 +240,32 @@ def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
 
 class UnresolvedOrder(RuntimeError):
     """The broker has not confirmed the outcome of an earlier order request."""
+
+
+class InvalidSearchPattern(ValueError):
+    """An instrument search pattern could not be compiled as a regular expression."""
+
+
+class _InvalidSearchOptions(ValueError):
+    """A search command supplied incompatible or unsupported query arguments."""
+
+
+def _CompileInstrumentSearch(pattern: str) -> re.Pattern[str]:
+    """Preserve regex matching without exposing the source pattern in a compiler error."""
+
+    compiled: re.Pattern[str] | None = None
+
+    if isinstance(pattern, str):
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE)
+
+        except (re.PatternError, OverflowError, RecursionError):
+            compiled = None
+
+    if compiled is None:
+        raise InvalidSearchPattern("Invalid instrument search regular expression")
+
+    return compiled
 
 
 def _CancellationConfirmed(receipt: dict) -> bool:
@@ -1895,23 +1922,27 @@ class TinkoffBrokerServer:
 
     def SearchInstruments(self, pattern: str, show: bool = True, onlyFiles=False) -> dict:
         """
-        This method search and show information about instruments by part of its ticker, FIGI or name.
+        Search tickers, FIGIs and instrument names with a case-insensitive regular expression.
         If `searchResultsFile` string is not empty then also save information to this file.
 
-        :param pattern: string with part of ticker, FIGI or instrument's name.
+        :param pattern: Python regular expression. Use `re.escape(text)` for a literal substring search.
+                        An empty expression matches all instruments.
         :param show: if `True` then print results to console, if `False` — return list of result only.
         :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: list of dictionaries with all found instruments.
+        :return: dictionaries grouped by instrument type and ticker.
+        :raises InvalidSearchPattern: if the expression is invalid, before loading the catalogue.
         """
+
+        compiled_pattern = _CompileInstrumentSearch(pattern)
+
         if not self.iList:
             self.iList = self.Listing()
 
         searchResults = {iType: {} for iType in self.iList}  # same as iList but will contain only filtered instruments
-        compiledPattern = re.compile(pattern, re.IGNORECASE)
 
         for iType in self.iList:
             for instrument in self.iList[iType].values():
-                searchResult = compiledPattern.search(" ".join(
+                searchResult = compiled_pattern.search(" ".join(
                     [instrument["ticker"], instrument["figi"], instrument["name"]]
                 ))
 
@@ -6057,9 +6088,10 @@ def _CommandLots(args: Args | Namespace) -> int | None:
     return _RequireLots(raw)
 
 
-def ParseArgs():
-    """This function gets and parses command line keys."""
-    parser = ArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
+def ParseArgs() -> Namespace:
+    """Parse command line keys and report malformed selected search patterns as usage errors."""
+
+    parser = _SearchArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
 
     parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
     parser.usage = "\n/as module/ python TKSBrokerAPI.py [some options] [one command]\n/as CLI tool/ tksbrokerapi [some options] [one command]"
@@ -6100,7 +6132,8 @@ def ParseArgs():
     parser.add_argument("--list", "-l", action="store_true", help="Action: get and print all available instruments and some information from broker server. Also, you can define `--output` key to save list of instruments to file, default: `instruments.md`.")
     parser.add_argument("--list-xlsx", "-x", action="store_true", help="Action: get all available instruments from server for current account and save raw data into xlsx-file for further used by data scientists or stock analytics, default: `dump.xlsx`.")
     parser.add_argument("--bonds-xlsx", "-b", type=str, nargs="*", help="Action: get all available bonds if only key present or list of bonds with FIGIs or tickers and transform it to the wider Pandas DataFrame with more information about bonds: main info, current prices, bonds payment calendar, coupon yields, current yields and some statistics etc. And then export data to XLSX-file, default: `ext-bonds.xlsx` or you can change it with `--output` key. WARNING! This is too long operation if a lot of bonds requested from broker server.")
-    parser.add_argument("--search", "-s", type=str, nargs=1, help="Action: search for an instruments by part of the name, ticker or FIGI. Also, you can define `--output` key to save results to file, default: `search-results.md`.")
+    parser.add_argument("--search", "-s", type=str, nargs=1, help="Search ticker, FIGI or name with a case-insensitive regular expression. Use --search-literal for literal text. Use --output to set the report path (default search-results.md).")
+    parser.add_argument("--search-literal", metavar="TEXT", help="Search ticker, FIGI or name for a case-insensitive literal substring. Choose one search option per command. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. `--ticker` key or `--figi` key must be defined!")
     parser.add_argument("--calendar", "-c", type=str, nargs="*", help="Action: show bonds payment calendar as a table. Calendar build for one or more tickers or FIGIs, or for all bonds if only key present. If the `--output` key present then calendar saves to file, default: `calendar.md`. Also, created XLSX-file with bond payments calendar for further used by data scientists or stock analytics, `calendar.xlsx` by default. WARNING! This is too long operation if a lot of bonds requested from broker server.")
     parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. `--ticker` key or `--figi` key must be defined!")
@@ -6143,6 +6176,55 @@ def ParseArgs():
 
     cmdArgs = parser.parse_args()
     return cmdArgs
+
+
+def _CommandSearchPattern(args: Args | Namespace) -> str | None:
+    """Select one query and return the regular expression for the existing matcher."""
+
+    literal = getattr(args, "search_literal", None)
+    expression = args.search
+
+    if literal is not None and expression is not None:
+        raise _InvalidSearchOptions("Choose either --search or --search-literal.")
+
+    if args.version or args.history_auto_updater is not None or args.list or args.list_xlsx or args.bonds_xlsx is not None:
+        return None
+
+    if literal is not None:
+        if not isinstance(literal, str):
+            raise _InvalidSearchOptions("Literal instrument search requires text.")
+
+        return re.escape(literal)
+
+    if expression is None or (isinstance(expression, (tuple, list)) and not expression):
+        return None
+
+    if isinstance(expression, (tuple, list)):
+        expression = expression[0]
+
+    if not isinstance(expression, str):
+        raise _InvalidSearchOptions("Instrument search requires a regular expression as text.")
+
+    _CompileInstrumentSearch(expression)
+
+    return expression
+
+
+class _SearchArgumentParser(ArgumentParser):
+    """Check selected search semantics after argparse handles help and syntax."""
+
+    def parse_args(self, args: Sequence[str] | None = None, namespace: Namespace | None = None) -> Namespace:
+        """Report a malformed search pattern without initializing the command."""
+
+        parsed = super().parse_args(args, namespace)
+
+        try:
+            _CommandSearchPattern(parsed)
+
+        except (InvalidSearchPattern, _InvalidSearchOptions) as error:
+            self.error(str(error))
+
+        return parsed
 
 
 def Main(**kwargs):
@@ -6237,6 +6319,14 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
         uLogger.debug("Host CPU count: [{}]".format(CPU_COUNT))
 
     try:
+        search_pattern = _CommandSearchPattern(args)
+
+    except (InvalidSearchPattern, _InvalidSearchOptions) as error:
+        uLogger.error("%s", error)
+
+        return 255
+
+    try:
         command_lots = _CommandLots(args)
 
         if args.version:
@@ -6327,11 +6417,11 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 else:
                     trader.ExtendBondsData(instruments=args.bonds_xlsx, xlsx=True)  # request list of given bonds
 
-            elif args.search:
+            elif search_pattern is not None:
                 if args.output is not None:
                     trader.searchResultsFile = args.output
 
-                trader.SearchInstruments(pattern=args.search[0], show=True)
+                trader.SearchInstruments(pattern=search_pattern, show=True)
 
             elif args.info:
                 if not (args.ticker or args.figi):

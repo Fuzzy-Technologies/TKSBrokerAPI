@@ -38,6 +38,8 @@ with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
     print(ParseArgs().buy_limit)
 ```
 
+In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `255` for an invalid expression.
+
 ## Before · Read the 1.6 response
 
 Run this block separately. The mock supplies the broker response without constructing a client or refreshing the instrument catalogue. The legacy import can create a log in the working directory.
