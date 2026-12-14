@@ -1,8 +1,9 @@
 """One synchronous HTTPS session per connector, with an injected response decoder.
 
 The connector factory binds the endpoint, request headers and trust settings.
-The decoder receives every HTTP response, including failures, so it can apply
-the connector's typed error policy. Retry decisions belong to the caller.
+The decoder receives every complete HTTP response, including failures. The
+transport classifies interrupted exchanges without exposing partial bodies.
+Retry decisions belong to the caller.
 """
 
 import json
@@ -15,6 +16,8 @@ from typing import Self
 from urllib.parse import urlsplit
 
 import requests
+
+from tksbrokerapi.transport_errors import ClassifyHTTPError, ParseRateLimitHeaders, TransportError, TransportErrorKind
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
@@ -159,28 +162,40 @@ class HTTPTransport:
             if isinstance(adapter, requests.adapters.HTTPAdapter) and adapter.max_retries.total != 0:
                 raise ValueError("The HTTP adapter must not perform automatic retries")
 
-            response = self._session.request(
-                method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
-                proxies=self._proxies.copy(), allow_redirects=False,
-            )
+            interrupted = False
+
+            try:
+                response = self._session.request(
+                    method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
+                    proxies=self._proxies.copy(), allow_redirects=False,
+                )
+
+            except requests.RequestException as error:
+                response = error.response
+                interrupted = True
+
+        # Raise outside the handler so neither request details nor partial JSON are chained.
+        if response is None:
+            raise TransportError(TransportErrorKind.NETWORK)
 
         try:
-            try:
-                result = self._decode(response)
+            if not interrupted:
+                try:
+                    result = self._decode(response)
 
-            except (requests.JSONDecodeError, json.JSONDecodeError):
-                if 200 <= response.status_code < 300:
-                    raise
+                except (requests.JSONDecodeError, json.JSONDecodeError):
+                    result = None
 
-                raise RuntimeError(f"Broker request failed with HTTP {response.status_code}") from None
+                if 200 <= response.status_code < 300 and isinstance(result, Mapping):
+                    return result
 
-            if not 200 <= response.status_code < 300:
-                raise RuntimeError(f"Broker request failed with HTTP {response.status_code}")
+            hints = ParseRateLimitHeaders(response.headers)
+            failure = ClassifyHTTPError(response.status_code, rate_limit=hints)
 
-            if not isinstance(result, Mapping):
-                raise TypeError("Expected a decoded broker response object")
+            if failure is not None:
+                raise failure
 
-            return result
+            raise TransportError(TransportErrorKind.INVALID_PAYLOAD, status_code=response.status_code, rate_limit=hints)
 
         finally:
             response.close()

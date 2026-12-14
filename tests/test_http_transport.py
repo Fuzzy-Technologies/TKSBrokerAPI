@@ -9,6 +9,7 @@ import requests
 
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
+from tksbrokerapi.transport_errors import RateLimitHeaders, TransportError, TransportErrorKind
 
 _ENDPOINT = "https://broker.invalid/rest"
 _ROUTE = "/tinkoff.public.invest.api.contract.v1.OperationsService/GetPortfolio"
@@ -220,6 +221,77 @@ def test_DecoderFailureIsPreserved():
 
     assert failure.value is error, "The transport replaced the connector error."
     assert len(adapter.sent) == adapter.closed == 1, "A failed POST was retried or leaked resources."
+
+
+@pytest.mark.parametrize(("status", "kind"), [
+    (None, TransportErrorKind.NETWORK),
+    (200, TransportErrorKind.INVALID_PAYLOAD),
+    (401, TransportErrorKind.AUTHENTICATION),
+    (403, TransportErrorKind.AUTHORIZATION),
+    (404, TransportErrorKind.NOT_FOUND),
+    (429, TransportErrorKind.RATE_LIMIT),
+    (503, TransportErrorKind.SERVER),
+])
+def test_InterruptedExchange(status, kind):
+    """Keep the received status without decoding a partial body or leaking the request exception."""
+
+    response = None
+
+    if status is not None:
+        response = requests.Response()
+        response.status_code = status
+        response.headers.update({"Retry-After": "7", "X-RateLimit-Reset": "invalid"})
+        response.raw = Mock()
+
+    adapter = RecordingAdapter()
+    adapter.send = Mock(side_effect=requests.ConnectionError("private endpoint", response=response))
+    decoder = Mock(return_value={})
+
+    with (
+        HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: _Session(adapter)) as transport,
+        pytest.raises(TransportError) as failure,
+    ):
+        transport.Post(_ENDPOINT + _ROUTE, {})
+
+    error = failure.value
+    assert (error.kind, error.status_code) == (kind, status), "An interrupted response lost its status"
+    assert error.__context__ is None and "private" not in str(error), "The request exception escaped"
+    adapter.send.assert_called_once()
+    decoder.assert_not_called()
+
+    if response is not None:
+        assert error.rate_limit == RateLimitHeaders(retry_after=7), "The valid delay was lost"
+        response.raw.close.assert_called_once()
+
+
+@pytest.mark.parametrize(("status", "malformed", "expected"), [
+    (200, False, None),
+    (200, True, TransportErrorKind.INVALID_PAYLOAD),
+    (404, False, TransportErrorKind.NOT_FOUND),
+    (503, True, TransportErrorKind.SERVER),
+])
+def test_TransportFallbackWithPlainDecoder(status, malformed, expected):
+    """Only a successful and complete exchange can yield an empty object."""
+
+    adapter = RecordingAdapter(status)
+    decoder = Mock(return_value={})
+
+    if malformed:
+        decoder.side_effect = requests.JSONDecodeError("invalid", "private body", 0)
+
+    with HTTPTransport(_ENDPOINT, decode=decoder, session_factory=lambda: _Session(adapter)) as transport:
+        if expected is None:
+            assert transport.Post(_ENDPOINT + _ROUTE, {}) == {}, "A valid empty object was rejected"
+
+        else:
+            with pytest.raises(TransportError) as failure:
+                transport.Post(_ENDPOINT + _ROUTE, {})
+
+            assert failure.value.kind is expected and failure.value.status_code == status, "Wrong failure category"
+            assert failure.value.__context__ is None, "A parser exception retained the private body"
+
+    decoder.assert_called_once()
+    assert len(adapter.sent) == 1, "The transport repeated the request"
 
 
 def test_AdapterWithAutomaticRetriesIsRefused():

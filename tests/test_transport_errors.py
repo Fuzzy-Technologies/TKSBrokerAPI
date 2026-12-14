@@ -82,6 +82,8 @@ def test_StrictHTTPFailure(client, monkeypatch, status_code, kind):
     (200, b'{"value":NaN}', None),
     (200, b'{"value":1e9999}', None),
     (200, b'{"value":"\xff"}', None),
+    (200, b'{"positions":[{"quantity":1}],"positions":[]}', None),
+    (200, br'{"securities":[{"blocked":10,"bl\u006fcked":0}]}', None),
 ])
 def test_StrictSuccessPayload(client, monkeypatch, status_code, body, expected):
     """Require a JSON object and accept an explicit empty object."""
