@@ -8,6 +8,11 @@
 {% set title = "Справочник Python API" if ru else "Python API reference" %}
 
 {% block title %}{{ module.modulename }} · {{ title }}{% endblock %}
+{# Give repeated Parameters, Returns and Raises headings a stable per-member target. #}
+{% macro docstring(var) %}
+    {{ default_docstring(var) | replace('<h6 id="', ('<h6 id="' | safe) ~ var.qualname ~ '-') }}
+{% endmacro %}
+
 {% block head %}
     {{ super() }}
     <link rel="alternate" hreflang="{{ other }}" href="{{ alternate }}">
@@ -32,7 +37,7 @@
 
 {% block search_box %}
     {% if ru %}
-        {{ super() | replace('Search...', 'Поиск по API…') | replace('aria-label="search"', 'aria-label="Поиск по API"') }}
+        {{ super() | replace('Search...', 'Поиск по API…') | replace('aria-label="search"', 'aria-label="Поиск по API"' | safe) }}
     {% else %}
         {{ super() }}
     {% endif %}

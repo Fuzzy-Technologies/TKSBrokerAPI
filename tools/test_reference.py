@@ -1,0 +1,73 @@
+"""Exercise the API preview checks without a pdoc or broker installation."""
+
+from contextlib import ExitStack
+from pathlib import Path
+
+import PDocBuilder as builder
+import pytest
+
+
+def test_ClassScopedAnnotations() -> None:
+    """Keep distinct PEP 695 parameters local and remove temporary names even after a failed build."""
+
+    class First[Row]:
+        """One source of a forward reference."""
+
+    class Second[Row]:
+        """An independent source using the same parameter name."""
+
+    with pytest.raises(ValueError, match="Cannot shadow"), ExitStack() as stack:
+        builder._BindTypeParameters(stack, First, Second)
+        assert First.Row is First.__type_params__[0], "pdoc cannot resolve the first class's type parameter"
+        assert Second.Row is Second.__type_params__[0], "The second class received a foreign parameter"
+        builder._BindTypeParameters(stack, First)
+
+    assert not hasattr(First, "Row") and not hasattr(Second, "Row"), "Temporary type names survived rendering"
+
+
+def test_NestedModuleLinks(tmp_path: Path) -> None:
+    """Follow relative pages and decoded fragments from either edition, ignoring external links and comments."""
+
+    nested = tmp_path / "ru" / "domain"
+    nested.mkdir(parents=True)
+    (tmp_path / "market.html").write_text('<section id="Market.Read"></section>', encoding="utf-8")
+    (nested / "data.html").write_text(
+        '<a href="../../market.html?lang=en#Market%2ERead">Read</a>'
+        '<a href="https://example.invalid/data">External</a><!-- <img src="stale.svg"> -->',
+        encoding="utf-8",
+    )
+    builder._CheckLinks(tmp_path)
+
+
+@pytest.mark.parametrize(("file", "content", "problem"), [
+    ("market.html", '<a href="#Missing">Read</a>', "Unknown API anchor"),
+    ("market.html", '<img src="missing.svg">', "Missing local target"),
+    ("market.html", '<h6 id="returns">A</h6><h6 id="returns">B</h6>', "Duplicate HTML anchor"),
+    ("market.html", '<a href="../%2E%2E/secret.txt">Outside</a>', "Missing local target"),
+    ("architecture.md", "[Design](adr/missing.md)", "Missing local target"),
+    ("migration.md", "[API](market.html#OldName)", "Unknown API anchor"),
+])
+def test_BrokenPreviewLinks(tmp_path: Path, file: str, content: str, problem: str) -> None:
+    """A missing file or stale HTML fragment must prevent replacement of the good preview."""
+
+    (tmp_path / "secret.txt").touch()
+    directory = tmp_path / "preview" / "ru"
+    directory.mkdir(parents=True)
+    (directory / "market.html").touch()
+    (directory / file).write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=problem):
+        builder._CheckLinks(directory.parent)
+
+
+def test_MissingPrivateDocstring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An omitted helper still requires a source docstring even without a public anchor."""
+
+    package = tmp_path / "example"
+    package.mkdir()
+    (package / "data.py").write_text("def _Read():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "PACKAGE", package)
+
+    with pytest.raises(ValueError, match="Missing source docstrings: .*#_Read"):
+        builder._CheckCoverage(tmp_path)
