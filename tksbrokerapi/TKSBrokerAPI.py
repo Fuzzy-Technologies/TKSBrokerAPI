@@ -104,7 +104,7 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from collections import Counter, defaultdict
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from math import ulp
 from importlib.metadata import version
 from multiprocessing import cpu_count
@@ -173,6 +173,26 @@ def _BankTrustDirectory() -> TemporaryDirectory:
     _WriteBankTrustBundle(directory.name)
 
     return directory
+
+
+def _BondExcelValue(column: str, value: object) -> object:
+    """Give pandas explicit cell types without changing the exact SDK data."""
+
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            return None
+
+        # Preserve out-of-range observations as text instead of silently emitting infinity or zero.
+        if value and not Decimal("2.2250738585072e-308") <= value.copy_abs() <= Decimal("9.99999999999999e307"):
+            return str(value)
+
+        with localcontext(rounding=ROUND_HALF_EVEN):
+            return float(format(value, ".15g"))
+
+    if column in ("issueSize", "issueSizePlan") and type(value) is int and value >= 10**15:
+        return str(value)
+
+    return value
 
 
 def _BondQuoteLabel(points, nominal, *, describe: bool = False) -> str:
@@ -5377,7 +5397,8 @@ class TinkoffBrokerServer:
         Read one order book and coupon calendar per unique bond. Return one row per listing.
 
         :param instruments: One ticker or FIGI, or a list of identifiers.
-        :param xlsx: Write the same columns to the configured workbook.
+        :param xlsx: Write the same columns to the configured workbook. Decimal metrics use
+            numeric cells at 15 significant digits. The returned table keeps full precision.
         :param settlement: Valuation date for the supplied marks and accruals. The default uses
             the UTC observation date. Changing this date does not retrieve historical prices.
         :param legacy_estimates: Add deprecated coupon-only ratios, never effective yields.
@@ -5435,15 +5456,11 @@ class TinkoffBrokerServer:
                     datetime_format=TKS_DATE_TIME_FORMAT,
                     mode="w",
             ) as writer:
-                # Excel only retains fifteen significant decimal digits in a numeric cell.
-                exported = bonds.copy(deep=False)
-
-                for column in ("issueSize", "issueSizePlan"):
-                    if column in bonds:
-                        exported[column] = pd.array([
-                            str(value) if type(value) is int and value >= 10**15 else value
-                            for value in bonds[column]
-                        ], dtype=object)
+                # pandas 2 and 3 disagree on whether a Decimal is a string or a number in Excel.
+                exported = pd.DataFrame(
+                    {name: [_BondExcelValue(name, value) for value in series] for name, series in bonds.items()},
+                    index=bonds.index, dtype=object,
+                )
 
                 exported.to_excel(
                     writer,

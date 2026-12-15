@@ -8,7 +8,7 @@ import json
 import sys
 from copy import deepcopy
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN, localcontext
 from functools import partial
 from itertools import pairwise
 from unittest.mock import Mock, call
@@ -250,6 +250,49 @@ def test_LegacyEstimatesRequireOptIn(bond_api):
     assert row["couponsYield"] == pytest.approx(36500 * 40.64 / 1000 / 182), "Old coupon ratio was repurposed"
     assert row["currentYield"] == pytest.approx(36500 * (40.64 - 29.48) / 992.20 / 50), "Old estimate changed"
     assert abs(row["yield_to_maturity_pct"] - Decimal("14.3655045950")) <= Decimal("1e-8"), "Opt-in changed YTM"
+
+
+@pytest.mark.parametrize(("amount", "expected"), [
+    ("0", 0.0), ("-0.12345678901234567", -0.123456789012346), ("1E+320", "1E+320"),
+    ("1E-320", "1E-320"), ("NaN", None), ("Infinity", None),
+])
+def test_BondExcelRange(amount: str, expected: float | str | None) -> None:
+    """Keep negative yields, true zeros, non-finite and unrepresentable amounts distinct."""
+
+    with localcontext(rounding=ROUND_DOWN):
+        result = TKSBrokerAPI._BondExcelValue("yield_to_maturity_pct", Decimal(amount))
+    assert type(result) is type(expected) and result == expected, "Workbook conversion changed the metric"
+
+
+def test_BondWorkbookNumericCells(bond_api, tmp_path):
+    """Make Excel sorting and arithmetic independent of pandas Decimal conversion."""
+
+    broker, responses = bond_api
+    broker.bondsXLSXFile = str(tmp_path / "typed.xlsx")
+    responses[_SHORT]["listing"].update(issueSize="9007199254740993", issueSizePlan="1500")
+    frame = broker.ExtendBondsData([_SHORT, _LONG], xlsx=True, settlement=_SETTLEMENT, assume_entitled=True)
+    reference = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    assert frame.drop(columns="actualDateTime").equals(reference.drop(columns="actualDateTime")), "Export changed Python values"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True)
+
+    try:
+        sheet = workbook["Extended bonds data"]
+        columns = {cell.value: cell.column for cell in sheet[1]}
+        large = sheet.cell(2, columns["issueSize"])
+        planned = sheet.cell(2, columns["issueSizePlan"])
+        assert large.data_type == "s" and large.value == "9007199254740993", "Issue size lost digits"
+        assert planned.data_type == "n" and planned.value == 1500, "Small issue size became text"
+
+        for i, (_, row) in enumerate(frame.iterrows(), start=2):
+            for name in ("clean_price", "yield_to_maturity_pct"):
+                value = row[name]
+                cell = sheet.cell(i, columns[name])
+                assert isinstance(value, Decimal), f"Python lost Decimal precision for {name}"
+                assert cell.data_type == "n", f"Excel cannot calculate with text in {name}"
+                assert cell.value == float(format(value, ".15g")), f"Wrong precision for {name}"
+
+    finally:
+        workbook.close()
 
 
 def test_BondCliExportsUnavailableReason(bond_api, monkeypatch, tmp_path):
