@@ -1,0 +1,344 @@
+"""Project bond obligations against complete, already normalized portfolio observations.
+
+Volume counts individual securities, including fractional long quantities. Lots can
+change independently and never multiply units again. Payments is the hypothetical
+gross amount at that volume. Only an explicit record snapshot supports entitlement.
+Only posted cash supports a credit, even after an issuer reports a cured default.
+
+>>> from datetime import UTC, datetime
+>>> from tksbrokerapi.connectors.contract import Environment
+>>> from tksbrokerapi.presentation.serialization import SerializeProjection, DeserializeProjection
+>>> account = AccountRef("memory", Environment.SANDBOX, "demo")
+>>> bond = InstrumentRef("memory", NativeIdentifier("uid", "issue-1"))
+>>> today = PortfolioPosition(bond, InstrumentKind.BOND, Decimal(5), Decimal(1))
+>>> record = PortfolioPosition(bond, InstrumentKind.BOND, Decimal(2), Decimal(1))
+>>> holding = PortfolioSnapshot(account, datetime(2026, 12, 15, tzinfo=UTC), (today,))
+>>> earlier = PortfolioSnapshot(account, datetime(2026, 12, 1, tzinfo=UTC), (record,))
+>>> coupon = BondObligation(bond, "c1", date(2026, 12, 12), "coupon", "RUB", Money(10, "RUB"), date(2026, 12, 1))
+>>> view = QueryBondCalendar(holding, [coupon], record_snapshots=[earlier])
+>>> row = DeserializeProjection(SerializeProjection(view.name, view.data))["data"]["rows"][0]
+>>> row["Volume"], row["Payments"], row["gross_entitlement"], row["credited"]
+(Decimal('5'), Decimal('50'), Decimal('20'), None)
+"""
+
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow
+from typing import Literal
+
+from tksbrokerapi.connectors.contract import (
+    AccountRef,
+    InstrumentKind,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
+    PortfolioSnapshot,
+)
+from tksbrokerapi.domain.money import Money
+from tksbrokerapi.ledger import LEDGER_PRECISION
+from tksbrokerapi.projections import Projection
+
+type _Key = tuple[NativeIdentifier, str]
+type _Amounts = dict[str, Decimal | None]
+type _Holdings = dict[NativeIdentifier, Decimal]
+
+
+def _Label(value: str) -> None:
+    """Require a stable identifier or an explicit issuer status."""
+
+    if type(value) is not str or not value or value != value.strip():
+        raise ValueError("expected a nonempty calendar label without surrounding whitespace")
+
+
+def _CheckCash(value: Money) -> None:
+    """Require nonnegative per-security amounts and posted credits."""
+
+    if type(value) is not Money or value.amount < 0:
+        raise ValueError("expected nonnegative money")
+
+
+@dataclass(frozen=True, slots=True)
+class BondObligation:
+    """One reconciled payment per security, keyed by listing and stable event ID.
+
+    Use distinct IDs for coupon and principal even on a shared payment date.
+    Pass a single schedule revision. Preserve unresolved amounts as None with
+    explicit currency. A disputed date cannot establish cash or a record date.
+    Supply a principal cutoff explicitly when the contract uses the payment date.
+    Issuer status is descriptive evidence only, independent of account postings.
+    """
+
+    instrument: InstrumentRef
+    event_id: str
+    payment_date: date
+    kind: Literal["coupon", "principal"]
+    currency: str
+    amount: Money | None
+    record_date: date | None = None
+    issuer_status: str = "scheduled"
+    date_disputed: bool = field(default=False, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Validate one dated leg without guessing a coupon or record date."""
+
+        _Label(self.event_id)
+        _Label(self.issuer_status)
+
+        if (
+            type(self.instrument) is not InstrumentRef or type(self.kind) is not str
+            or self.kind not in ("coupon", "principal")
+        ):
+            raise ValueError("expected a bond listing and a coupon or principal event")
+
+        if type(self.payment_date) is not date or (
+            self.record_date is not None
+            and (type(self.record_date) is not date or self.record_date > self.payment_date)
+        ):
+            raise ValueError("invalid payment or record date")
+
+        if type(self.date_disputed) is not bool or self.date_disputed and (
+            self.amount is not None or self.record_date is not None
+        ):
+            raise ValueError("disputed dates cannot establish payment terms")
+
+        object.__setattr__(self, "currency", Money(0, self.currency).currency)
+
+        if self.amount is not None:
+            _CheckCash(self.amount)
+
+            if self.amount.currency != self.currency:
+                raise ValueError("payment currency differs from the obligation")
+
+
+@dataclass(frozen=True, slots=True)
+class BondCredit:
+    """One posted cash amount for the account, already linked to a calendar event.
+
+    The posting ID is stable across replays and unique within this account.
+    Several distinct postings can represent partial credits for one event.
+    """
+
+    account: AccountRef
+    instrument: InstrumentRef
+    event_id: str
+    posting_id: str
+    credited_on: date
+    amount: Money
+
+    def __post_init__(self) -> None:
+        """Require a dated credit bound to a single provider."""
+
+        _Label(self.event_id)
+        _Label(self.posting_id)
+        _CheckCash(self.amount)
+
+        if (
+            type(self.account) is not AccountRef or type(self.instrument) is not InstrumentRef
+            or self.instrument.provider != self.account.provider or type(self.credited_on) is not date
+        ):
+            raise ValueError("invalid credit scope or posting date")
+
+
+def _Units(snapshot: PortfolioSnapshot, selected: set[NativeIdentifier]) -> _Holdings:
+    """Index complete holdings by primary identity. An absent listing has zero units."""
+
+    units: _Holdings = {}
+
+    for position in snapshot.positions:
+        if type(position) is not PortfolioPosition or type(position.instrument) is not InstrumentRef:
+            raise TypeError("expected normalized positions")
+
+        key = position.instrument.primary
+
+        if key not in selected:
+            continue
+
+        if key in units or position.kind is not InstrumentKind.BOND or position.quantity < 0:
+            raise ValueError("expected one nonnegative bond position per selected listing")
+
+        units[key] = position.quantity
+
+    # Canonicalize only after duplicate checking so two explicit zero rows still conflict.
+    return {key: value for key, value in units.items() if value}
+
+
+def _Records(
+    portfolio: PortfolioSnapshot, selected: set[NativeIdentifier], current: _Holdings,
+    snapshots: Iterable[PortfolioSnapshot],
+) -> dict[date, tuple[datetime, _Holdings]]:
+    """Accept a single unambiguous record observation per UTC date, including replays."""
+
+    records: dict[date, tuple[datetime, _Holdings]] = {}
+
+    for snapshot in snapshots:
+        if (
+            type(snapshot) is not PortfolioSnapshot or snapshot.account != portfolio.account
+            or snapshot.observed_at > portfolio.observed_at
+        ):
+            raise ValueError("record snapshot is outside the account or observation boundary")
+
+        day = snapshot.observed_at.date()
+        units = _Units(snapshot, selected)
+
+        if snapshot.observed_at == portfolio.observed_at and units != current:
+            raise ValueError("conflicting holdings at the same observation time")
+
+        record = snapshot.observed_at, units
+
+        if records.setdefault(day, record) != record:
+            raise ValueError("ambiguous record snapshot for the same date")
+
+    return records
+
+
+def _Credits(
+    portfolio: PortfolioSnapshot, events: dict[_Key, BondObligation], credits: Iterable[BondCredit],
+) -> dict[_Key, list[BondCredit]]:
+    """Deduplicate by account posting before aggregating, never by amount or ticker."""
+
+    seen: dict[str, BondCredit] = {}
+    groups: dict[_Key, list[BondCredit]] = defaultdict(list)
+
+    for credit in credits:
+        if type(credit) is not BondCredit or credit.account != portfolio.account:
+            raise ValueError("credit belongs to another account, provider or environment")
+
+        key = credit.instrument.primary, credit.event_id
+        event = events.get(key)
+
+        if (
+            event is None or credit.amount.currency != event.currency
+            or credit.credited_on > portfolio.observed_at.date()
+            or event.record_date is not None and credit.credited_on < event.record_date
+        ):
+            raise ValueError("credit does not match an observed event, currency or date")
+
+        if credit.posting_id in seen:
+            if credit != seen[credit.posting_id]:
+                raise ValueError("conflicting duplicate posting")
+
+            continue
+
+        seen[credit.posting_id] = credit
+        groups[key].append(credit)
+
+    for group in groups.values():
+        group.sort(key=lambda item: (item.credited_on, item.posting_id))
+
+    return groups
+
+
+def QueryBondCalendar(
+    portfolio: PortfolioSnapshot,
+    obligations: Iterable[BondObligation],
+    *,
+    record_snapshots: Iterable[PortfolioSnapshot] = (),
+    credits: Iterable[BondCredit] = (),
+) -> Projection:
+    """Return all requested obligations, including those absent from current holdings.
+
+    Supply a complete current portfolio and complete snapshots explicitly captured
+    at each applicable record cutoff, using one instant per UTC date and one
+    account. Identical event, posting and snapshot replays count once. Normalize
+    all listings to the same primary namespace and value before calling. Alias or
+    ticker matching is never attempted. Negative quantities and conflicting rows
+    are unsupported. A missing record snapshot is different from an empty one.
+
+    Amounts are exact major units. Missing evidence leaves the respective row
+    and currency total unknown. The credited column sums supplied postings only.
+    Invalid or conflicting observations raise TypeError or ValueError. Arithmetic
+    beyond ledger precision raises a decimal exception instead of rounding.
+    All calculation and rendering inputs are local. No file or broker is accessed.
+    """
+
+    if type(portfolio) is not PortfolioSnapshot or type(portfolio.account) is not AccountRef:
+        raise TypeError("expected a complete account portfolio")
+
+    if any(isinstance(source, (Mapping, str, bytes)) for source in (obligations, record_snapshots, credits)):
+        raise TypeError("expected iterables of normalized observations")
+
+    events: dict[_Key, BondObligation] = {}
+
+    for event in obligations:
+        if type(event) is not BondObligation or event.instrument.provider != portfolio.account.provider:
+            raise ValueError("obligation belongs to another provider")
+
+        key = event.instrument.primary, event.event_id
+
+        if events.setdefault(key, event) != event:
+            raise ValueError("conflicting revisions of the same bond event")
+
+    selected = {listing for listing, _ in events}
+    current = _Units(portfolio, selected)
+    records = _Records(portfolio, selected, current, record_snapshots)
+    posted = _Credits(portfolio, events, credits)
+    exact = Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])
+    rows = []
+    totals: dict[str, _Amounts] = {}
+
+    for key in sorted(events, key=lambda k: (events[k].payment_date, k[0].namespace, k[0].value, k[1])):
+        event = events[key]
+        listing, event_id = key
+        per_bond = event.amount.amount if event.amount is not None else None
+        volume = current.get(listing, Decimal(0))
+        record_observed_at = None
+        record_volume = None
+        record_date = event.record_date
+
+        if event.date_disputed:
+            status = "date_disputed"
+
+        elif record_date is None:
+            status = "missing_record_date"
+
+        elif record_date > portfolio.observed_at.date():
+            status = "future_record_date"
+
+        elif record_date not in records:
+            status = "missing_record_snapshot"
+
+        else:
+            record_observed_at, holdings = records[record_date]
+            record_volume = holdings.get(listing, Decimal(0))
+            status = "known" if per_bond is not None else "unknown_amount"
+
+        receipts = posted.get(key, [])
+        received = Decimal(0)
+
+        for credit in receipts:
+            received = exact.add(received, credit.amount.amount)
+
+        amounts: _Amounts = {
+            "Payments": exact.multiply(per_bond, volume) if per_bond is not None else None,
+            "gross_entitlement": exact.multiply(per_bond, record_volume)
+            if per_bond is not None and record_volume is not None else None,
+            "credited": received if receipts else None,
+        }
+        bucket = totals.setdefault(event.currency, {})
+
+        for column, amount in amounts.items():
+            previous = bucket.get(column, Decimal(0))
+            bucket[column] = exact.add(previous, amount) if previous is not None and amount is not None else None
+
+        rows.append({
+            "instrument_namespace": listing.namespace, "instrument_id": listing.value,
+            "event_id": event_id, "kind": event.kind, "issuer_status": event.issuer_status,
+            "payment_date": event.payment_date.isoformat(), "date_disputed": event.date_disputed,
+            "record_date": record_date.isoformat() if record_date is not None else None,
+            "record_observed_at": record_observed_at,
+            "currency": event.currency, "amount_per_bond": per_bond,
+            "Volume": volume, "record_volume": record_volume, **amounts,
+            "entitlement_status": status, "credit_status": "posted" if receipts else "unknown",
+            "posting_ids": tuple(credit.posting_id for credit in receipts),
+            "credits": tuple({
+                "posting_id": credit.posting_id, "credited_on": credit.credited_on.isoformat(),
+                "amount": credit.amount.amount,
+            } for credit in receipts),
+        })
+
+    return Projection("bond_calendar", {
+        "provider": portfolio.account.provider, "environment": portfolio.account.environment,
+        "observed_at": portfolio.observed_at, "rows": rows, "totals": totals,
+    })

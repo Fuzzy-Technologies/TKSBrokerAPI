@@ -1,0 +1,266 @@
+"""Verify portfolio units, distinct cash evidence and the wire representation of a bond calendar."""
+
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, Inexact, localcontext
+from typing import Literal, cast
+
+import pytest
+
+from tksbrokerapi.bond_calendar import BondCredit, BondObligation, QueryBondCalendar
+from tksbrokerapi.connectors.contract import (
+    AccountRef,
+    Environment,
+    InstrumentKind,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
+    PortfolioSnapshot,
+)
+from tksbrokerapi.domain.money import Money
+from tksbrokerapi.presentation.serialization import (
+    DeserializeProjection,
+    SerializeProjection,
+)
+from tksbrokerapi.projections import Projection
+
+_ACCOUNT = AccountRef("memory", Environment.SANDBOX, "private-account-id")
+_BOND = InstrumentRef("memory", NativeIdentifier("uid", "one"))
+_POSITION = PortfolioPosition(_BOND, InstrumentKind.BOND, Decimal(5), Decimal(1))
+_CURRENT = PortfolioSnapshot(_ACCOUNT, datetime(2026, 12, 15, 13, tzinfo=UTC), (_POSITION,))
+_RECORD = PortfolioSnapshot(
+    _ACCOUNT, datetime(2026, 12, 1, 16, tzinfo=UTC), (replace(_POSITION, quantity=Decimal(2)),),
+)
+_COUPON = BondObligation(_BOND, "c1", date(2026, 12, 12), "coupon", "rub", Money(10, "RUB"), date(2026, 12, 1))
+_CREDIT = BondCredit(_ACCOUNT, _BOND, "c1", "post-1", date(2026, 12, 14), Money("10.50", "RUB"))
+
+
+def _Rows(view: Projection) -> tuple[Mapping[str, object], ...]:
+    """Read calendar rows directly without a renderer or decimal conversion."""
+
+    return cast(tuple[Mapping[str, object], ...], view.data["rows"])
+
+
+@pytest.mark.parametrize("output", ["json", "yaml", "xml", "csv"])
+@pytest.mark.parametrize("lots", [0, 3])
+def test_PortfolioUnitsAndExport(output: str, lots: int) -> None:
+    """Compare an empty position and several lots of ten securities through each structured export."""
+
+    positions = (replace(_POSITION, quantity=Decimal(10 * lots), lots=Decimal(lots)),) if lots else ()
+    view = QueryBondCalendar(replace(_CURRENT, positions=positions), iter([_COUPON]), record_snapshots=[_RECORD])
+    wire = SerializeProjection(view.name, view.data, format=output)
+    exported = DeserializeProjection(wire, format=output)["data"]
+
+    assert _ACCOUNT.account_id not in wire, "a private account identifier leaked into the calendar"
+    assert exported["totals"] == view.data["totals"], "the wire format changed the totals"
+
+    for row in (_Rows(view)[0], exported["rows"][0]):
+        assert row["Volume"] == Decimal(10 * lots), "reported lots replaced security units"
+        assert row["Payments"] == Decimal(100 * lots), "the coupon was scaled by the lot size twice"
+        assert row["payment_date"] == "2026-12-12", "the issuer date shifted during export"
+        assert row["record_observed_at"] == _RECORD.observed_at, "the record observation was lost"
+        assert row["gross_entitlement"] == Decimal(20), "a sale or purchase changed a historical entitlement"
+        assert row["credited"] is None, "a scheduled amount became a cash receipt"
+
+
+def test_IndependentQuantitiesAndReplays() -> None:
+    """Calculate five current and two eligible units even if lots stay constant and observations repeat."""
+
+    view = QueryBondCalendar(_CURRENT, [_COUPON, _COUPON], record_snapshots=[_RECORD, _RECORD])
+    row, = _Rows(view)
+
+    assert (row["Volume"], row["Payments"]) == (Decimal(5), Decimal(50)), "current gross is incorrect"
+    assert (row["record_volume"], row["gross_entitlement"]) == (Decimal(2), Decimal(20)), "wrong record units"
+    assert row["entitlement_status"] == "known" and row["credit_status"] == "unknown", "evidence was mixed"
+    assert view.data["totals"] == {"RUB": {"Payments": 50, "gross_entitlement": 20, "credited": None}}, (
+        "a repeated observation contributed twice"
+    )
+
+
+@pytest.mark.parametrize(("event", "status"), [
+    (_COUPON, "missing_record_snapshot"),
+    (replace(_COUPON, record_date=None), "missing_record_date"),
+    (replace(_COUPON, payment_date=date(2027, 1, 3), record_date=date(2027, 1, 1)), "future_record_date"),
+    (replace(_COUPON, amount=None, record_date=None, date_disputed=True), "date_disputed"),
+])
+def test_UnresolvedEntitlement(event: BondObligation, status: str) -> None:
+    """Preserve the reason for incomplete evidence even when the issuer declares a successful cure."""
+
+    view = QueryBondCalendar(_CURRENT, [replace(event, issuer_status="cured")])
+    row, = _Rows(view)
+
+    assert row["entitlement_status"] == status, "a missing or disputed date disappeared"
+    assert row["record_volume"] is row["gross_entitlement"] is row["credited"] is None, "unknown became zero"
+    assert row["Payments"] == (None if event.date_disputed else 50), "current projection used record evidence"
+    assert row["issuer_status"] == "cured", "issuer evidence was lost"
+
+
+def test_EmptyRecordAndUnknownCoupon() -> None:
+    """Distinguish a known zero entitlement from an unresolved coupon in the same currency."""
+
+    unknown = replace(_COUPON, event_id="c2", amount=None, issuer_status="unrecognized")
+    view = QueryBondCalendar(_CURRENT, [unknown, _COUPON], record_snapshots=[replace(_RECORD, positions=())])
+    first, second = _Rows(view)
+
+    assert first["gross_entitlement"] == Decimal(0), "an empty record was treated as unavailable"
+    assert second["issuer_status"] == "unrecognized", "an unknown issuer status was overwritten"
+    assert second["entitlement_status"] == "unknown_amount", "missing amount was not identified"
+    assert second["Payments"] is second["gross_entitlement"] is None, "missing coupon became a zero"
+    assert view.data["totals"] == {"RUB": dict.fromkeys(("Payments", "gross_entitlement", "credited"))}, (
+        "partial sums were reported as complete currency totals"
+    )
+
+
+def test_CreditsAndCurrencies() -> None:
+    """Separate namespaces and currencies and count a delayed partial posting only once."""
+
+    other = InstrumentRef("memory", NativeIdentifier("isin", "one"))
+    position = replace(_POSITION, instrument=other, quantity=Decimal("3.5"), lots=None)
+    portfolio = replace(_CURRENT, positions=(_POSITION, position))
+    principal = replace(_COUPON, kind="principal", event_id="p1", amount=Money(100, "RUB"))
+    foreign = replace(_COUPON, instrument=other, currency="usd", amount=Money("1.2345", "USD"))
+    later = replace(_CREDIT, posting_id="post-2", credited_on=date(2026, 12, 15), amount=Money("7.61", "RUB"))
+    principal_credit = replace(_CREDIT, posting_id="post-3", event_id="p1", amount=Money(200, "RUB"))
+
+    with localcontext(prec=2):
+        view = QueryBondCalendar(
+            portfolio, [foreign, principal, _COUPON], record_snapshots=[_RECORD],
+            credits=iter([later, _CREDIT, later, principal_credit]),
+        )
+
+    dollar, coupon, repayment = _Rows(view)
+
+    assert dollar["Volume"] == Decimal("3.5") and dollar["credited"] is None, "listings were conflated"
+    assert coupon["credited"] == Decimal("18.11"), "partial credits were rounded, omitted or duplicated"
+    assert coupon["posting_ids"] == ("post-1", "post-2"), "posting order depends on input order"
+    assert repayment["kind"] == "principal" and repayment["credited"] == 200, "principal became coupon cash"
+    assert view.data["totals"] == {
+        "RUB": {"Payments": 550, "gross_entitlement": 220, "credited": Decimal("218.11")},
+        "USD": {"Payments": Decimal("4.32075"), "gross_entitlement": 0, "credited": None},
+    }, "cash was rounded, converted or lost across currencies"
+
+
+def test_RecordBoundaryAndRevisions() -> None:
+    """Reject ambiguous snapshots while allowing changes later on the same UTC day."""
+
+    coupon = replace(_COUPON, record_date=_CURRENT.observed_at.date(), payment_date=date(2027, 1, 1))
+    earlier = replace(_RECORD, observed_at=_CURRENT.observed_at - timedelta(seconds=1))
+    view = QueryBondCalendar(_CURRENT, [coupon], record_snapshots=[earlier])
+
+    assert _Rows(view)[0]["gross_entitlement"] == 20, "the current position replaced an earlier record"
+
+    with pytest.raises(ValueError, match="same observation time"):
+        QueryBondCalendar(_CURRENT, [coupon], record_snapshots=[replace(earlier, observed_at=_CURRENT.observed_at)])
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        QueryBondCalendar(_CURRENT, [coupon], record_snapshots=[earlier, _CURRENT])
+
+    with pytest.raises(ValueError, match="revisions"):
+        QueryBondCalendar(_CURRENT, [_COUPON, replace(_COUPON, amount=Money(11, "RUB"))])
+
+
+@pytest.mark.parametrize("account", [
+    replace(_ACCOUNT, environment=Environment.LIVE),
+    replace(_ACCOUNT, account_id="second-account"),
+])
+def test_AccountScope(account: AccountRef) -> None:
+    """Reject foreign evidence before deduplication, including the same posting ID on a different account."""
+
+    with pytest.raises(ValueError, match="account"):
+        QueryBondCalendar(_CURRENT, [_COUPON], record_snapshots=[replace(_RECORD, account=account)])
+
+    with pytest.raises(ValueError, match="account"):
+        QueryBondCalendar(_CURRENT, [_COUPON], credits=[_CREDIT, replace(_CREDIT, account=account)])
+
+
+@pytest.mark.parametrize("credit", [
+    replace(_CREDIT, event_id="missing"),
+    replace(_CREDIT, amount=Money(1, "USD")),
+    replace(_CREDIT, credited_on=date(2026, 12, 16)),
+    replace(_CREDIT, credited_on=date(2026, 11, 30)),
+    replace(_CREDIT, amount=Money(11, "RUB")),
+])
+def test_InvalidCredit(credit: BondCredit) -> None:
+    """Require a matching event, posting identity, currency and observation window."""
+
+    with pytest.raises(ValueError, match="credit|posting"):
+        QueryBondCalendar(_CURRENT, [_COUPON], credits=[_CREDIT, credit])
+
+
+@pytest.mark.parametrize("positions", [
+    (_POSITION, _POSITION),
+    (replace(_POSITION, quantity=Decimal(0)),) * 2,
+    (replace(_POSITION, kind=InstrumentKind.UNKNOWN),),
+    (replace(_POSITION, quantity=Decimal(-1)),),
+])
+def test_UnsupportedPosition(positions: tuple[PortfolioPosition, ...]) -> None:
+    """Do not silently treat an ambiguous holding, unknown kind or short position as empty."""
+
+    with pytest.raises(ValueError, match="bond position"):
+        QueryBondCalendar(replace(_CURRENT, positions=positions), [_COUPON])
+
+
+def test_InvalidTerms() -> None:
+    """Reject malformed dates, inconsistent cash, foreign obligations and inexact arithmetic."""
+
+    with pytest.raises(ValueError, match="label"):
+        replace(_COUPON, event_id=" ")
+
+    with pytest.raises(ValueError, match="currency"):
+        replace(_COUPON, amount=Money(10, "USD"))
+
+    with pytest.raises(ValueError, match="nonnegative"):
+        replace(_CREDIT, amount=Money(-10, "RUB"))
+
+    with pytest.raises(ValueError, match="date"):
+        replace(_COUPON, record_date=date(2026, 12, 13))
+
+    with pytest.raises(ValueError, match="disputed"):
+        replace(_COUPON, date_disputed=True)
+
+    with pytest.raises(ValueError, match="provider"):
+        QueryBondCalendar(_CURRENT, [replace(_COUPON, instrument=replace(_BOND, provider="other"))])
+
+    with pytest.raises(Inexact):
+        QueryBondCalendar(_CURRENT, [replace(_COUPON, amount=Money("1." + "2" * 100, "RUB"))])
+
+
+def test_EmptyAndExplicitZero() -> None:
+    """Compare equivalent zero observations only after excluding unrelated holdings."""
+
+    share = replace(
+        _POSITION, instrument=InstrumentRef("memory", NativeIdentifier("uid", "stock")), kind=InstrumentKind.SHARE,
+    )
+    empty = replace(_CURRENT, positions=(share,))
+    zero = replace(_CURRENT, positions=(replace(_POSITION, quantity=Decimal(0), lots=Decimal(0)),))
+    event = replace(_COUPON, record_date=empty.observed_at.date(), payment_date=date(2027, 1, 1))
+    row, = _Rows(QueryBondCalendar(empty, [event], record_snapshots=[zero]))
+
+    assert row["Volume"] == row["record_volume"] == Decimal(0), "an explicit zero disagrees with absence"
+    assert row["Payments"] == row["gross_entitlement"] == Decimal(0), "known zero became unresolved"
+    assert _Rows(QueryBondCalendar(empty, [])) == (), "a non-bond generated an unsolicited event"
+
+
+def test_FutureAndMalformedEvidence() -> None:
+    """Do not manufacture empty observations from malformed sources or cross the as-of boundary."""
+
+    future = replace(_RECORD, observed_at=datetime(2027, 1, 1, tzinfo=UTC))
+
+    with pytest.raises(ValueError, match="observation boundary"):
+        QueryBondCalendar(_CURRENT, [_COUPON], record_snapshots=[future])
+
+    with pytest.raises(ValueError, match="coupon or principal"):
+        replace(_COUPON, kind=cast(Literal["coupon"], "other"))
+
+    with pytest.raises(ValueError, match="credit scope"):
+        replace(_CREDIT, account=replace(_ACCOUNT, provider="unrelated"))
+
+    with pytest.raises(TypeError, match="normalized observations"):
+        QueryBondCalendar(_CURRENT, cast(list[BondObligation], ""))
+
+    with pytest.raises(TypeError, match="account portfolio"):
+        QueryBondCalendar(cast(PortfolioSnapshot, _RECORD.positions), [])
+
+    with pytest.raises(TypeError, match="normalized positions"):
+        QueryBondCalendar(replace(_CURRENT, positions=(cast(PortfolioPosition, _COUPON),)), [_COUPON])
