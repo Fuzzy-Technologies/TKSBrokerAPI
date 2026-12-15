@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from random import Random
+from typing import cast
 
 from fuzzyroutines.presets import CreateUniversalFuzzyScale, UniversalFuzzyScalePolicy
 
@@ -139,7 +140,9 @@ def _State(row: Evidence, as_of: datetime, archive: ArchiveRecord | None) -> str
     ):
         raise ValueError("Invalid evidence specification")
 
-    times = (row.available_at, row.effective_at, row.published_at, row.retrieved_at)
+    times: tuple[datetime | None, ...] = (
+        row.available_at, row.effective_at, row.published_at, row.retrieved_at,
+    )
 
     if any(not _Aware(time) for time in times if time is not None):
         raise ValueError("Observation timestamps require explicit offsets")
@@ -175,10 +178,12 @@ def _Substitutions(policy: Policy, states: dict[str, str], as_of: datetime) -> d
     if policy.mode in ("Strict", "Adaptive") and not policy.fills:
         return {}
 
+    issued_at = policy.issued_at
+
     if (
         policy.mode not in ("Custom", "Conservative")
         or not all(isinstance(item, str) and item.strip() for item in (policy.revision, policy.author, policy.rationale))
-        or not _Aware(policy.issued_at) or policy.issued_at > as_of
+        or issued_at is None or not _Aware(issued_at) or issued_at > as_of
     ):
         raise ValueError("Invalid policy or missing policy provenance")
 
@@ -238,7 +243,9 @@ def _Estimate(
         default or not coverage or not usable_mass or (mode == "Strict" and critical)
         or (mode == "Conservative" and usable_mass < 1)
     )
-    score = None if blocked else sum(value * usable[key] for key, value in redistributed.items())
+    score = None if blocked else sum(
+        (value * usable[key] for key, value in redistributed.items()), Fraction(),
+    )
 
     return Estimate(original, redistributed, coverage, usable_mass, bounds, score, tuple(warnings))
 
@@ -272,7 +279,9 @@ def Evaluate(
     default = any(
         row.field == "payment_status" and row.raw == "default" and states[row.field] != "future" for row in rows
     )
-    observed = {row.field: row.points for row in rows if states[row.field] in _OBSERVED}
+    observed: dict[str, int] = {
+        row.field: cast(int, row.points) for row in rows if states[row.field] in _OBSERVED
+    }
     fills = _Substitutions(policy, states, as_of)
     usable = observed | fills
     critical = _REQUIRED - observed.keys()
@@ -308,7 +317,7 @@ def Profile(name: str) -> tuple[Evidence, ...]:
     if name not in ("FULL", "SPARSE"):
         raise ValueError("Unknown provider profile")
 
-    rows = (
+    rows: tuple[tuple[str, str, object, int, str], ...] = (
         ("issuer_rating", "credit", "A", 30, "agency-A"),
         ("agency_rating", "credit", "BBB", 70, "agency-A"),
         ("turnover", "liquidity", Decimal("123456.78"), 85, "venue"),
@@ -320,7 +329,8 @@ def Profile(name: str) -> tuple[Evidence, ...]:
     )
     full = tuple(
         Evidence(
-            *row, _AVAILABLE, _EXPIRY, effective_at=datetime.fromisoformat("2026-12-14T12:00Z"),
+            row[0], row[1], row[2], row[3], row[4], _AVAILABLE, _EXPIRY,
+            effective_at=datetime.fromisoformat("2026-12-14T12:00Z"),
             published_at=datetime.fromisoformat("2026-12-14T12:01Z"),
             retrieved_at=datetime.fromisoformat("2026-12-14T12:03Z"), security_id="DEMO-BOND-1", revision=1,
         )
@@ -349,8 +359,8 @@ def Experiment() -> str:
     """Return a deterministic comparison against a complete 30-point reference instrument."""
 
     full = Profile("FULL")
-    ranked = sorted(full, key=lambda row: -row.points)
-    baseline = Evaluate(full, BUDGETS, AS_OF, Policy("Adaptive")).total.score
+    ranked = sorted(full, key=lambda row: -cast(int, row.points))
+    baseline = cast(Fraction, Evaluate(full, BUDGETS, AS_OF, Policy("Adaptive")).total.score)
     cases = {"FULL": full, "SPARSE": Profile("SPARSE")}
 
     for count in range(1, len(full) + 1):
@@ -362,8 +372,12 @@ def Experiment() -> str:
 
     random_loss = Random(391).sample(range(len(full)), 3)
     cases["random"] = tuple(replace(row, state="omitted") if i in random_loss else row for i, row in enumerate(full))
-    cases["stale"] = tuple(replace(row, expires_at=AS_OF) if row.points >= 70 else row for row in full)
-    cases["selective"] = tuple(replace(row, state="omitted") if row.points >= 70 else row for row in full)
+    cases["stale"] = tuple(
+        replace(row, expires_at=AS_OF) if row.points is not None and row.points >= 70 else row for row in full
+    )
+    cases["selective"] = tuple(
+        replace(row, state="omitted") if row.points is not None and row.points >= 70 else row for row in full
+    )
     output = ["case observed usable adaptive level drift down reversal strict upper conservative warnings comparable"]
 
     for name, rows in cases.items():
@@ -378,8 +392,9 @@ def Experiment() -> str:
             _Level(score), score - baseline, int(_LEVELS.index(_Level(score)) < _LEVELS.index(_Level(baseline))),
             int((score - 30) * (baseline - 30) < 0),
         )
+        upper = None if total.bounds is None else total.bounds[1]
         fields = (
-            name, total.observed, conservative.usable, score, *changes, strict.score, total.bounds[1],
+            name, total.observed, conservative.usable, score, *changes, strict.score, upper,
             conservative.score, ",".join(total.warnings) or "-", total.Comparable,
         )
         output.append(" ".join("-" if value is None else str(value) for value in fields))
