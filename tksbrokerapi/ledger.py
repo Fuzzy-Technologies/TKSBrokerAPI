@@ -23,6 +23,9 @@ from decimal import (
 )
 from enum import StrEnum
 from fractions import Fraction
+from typing import TypeGuard
+
+LEDGER_PRECISION = 80
 
 
 class UnresolvedHistory(ValueError):
@@ -113,10 +116,70 @@ class Ledger:
     movements: tuple[Movement, ...]
     totals: tuple[CurrencyTotal, ...]
 
+    def CheckCash(self) -> None:
+        """Check the account, signed components and totals in one pass over normalized movements.
+
+        This validates internal consistency before reporting. It cannot certify
+        that a provider supplied every event or the correct historical terms.
+        """
+
+        _CheckIdentity(self.account_id, "account")
+
+        if type(self.movements) is not tuple or type(self.totals) is not tuple:
+            raise UnresolvedHistory("ledger requires immutable movements and totals")
+
+        context = _ExactContext()
+        totals: dict[str, CurrencyTotal] = {}
+        instruments: dict[str, str] = {}
+        sides: dict[str, PostingKind] = {}
+        seen: set[tuple[str, PostingKind, str]] = set()
+
+        for movement in self.movements:
+            if not isinstance(movement, Movement):
+                raise UnresolvedHistory("invalid ledger movement")
+
+            posting = movement.posting
+            key = _PostingKey(posting, self.account_id, instruments, sides)
+
+            if key in seen:
+                raise UnresolvedHistory("reconciled movements must have unique event identities")
+
+            seen.add(key)
+            _UTC(posting.occurred_at)
+
+            if type(movement.source_ids) is not tuple or posting.operation_id not in movement.source_ids:
+                raise UnresolvedHistory("missing posting evidence")
+
+            for source in movement.source_ids:
+                _CheckIdentity(source, "source")
+
+            if len(set(movement.source_ids)) != len(movement.source_ids):
+                raise UnresolvedHistory("duplicate posting evidence")
+
+            if movement.lot_size is not None and (
+                type(movement.lot_size) is not int or movement.lot_size < 1 or posting.kind is PostingKind.FEE
+            ):
+                raise UnresolvedHistory("invalid historical lot size")
+
+            amounts = movement.clean, movement.accrued, movement.amount
+
+            if not all(_Amount(value) for value in amounts) or amounts != _ApplyCash(posting, totals, context):
+                raise UnresolvedHistory("ledger movement disagrees with posted cash")
+
+        for total in self.totals:
+            if not isinstance(total, CurrencyTotal) or not all(
+                _Amount(value) for value in (total.clean, total.accrued, total.amount)
+            ) or (total.posted_fees is not None and not _Amount(total.posted_fees)):
+                raise UnresolvedHistory("invalid ledger cash totals")
+
+        if self.totals != tuple(totals[key] for key in sorted(totals)):
+            raise UnresolvedHistory("ledger totals disagree with posted cash")
+
     def ConvertCash(self, target: str, rates: Mapping[tuple[str, str], Decimal]) -> Decimal:
         """Convert signed net cash using direct target units per source unit at one valuation time."""
 
         _CheckCurrency(target)
+        self.CheckCash()
         context = _ExactContext()
         result = Decimal(0)
 
@@ -163,10 +226,10 @@ def MeasurePerformance(currency: str, cost: Decimal, value: Decimal) -> Performa
 def _ExactContext() -> Context:
     """Reject precision loss instead of rounding a signed cash movement."""
 
-    return Context(prec=80, traps=[Inexact, InvalidOperation, Overflow])
+    return Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])
 
 
-def _Amount(value: object) -> bool:
+def _Amount(value: object) -> TypeGuard[Decimal]:
     """Reject missing, inexact or non-finite amounts."""
 
     return isinstance(value, Decimal) and value.is_finite()
@@ -191,16 +254,23 @@ def _UTC(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+def _CheckIdentity(key: object, field_name: str) -> None:
+    """Reject ambiguous scope keys instead of silently normalizing provider IDs."""
+
+    if not isinstance(key, str) or not key or key != key.strip():
+        raise UnresolvedHistory(f"missing or padded {field_name} identity")
+
+
 def _CheckPosting(posting: Posting, account_id: str) -> None:
     """Validate identities, payment signs and accrued-interest semantics."""
 
     if not isinstance(posting, Posting) or posting.account_id != account_id:
         raise UnresolvedHistory("posting does not belong to this account")
 
-    for key in (posting.order_key, posting.event_key, posting.instrument_id, posting.operation_id):
-        if not isinstance(key, str) or not key or key != key.strip():
-            raise UnresolvedHistory("missing order, event, instrument or source identity")
-
+    _CheckIdentity(posting.order_key, "order")
+    _CheckIdentity(posting.event_key, "event")
+    _CheckIdentity(posting.instrument_id, "instrument")
+    _CheckIdentity(posting.operation_id, "source")
     _CheckCurrency(posting.currency)
 
     if not isinstance(posting.kind, PostingKind) or not _Amount(posting.payment):
@@ -208,6 +278,9 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
 
     if type(posting.units) is not int or not _Amount(posting.accrued_interest) or posting.accrued_interest < 0:
         raise ValueError("invalid units or accrued interest")
+
+    if posting.accrued_in_payment is not None and type(posting.accrued_in_payment) is not bool:
+        raise UnresolvedHistory("accrued interest treatment must be boolean when supplied")
 
     if posting.kind is PostingKind.FEE:
         if posting.units or posting.accrued_interest or posting.payment > 0:
@@ -221,11 +294,27 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
         raise ValueError("execution needs positive units and a payment signed by side")
 
     if posting.accrued_interest:
-        if type(posting.accrued_in_payment) is not bool:
+        if posting.accrued_in_payment is None:
             raise UnresolvedHistory("unknown treatment of accrued interest in executed payment")
 
         if posting.accrued_in_payment and posting.payment.copy_abs() < posting.accrued_interest:
             raise ValueError("accrued interest exceeds gross consideration")
+
+
+def _PostingKey(
+    posting: Posting, account_id: str, instruments: dict[str, str], sides: dict[str, PostingKind],
+) -> tuple[str, PostingKind, str]:
+    """Apply the same order identity constraints to raw events and reconstructed movements."""
+
+    _CheckPosting(posting, account_id)
+
+    if instruments.setdefault(posting.order_key, posting.instrument_id) != posting.instrument_id:
+        raise UnresolvedHistory("the same order refers to multiple instruments")
+
+    if posting.kind is not PostingKind.FEE and sides.setdefault(posting.order_key, posting.kind) != posting.kind:
+        raise UnresolvedHistory("the same order cannot be both a purchase and a sale")
+
+    return posting.order_key, posting.kind, posting.event_key
 
 
 def _LotSize(posting: Posting, terms: tuple[LotPeriod, ...]) -> int | None:
@@ -245,17 +334,53 @@ def _LotSize(posting: Posting, terms: tuple[LotPeriod, ...]) -> int | None:
     return next(iter(sizes), None)
 
 
+def _ApplyCash(
+    event: Posting, totals: dict[str, CurrencyTotal], context: Context,
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Accumulate exactly one signed posting and return its clean, accrued and net cash."""
+
+    currency = event.currency
+    zero = Decimal(0)
+    total = totals.get(currency, CurrencyTotal(currency, zero, zero, None, zero))
+    fees = total.posted_fees
+    accrued = event.accrued_interest.copy_negate() if event.kind is PostingKind.BUY else event.accrued_interest
+
+    if event.kind is PostingKind.FEE:
+        clean = zero
+        amount = event.payment
+        fees = context.add(fees if fees is not None else zero, amount)
+
+    else:
+        clean = context.subtract(event.payment, accrued) if event.accrued_in_payment else event.payment
+        amount = context.add(clean, accrued)
+
+    totals[currency] = CurrencyTotal(
+        currency, context.add(total.clean, clean), context.add(total.accrued, accrued),
+        fees, context.add(total.amount, amount),
+    )
+
+    return clean, accrued, amount
+
+
 def ReconcileLedger(
     account_id: str, postings: Iterable[Posting], *, lot_history: Iterable[LotPeriod] = (),
 ) -> Ledger:
     """Combine overlapping windows, rejecting incomplete identities and contradictory postings."""
 
-    if not isinstance(account_id, str) or not account_id.strip():
-        raise ValueError("an account scope is required")
+    _CheckIdentity(account_id, "account")
+
+    for rows, name in ((postings, "postings"), (lot_history, "lot periods")):
+        if not isinstance(rows, Iterable) or isinstance(rows, (Mapping, str, bytes, bytearray, memoryview)):
+            raise UnresolvedHistory(f"expected a stream of normalized {name}")
 
     terms = tuple(lot_history)
 
     for period in terms:
+        if not isinstance(period, LotPeriod):
+            raise UnresolvedHistory("expected a historical lot period")
+
+        _CheckIdentity(period.instrument_id, "lot instrument")
+
         if type(period.lot_size) is not int or period.lot_size <= 0 or _UTC(period.start) >= _UTC(period.end):
             raise ValueError("a lot period needs positive size and increasing boundaries")
 
@@ -265,16 +390,8 @@ def ReconcileLedger(
     evidence: dict[tuple[str, PostingKind, str], set[str]] = {}
 
     for posting in postings:
-        _CheckPosting(posting, account_id)
+        key = _PostingKey(posting, account_id, instruments, sides)
         posting = replace(posting, occurred_at=_UTC(posting.occurred_at))
-
-        if instruments.setdefault(posting.order_key, posting.instrument_id) != posting.instrument_id:
-            raise UnresolvedHistory("the same order refers to multiple instruments")
-
-        if posting.kind is not PostingKind.FEE and sides.setdefault(posting.order_key, posting.kind) != posting.kind:
-            raise UnresolvedHistory("the same order cannot be both a purchase and a sale")
-
-        key = (posting.order_key, posting.kind, posting.event_key)
         previous = events.get(key)
 
         if previous is not None and posting != previous:
@@ -288,28 +405,10 @@ def ReconcileLedger(
     context = _ExactContext()
     movements = []
     totals: dict[str, CurrencyTotal] = {}
-    zero = Decimal(0)
 
     for key in sorted(events, key=lambda key: (_UTC(events[key].occurred_at), key)):
         event = events[key]
-        currency = event.currency
-        total = totals.get(currency, CurrencyTotal(currency, zero, zero, None, zero))
-        fees = total.posted_fees
-        accrued = event.accrued_interest.copy_negate() if event.kind is PostingKind.BUY else event.accrued_interest
-
-        if event.kind is PostingKind.FEE:
-            clean = zero
-            amount = event.payment
-            fees = context.add(fees if fees is not None else zero, amount)
-
-        else:
-            clean = context.subtract(event.payment, accrued) if event.accrued_in_payment else event.payment
-            amount = context.add(clean, accrued)
-
+        clean, accrued, amount = _ApplyCash(event, totals, context)
         movements.append(Movement(event, tuple(sorted(evidence[key])), clean, accrued, amount, _LotSize(event, terms)))
-        totals[currency] = CurrencyTotal(
-            currency, context.add(total.clean, clean), context.add(total.accrued, accrued),
-            fees, context.add(total.amount, amount),
-        )
 
     return Ledger(account_id, tuple(movements), tuple(totals[key] for key in sorted(totals)))

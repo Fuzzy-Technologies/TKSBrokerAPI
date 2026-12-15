@@ -2,10 +2,41 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+
+def test_TotalCashBalanceIsNotAMarginShortfall(tmp_path):
+    """Keep broker margin difference and account cash separate in Python and Markdown."""
+
+    client = Mock(spec=TinkoffBrokerServer)
+    client.accountId = "selected"
+    client.userInfoFile = str(tmp_path / "report.md")
+    client.useHTMLReports = False
+    fields = dict.fromkeys(("type", "name", "status", "access", "opened", "closed"), "test")
+    client.OverviewAccounts.return_value = {"stat": {"selected": fields, "other": fields}, "rawAccounts": {}}
+    client.Overview.return_value = {"stat": {"funds": {"rub": {"total": 100, "free": 80}}}}
+    client.RequestUserInfo.return_value = {}
+    client.RequestTariffLimits.return_value = {}
+    client.RequestMarginStatus.return_value = {
+        "liquidPortfolio": {"currency": "rub", "units": "100", "nano": 0},
+        "startingMargin": {"currency": "rub", "units": "100", "nano": 0},
+        "amountOfMissingFunds": {"currency": "rub", "units": "0", "nano": 0},
+        "fundsSufficiencyLevel": {"units": "1", "nano": 0},
+    }
+
+    margins = TinkoffBrokerServer.OverviewUserInfo(client, onlyFiles=True)["stat"]["margins"]
+    assert margins["selected"]["missing"] == 100, "The historical cash key must include reserved funds"
+    assert margins["other"]["missing"] is None, "A foreign account inherited the selected balance"
+    assert margins["selected"]["diff"] == 0, "A confirmed zero margin difference disappeared"
+    report = Path(client.userInfoFile).read_text(encoding="utf-8")
+    lines = [line.split("|")[2].strip() for line in report.splitlines() if "Total cash balance:" in line]
+    assert lines == ["100.00 rub", "n/a"], "A positive cash balance was labelled as a deficit"
+    assert "Not covered funds" not in report, "The legacy label still implies a margin shortfall"
+    assert "Margin difference:" in report, "The broker's margin difference label changed"
 
 
 def test_UserReportKeepsMarginDataAccountScoped(tmp_path, monkeypatch):
