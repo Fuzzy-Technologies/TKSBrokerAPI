@@ -25,11 +25,17 @@ result remains `unresolved` even when the fills equal or exceed the target. A
 working order can still fill again. Native `completed` and `overfilled` outcomes
 therefore remain unavailable until the contract carries terminal state evidence.
 
-This contract intentionally does not choose semantics for T-Invest
-`ReplaceOrder`. Its public field description says only “quantity of lots” and
-does not establish how a partially filled original is accounted for. The
-T-Invest adapter remains blocked until provider evidence or an owner decision
-fixes that meaning. No adapter may silently pass the portable target through.
+T-Invest must declare `cancel_repost`, not `native`. Its official API
+[implementation note](https://github.com/Tinkoff/investAPI/issues/368#issuecomment-1424403472)
+states that `ReplaceOrder` is sequential cancellation plus order creation and
+is not a transaction. The current
+[protocol](https://github.com/Tinkoff/investAPI/blob/main/src/docs/contracts/orders.proto)
+returns an ordinary `PostOrderResponse` for the new request; it carries no
+terminal state or fills for the old order. Its `quantity` is therefore the new
+working order quantity, not proof of the caller's total target. A pre-read is
+also insufficient because another fill can arrive before cancellation. The
+safe mapping is the explicit fallback below: cancel, reconcile the old order
+to an exact terminal state, then post only the confirmed remainder.
 
 The fallback has three ordered stages:
 
