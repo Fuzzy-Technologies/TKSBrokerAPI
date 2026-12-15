@@ -1,6 +1,7 @@
 """Check the account discovery CLI against synthetic account data without a transport."""
 
 import os
+import re
 import sys
 from datetime import UTC, datetime
 from io import StringIO
@@ -17,7 +18,7 @@ _MIXED = ("7", _UUID, "123456789012")
 
 
 def _Report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: tuple[str, ...], *, sandbox: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: tuple[str, ...], *, sandbox: bool, name: str = "Demo",
 ) -> str:
     """Run the actual argument parser, console handler and Markdown writer at a fixed instant."""
 
@@ -28,11 +29,11 @@ def _Report(
     client = object.__new__(broker.TinkoffBrokerServer)
     client.server = broker.TKS_SANDBOX_REST_URL if sandbox else broker.TKS_PRODUCTION_REST_URL
     client.userAccountsFile = "accounts.md"
-    client.useHTMLReports = False
+    client.useHTMLReports = name != "Demo"
     client._order_submission_failed = False
     accounts = [
         {
-            "id": account_id, "type": "ACCOUNT_TYPE_TINKOFF", "name": "Demo",
+            "id": account_id, "type": "ACCOUNT_TYPE_TINKOFF", "name": name,
             "status": "ACCOUNT_STATUS_OPEN", "openedDate": "2026-03-01T10:15:00Z",
             "accessLevel": "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS",
         } for account_id in ids
@@ -90,3 +91,21 @@ def test_LiveAccountReportBytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     )
     actual = (tmp_path / "accounts.md").read_bytes()
     assert actual == expected.replace("\n", os.linesep).encode("utf-8"), "live account report changed"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("name", ["Demo | Long", "A|B|C", "A\r\nB | C"])
+def test_AccountNameStaysInOneCell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: bool, name: str,
+) -> None:
+    """Verify visible name and column boundaries in Markdown, console and rendered HTML."""
+
+    source = _Report(tmp_path, monkeypatch, (_UUID if sandbox else "1",), sandbox=sandbox, name=name)
+    rows = [line for line in source.splitlines() if line.startswith("|")]
+    expected = " ".join(name.splitlines())
+    assert len(rows) == 3, "A line break split an account row"
+    columns = re.split(r"(?<!\\)\|", rows[-1])
+    assert len(columns) == 6, "An account name inserted an extra column"
+    assert columns[-2].strip().replace(r"\|", "|") == expected, "Account name changed"
+    html = (tmp_path / "accounts.html").read_text(encoding="utf-8")
+    assert html.count("<td>") == 4 and f"<td>{expected}</td>" in html, "HTML lost a cell or displayed escapes"

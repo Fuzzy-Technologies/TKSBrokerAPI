@@ -5642,7 +5642,8 @@ class TinkoffBrokerServer:
             ]
 
             for account_id, fields in accounts.items():
-                info.append(f"| {account_id:<{id_width}} | {fields['type']:<25} | {fields['status']:<25} | {fields['name']:<30} |\n")
+                name = " ".join(str(fields["name"]).splitlines()).replace("|", r"\|")
+                info.append(f"| {account_id:<{id_width}} | {fields['type']:<25} | {fields['status']:<25} | {name:<30} |\n")
 
             infoText = "".join(info)
 
