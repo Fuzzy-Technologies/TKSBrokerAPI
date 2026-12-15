@@ -71,7 +71,19 @@ with TInvest(token=token, accountId=account, sandbox=True) as trader:
     portfolio = trader.ReadPortfolio()
 ```
 
-All three arguments are explicit. Construction performs no I/O. The context owns the connection and closes it even if the read fails. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows. A failed read raises an error and never changes the selected environment.
+Construction and context entry perform no I/O. The first read verifies the account through `GetAccounts` and binds it for this context. Exit closes the connection even on failure. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows.
+
+An explicit `accountId` wins over `TKS_ACCOUNT_ID` in a supplied `environ=env` mapping. The facade never reads the ambient environment. A stale ID fails without substitution. For token-only discovery use `TInvest(token=token, sandbox=True)`. After the first read, inspect `trader.Selection.status` and the masked `trader.Selection.notice`. On failure, catch `AccountSelectionError` from `tksbrokerapi.account_discovery` and inspect `error.selection`. An unverified directory blocks the portfolio request. Start a new context to retry.
+
+The classic CLI checks `--account-id`, then the process variable `TKS_ACCOUNT_ID`, then the accounts visible to the token. Full and read-only access count equally. With neither selector, a synthetic `tksbrokerapi --sandbox --overview` behaves as follows.
+
+| Open and accessible | stderr | stdout |
+| --- | --- | --- |
+| Zero | `No accessible open account matches the request.` | No report |
+| One | `Auto-selected account ***101. Only one open account is accessible with this token.` | Normal report output |
+| Several | `Multiple accounts are accessible. Run --accounts and specify --account-id or TKS_ACCOUNT_ID.` | No report |
+
+Selection errors exit with 255. No prompt reads stdin. The same selection applies to all classic Overview variants, `--deals`, `--limits` and `--user-info`. The latter reads margin data only for the selected account. `--accounts` remains list-only. Automatic selection never authorizes a trade. Offline snapshot rendering needs no discovery.
 
 ### Try the connector offline
 

@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 import requests
 from test_overview import CashSnapshot
+from tinvest_fixtures import AccountList
 
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.presentation.serialization import (
@@ -41,7 +42,12 @@ def test_PortfolioAndOfflineOverview(tmp_path: Path, monkeypatch: pytest.MonkeyP
         ],
     }).encode()
 
-    with patch.object(requests.Session, "send", return_value=reply) as send:
+    directory = requests.Response()
+    directory.status_code = 200
+    directory._content_consumed = True
+    directory._content = json.dumps(AccountList(snapshot["account_id"])).encode()
+
+    with patch.object(requests.Session, "send", side_effect=[directory, reply]) as send:
         with broker.TInvest(token="synthetic", accountId=snapshot["account_id"], sandbox=True) as trader:
             portfolio = trader.ReadPortfolio()
 
@@ -55,7 +61,7 @@ def test_PortfolioAndOfflineOverview(tmp_path: Path, monkeypatch: pytest.MonkeyP
             broker.Main()
 
         assert result.value.code == 0, "The offline CLI rejected the valued snapshot"
-        send.assert_called_once()
+        assert send.call_count == 2, "Offline CLI changed the discovery and portfolio request count"
 
     data = DeserializeProjection(target.read_text(encoding="utf-8"))["data"]
     assert tuple(

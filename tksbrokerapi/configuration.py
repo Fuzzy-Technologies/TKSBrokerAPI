@@ -89,6 +89,15 @@ class _Session(Protocol):
         ...
 
 
+def _TInvestHeaders(value: str | None) -> dict[str, str]:
+    """Validate a bearer before either account discovery or a bound session acquires resources."""
+
+    if not isinstance(value, str) or not value.isascii() or not value.isprintable() or not value or " " in value:
+        raise RuntimeError("Unable to resolve connector credentials")
+
+    return {"Authorization": f"Bearer {value}"}
+
+
 class Authentication:
     """Resolve provider headers only for the exact connector configuration that owns them."""
 
@@ -112,10 +121,7 @@ class Authentication:
         def ResolveBearer() -> Mapping[str, str]:
             """Build headers at the point of use without exposing credentials to configuration."""
 
-            if not isinstance(value, str) or not value.isascii() or not value.isprintable() or not value or " " in value:
-                raise ValueError("Invalid bearer credential")
-
-            return {"Authorization": f"Bearer {value}"}
+            return _TInvestHeaders(value)
 
         return cls(config, "t-invest", ResolveBearer)
 
