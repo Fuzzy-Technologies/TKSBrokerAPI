@@ -28,11 +28,13 @@ Neither a due date nor a projected payment establishes a personal receipt.
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow
+from itertools import pairwise
 from typing import Literal
 
 from tksbrokerapi.domain.money import CleanBondValue, Money, Quotation
 
 type PaymentKind = Literal["coupon", "principal"]
+type AccruedInterestGap = Literal["missing_amount", "incompatible_convention"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +100,105 @@ class FloatingCouponRate:
     source: str
     vintage: date
     convention: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AccruedInterestObservation:
+    """One sparse accrued-interest total per security, never a generated daily row.
+
+    ``amount`` is the observed total in major currency units. ``None`` remains
+    unavailable; an explicit zero is evidence. ``principal`` records the dated
+    base when known but is not used to manufacture accrual. Basis, convention
+    and rounding are labels supplied by the evidence owner; no rounding occurs.
+    """
+
+    day: date
+    currency: str
+    amount: Money | None
+    principal: Money | None
+    source: str
+    vintage: date
+    basis: str
+    convention: str
+    rounding: str
+
+    def __post_init__(self) -> None:
+        """Require exact dated provenance while preserving missing cash."""
+
+        _Dates(self.day, self.vintage)
+
+        if self.vintage < self.day:
+            raise ValueError("accrued-interest vintage cannot precede its observation")
+
+        if type(self.currency) is not str:
+            raise TypeError("accrued-interest currency must be exact text")
+
+        currency = Money(0, self.currency).currency
+        object.__setattr__(self, "currency", currency)
+
+        if self.amount is not None and (
+            type(self.amount) is not Money
+            or self.amount.currency != currency
+            or self.amount.amount < 0
+        ):
+            raise ValueError("accrued interest must be nonnegative money in its stated currency")
+
+        if self.principal is not None and (
+            type(self.principal) is not Money
+            or self.principal.currency != currency
+            or self.principal.amount <= 0
+        ):
+            raise ValueError("accrued-interest principal must be positive money in its stated currency")
+
+        if any(
+            type(text) is not str or not text.strip() or text != text.strip()
+            for text in (self.source, self.basis, self.convention, self.rounding)
+        ):
+            raise ValueError("accrued-interest provenance and conventions are required")
+
+
+@dataclass(frozen=True, slots=True)
+class AccruedInterestChange:
+    """One change between adjacent observations, without interpolation."""
+
+    start: AccruedInterestObservation
+    end: AccruedInterestObservation
+    elapsed_days: int
+    change: Money | None
+    gap: AccruedInterestGap | None
+
+
+def _AccruedObservationCopy(value: object) -> AccruedInterestObservation:
+    """Revalidate and detach one exact observation at the public boundary."""
+
+    if type(value) is not AccruedInterestObservation:
+        raise TypeError("expected typed accrued-interest observations")
+
+    try:
+        amount = (
+            Money(value.amount.amount, value.amount.currency)
+            if value.amount is not None
+            else None
+        )
+        principal = (
+            Money(value.principal.amount, value.principal.currency)
+            if value.principal is not None
+            else None
+        )
+        return AccruedInterestObservation(
+            day=value.day,
+            currency=value.currency,
+            amount=amount,
+            principal=principal,
+            source=value.source,
+            vintage=value.vintage,
+            basis=value.basis,
+            convention=value.convention,
+            rounding=value.rounding,
+        )
+
+    except AttributeError as error:
+        raise TypeError("incomplete accrued-interest observation") from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +459,64 @@ def BuildFloatingCouponEstimates(
     result = tuple(estimates)
     _Estimates(schedule, valuation, result)
     return result
+
+
+def MeasureAccruedInterestChanges(
+    observations: tuple[AccruedInterestObservation, ...],
+) -> tuple[AccruedInterestChange, ...]:
+    """Compare only adjacent sparse totals, preserving resets and unavailable rows.
+
+    The input order is authoritative and must be strictly increasing. A
+    negative change can identify an observed coupon reset, but this function
+    does not classify it or calculate model accrual. Missing cash and changed
+    basis, convention or rounding produce a gap instead of a numeric delta.
+    Weekend, leap-year and irregular intervals remain one interval each.
+    """
+
+    if type(observations) is not tuple:
+        raise TypeError("expected immutable typed accrued-interest observations")
+
+    validated = tuple(_AccruedObservationCopy(item) for item in observations)
+    changes = []
+    exact = Context(prec=80, traps=[Inexact, InvalidOperation, Overflow])
+
+    for start, end in pairwise(validated):
+        if end.day <= start.day:
+            raise ValueError("accrued-interest observations must be strictly increasing")
+
+        if end.currency != start.currency:
+            raise ValueError("accrued-interest observations cannot mix currencies")
+
+        gap: AccruedInterestGap | None = None
+        change = None
+
+        if start.amount is None or end.amount is None:
+            gap = "missing_amount"
+
+        elif (
+            start.basis != end.basis
+            or start.convention != end.convention
+            or start.rounding != end.rounding
+        ):
+            gap = "incompatible_convention"
+
+        else:
+            change = Money(
+                exact.subtract(end.amount.amount, start.amount.amount),
+                start.currency,
+            )
+
+        changes.append(
+            AccruedInterestChange(
+                start,
+                end,
+                (end.day - start.day).days,
+                change,
+                gap,
+            )
+        )
+
+    return tuple(changes)
 
 
 def _Balances(

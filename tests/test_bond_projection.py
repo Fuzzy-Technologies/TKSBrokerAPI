@@ -7,12 +7,14 @@ from decimal import Decimal, Inexact, localcontext
 import pytest
 
 from tksbrokerapi.bond_cashflows import (
+    AccruedInterestObservation,
     BondMark,
     BondPayment,
     BondSchedule,
     BuildFloatingCouponEstimates,
     CouponEstimate,
     FloatingCouponRate,
+    MeasureAccruedInterestChanges,
     ProjectBondCashFlows,
 )
 from tksbrokerapi.domain.money import Money, Quotation
@@ -250,6 +252,146 @@ def test_FloatingRatePathRequiresImmutableTypedPoints(path):
 
     with pytest.raises(TypeError):
         BuildFloatingCouponEstimates(_FLOATING, valuation=_BUY, path=path)
+
+
+def _Accrued(
+    day: date,
+    amount: str | None,
+    *,
+    currency: str = "RUB",
+    principal: str | None = "1000",
+    vintage: date | None = None,
+    basis: str = "provider total per security",
+    convention: str = "observed, not model accrued",
+    rounding: str = "provider wire precision",
+) -> AccruedInterestObservation:
+    """Build one synthetic sparse observation with explicit provenance."""
+
+    return AccruedInterestObservation(
+        day=day,
+        currency=currency,
+        amount=Money(amount, currency) if amount is not None else None,
+        principal=Money(principal, currency) if principal is not None else None,
+        source="synthetic accrued path/v1",
+        vintage=vintage or day,
+        basis=basis,
+        convention=convention,
+        rounding=rounding,
+    )
+
+
+def test_SparseAccruedInterestChangesPreserveCalendarIntervalsAndReset() -> None:
+    """Compare observed totals without filling weekends, leap days or irregular periods."""
+
+    observations = (
+        _Accrued(date(2024, 2, 28), "28.000000001"),
+        _Accrued(date(2024, 3, 1), "30.000000003"),
+        _Accrued(date(2024, 3, 4), "0"),
+        _Accrued(date(2024, 3, 14), "7.5", principal="700"),
+    )
+    with localcontext() as caller:
+        caller.prec = 2
+        caller.traps[Inexact] = True
+        changes = MeasureAccruedInterestChanges(observations)
+
+    assert [item.elapsed_days for item in changes] == [2, 3, 10], "Sparse dates became a daily series"
+    assert [item.change for item in changes] == [
+        Money("2.000000002", "RUB"),
+        Money("-30.000000003", "RUB"),
+        Money("7.5", "RUB"),
+    ], "Observed accrual changes were rounded, normalized or reset incorrectly"
+    assert all(item.gap is None for item in changes)
+    assert changes[-1].start.principal == Money(1000, "RUB")
+    assert changes[-1].end.principal == Money(700, "RUB"), "A principal revision was overwritten"
+    assert tuple(item.end for item in changes) == observations[1:], "Original observations changed"
+    assert all(item.end is not original for item, original in zip(changes, observations[1:], strict=True))
+
+
+def test_AccruedInterestMissingZeroAndConventionChangesStayDistinct() -> None:
+    """Withhold incomparable deltas while retaining explicit zero and independent points."""
+
+    missing = _Accrued(date(2024, 3, 1), None)
+    zero = _Accrued(date(2024, 3, 4), "0")
+    changed = _Accrued(date(2024, 3, 5), "1", basis="different provider basis")
+    later = _Accrued(date(2024, 3, 6), "2", basis="different provider basis")
+    changes = MeasureAccruedInterestChanges((missing, zero, changed, later))
+
+    assert changes[0].change is None and changes[0].gap == "missing_amount"
+    assert zero.amount == Money(0, "RUB"), "A confirmed zero became missing"
+    assert changes[1].change is None and changes[1].gap == "incompatible_convention"
+    assert changes[2].change == Money(1, "RUB") and changes[2].gap is None
+
+
+@pytest.mark.parametrize("observations", [
+    [_Accrued(_BUY, "1")],
+    (_Accrued(_BUY, "1"), object()),
+    (_Accrued(_BUY, "1"), _Accrued(_BUY, "2")),
+    (_Accrued(_FRIDAY, "1"), _Accrued(_BUY, "2")),
+    (_Accrued(_BUY, "1"), _Accrued(_FRIDAY, "2", currency="USD")),
+])
+def test_AccruedInterestPathRejectsMutableUntypedOrAmbiguousOrder(observations) -> None:
+    """Do not sort, coerce or combine malformed sparse evidence."""
+
+    with pytest.raises((TypeError, ValueError)):
+        MeasureAccruedInterestChanges(observations)
+
+
+def test_AccruedInterestChangeRejectsLossOfExactDecimalEvidence() -> None:
+    """Never round an observed delta to the model's explicit precision boundary."""
+
+    observations = (
+        _Accrued(_BUY, "0"),
+        _Accrued(_FRIDAY, "8" * 81),
+    )
+
+    with pytest.raises(Inexact):
+        MeasureAccruedInterestChanges(observations)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("amount", Money(-5, "RUB")),
+    ("amount", Money(5, "USD")),
+    ("day", datetime(2024, 2, 28)),
+    ("source", ""),
+    ("principal", Money(0, "RUB")),
+])
+def test_AccruedInterestPathRevalidatesExactForgedObjects(field, value) -> None:
+    """Do not trust an exact frozen instance whose constructor was bypassed."""
+
+    valid = _Accrued(_BUY, "1")
+    forged = object.__new__(AccruedInterestObservation)
+
+    for name in (
+        "day", "currency", "amount", "principal", "source", "vintage",
+        "basis", "convention", "rounding",
+    ):
+        object.__setattr__(forged, name, getattr(valid, name))
+
+    object.__setattr__(forged, field, value)
+
+    with pytest.raises((TypeError, ValueError)):
+        MeasureAccruedInterestChanges((valid, forged))
+
+
+@pytest.mark.parametrize("change", [
+    {"day": datetime(2024, 2, 28)},
+    {"vintage": _OPEN},
+    {"currency": "RUBLE"},
+    {"amount": Money("-0.000000001", "RUB")},
+    {"amount": Money(1, "USD")},
+    {"principal": Money(0, "RUB")},
+    {"principal": Money(1, "USD")},
+    {"source": ""},
+    {"source": " synthetic "},
+    {"basis": " "},
+    {"convention": ""},
+    {"rounding": ""},
+])
+def test_AccruedInterestObservationRejectsInvalidEvidence(change) -> None:
+    """Reject wrong dates, currencies, signs and missing provenance at construction."""
+
+    with pytest.raises((TypeError, ValueError)):
+        replace(_Accrued(_BUY, "1"), **change)
 
 
 def test_ExplicitZeroCouponPreservesTheScheduledLeg():
