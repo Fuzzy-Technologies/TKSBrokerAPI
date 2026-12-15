@@ -7,6 +7,7 @@ from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock
+from xml.etree import ElementTree
 
 import pytest
 
@@ -114,6 +115,28 @@ def CheckAllocations(view, expected, nav):
         assert sum(row["percent"] for row in buckets.values()) == pytest.approx(100), f"{group} weight mismatch"
 
 
+def HtmlRows(document, heading):
+    """Read the rendered allocation cells below a particular heading."""
+
+    selected = False
+
+    for block in document.findall("body/main/*"):
+        if block.tag == "h2":
+            selected = heading in "".join(block.itertext())
+
+        elif selected and block.tag == "table":
+            rows = []
+
+            for row in block.findall("tbody/tr"):
+                cells = ["".join(cell.itertext()) for cell in row.findall("td")]
+                assert cells[-2].endswith("%") and cells[-1].endswith(" rub"), "Missing allocation units"
+                rows.append((cells[0], cells[-2][:-1], cells[-1][:-4]))
+
+            return rows
+
+    raise AssertionError(f"Missing HTML table for {heading}")
+
+
 def CheckReports(monkeypatch, client, view, expected):
     """Exercise the CLI parser, Markdown file and embedded HTML tables separately."""
 
@@ -129,8 +152,8 @@ def CheckReports(monkeypatch, client, view, expected):
     reports = {
         "CLI": "\n".join(str(call.args[0]) for call in output.call_args_list),
         "Markdown": Path("check.md").read_text(encoding="utf-8"),
-        "HTML": Path("check.html").read_text(encoding="utf-8"),
     }
+    document = ElementTree.parse("check.html")
 
     for group, rows in expected.items():
         python_rows = {
@@ -139,10 +162,15 @@ def CheckReports(monkeypatch, client, view, expected):
         }
         oracle = {key: (cost, percent) for key, (cost, percent, _) in rows.items()}
 
+        heading = "Portfolio distribution by " + group.lower()
+        displayed = {"HTML": HtmlRows(document, heading)}
+
         for name, report in reports.items():
-            table = report.split("Portfolio distribution by " + group.lower(), 1)[1].split("## ", 1)[0]
+            table = report.split(heading, 1)[1].split("## ", 1)[0]
             pattern = r"\|\s*([^|\n]+?)\s*\|\s*(?:\d+\s*\|\s*)?([-0-9.]+)%\s*\|\s*([-0-9.]+) rub"
-            parsed = re.findall(pattern, table)
+            displayed[name] = re.findall(pattern, table)
+
+        for name, parsed in displayed.items():
             seen = {Label(group, key): (float(cost), float(percent)) for key, percent, cost in parsed}
             assert len(parsed) == len(rows) and seen == oracle, f"Wrong {group} table in {name}"
             assert seen == python_rows, f"{name} and Python disagree on {group}"

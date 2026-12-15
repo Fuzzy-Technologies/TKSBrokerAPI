@@ -45,3 +45,21 @@ Call `reports.Register("custom", adapter)` with a function that takes the
 same projection and returns text or bytes. Registration is local to one
 registry. `reports.Formats()` lists its available formats. Adapters should
 use only the supplied data and leave delivery to the application.
+
+## Open an archived HTML report
+
+For SDK reports with `useHTMLReports=True` and CLI reports with `--html`,
+copy the generated HTML file to an empty directory and open it directly.
+The Markdown file can stay behind. The browser needs no network, server,
+JavaScript, fonts or images beyond its built-in resources.
+
+[HTML report v1](../tksbrokerapi/Templates.py) uses the SDK's existing
+[Mako dependency](../requirements.txt) at export time. Python renders the
+headings, lists, tables, bold text and inline code emitted by these reports.
+Use `\|` for a literal pipe in a table cell. Raw HTML and links appear as
+text. The document includes its own styles and version marker. This replaces
+the remote Marked script and two GitHub-hosted logos in earlier exports.
+
+The projection renderer above writes static HTML directly. Separate history
+charts use [PriceGenerator](../requirements.txt) for offline interactive
+HTML or embedded SVG.
