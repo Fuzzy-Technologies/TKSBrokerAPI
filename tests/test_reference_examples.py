@@ -68,7 +68,7 @@ def test_PortfolioReportKeepsPerItemFailuresAndClosesSession() -> None:
     assert rows[0]["units"] == Decimal("12.5") and rows[0]["lots"] is None
     assert rows[1]["reason"] == "not observed"
     assert rows[2]["reason"] == "identity matches several positions"
-    assert rows[3]["reason"] == rows[4]["reason"] == "use namespace:value"
+    assert rows[3]["reason"] == rows[4]["reason"] == "use NativeIdentifier or namespace:value"
     assert reads == [READ_PORTFOLIO.name] and closes == ["closed"]
 
 
@@ -84,7 +84,7 @@ def test_PortfolioReportRunsAsOfflineDocumentation(capsys: pytest.CaptureFixture
 
 
 def test_PortfolioReportRejectsMutableRequestCollection() -> None:
-    """Do not let a caller mutate selection while a projection is being built."""
+    """Reject mutable selection before opening a connector session."""
 
     session = portfolio_report.OpenExampleSession()
     snapshot = session.Invoke(READ_PORTFOLIO, None)
@@ -99,9 +99,20 @@ def test_PortfolioReportRejectsMutableRequestCollection() -> None:
     else:
         raise AssertionError("A mutable requested-instrument collection was accepted")
 
+    opened = []
+
+    def Open() -> ConnectorSession:
+        opened.append("opened")
+        return portfolio_report.OpenExampleSession()
+
+    with pytest.raises(TypeError, match="immutable tuple"):
+        portfolio_report.ReadPortfolioReport(Open, cast(Any, ["ticker:DEMO"]))
+
+    assert opened == []
+
 
 def test_PortfolioReportIndexesNativeIdentityStructurally() -> None:
-    """Do not collapse a colon in a value into a different namespace."""
+    """Address colons in either component without flattening the identity."""
 
     account = AccountRef("memory", Environment.SANDBOX, "scope-colon")
     first = PortfolioPosition(
@@ -115,12 +126,24 @@ def test_PortfolioReportIndexesNativeIdentityStructurally() -> None:
         Decimal(2),
     )
     snapshot = PortfolioSnapshot(account, datetime(2026, 12, 15, 18, tzinfo=UTC), (first, second))
-    rows = portfolio_report.QuerySelectedPortfolio(snapshot, ("ticker:A:B",)).data["rows"]
+    rows = portfolio_report.QuerySelectedPortfolio(
+        snapshot,
+        (NativeIdentifier("ticker", "A:B"), NativeIdentifier("ticker:A", "B"), "ticker:A:B"),
+    ).data["rows"]
 
-    assert len(rows) == 1
-    assert rows[0]["status"] == "observed"
-    assert rows[0]["kind"] == "share"
-    assert rows[0]["units"] == Decimal(1)
+    assert [row["status"] for row in rows] == ["observed", "observed", "observed"]
+    assert [row["kind"] for row in rows] == ["share", "fund", "share"]
+    assert [(row["requested_namespace"], row["requested_value"]) for row in rows] == [
+        ("ticker", "A:B"),
+        ("ticker:A", "B"),
+        ("ticker", "A:B"),
+    ]
+    assert [(row["primary_namespace"], row["primary_value"]) for row in rows] == [
+        ("ticker", "A:B"),
+        ("ticker:A", "B"),
+        ("ticker", "A:B"),
+    ]
+    assert all("primary" not in row for row in rows)
 
 
 def test_PortfolioReportPreservesWhitespaceInNativeIdentity() -> None:
@@ -165,6 +188,9 @@ def test_DepthReportKeepsInsufficientLiquidityAndClosesSession() -> None:
     data = cast(dict[str, Any], DeserializeProjection(cast(str, text))["data"])
     row = data["rows"][0]
 
+    assert data["context"]["instrument_namespace"] == "symbol"
+    assert data["context"]["instrument_value"] == "DEMO"
+    assert "instrument" not in data["context"]
     assert row["status"] == "insufficient_depth"
     assert (row["requested_lots"], row["covered_lots"], row["uncovered_lots"]) == (4, 3, 1)
     assert row["gross_cash"] == Decimal(2990)
@@ -212,6 +238,25 @@ def test_DepthScenarioRejectsInvalidInputBeforeOpeningSession() -> None:
             template.max_age,
         )
         order_book_report.ReadDepthReport(Open, invalid)
+
+    assert opened == []
+
+
+def test_DepthReportRevalidatesForgedScenarioBeforeOpeningSession() -> None:
+    """A forged dataclass shell cannot move invalid input past preflight."""
+
+    scenario = order_book_report.ExampleScenario()
+    object.__setattr__(scenario, "lots", 0)
+    opened = []
+
+    def Open() -> ConnectorSession:
+        """Make an invalid scenario's attempted read observable."""
+
+        opened.append("opened")
+        return order_book_report.OpenExampleSession()
+
+    with pytest.raises(ValueError, match="positive"):
+        order_book_report.ReadDepthReport(Open, scenario)
 
     assert opened == []
 

@@ -50,6 +50,11 @@ class DepthScenario:
     def __post_init__(self) -> None:
         """Reject an invalid scenario before opening a connector session."""
 
+        self.Validate()
+
+    def Validate(self) -> None:
+        """Recheck every field without connector or clock access."""
+
         if not isinstance(self.request, BookRequest):
             raise TypeError("expected one normalized order book request")
 
@@ -105,10 +110,8 @@ def QueryDepth(estimate: DepthEstimate) -> Projection:
             "provider": estimate.account.provider,
             "environment": estimate.account.environment,
             "account": estimate.account.account_id,
-            "instrument": (
-                f"{estimate.terms.listing.instrument.primary.namespace}:"
-                f"{estimate.terms.listing.instrument.primary.value}"
-            ),
+            "instrument_namespace": estimate.terms.listing.instrument.primary.namespace,
+            "instrument_value": estimate.terms.listing.instrument.primary.value,
             "quoted_at": None if estimate.book is None else estimate.book.quoted_at,
             "observed_at": None if estimate.book is None else estimate.book.observed_at,
             "as_of": estimate.as_of,
@@ -121,6 +124,8 @@ def ReadDepthReport(factory: SessionFactory, scenario: DepthScenario) -> Project
 
     if not isinstance(scenario, DepthScenario):
         raise TypeError("expected one validated depth scenario")
+
+    DepthScenario.Validate(scenario)
 
     with factory() as session:
         book = ReadOrderBook(session, scenario.request)
