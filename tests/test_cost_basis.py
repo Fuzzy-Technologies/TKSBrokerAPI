@@ -16,7 +16,13 @@ from tksbrokerapi.cost_basis import (
     FxRateEvidence,
     UnresolvedBasis,
 )
-from tksbrokerapi.ledger import LotPeriod, Posting, PostingKind, ReconcileLedger
+from tksbrokerapi.ledger import (
+    LotPeriod,
+    Posting,
+    PostingKind,
+    ReconcileLedger,
+    UnresolvedHistory,
+)
 
 AT = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -117,6 +123,85 @@ def FixtureLedger(*extra: Posting):
     first = Buy("a", "buy-a", 2, "200")
     second = Buy("b", "buy-b", 3, "330", at=AT + timedelta(seconds=1))
     return ReconcileLedger("demo", [first, Fee("a", "fee-a", ".03"), second, Fee("b", "fee-b", ".06"), *extra])
+
+
+def _ScopedOrders() -> tuple[Posting, ...]:
+    """Give each order the same local fill and charge IDs but distinct evidence."""
+
+    return (
+        replace(Buy("A", "1", 1, "100"), operation_id="A-buy"),
+        replace(Fee("A", "1", "1"), operation_id="A-fee"),
+        replace(Buy("B", "1", 1, "100"), operation_id="B-buy"),
+        replace(Fee("B", "1", "3"), operation_id="B-fee"),
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_OrderLocalFeesKeepNativeFillIdentity(reverse: bool) -> None:
+    """Changing input order cannot change either fill's charge or its audit evidence."""
+
+    rows = _ScopedOrders()
+    ledger = ReconcileLedger("demo", rows[::-1] if reverse else rows)
+    book = BuildAcquisitionBook(ledger, "bond", "RUB", expected_units=2)
+    assert ledger.totals[0].posted_fees == -4 and book.totals.fee == 4, "acquisition fees diverged from ledger"
+    assert [(row.acquisition_key, row.source_ids, row.fee_source_ids, row.fee) for row in book.slices] == [
+        ("1", ("A-buy",), ("A-fee",), Decimal(1)),
+        ("1", ("B-buy",), ("B-fee",), Decimal(3)),
+    ], "one order supplied another order's acquisition fee"
+
+
+def test_OrderLocalFeesHandleOpaqueKeysAndEarlierSecondOrder() -> None:
+    """Keep distinct identities even when concatenating them with a colon would collide."""
+
+    first, fee, second, other_fee = _ScopedOrders()
+    earlier = AT - timedelta(seconds=1)
+    rows = (
+        replace(first, order_key="A:1", event_key="2"), replace(fee, order_key="A:1"),
+        replace(second, order_key="A", event_key="1:2", occurred_at=earlier),
+        replace(other_fee, order_key="A", occurred_at=earlier),
+    )
+    book = BuildAcquisitionBook(ReconcileLedger("demo", rows), "bond", "RUB")
+    assert [(row.acquisition_key, row.fee) for row in book.slices] == [
+        ("1:2", Decimal(3)), ("2", Decimal(1)),
+    ], "opaque identities collided or canonical execution order changed"
+
+
+@pytest.mark.parametrize(("method", "selected", "remaining"), [
+    (BasisMethod.FIFO, "0.34", "3.67"),
+    (BasisMethod.AVERAGE, "1.00", "3.01"),
+])
+def test_OrderLocalSplitFillAndPartialExit(method: BasisMethod, selected: str, remaining: str) -> None:
+    """Order A apportions 101 cents over two fills. Order B retains its own 300 cents."""
+
+    first, fee, second, other_fee = _ScopedOrders()
+    rows = (
+        replace(first, units=2, payment=Decimal(-200)), Buy("A", "2", 1, "100"),
+        replace(fee, payment=Decimal("-1.01")), second, other_fee,
+    )
+    ledger = ReconcileLedger("demo", rows)
+    book = BuildAcquisitionBook(ledger, "bond", "RUB", method=method, expected_units=4)
+    assert [row.fee for row in book.slices] == [Decimal(".67"), Decimal(".34"), Decimal(3)], "wrong fee split"
+    exit_basis = AllocateCostBasis(book, 1)
+    assert exit_basis.totals.fee == Decimal(selected), "partial exit took another order's fee"
+    assert exit_basis.remaining.totals.fee == Decimal(remaining), "remaining fee was lost or counted twice"
+    assert exit_basis.totals.fee + exit_basis.remaining.totals.fee == Decimal("4.01"), "fee conservation failed"
+
+    sale = Sale("C", "1", 1, "110", at=AT + timedelta(days=1))
+    after = ReconcileLedger("demo", (*rows, sale))
+    replayed = BuildAcquisitionBook(after, "bond", "RUB", method=method, expected_units=3)
+    assert replayed.totals == exit_basis.remaining.totals, "confirmed sale disagrees with partial allocation"
+
+
+def test_ReusedFillCannotSupplyMissingOrConflictingFeeEvidence() -> None:
+    """Require each acquisition's posted charge and reject contradictory reports."""
+
+    rows = _ScopedOrders()
+
+    with pytest.raises(UnresolvedBasis, match="missing posted acquisition fee evidence for order B"):
+        BuildAcquisitionBook(ReconcileLedger("demo", rows[:-1]), "bond", "RUB")
+
+    with pytest.raises(UnresolvedHistory, match="inconsistent evidence"):
+        ReconcileLedger("demo", (*rows, replace(rows[-1], payment=Decimal(-5))))
 
 
 def test_FifoAndAverageReconcileEveryMinorUnit() -> None:
