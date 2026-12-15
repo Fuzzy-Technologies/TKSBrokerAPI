@@ -293,7 +293,7 @@ def test_NativeInstrumentNamespacePreventsRawIdentityPooling() -> None:
         namespace: str, order: str, event: str, clean: str, kind: PostingKind,
     ) -> Posting:
         arguments = (
-            "demo", order, event, f"source-{event}", "shared", AT,
+            "demo", order, event, f"source-{event}", f"{namespace}:shared", AT,
             kind, "RUB", -Decimal(clean),
         )
         keywords: dict[str, Any] = {
@@ -322,14 +322,14 @@ def test_NativeInstrumentNamespacePreventsRawIdentityPooling() -> None:
     )
     ledger = ReconcileLedger("demo", [figi, figi_fee, uid, uid_fee])
 
-    with pytest.raises(UnresolvedBasis, match="native namespaces"):
-        BuildAcquisitionBook(ledger, "shared", "RUB")
+    with pytest.raises(UnresolvedBasis, match="custody"):
+        BuildAcquisitionBook(ledger, "shared", "RUB", expected_units=20)
 
     figi_book = BuildAcquisitionBook(
-        ledger, "shared", "RUB", instrument_namespace="figi",
+        ledger, "figi:shared", "RUB", instrument_namespace="figi",
     )
     uid_book = BuildAcquisitionBook(
-        ledger, "shared", "RUB", instrument_namespace="instrument_uid",
+        ledger, "instrument_uid:shared", "RUB", instrument_namespace="instrument_uid",
     )
 
     assert (figi_book.instrument_namespace, figi_book.totals.units) == ("figi", 10)
@@ -338,17 +338,17 @@ def test_NativeInstrumentNamespacePreventsRawIdentityPooling() -> None:
     assert AllocateCostBasis(figi_book, 1).instrument_namespace == "figi"
 
     unscoped_receipt = CashReceipt(
-        "demo", "shared", "income", ("cash",), AT, "RUB", income=Decimal(1),
+        "demo", "figi:shared", "income", ("cash",), AT, "RUB", income=Decimal(1),
     )
     with pytest.raises(UnresolvedBasis, match="receipt instrument"):
         BuildAcquisitionBook(
-            ledger, "shared", "RUB", instrument_namespace="figi",
+            ledger, "figi:shared", "RUB", instrument_namespace="figi",
             receipts=[unscoped_receipt],
         )
 
     scoped_receipt = replace(unscoped_receipt, instrument_namespace="figi")
     scoped = BuildAcquisitionBook(
-        ledger, "shared", "RUB", instrument_namespace="figi",
+        ledger, "figi:shared", "RUB", instrument_namespace="figi",
         receipts=[scoped_receipt],
     )
     assert scoped.totals.income == 1
