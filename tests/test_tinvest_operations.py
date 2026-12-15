@@ -13,10 +13,14 @@ from tksbrokerapi.projections import QueryLedgerDeals
 
 CHANGE = datetime(2026, 3, 1, tzinfo=UTC)
 FILL = Posting(
-    "demo", "order", "fill", "first", "bond-uid", CHANGE - timedelta(seconds=1),
+    "demo", "order", "fill", "first", "instrument_uid:bond-uid", CHANGE - timedelta(seconds=1),
     PostingKind.BUY, "RUB", Decimal(-101), units=10, accrued_interest=Decimal(1), accrued_in_payment=True,
+    instrument_namespace="instrument_uid",
 )
-FEE = Posting("demo", "order", "charge", "first", "bond-uid", CHANGE, PostingKind.FEE, "RUB", Decimal(0))
+FEE = Posting(
+    "demo", "order", "charge", "first", "instrument_uid:bond-uid", CHANGE,
+    PostingKind.FEE, "RUB", Decimal(0), instrument_namespace="instrument_uid",
+)
 
 
 def _Money(units, nano=0):
@@ -59,8 +63,14 @@ def test_StableEvidenceAcrossOverlapsAndChangedIds(nano):
     fee = replace(FEE, payment=Decimal(f"{nano}e-9"))
     evidence = (FILL, second, fee)
     history = (
-        LotPeriod("bond-uid", CHANGE - timedelta(days=1), CHANGE, 10),
-        LotPeriod("bond-uid", CHANGE, CHANGE + timedelta(days=1), 1),
+        LotPeriod(
+            "instrument_uid:bond-uid", CHANGE - timedelta(days=1), CHANGE, 10,
+            "instrument_uid",
+        ),
+        LotPeriod(
+            "instrument_uid:bond-uid", CHANGE, CHANGE + timedelta(days=1), 1,
+            "instrument_uid",
+        ),
     )
     buy = _Buy(
         quantityDone="20", payment=_Money(-202), accruedInt=_Money(2),
@@ -123,13 +133,19 @@ def test_RawOperationInstrumentRequiresAnInstrumentUidIdentity() -> None:
         instrument_id="figi:bond-uid",
         instrument_namespace="figi",
     )
+    unscoped = replace(
+        FILL,
+        instrument_id="bond-uid",
+        instrument_namespace=None,
+    )
 
     for evidence in (primary, alias):
         ledger = ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[evidence])
         assert ledger.movements[0].posting == evidence
 
-    with pytest.raises(UnresolvedHistory, match="instrument or currency"):
-        ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[unrelated])
+    for evidence in (unrelated, unscoped):
+        with pytest.raises(UnresolvedHistory, match="instrument or currency"):
+            ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[evidence])
 
 
 @pytest.mark.parametrize("patch", [

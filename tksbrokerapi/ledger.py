@@ -70,7 +70,7 @@ class Posting:
         _CheckIdentity(namespace, "requested instrument namespace")
 
         if self.instrument_namespace is None:
-            return self.instrument_id
+            return None
 
         if namespace == self.instrument_namespace:
             return self.instrument_id.removeprefix(f"{namespace}:")

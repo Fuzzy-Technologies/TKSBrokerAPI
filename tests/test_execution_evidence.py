@@ -403,6 +403,23 @@ def test_HistoricalLotTermsDoNotCrossNativeInstrumentNamespaces():
     lots = {row.posting.instrument_id: row.Lots for row in ledger.movements}
     assert lots == {"figi:shared": 2, "instrument_uid:instrument_uid:shared": 5, "instrument_uid:shared": 2}
 
+    unscoped = BuildLotHistory(
+        "t-invest",
+        Environment.LIVE,
+        (
+            HistoricalLotTerm(
+                "t-invest", Environment.LIVE, "shared", AT - timedelta(days=1), AT + timedelta(days=1),
+                1, "raw-only-catalogue",
+            ),
+        ),
+    )
+    unresolved = ReconcileLedger(
+        ACCOUNT.account_id,
+        PostingsForAccount(ACCOUNT, (_Posting(figi_fill, "figi-only-operation"),)),
+        lot_history=unscoped.periods,
+    )
+    assert unresolved.movements[0].Lots is None
+
 
 def test_SixFillControlReconcilesCleanAccruedFeesAndEffectiveLots():
     """Reproduce the six-fill #180 control, revisions and a confirmed zero fee."""
