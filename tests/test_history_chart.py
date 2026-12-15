@@ -9,6 +9,8 @@ import pytest
 
 from tksbrokerapi import TKSBrokerAPI as broker
 
+pytestmark = pytest.mark.filterwarnings("error::FutureWarning")
+
 
 @pytest.fixture
 def candle_file(monkeypatch, tmp_path):
@@ -60,6 +62,30 @@ def test_ExportDataFrameWithoutMutation(candle_file):
     expected = pd.Timestamp("2026-01-01T12:00Z")
     assert client.priceModel.prices.datetime.iloc[0] == expected, "Broker date and time must be interpreted as UTC"
     assert client.priceModel.timeframe == pd.Timedelta(minutes=1), "Expected one minute between candles"
+
+
+def test_HistoryThroughPriceGeneratorCSV(candle_file):
+    """Round-trip the legacy split timestamps through PriceGenerator's native UTC CSV and chart."""
+
+    from pricegenerator import ReadCSV, WriteCSV
+
+    client = broker.TinkoffBrokerServer(token="synthetic", accountId="example-account")
+    history = client.LoadHistory(str(candle_file), show=False)
+    assert history is not None, "The broker CSV loader caught a parsing error or warning"
+
+    native_file = Path("native.csv")
+    WriteCSV(history, native_file, assume_timezone="UTC")
+    restored = ReadCSV(native_file)
+    expected = pd.DataFrame({
+        "datetime": pd.date_range("2026-01-01 12:00", periods=25, freq="min", tz="UTC", unit="ns"),
+        "open": 101.0, "high": 103.0, "low": 100.0, "close": 102.0,
+        "volume": [10.0 + minute for minute in range(25)],
+    })
+    pd.testing.assert_frame_equal(restored, expected, check_exact=True)
+
+    client.ShowHistoryChart(restored, interact=False)
+    pd.testing.assert_frame_equal(client.priceModel.prices, restored, check_exact=True)
+    assert "<svg" in Path("index.html").read_text(encoding="utf-8"), "The restored UTC candles failed to render"
 
 
 def test_LoadLongerFileAfterShorterFile(candle_file):
