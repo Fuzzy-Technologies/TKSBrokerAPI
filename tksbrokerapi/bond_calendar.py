@@ -44,6 +44,7 @@ from tksbrokerapi.projections import Projection
 type _Key = tuple[NativeIdentifier, str]
 type _Amounts = dict[str, Decimal | None]
 type _Holdings = dict[NativeIdentifier, Decimal]
+type _Owners = dict[NativeIdentifier, NativeIdentifier]
 
 
 def _Label(value: str) -> None:
@@ -344,7 +345,22 @@ def _CopyCredit(value: BondCredit) -> BondCredit:
     )
 
 
-def _Units(snapshot: PortfolioSnapshot, selected: set[NativeIdentifier]) -> _Holdings:
+def _IdentityOwners(events: dict[_Key, BondObligation]) -> _Owners:
+    """Assign every event primary and alias to exactly one normalized primary identity."""
+
+    owners: _Owners = {}
+
+    for event in events.values():
+        primary = event.instrument.primary
+
+        for identity in (primary, *event.instrument.aliases):
+            if owners.setdefault(identity, primary) != primary:
+                raise ValueError("bond calendar identity belongs to different event primaries")
+
+    return owners
+
+
+def _Units(snapshot: PortfolioSnapshot, owners: _Owners) -> _Holdings:
     """Index complete holdings by primary identity. An absent listing has zero units."""
 
     _CheckSnapshot(snapshot)
@@ -352,9 +368,17 @@ def _Units(snapshot: PortfolioSnapshot, selected: set[NativeIdentifier]) -> _Hol
 
     for position in snapshot.positions:
         key = position.instrument.primary
+        claimed = tuple(
+            owners[identity]
+            for identity in (key, *position.instrument.aliases)
+            if identity in owners
+        )
 
-        if key not in selected:
+        if not claimed:
             continue
+
+        if key not in owners or owners[key] != key or any(owner != key for owner in claimed):
+            raise ValueError("bond position identity is not normalized to its event primary")
 
         if key in units or position.kind is not InstrumentKind.BOND or position.quantity < 0:
             raise ValueError("expected one nonnegative bond position per selected listing")
@@ -366,7 +390,7 @@ def _Units(snapshot: PortfolioSnapshot, selected: set[NativeIdentifier]) -> _Hol
 
 
 def _Records(
-    portfolio: PortfolioSnapshot, selected: set[NativeIdentifier], current: _Holdings,
+    portfolio: PortfolioSnapshot, owners: _Owners, current: _Holdings,
     snapshots: Iterable[PortfolioSnapshot],
 ) -> dict[date, tuple[datetime, _Holdings]]:
     """Accept a single unambiguous record observation per UTC date, including replays."""
@@ -383,7 +407,7 @@ def _Records(
             raise ValueError("record snapshot is outside the account or observation boundary")
 
         day = snapshot.observed_at.date()
-        units = _Units(snapshot, selected)
+        units = _Units(snapshot, owners)
 
         if snapshot.observed_at == portfolio.observed_at and units != current:
             raise ValueError("conflicting holdings at the same observation time")
@@ -477,9 +501,9 @@ def QueryBondCalendar(
         if events.setdefault(key, event) != event:
             raise ValueError("conflicting revisions of the same bond event")
 
-    selected = {listing for listing, _ in events}
-    current = _Units(portfolio, selected)
-    records = _Records(portfolio, selected, current, record_snapshots)
+    owners = _IdentityOwners(events)
+    current = _Units(portfolio, owners)
+    records = _Records(portfolio, owners, current, record_snapshots)
     posted = _Credits(portfolio, events, credits)
     exact = Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])
     rows = []

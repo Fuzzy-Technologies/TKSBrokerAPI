@@ -486,6 +486,69 @@ def test_NoncanonicalIdentityTextCannotBecomeAuthoritativeZero() -> None:
         QueryBondCalendar(malformed_scope, [])
 
 
+def test_AliasOnlyHoldingCannotBecomeAuthoritativeZero() -> None:
+    """Reject an explicitly related holding until its alias is normalized as the primary identity."""
+
+    alias_only = InstrumentRef(
+        "memory", NativeIdentifier("figi", "foreign-primary"), (NativeIdentifier("uid", "one"),),
+    )
+    current = replace(_CURRENT, positions=(replace(_POSITION, instrument=alias_only, quantity=Decimal(7)),))
+
+    with pytest.raises(ValueError, match="not normalized"):
+        QueryBondCalendar(current, [_COUPON])
+
+    record = replace(_RECORD, positions=(replace(_POSITION, instrument=alias_only, quantity=Decimal(2)),))
+
+    with pytest.raises(ValueError, match="not normalized"):
+        QueryBondCalendar(_CURRENT, [_COUPON], record_snapshots=[record])
+
+
+def test_EventAndPositionIdentityOwnersCannotConflict() -> None:
+    """Keep one native identity from selecting two event primaries or two holdings."""
+
+    shared = NativeIdentifier("figi", "shared")
+    first = replace(_COUPON, instrument=InstrumentRef("memory", _BOND.primary, (shared,)))
+    second = replace(
+        _COUPON,
+        instrument=InstrumentRef("memory", shared),
+        event_id="c2",
+    )
+
+    with pytest.raises(ValueError, match="different event primaries"):
+        QueryBondCalendar(_CURRENT, [first, second])
+
+    other = NativeIdentifier("uid", "two")
+    other_event = replace(
+        _COUPON,
+        instrument=InstrumentRef("memory", other),
+        event_id="c2",
+    )
+    conflicting_position = replace(
+        _POSITION,
+        instrument=InstrumentRef("memory", _BOND.primary, (other,)),
+    )
+
+    with pytest.raises(ValueError, match="not normalized"):
+        QueryBondCalendar(replace(_CURRENT, positions=(conflicting_position,)), [_COUPON, other_event])
+
+
+def test_SameOwnerAliasesRemainValid() -> None:
+    """Allow aliases repeated by events and holdings when their canonical primary is identical."""
+
+    alias = NativeIdentifier("figi", "same-bond")
+    instrument = InstrumentRef("memory", _BOND.primary, (alias,))
+    event = replace(_COUPON, instrument=instrument)
+    current = replace(_CURRENT, positions=(replace(_POSITION, instrument=instrument),))
+    record = replace(
+        _RECORD,
+        positions=(replace(_POSITION, instrument=instrument, quantity=Decimal(2)),),
+    )
+    row, = _Rows(QueryBondCalendar(current, [event], record_snapshots=[record]))
+
+    assert row["Volume"] == 5 and row["Payments"] == 50
+    assert row["record_volume"] == 2 and row["gross_entitlement"] == 20
+
+
 @pytest.mark.parametrize("field", ["event_id", "issuer_status"])
 def test_NoncanonicalObligationLabelsAreRejected(field: str) -> None:
     """Keep whitespace from creating a second event or status identity."""
