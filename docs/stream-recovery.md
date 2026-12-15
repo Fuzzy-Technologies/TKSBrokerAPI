@@ -39,6 +39,13 @@ including a failed read, consumes one admission in the shared sliding window.
 The adapter must account for additional wire calls and enforce any wider
 provider quotas. Do not layer independent automatic retries on an admission.
 
+A polled snapshot stays current for at most one polling interval from receipt.
+Time spent reconciling the snapshot counts toward that limit. An expired
+snapshot cannot confirm a read or reset its retry count. Report a failed
+baseline with `Disconnect`. After a successful poll, the next request still
+waits a full interval from confirmation, even if the display becomes stale
+sooner.
+
 A disconnect delays retries by 1, 2, 4, 8, 16, 32 and then 60 seconds,
 subject to the configured retry count. A provider delay applies across the
 session and can exceed 60 seconds. A successful confirmation resets the

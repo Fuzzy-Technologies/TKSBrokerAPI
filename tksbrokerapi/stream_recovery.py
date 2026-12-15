@@ -94,6 +94,7 @@ class _Route:
     health: FeedHealth
     listeners: int = 0
     due: float = 0
+    fresh_until: float = 0
     failures: int = 0
     attempt: ReadAttempt | None = None
     received_at: datetime | None = None
@@ -270,8 +271,9 @@ class FeedRecovery:
     def Confirm(self, attempt: ReadAttempt, snapshot: ConfirmedRead) -> bool:
         """Accept only a fresh reconciled baseline for this exact admission.
 
-        A transport acknowledgement alone leaves the feed stale. If no valid
-        baseline can arrive, report a disconnect to retire the attempt.
+        A poll expires one interval after receipt, even when reconciliation
+        is delayed. If no valid baseline can arrive, report a disconnect to
+        retire the attempt.
         """
 
         with self._lock:
@@ -285,14 +287,27 @@ class FeedRecovery:
             if (
                 snapshot.session_id != self._session or snapshot.topic != attempt.topic
                 or snapshot.topic.account != self._account or snapshot.Usable is not True
-                or received is None or not attempt.started_at <= _Utc(received) <= _Utc(self._utc())
+                or received is None or _Utc(received) < attempt.started_at
                 or (route.received_at is not None and received <= route.received_at)
             ):
                 return False
 
+            confirmed = _Utc(self._utc())
+
+            if received > confirmed:
+                return False
+
             if route.mode is ReadMode.POLL:
                 assert self._interval is not None, "A poll requires explicit permission"
-                route.due = _Deadline(self._Now(), self._interval)
+                age = (confirmed - received).total_seconds()
+
+                if age >= self._interval:
+                    return False
+
+                # Processing consumes freshness but cannot shorten the delay before the next request.
+                now = self._Now()
+                route.fresh_until = _Deadline(now, self._interval - age)
+                route.due = _Deadline(now, self._interval)
                 route.attempt = None
 
             route.received_at = received
@@ -393,7 +408,7 @@ class FeedWatch:
 
         if (
             self.Mode is ReadMode.POLL and self._route.health is FeedHealth.CURRENT
-            and self._owner._Now() >= self._route.due
+            and self._owner._Now() >= self._route.fresh_until
         ):
             self._route.health = FeedHealth.STALE
 

@@ -171,6 +171,48 @@ def test_PollCadenceAndRollingBudget() -> None:
     assert reads == [0, 5, 60], "Redraws, retries or window boundaries exceeded the shared budget"
 
 
+@pytest.mark.parametrize("delay", [5, 30])
+def test_ExpiredPollCannotResetTheRetryBudget(delay: int) -> None:
+    """A baseline already one poll period old must not clear staleness or fund another retry."""
+
+    clock = _Clock()
+    session = clock.Open(max_streams=0, polls=(_A,), poll_interval=5, retry_limit=1)
+    left, right = session.Watch(_A), session.Watch(_A)
+    session.Disconnect(_Claim(left))
+    clock.seconds = 5
+    retry = _Claim(right)
+    received = clock.Read(retry)
+    clock.seconds += delay
+    assert not session.Confirm(retry, received), "Late processing revived an expired poll"
+    assert (left.Health, right.Health) == (FeedHealth.STALE,) * 2, "A view trusted the expired baseline"
+    assert left.Claim() is right.Claim() is None, "A delayed confirmation reopened the pending read"
+    assert session.Disconnect(retry), "The adapter could not retire its failed baseline"
+    clock.seconds += 60
+    assert left.Health is FeedHealth.EXHAUSTED and right.Claim() is None, "A stale poll reset the retry budget"
+
+
+def test_PollFreshnessStartsAtReceiptWithoutAcceleratingReads() -> None:
+    """Distinguish time in transit from time spent reconciling a received snapshot."""
+
+    clock = _Clock()
+    session = clock.Open(max_streams=0, polls=(_A,), poll_interval=5)
+    left, right = session.Watch(_A), session.Watch(_A)
+    first = _Claim(left)
+    clock.seconds = 3
+    received = clock.Read(first)
+    clock.seconds = 6
+    assert session.Confirm(first, received), "Transport latency shortened the receipt's usable lifetime"
+    clock.seconds = 7.999
+    assert (left.Health, right.Health) == (FeedHealth.CURRENT,) * 2, "The snapshot expired before its receipt deadline"
+    clock.seconds = 8
+    assert (left.Health, right.Health) == (FeedHealth.STALE,) * 2, "Confirmation extended the original receipt time"
+    assert right.Claim() is None, "A stale display shortened the configured polling interval"
+    clock.seconds = 11
+    second = _Claim(right)
+    assert left.Claim() is None and session.Confirm(second, clock.Read(second)), "The shared poll did not recover"
+    assert (left.Health, right.Health) == (FeedHealth.CURRENT,) * 2, "A new receipt retained the old deadline"
+
+
 @pytest.mark.parametrize("options", [{}, {"polls": (_A,)}, {"poll_interval": 1}, {"polls": (_B,), "poll_interval": 1}])
 def test_PollingNeedsPermissionAndCapability(options: dict[str, Any]) -> None:
     """Unsupported reads and omitted policy must never become implicit transport calls."""
