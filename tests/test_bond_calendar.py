@@ -264,3 +264,80 @@ def test_FutureAndMalformedEvidence() -> None:
 
     with pytest.raises(TypeError, match="normalized positions"):
         QueryBondCalendar(replace(_CURRENT, positions=(cast(PortfolioPosition, _COUPON),)), [_COUPON])
+
+
+def test_ForgedNestedEvidenceIsRevalidatedBeforeAggregation() -> None:
+    """Never let a mutated frozen shell cross provider, currency or sign boundaries."""
+
+    current_instrument = InstrumentRef("memory", NativeIdentifier("uid", "one"))
+    current_position = replace(_POSITION, instrument=current_instrument, quantity=Decimal(7))
+    current = replace(_CURRENT, positions=(current_position,))
+    object.__setattr__(current_instrument, "provider", "other")
+
+    with pytest.raises(ValueError, match="provider"):
+        QueryBondCalendar(current, [_COUPON], record_snapshots=[_RECORD])
+
+    record_instrument = InstrumentRef("memory", NativeIdentifier("uid", "one"))
+    record_position = replace(_POSITION, instrument=record_instrument, quantity=Decimal(7))
+    record = replace(_RECORD, positions=(record_position,))
+    object.__setattr__(record_instrument, "provider", "other")
+
+    with pytest.raises(ValueError, match="provider"):
+        QueryBondCalendar(_CURRENT, [_COUPON], record_snapshots=[record])
+
+    credit_instrument = InstrumentRef("memory", NativeIdentifier("uid", "one"))
+    credit = replace(_CREDIT, instrument=credit_instrument)
+    object.__setattr__(credit_instrument, "provider", "other")
+
+    with pytest.raises(ValueError, match="credit scope"):
+        QueryBondCalendar(_CURRENT, [_COUPON], credits=[credit])
+
+    negative_credit = replace(_CREDIT, amount=Money(1, "RUB"))
+    object.__setattr__(negative_credit.amount, "amount", Decimal(-1))
+
+    with pytest.raises(ValueError, match="nonnegative"):
+        QueryBondCalendar(_CURRENT, [_COUPON], credits=[negative_credit])
+
+    foreign_amount = Money(10, "RUB")
+    obligation = replace(_COUPON, amount=foreign_amount)
+    object.__setattr__(foreign_amount, "currency", "USD")
+
+    with pytest.raises(ValueError, match="currency"):
+        QueryBondCalendar(_CURRENT, [obligation], record_snapshots=[_RECORD])
+
+    noncanonical_amount = Money(10, "RUB")
+    noncanonical = replace(_COUPON, amount=noncanonical_amount)
+    object.__setattr__(noncanonical_amount, "currency", "rub")
+
+    with pytest.raises(ValueError, match="canonical money"):
+        QueryBondCalendar(_CURRENT, [noncanonical])
+
+    invalid_instrument = replace(_COUPON)
+    object.__setattr__(invalid_instrument, "instrument", object())
+
+    with pytest.raises(TypeError, match="instrument reference"):
+        QueryBondCalendar(_CURRENT, [invalid_instrument])
+
+    invalid_account = replace(_CREDIT)
+    object.__setattr__(invalid_account, "account", object())
+
+    with pytest.raises(TypeError, match="account reference"):
+        QueryBondCalendar(_CURRENT, [_COUPON], credits=[invalid_account])
+
+    mutable_positions = replace(_CURRENT)
+    object.__setattr__(mutable_positions, "positions", list(_CURRENT.positions))
+
+    with pytest.raises(TypeError, match="immutable tuple"):
+        QueryBondCalendar(mutable_positions, [_COUPON])
+
+    with pytest.raises(ValueError, match="obligation"):
+        QueryBondCalendar(_CURRENT, [cast(BondObligation, object())])
+
+    with pytest.raises(ValueError, match="credit"):
+        QueryBondCalendar(_CURRENT, [_COUPON], credits=[cast(BondCredit, object())])
+
+    aliased = replace(
+        _COUPON,
+        instrument=InstrumentRef("memory", NativeIdentifier("uid", "one"), (NativeIdentifier("figi", "one"),)),
+    )
+    assert _Rows(QueryBondCalendar(_CURRENT, [aliased]))[0]["Volume"] == 5

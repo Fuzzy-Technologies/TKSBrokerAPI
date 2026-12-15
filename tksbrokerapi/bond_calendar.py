@@ -59,6 +59,58 @@ def _CheckCash(value: Money) -> None:
         raise ValueError("expected nonnegative money")
 
 
+def _CheckInstrument(value: InstrumentRef) -> None:
+    """Revalidate a provider-owned identity before it enters a financial key."""
+
+    if type(value) is not InstrumentRef:
+        raise TypeError("expected a normalized instrument reference")
+
+    InstrumentRef.__post_init__(value)
+    NativeIdentifier.__post_init__(value.primary)
+
+    for alias in value.aliases:
+        NativeIdentifier.__post_init__(alias)
+
+
+def _CheckAccount(value: AccountRef) -> None:
+    """Revalidate the provider, environment and opaque account identity."""
+
+    if type(value) is not AccountRef:
+        raise TypeError("expected a normalized account reference")
+
+    AccountRef.__post_init__(value)
+
+
+def _CheckSnapshot(value: PortfolioSnapshot) -> None:
+    """Revalidate a complete account observation and every nested position."""
+
+    if type(value) is not PortfolioSnapshot or type(value.account) is not AccountRef:
+        raise TypeError("expected a complete account portfolio")
+
+    _CheckAccount(value.account)
+
+    if type(value.positions) is not tuple:
+        raise TypeError("portfolio positions must be an immutable tuple")
+
+    for position in value.positions:
+        if type(position) is not PortfolioPosition or not isinstance(position.kind, InstrumentKind):
+            raise TypeError("expected normalized positions")
+
+        _CheckInstrument(position.instrument)
+        PortfolioPosition.__post_init__(position)
+
+    PortfolioSnapshot.__post_init__(value)
+
+
+def _CheckMoney(value: Money) -> None:
+    """Reject a forged monetary shell instead of repairing it in place."""
+
+    if type(value) is not Money or Money(value.amount, value.currency) != value:
+        raise ValueError("expected canonical money")
+
+    _CheckCash(value)
+
+
 @dataclass(frozen=True, slots=True)
 class BondObligation:
     """One reconciled payment per security, keyed by listing and stable event ID.
@@ -86,6 +138,8 @@ class BondObligation:
         _Label(self.event_id)
         _Label(self.issuer_status)
 
+        _CheckInstrument(self.instrument)
+
         if (
             type(self.instrument) is not InstrumentRef or type(self.kind) is not str
             or self.kind not in ("coupon", "principal")
@@ -106,7 +160,7 @@ class BondObligation:
         object.__setattr__(self, "currency", Money(0, self.currency).currency)
 
         if self.amount is not None:
-            _CheckCash(self.amount)
+            _CheckMoney(self.amount)
 
             if self.amount.currency != self.currency:
                 raise ValueError("payment currency differs from the obligation")
@@ -132,7 +186,9 @@ class BondCredit:
 
         _Label(self.event_id)
         _Label(self.posting_id)
-        _CheckCash(self.amount)
+        _CheckAccount(self.account)
+        _CheckInstrument(self.instrument)
+        _CheckMoney(self.amount)
 
         if (
             type(self.account) is not AccountRef or type(self.instrument) is not InstrumentRef
@@ -144,12 +200,10 @@ class BondCredit:
 def _Units(snapshot: PortfolioSnapshot, selected: set[NativeIdentifier]) -> _Holdings:
     """Index complete holdings by primary identity. An absent listing has zero units."""
 
+    _CheckSnapshot(snapshot)
     units: _Holdings = {}
 
     for position in snapshot.positions:
-        if type(position) is not PortfolioPosition or type(position.instrument) is not InstrumentRef:
-            raise TypeError("expected normalized positions")
-
         key = position.instrument.primary
 
         if key not in selected:
@@ -173,8 +227,10 @@ def _Records(
     records: dict[date, tuple[datetime, _Holdings]] = {}
 
     for snapshot in snapshots:
+        _CheckSnapshot(snapshot)
+
         if (
-            type(snapshot) is not PortfolioSnapshot or snapshot.account != portfolio.account
+            snapshot.account != portfolio.account
             or snapshot.observed_at > portfolio.observed_at
         ):
             raise ValueError("record snapshot is outside the account or observation boundary")
@@ -202,7 +258,12 @@ def _Credits(
     groups: dict[_Key, list[BondCredit]] = defaultdict(list)
 
     for credit in credits:
-        if type(credit) is not BondCredit or credit.account != portfolio.account:
+        if type(credit) is not BondCredit:
+            raise ValueError("credit belongs to another account, provider or environment")
+
+        BondCredit.__post_init__(credit)
+
+        if credit.account != portfolio.account:
             raise ValueError("credit belongs to another account, provider or environment")
 
         key = credit.instrument.primary, credit.event_id
@@ -253,8 +314,7 @@ def QueryBondCalendar(
     All calculation and rendering inputs are local. No file or broker is accessed.
     """
 
-    if type(portfolio) is not PortfolioSnapshot or type(portfolio.account) is not AccountRef:
-        raise TypeError("expected a complete account portfolio")
+    _CheckSnapshot(portfolio)
 
     if any(isinstance(source, (Mapping, str, bytes)) for source in (obligations, record_snapshots, credits)):
         raise TypeError("expected iterables of normalized observations")
@@ -262,7 +322,12 @@ def QueryBondCalendar(
     events: dict[_Key, BondObligation] = {}
 
     for event in obligations:
-        if type(event) is not BondObligation or event.instrument.provider != portfolio.account.provider:
+        if type(event) is not BondObligation:
+            raise ValueError("obligation belongs to another provider")
+
+        BondObligation.__post_init__(event)
+
+        if event.instrument.provider != portfolio.account.provider:
             raise ValueError("obligation belongs to another provider")
 
         key = event.instrument.primary, event.event_id
