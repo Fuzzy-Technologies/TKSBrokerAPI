@@ -6,7 +6,7 @@
 
 The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
 
-Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build the reference locally, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
+To browse the API for this checkout, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open the generated [Python API reference](../.artifacts/api-reference/tksbrokerapi.html) locally.
 
 Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
 
@@ -22,7 +22,6 @@ The [2.x compatibility policy](compatibility-policy.md) defines the labels used 
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
 | Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
 | Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
-| Compatible | Import `TInvest` alongside `TinkoffBrokerServer` and use `ReadPortfolio()` to retrieve a normalized portfolio in one call. |
 | Compatible | Run `tksbrokerapi overview snapshot.json` offline on a [saved overview snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot). The classic `--overview` still requests account data. |
 | Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
 
@@ -38,8 +37,6 @@ from tksbrokerapi.TKSBrokerAPI import ParseArgs
 with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
     print(ParseArgs().buy_limit)
 ```
-
-In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `255` for an invalid expression.
 
 ## Before · Read the 1.6 response
 
@@ -61,19 +58,6 @@ assert NanoToFloat(**row["quantity"]) == 12.5
 ```
 
 ## After · Read a 2.0 snapshot
-
-For a strategy that only needs holdings, use the public `TInvest` client. This example assumes the host already supplies `token` and `account` for the same sandbox session. It makes a sandbox request. For an offline rehearsal, skip to the next section.
-
-```python
-from tksbrokerapi.TKSBrokerAPI import TInvest
-
-with TInvest(token=token, accountId=account, sandbox=True) as trader:
-    portfolio = trader.ReadPortfolio()
-```
-
-All three arguments are explicit. Construction performs no I/O. The context owns the connection and closes it even if the read fails. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows. A failed read raises an error and never changes the selected environment.
-
-### Try the connector offline
 
 Run the next two blocks in order. Both use a synthetic account and require no network or credentials. The connector binds the provider, environment and native account ID. The application supplies the transport factory.
 
@@ -132,6 +116,41 @@ transport.Post.assert_called_once()
 The JSON envelope has its own schema version. Use the decoder for exact decimals. Keep consumers of raw 1.x dictionaries separate until they understand the new fields.
 
 This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
+
+## Bond yields
+
+**Breaking in 2.0** · Keep `client.ExtendBondsData(instruments, xlsx=False)`. Read the new columns by name. For example, replace `row["currentYield"]` with `row["yield_to_maturity_pct"]` when you need the effective annual yield. Check `yield_to_maturity_pct_status` first. If it is `unavailable`, inspect `yield_to_maturity_pct_reason` and leave the value missing. Zero and negative yields are valid results.
+
+Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses the UTC observation date once per request. A settlement date does not retrieve historical prices or infer an exchange settlement cycle. Use `assume_entitled=True` only if you can justify entitlement when an otherwise documented coupon lacks a record date.
+
+| 1.6 field | Meaning and 2.0 migration |
+| --- | --- |
+| `sumCoupons`, `periodDays` | All returned coupon amounts per bond and their total period days, including past events. Keep for schedule summaries. |
+| `sumLastCoupons`, `lastPayments` | Future coupon cash per bond, then that sum less accrued interest. Both exclude principal. Use dated payments for valuation. |
+| `daysToMaturity` | Previously truncated elapsed time. Both this field and `days_to_maturity` now count calendar days from settlement to documented maturity. |
+| `couponsYield` | Annualized average over returned periods as a percent of par. Use `coupon_rate_pct` only for a documented contractual annual rate. |
+| `currentYield` | Annualized remaining coupon cash less accrual as a percent of clean price. Use `yield_to_maturity_pct` for gross annual effective return including principal. |
+
+**Deprecated in 2.0** · `client.ExtendBondsData(instruments, legacy_estimates=True)` requests both old percentage estimates and emits `DeprecationWarning`. Earliest removal is 3.0. The corrected day count can change `currentYield`. Missing inputs or a zero denominator leave an estimate unavailable. An empty calendar leaves the aggregates missing. Mixed currencies prevent coupon totals. A sum of scheduled amounts cannot establish entitlement.
+
+A quote of 90 means 90% of outstanding par. `clean_price` and `dirty_price` are cash per bond in `nominalCurrency`. Dirty price includes accrued interest. A premium makes `discount_to_par_pct` negative. A supplied entry fee affects `acquisition_outlay` only. In the example below, 1.6 returned 0% on a 900 RUB purchase because there were no coupons. The offline calculation includes 1,000 RUB at maturity after 365 days.
+
+```pycon
+>>> from datetime import date
+>>> from tksbrokerapi.bond_pricing import PriceBond
+>>> from tksbrokerapi.domain.money import Money, Quotation
+>>> result = PriceBond(
+...     settlement=date(2026, 1, 1), maturity=date(2027, 1, 1),
+...     nominal=Money(1000, "RUB"), quote=Quotation(90, "percent"),
+...     accrued_interest=Money(0, "RUB"), zero_coupon=True,
+... )
+>>> print(f"{result.yield_to_maturity_pct:.4f}%")
+11.1111%
+```
+
+For coupon income, `current_coupon_yield_pct` is the next coupon divided by the clean price, times 100. Read `next_coupon_amount` and `next_coupon_period_days` alongside it. For annual coupon cash divided by clean price in percent, supply `annual_coupon_cash` to `PriceBond` and use `annual_coupon_cash_yield_pct`.
+
+`ShowInstrumentInfo()` (`--info`, `-i`) and the extended workbook (`--bonds-xlsx`, `-b`) use the new measures. `CreateBondsCalendar()`, `ShowBondsCalendar()`, `--calendar` (`-c`) and the calendar in `Overview()` use payment rows. A scheduled coupon does not prove receipt or determine portfolio P&L.
 
 ## Application setup and planned work
 
