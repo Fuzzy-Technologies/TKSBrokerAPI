@@ -3,7 +3,9 @@
 Reviewed 2026-12-13 for [client 02253bd](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/tree/02253bda1dd22bcb018b9891181059ade53ebc50).
 The baseline has 23 package RPCs. The optional sandbox script adds five, including the
 order lookup also used by [#174] for recovery. The [#169] adapter adds a distinct sandbox
-portfolio RPC. With both changes the package calls 25 methods and the script adds four. A configured rate entry, an example
+portfolio RPC. With both changes the package calls 25 methods and the script adds four.
+The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds two routes
+on 2026-12-15 and reuses Bonds for a total of 27. A configured rate entry, an example
 or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -24,7 +26,7 @@ the deprecation notice on `GetOperations`. The v1 package in REST paths remains 
   MoneyValue adds `currency`. The RPC and instrument determine the price unit, even with a
   currency field. All request times are UTC. A failed request cannot prove a zero balance
   or empty order list. Preserve the status and distinguish a lost acknowledgment [#174], [#176].
-- Catalogue requests share `instrumentStatus=INSTRUMENT_STATUS_UNSPECIFIED` and read
+- Legacy catalogue requests share `instrumentStatus=INSTRUMENT_STATUS_UNSPECIFIED` and read
   `instruments[]`. The legacy ticker key can collide across trading boards. Retain `uid`,
   `figi` and `classCode` [#172]. The old request **field** `figi` is deprecated on market
   data, order submission and coupon lookups. A FIGI **value** in `instrumentId` remains
@@ -43,14 +45,16 @@ the deprecation notice on `GetOperations`. The v1 package in REST paths remains 
 selection or a mapping gap. **Blocked** marks an unsafe use case pending the linked work.
 **Deprecated** is an upstream warning. **Smoke** denotes test helpers only. **Recovery**
 marks an existing sandbox read also available when `ReconcileOrder` is installed.
-**Adapter** denotes an RPC of the separately installed 2.x portfolio connector.
+**Adapter** denotes a route of an optional 2.x connector.
 No live or sandbox requests are required for this review.
 
 | REST method | Status | Request, response and limits of support |
 | --- | --- | --- |
 | [InstrumentsService/Currencies](https://developer.tbank.ru/invest/api/instruments-service-currencies) | Partial | Catalogue → `nominal.currency`, `isoCurrencyName`. Default coverage can omit held currencies. Preserve unresolved holdings [#283]. |
 | [InstrumentsService/Shares](https://developer.tbank.ru/invest/api/instruments-service-shares) | Partial | Catalogue → `lot`, `minPriceIncrement`, `classCode`. Refresh terms before sizing [#178]. |
-| [InstrumentsService/Bonds](https://developer.tbank.ru/invest/api/instruments-service-bonds) | Partial | Catalogue → current `nominal`, `aciValue` and tick. Legacy reporting defaults absent deprecated `klong`/`kshort` to zero. Do not infer risk eligibility [#172]. |
+| [InstrumentsService/Bonds](https://developer.tbank.ru/invest/api/instruments-service-bonds) | Partial | Legacy reporting defaults absent `klong`/`kshort` to zero. The 2.x adapter reads `instruments[]` once with explicit base/all status and optional dealer filter. See [field coverage](#bond-observations). |
+| [InstrumentsService/BondBy](https://developer.tbank.ru/invest/api/instruments-service-bond-by) | Adapter | `idType` and `id` select instrument UID or FIGI → `instrument` with matching aliases. Ticker-only selection is unsupported. |
+| [InstrumentsService/GetAssetBy](https://developer.tbank.ru/invest/api/instruments-service-get-asset-by) | Adapter | Explicit asset UID in `id` → `asset.uid` and optional `asset.security.bond`. No implicit enrichment on list/detail reads. |
 | [InstrumentsService/Etfs](https://developer.tbank.ru/invest/api/instruments-service-etfs) | Partial | Catalogue → ETF identifiers and lot. A ticker alone cannot select a listing [#172]. |
 | [InstrumentsService/Futures](https://developer.tbank.ru/invest/api/instruments-service-futures) | Partial | Catalogue → expiry and tick. Points alone cannot determine cash value [#179]. |
 | [InstrumentsService/GetBondCoupons](https://developer.tbank.ru/invest/api/instruments-service-get-bond-coupons) | Matched | `instrumentId`, `from`, `to` → `events[]` with `couponDate`, `couponType` and `payOneBond`. |
@@ -77,6 +81,53 @@ No live or sandbox requests are required for this review.
 | [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Smoke | `name` → temporary `accountId`. |
 | [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Smoke | `accountId`, `amount` in currency → `balance`. |
 | [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Smoke | Temporary `accountId` → successful empty response. |
+
+## Bond observations
+
+Reviewed 2026-12-15 against the [instrument schema](https://developer.tbank.ru/invest/services/instruments/methods).
+The [recording transport tests](test_bond_terms.py) compare all 61 fields from
+both list and detail responses with independent expected terms. These offline
+checks do not establish which fields a particular user or environment receives.
+
+| Evidence | Bond REST fields | Units and treatment |
+| --- | --- | --- |
+| Identity | `uid`, `figi`, `isin`, `ticker`, `classCode`, `name`, `positionUid`, `assetUid` | Require UID or FIGI. UID takes precedence. Tickers can repeat. |
+| Venue and display | `exchange`, `realExchange`, `brand` | Preserve venue codes and optional `logoName`, `logoBaseColor`, `textColor`. |
+| Issue | `bondType`, `issueKind`, `issueSize`, `issueSizePlan`, `placementPrice` | Preserve provider codes, int64 security counts and MoneyValue per bond. |
+| Dates | `stateRegDate`, `placementDate`, `maturityDate`, `callDate`, `first1minCandleDate`, `first1dayCandleDate` | UTC. An offer date gives neither side nor price. |
+| Principal | `currency`, `nominal`, `initialNominal`, `indexedNominalFlag`, `amortizationFlag`, `perpetualFlag` | Settlement currency is separate from each MoneyValue currency. Dated outstanding principal requires independently dated terms. |
+| Coupons | `aciValue`, `couponQuantityPerYear`, `floatingCouponFlag`, `baseTypeName`, `rateSpreadPct` | Accrued cash per bond, payments per year and percent spread to a reference. No forward estimate. |
+| Risk | `riskLevel`, `ratings`, `liquidityFlag`, `subordinatedFlag`, `countryOfRisk`, `countryOfRiskName`, `sector` | Broker level and agency revisions stay separate. Liquidity flag does not measure depth, market loss or rate sensitivity. |
+| Eligibility | `requiredTests`, `forIisFlag`, `forQualInvestorFlag`, `blockedTcaFlag`, `weekendFlag`, `otcFlag` | Outstanding tests belong to a client. Deprecated weekend and historical OTC flags cannot authorize trading. |
+| Trading | `lot`, `minPriceIncrement`, `tradingStatus`, `buyAvailableFlag`, `sellAvailableFlag`, `apiTradeAvailableFlag`, `shortEnabledFlag` | Securities per lot, percent-of-face increment, status and optional flags. |
+| Margin | `klong`, `kshort`, `dlong`, `dshort`, `dlongMin`, `dshortMin`, `dlongClient`, `dshortClient` | Two coefficients and six ratios. Client terms stay in the same account scope. |
+
+Every row inherits its operation, provider, account, environment and UTC capture
+time from the observation. The optional effective timestamp is independent.
+Missing values remain unavailable. False, zero and empty arrays are preserved.
+The private `t-invest.bonds.v1` extension preserves the complete JSON response
+including nulls, original timestamps, enum codes and unrecognized attributes.
+Never copy it to a shared public cache or display it in a report.
+
+- Risk codes 1, 2 and 3 or the corresponding symbolic levels map to Low,
+  Moderate and High. Missing, null, unspecified (0) and unfamiliar values
+  each report Unknown with a distinct quality label.
+- Each rating retains `agencyName`, `ratingLevel`, `ratingDate`, `forecast`,
+  `isUnderWatch` and `pressReleaseLink`. No agency data is reported when
+  `ratings` is missing or empty. No sorting, averaging or link requests.
+- The [four-instrument comparison](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/386#issuecomment-7717456529)
+  includes API Low, Moderate and High and corresponding web reliability labels.
+  The two December OFZ observations have empty ratings. No paired mobile
+  captures with matching ISIN, time and app version were available. T-Bank
+  [describes several inputs to app stars](https://www.tbank.ru/invest/help/educate/high-risk/about/high-yield-bonds/).
+  The relationship remains unverified. A synthetic disagreement leaves the
+  API observation intact. No star conversion is supported.
+- Optional `AssetBond` terms include borrower, interest kind, collateral, return
+  conditions, tax flag, dates and nominal currency. Keep `currentNominal` and
+  `nominal` separate from listing values. Missing currency remains unknown.
+  Asset `issueSize` is a quotation of aggregate value. `issueSizePlan` counts
+  securities. No currency is inferred for the aggregate or placement quote.
+  Empty supplement rows and unsupported operations remain distinct.
 
 ## Bond regression and release risks
 

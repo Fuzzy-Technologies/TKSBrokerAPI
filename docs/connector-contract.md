@@ -67,3 +67,41 @@ for trading. An empty positions tuple is a successful observation.
   cover both T-Invest routes and a provider using only local symbols.
 - Use one session per synchronous owner. Context exit or `Close()` releases
   the transport once. Discovery remains local after closure. Further calls fail.
+
+## Inspect bonds without loading market data
+
+The [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) accepts the same
+transport factory shape as the portfolio adapter. With an open
+`OpenTInvestBonds(config, transport_factory)` session, `ReadBonds(session)`
+makes one base catalogue request. Pass `BondCatalogue(include_all=True)` to
+include listings outside that set. To refresh a selected listing, pass its
+`instrument` to `ReadBonds`. To request an asset supplement, check
+`session.Supports(READ_BOND_ASSET)` and pass a reported `asset_id` to
+`ReadBondAsset(session, asset_id)`. No read implicitly requests the others.
+
+Replay a saved catalogue under its original account and environment. Use the
+actual capture time. Only supply `effective_at` if a separate source establishes
+the time to which the terms apply.
+
+```pycon
+>>> from tksbrokerapi.connectors.bonds import BondCatalogue, ReadBonds
+>>> from tksbrokerapi.connectors.tinvest.bonds import DecodeBonds
+>>> account = AccountRef("t-invest", Environment.SANDBOX, "example")
+>>> config = SessionConfig(account, "https://example.test/rest")
+>>> payload = {"instruments": [{"uid": "sample", "riskLevel": "RISK_LEVEL_LOW", "ratings": []}]}
+>>> captured = datetime(2026, 12, 14, 21, 45, tzinfo=UTC)
+>>> saved = DecodeBonds(config, BondCatalogue(), payload, observed_at=captured)
+>>> with ConnectorSession(config, ()) as offline:
+...     terms, = ReadBonds(offline, snapshot=saved).rows
+...     print(terms.risk_level.value, terms.risk_quality.value)
+...     print(terms.ratings or "No agency data")
+Low reported
+No agency data
+
+```
+
+A missing list and an empty list both supply no agency opinions. The normalized
+values retain `None` and `()` respectively. Each observation carries private
+provider evidence in `extensions`. Never share this data or an account's
+outstanding tests and margin rates between accounts. See the [field matrix](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/tests/tinvest-compatibility.md#bond-observations)
+for units, source limitations and unknown risk codes.
