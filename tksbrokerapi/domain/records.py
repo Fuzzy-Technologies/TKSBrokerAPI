@@ -1,7 +1,9 @@
 """Immutable terms and status observations alongside the shared reference types."""
 
+from bisect import bisect_left
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, tzinfo
+from enum import StrEnum
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,12 +42,162 @@ class OrderUpdate[Reference]:
     source_status: str | None
 
 
+class SessionKind(StrEnum):
+    """Distinguish scheduled phases without inferring order eligibility."""
+
+    MAIN = "main"
+    PREMARKET = "premarket"
+    OPENING_AUCTION = "opening_auction"
+    CLOSING_AUCTION = "closing_auction"
+    CLEARING = "clearing"
+    EVENING = "evening"
+    EVENING_OPENING_AUCTION = "evening_opening_auction"
+    DEALER = "dealer"
+    EXTENSION = "extension"
+
+
+def _Instant(value: datetime) -> datetime:
+    """Compare instants in UTC, including repeated wall times at a daylight saving transition."""
+
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError("session time requires an explicit timezone")
+
+    instant = value.astimezone(UTC)
+
+    if instant.astimezone(value.tzinfo).replace(tzinfo=None) != value.replace(tzinfo=None):
+        raise ValueError("nonexistent local session time")
+
+    return instant
+
+
+@dataclass(frozen=True, slots=True)
+class TradingSession:
+    """One named phase with UTC bounds and an optional original provider type."""
+
+    kind: SessionKind
+    starts_at: datetime | None
+    ends_at: datetime | None
+    source_type: str | None = None
+
+    def __post_init__(self) -> None:
+        """Preserve partial observations without manufacturing the other boundary."""
+
+        if not isinstance(self.kind, SessionKind):
+            raise TypeError("expected a session kind")
+
+        named = self.source_type is not None or self.kind is SessionKind.EXTENSION
+
+        if named and (not isinstance(self.source_type, str) or not self.source_type.strip()):
+            raise ValueError("missing provider session type")
+
+        start = _Instant(self.starts_at) if self.starts_at is not None else None
+        end = _Instant(self.ends_at) if self.ends_at is not None else None
+
+        if (start is None and end is None) or (start is not None and end is not None and start >= end):
+            raise ValueError("invalid trading session bounds")
+
+        object.__setattr__(self, "starts_at", start)
+        object.__setattr__(self, "ends_at", end)
+
+    def Contains(self, instant: datetime) -> bool | None:
+        """Include the opening instant, exclude the close, and report unknown for incomplete hours."""
+
+        instant = _Instant(instant)
+
+        if self.starts_at is None or self.ends_at is None:
+            return None
+
+        return self.starts_at <= instant < self.ends_at
+
+
 @dataclass(frozen=True, slots=True)
 class TradingDay:
-    """One venue's trading date and optional main session bounds in UTC."""
+    """A venue date with optional UTC main hours and separately reported phases."""
 
     venue: str
     day: date
     trading: bool
     opens_at: datetime | None
     closes_at: datetime | None
+    phases: tuple[TradingSession, ...] = ()
+    holiday: str | None = None
+    shortened: bool | None = None
+
+    def __post_init__(self) -> None:
+        """Reject contradictory closures and keep the original five-field constructor usable."""
+
+        if not isinstance(self.venue, str) or not self.venue.strip() or type(self.day) is not date:
+            raise ValueError("a trading day requires a venue and date")
+
+        if type(self.trading) is not bool or (self.shortened is not None and type(self.shortened) is not bool):
+            raise TypeError("trading and shortened flags must be booleans")
+
+        if not isinstance(self.phases, tuple) or not all(
+            isinstance(phase, TradingSession) and phase.kind is not SessionKind.MAIN for phase in self.phases
+        ):
+            raise TypeError("additional phases require a tuple of non-main sessions")
+
+        if self.holiday is not None and (not isinstance(self.holiday, str) or not self.holiday.strip() or self.trading):
+            raise ValueError("a named holiday requires a closed day")
+
+        has_hours = self.opens_at is not None or self.closes_at is not None
+        exchange_hours = any(phase.kind not in (SessionKind.DEALER, SessionKind.EXTENSION) for phase in self.phases)
+
+        if not self.trading and (has_hours or exchange_hours or self.shortened is not None):
+            raise ValueError("a closed day cannot have exchange sessions or a shortened schedule")
+
+        if has_hours:
+            main = TradingSession(SessionKind.MAIN, self.opens_at, self.closes_at)
+            object.__setattr__(self, "opens_at", main.starts_at)
+            object.__setattr__(self, "closes_at", main.ends_at)
+
+    def Sessions(self) -> tuple[TradingSession, ...]:
+        """Return the main span if reported, followed by phases that may overlap it."""
+
+        if self.opens_at is None and self.closes_at is None:
+            return self.phases
+
+        return (TradingSession(SessionKind.MAIN, self.opens_at, self.closes_at), *self.phases)
+
+
+@dataclass(frozen=True, slots=True)
+class TradingCalendar:
+    """One provider and venue. None means unavailable, an empty tuple means a successful empty read."""
+
+    provider: str
+    venue: str
+    zone: tzinfo
+    days: tuple[TradingDay, ...] | None
+
+    def __post_init__(self) -> None:
+        """Order venue dates and reject mismatched or duplicate observations."""
+
+        if not all(isinstance(item, str) and item.strip() for item in (self.provider, self.venue)):
+            raise ValueError("calendar requires provider and venue")
+
+        if not isinstance(self.zone, tzinfo):
+            raise TypeError("calendar requires an explicit timezone")
+
+        if self.days is None:
+            return
+
+        if not isinstance(self.days, tuple) or not all(
+            isinstance(day, TradingDay) and day.venue == self.venue for day in self.days
+        ):
+            raise ValueError("expected immutable days for one venue")
+
+        if len({day.day for day in self.days}) != len(self.days):
+            raise ValueError("duplicate trading date")
+
+        object.__setattr__(self, "days", tuple(sorted(self.days, key=lambda row: row.day)))
+
+    def On(self, day: date) -> TradingDay | None:
+        """Look up an exchange date without inventing a holiday for an absent row."""
+
+        if type(day) is not date:
+            raise TypeError("expected a calendar date")
+
+        days = self.days or ()
+        index = bisect_left(days, day, key=lambda row: row.day)
+
+        return days[index] if index < len(days) and days[index].day == day else None
