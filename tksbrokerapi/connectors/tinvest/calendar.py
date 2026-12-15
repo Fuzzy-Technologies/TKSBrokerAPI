@@ -63,6 +63,12 @@ def OpenTInvestTradingSchedules(
         ):
             raise ValueError("T-Invest trading schedule response is incomplete")
 
-        return ExchangeCalendar(payload, request.exchange, zone=request.zone)
+        return ExchangeCalendar(
+            payload,
+            request.exchange,
+            zone=request.zone,
+            starts_at=request.starts_at,
+            ends_at=request.ends_at,
+        )
 
     return ConnectorSession(config, (READ_TRADING_SCHEDULE.Bind(Read),), close=transport.Close)

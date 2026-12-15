@@ -162,12 +162,20 @@ class TradingDay:
 
 @dataclass(frozen=True, slots=True)
 class TradingCalendar:
-    """One provider and venue. None means unavailable, an empty tuple means a successful empty read."""
+    """One provider, venue and optional query interval.
+
+    ``days=None`` means unavailable and an empty tuple means a successful
+    empty read.  A pair of UTC-normalized bounds ties provider evidence to the
+    exact query that produced it; legacy locally constructed calendars may
+    omit both bounds but cannot satisfy an interval-scoped connector read.
+    """
 
     provider: str
     venue: str
     zone: tzinfo
     days: tuple[TradingDay, ...] | None
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
 
     def __post_init__(self) -> None:
         """Order venue dates and reject mismatched or duplicate observations."""
@@ -177,6 +185,25 @@ class TradingCalendar:
 
         if not isinstance(self.zone, tzinfo):
             raise TypeError("calendar requires an explicit timezone")
+
+        if (self.starts_at is None) != (self.ends_at is None):
+            raise ValueError("calendar query bounds must be provided together")
+
+        if self.starts_at is not None and self.ends_at is not None:
+            if not all(
+                isinstance(value, datetime) and value.utcoffset() is not None
+                for value in (self.starts_at, self.ends_at)
+            ):
+                raise ValueError("calendar query bounds require explicit timezones")
+
+            starts_at = self.starts_at.astimezone(UTC)
+            ends_at = self.ends_at.astimezone(UTC)
+
+            if starts_at >= ends_at:
+                raise ValueError("calendar query bounds require an increasing interval")
+
+            object.__setattr__(self, "starts_at", starts_at)
+            object.__setattr__(self, "ends_at", ends_at)
 
         if self.days is None:
             return

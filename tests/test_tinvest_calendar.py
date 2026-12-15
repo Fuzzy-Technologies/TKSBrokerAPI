@@ -18,6 +18,7 @@ from tksbrokerapi.connectors.schedules import (
     TradingScheduleRequest,
 )
 from tksbrokerapi.connectors.tinvest.calendar import OpenTInvestTradingSchedules
+from tksbrokerapi.connectors.tinvest.mapping import ExchangeCalendar
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -82,6 +83,7 @@ def test_ReadTradingSchedule() -> None:
         calendar = ReadTradingSchedule(session, REQUEST)
 
     assert calendar.provider == "t-invest" and calendar.venue == "MOEX" and calendar.zone == MOSCOW
+    assert (calendar.starts_at, calendar.ends_at) == (FROM, TO), "Calendar lost its exact query interval"
     assert [day.day.isoformat() for day in calendar.days or ()] == ["2026-12-31", "2027-01-01"]
     assert calendar.days is not None and calendar.days[0].trading and not calendar.days[1].trading
     assert calendar.days[0].Sessions()[0].starts_at == datetime(2026, 12, 31, 7, tzinfo=UTC)
@@ -178,3 +180,40 @@ def test_ForeignSessionAndCalendarFailBeforeDispatch() -> None:
             )
 
     assert len(transport.calls) == 1, "Cached validation dispatched another request"
+
+
+def test_CachedCalendarRequiresTheExactQueryInterval() -> None:
+    """Reject stale same-venue evidence without dispatching or relabeling it."""
+
+    transport = RecordingTransport({"exchanges": [{"exchange": "MOEX", "days": [SHORT]}]})
+
+    with OpenTInvestTradingSchedules(_Config(), lambda supplied: transport) as session:
+        calendar = ReadTradingSchedule(session, REQUEST)
+        assert ReadTradingSchedule(session, REQUEST, calendar=calendar) is calendar
+
+        stale = TradingScheduleRequest(
+            "MOEX",
+            datetime(2027, 1, 2, 21, tzinfo=UTC),
+            datetime(2027, 1, 3, 21, tzinfo=UTC),
+            MOSCOW,
+        )
+
+        with pytest.raises(ValueError, match="does not match"):
+            ReadTradingSchedule(session, stale, calendar=calendar)
+
+    assert len(transport.calls) == 1, "Cached interval validation dispatched another request"
+
+
+def test_UnscopedCalendarCannotSatisfyAnIntervalRead() -> None:
+    """Preserve legacy calendar construction without treating it as query evidence."""
+
+    transport = RecordingTransport({"exchanges": []})
+    unscoped = ExchangeCalendar({"exchanges": []}, "MOEX", zone=MOSCOW)
+
+    with (
+        OpenTInvestTradingSchedules(_Config(), lambda supplied: transport) as session,
+        pytest.raises(ValueError, match="does not match"),
+    ):
+        ReadTradingSchedule(session, REQUEST, calendar=unscoped)
+
+    assert transport.calls == [], "Unscoped cached evidence reached the transport"

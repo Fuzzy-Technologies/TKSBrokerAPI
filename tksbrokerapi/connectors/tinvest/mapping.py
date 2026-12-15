@@ -256,8 +256,15 @@ def Schedule(exchange: Row, *, zone: tzinfo = UTC) -> tuple[TradingDay, ...]:
     return tuple(result)
 
 
-def ExchangeCalendar(response: Row | None, venue: str, *, zone: tzinfo = UTC) -> TradingCalendar:
-    """Select one venue from a TradingSchedules response. None or an absent venue means unavailable."""
+def ExchangeCalendar(
+    response: Row | None,
+    venue: str,
+    *,
+    zone: tzinfo = UTC,
+    starts_at: datetime | None = None,
+    ends_at: datetime | None = None,
+) -> TradingCalendar:
+    """Select one venue and retain the exact interval that produced the response."""
 
     if response is not None and not isinstance(response, Mapping):
         raise TypeError("T-Invest TradingSchedules response must be an object")
@@ -274,7 +281,7 @@ def ExchangeCalendar(response: Row | None, venue: str, *, zone: tzinfo = UTC) ->
 
     days = Schedule(matches[0], zone=zone) if matches else None
 
-    return TradingCalendar(_PROVIDER, venue, zone, days)
+    return TradingCalendar(_PROVIDER, venue, zone, days, starts_at, ends_at)
 
 
 def Capabilities(session) -> tuple[str, ...]:

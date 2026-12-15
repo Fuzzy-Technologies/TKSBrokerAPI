@@ -61,7 +61,7 @@ def ReadTradingSchedule(
     *,
     calendar: TradingCalendar | None = None,
 ) -> TradingCalendar:
-    """Read or validate one calendar without silently selecting another venue."""
+    """Read or validate evidence for this exact provider, venue and interval."""
 
     if not isinstance(session, ConnectorSession) or not isinstance(request, TradingScheduleRequest):
         raise TypeError("expected a connector session and trading schedule request")
@@ -74,6 +74,8 @@ def ReadTradingSchedule(
         or calendar.provider != session.Config.account.provider
         or calendar.venue != request.exchange
         or calendar.zone != request.zone
+        or calendar.starts_at != request.starts_at
+        or calendar.ends_at != request.ends_at
     ):
         raise ValueError("trading calendar does not match the session and request")
 

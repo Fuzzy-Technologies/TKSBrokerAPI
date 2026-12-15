@@ -58,6 +58,30 @@ def test_Availability():
         ExchangeCalendar(None, "X").On(OPEN)
 
 
+def test_QueryIntervalEvidence():
+    """Normalize complete query bounds and reject partial or ambiguous provenance."""
+
+    local_start = datetime(2026, 12, 31, 10, tzinfo=MOSCOW)
+    local_end = datetime(2027, 1, 1, 10, tzinfo=MOSCOW)
+    calendar = ExchangeCalendar(
+        None, "X", zone=MOSCOW, starts_at=local_start, ends_at=local_end,
+    )
+    assert (calendar.starts_at, calendar.ends_at) == (
+        local_start.astimezone(UTC), local_end.astimezone(UTC),
+    )
+
+    invalid = (
+        {"starts_at": local_start},
+        {"ends_at": local_end},
+        {"starts_at": local_start.replace(tzinfo=None), "ends_at": local_end},
+        {"starts_at": local_end, "ends_at": local_start},
+    )
+
+    for bounds in invalid:
+        with pytest.raises(ValueError):
+            ExchangeCalendar(None, "X", zone=MOSCOW, **bounds)
+
+
 def test_ProviderPhases():
     """Preserve auctions, clearing, dealer hours, overnight trading and unknown interval types."""
 

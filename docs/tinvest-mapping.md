@@ -68,6 +68,9 @@ Use `ExchangeCalendar(response, venue, zone=...)` from
 It performs no network request. Pass the venue's known `ZoneInfo` to project each
 date timestamp onto a calendar date. The default is UTC, as in `Schedule(exchange)`.
 Never derive the labeled day from a session opening or the host timezone.
+Pass the original aware `starts_at` and `ends_at` when saved evidence must later
+be validated against an interval-scoped read. Calendars without both bounds
+remain valid local models but cannot satisfy `ReadTradingSchedule(..., calendar=...)`.
 
 For a fresh read, bind `OpenTInvestTradingSchedules(config, transport_factory)`
 and pass an explicit `TradingScheduleRequest` to `ReadTradingSchedule(session,
@@ -77,6 +80,8 @@ one `InstrumentsService/TradingSchedules` call and never tries another exchange
 or environment. A successful response without the requested exchange returns
 `days is None`. Transport errors, explicit provider errors and incomplete or
 malformed responses remain failures rather than unavailable schedules.
+The returned calendar retains the same UTC-normalized bounds, so cached
+evidence from another interval is rejected before any transport call.
 
 | Observation | Result |
 | --- | --- |
