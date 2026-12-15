@@ -319,6 +319,8 @@ class TInvestOrderReplacement:
         reconciled_template: _OrderTemplate | None = None
 
         def ReadState() -> tuple[OrderState, _OrderTemplate]:
+            """Read and normalize the exact original order under the bound account."""
+
             payload = self._post(self._routes["state"], {
                 "accountId": self._account_id,
                 "orderId": request.original_order_id,
@@ -357,6 +359,8 @@ class TInvestOrderReplacement:
             raise UnsupportedTInvestReplacement("Only a working T-Invest order can be replaced")
 
         def Cancel(order_id: str) -> CancellationReceipt:
+            """Cancel once and preserve an uncertain transport reply for reconciliation."""
+
             try:
                 payload = self._post(self._routes["cancel"], {
                     "accountId": self._account_id,
@@ -369,6 +373,8 @@ class TInvestOrderReplacement:
             return _Cancellation(payload, order_id)
 
         def Reconcile(_order_id: str) -> OrderState:
+            """Require terminal state evidence with the unchanged original definition."""
+
             nonlocal reconciled_template
             state, reconciled_template = ReadState()
 
@@ -378,6 +384,8 @@ class TInvestOrderReplacement:
             return state
 
         def Submit(replacement: ReplaceRequest, lots: int) -> ReplacementReceipt:
+            """Post the reconciled remainder once with its persisted replacement UUID."""
+
             if reconciled_template is None:
                 raise RuntimeError("T-Invest replacement has no terminal order template")
 
