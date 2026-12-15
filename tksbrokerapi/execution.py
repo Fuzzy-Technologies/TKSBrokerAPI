@@ -1,0 +1,456 @@
+"""Order validation, fill protection and read-only fee reconciliation for 2.x.
+
+One batch belongs to one account and environment. The caller binds an order
+sender and supplies current instrument terms from that session. No live adapter
+is enabled here. Without a shared buying-power gate, fills pause the batch.
+Automatic liquidation and automatic recovery writes are excluded.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from enum import StrEnum
+from fractions import Fraction
+from math import ceil, isfinite
+from threading import Lock
+from time import monotonic, sleep
+
+from tksbrokerapi.buying_power import BuyingPowerGate
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentTerms:
+    """Execution terms from an unambiguous lookup in the current session."""
+
+    instrument_id: str
+    lot_size: int
+    tick: Decimal
+    valid_until: datetime
+    tradable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class OrderIntent:
+    """Immutable instruction in positive signed 64-bit lots and native quotation units."""
+
+    request_id: str
+    instrument_id: str
+    lot_size: int
+    lots: int
+    side: str
+    kind: str
+    limit: Decimal | None = None
+    trigger: Decimal | None = None
+    expires_at: datetime | None = None
+
+
+def _Future(value: datetime, now: datetime) -> bool:
+    """Require a timezone-aware instant strictly after validation."""
+
+    return isinstance(value, datetime) and value.utcoffset() is not None and value.astimezone(UTC) > now.astimezone(UTC)
+
+
+def _PositiveDecimal(value: object) -> bool:
+    """Keep non-finite prices and binary floating point out of the tick check."""
+
+    return isinstance(value, Decimal) and value.is_finite() and value > 0
+
+
+def ValidateOrder(order: OrderIntent, terms: InstrumentTerms, now: datetime) -> None:
+    """Reject invalid inputs against the selected instrument before any submission."""
+
+    if not isinstance(order, OrderIntent):
+        raise TypeError("execution requires an explicit order intent")
+
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        raise ValueError("execution requires an aware clock")
+
+    if not isinstance(terms, InstrumentTerms) or terms.tradable is not True or not _Future(terms.valid_until, now):
+        raise ValueError("missing, stale or non-tradable instrument")
+
+    for key in (order.request_id, order.instrument_id):
+        if not isinstance(key, str) or not key or key.strip() != key:
+            raise ValueError("request and instrument IDs must be explicit")
+
+    if terms.instrument_id != order.instrument_id or terms.lot_size != order.lot_size:
+        raise ValueError("instrument or lot size changed since sizing")
+
+    if any(type(value) is not int or value <= 0 for value in (order.lots, order.lot_size, terms.lot_size)):
+        raise ValueError("lots and lot size must be positive integers")
+
+    if order.lots > 2**63 - 1:
+        raise ValueError("lots exceed the signed 64-bit order quantity range")
+
+    if order.side not in ("buy", "sell") or order.kind not in ("market", "limit", "stop", "stop_limit"):
+        raise ValueError("invalid order side or kind")
+
+    if (order.limit is not None) != (order.kind in ("limit", "stop_limit")):
+        raise ValueError("limit price does not match order kind")
+
+    if (order.trigger is not None) != (order.kind in ("stop", "stop_limit")):
+        raise ValueError("trigger price does not match order kind")
+
+    if order.expires_at is not None and (order.kind == "market" or not _Future(order.expires_at, now)):
+        raise ValueError("invalid order expiration")
+
+    if not _PositiveDecimal(terms.tick):
+        raise ValueError("instrument tick must be a positive Decimal")
+
+    for price in (order.limit, order.trigger):
+        if price is None:
+            continue
+
+        if not _PositiveDecimal(price):
+            raise ValueError("price must be a positive Decimal")
+
+        # Bound compact scientific-notation inputs before materializing large integers.
+        if max(abs(price.adjusted()), abs(terms.tick.adjusted())) > 1000:
+            raise ValueError("price and tick scales are incompatible")
+
+        if (Fraction(price) / Fraction(terms.tick)).denominator != 1:
+            raise ValueError("price is off the instrument tick grid")
+
+
+class FillStatus(StrEnum):
+    """The confirmed execution of the primary order, independent of fees."""
+
+    UNKNOWN = "unknown"
+    REJECTED = "rejected"
+    WORKING = "working"
+    PARTIAL = "partial"
+    FILLED = "filled"
+
+
+class ProtectionStatus(StrEnum):
+    """Whether an opposite protective stop is confirmed for the filled quantity."""
+
+    NOT_REQUESTED = "not_requested"
+    NOT_SENT = "not_sent"
+    UNKNOWN = "unknown"
+    REJECTED = "rejected"
+    ACCEPTED = "accepted"
+
+
+class FeeStatus(StrEnum):
+    """A first observation is provisional until the connector confirms posting."""
+
+    PENDING = "pending"
+    UNRESOLVED = "unresolved"
+    CONFIRMED = "confirmed"
+
+
+@dataclass(frozen=True, slots=True)
+class Receipt:
+    """Adapter acknowledgement. Commission amounts are positive costs in fee_currency."""
+
+    request_id: str
+    instrument_id: str
+    accepted: bool
+    order_id: str | None = None
+    filled_lots: int = 0
+    fee_currency: str | None = None
+    estimate: Decimal | None = None
+    reported_fee: Decimal | None = None
+    revision: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class FeeObservation:
+    """A monotonically versioned fee observation for a broker order in this session."""
+
+    order_id: str
+    revision: int
+    currency: str
+    amount: Decimal | None
+    posted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    """Keep both request identities, confirmed quantities and outstanding uncertainty."""
+
+    order: OrderIntent
+    entry: Receipt | None
+    fill: FillStatus
+    protection: ProtectionStatus
+    stop: OrderIntent | None
+    stop_receipt: Receipt | None
+    fee_status: FeeStatus = FeeStatus.PENDING
+    fee: FeeObservation | None = None
+
+    @property
+    def FilledLots(self) -> int:
+        """Count only confirmed fills. An unknown entry keeps all requested lots unresolved."""
+
+        return self.entry.filled_lots if self.entry is not None else 0
+
+    @property
+    def UnresolvedLots(self) -> int:
+        """Separate the unconfirmed order balance from actual exposure."""
+
+        return 0 if self.fill is FillStatus.REJECTED else self.order.lots - self.FilledLots
+
+    @property
+    def ProtectedLots(self) -> int:
+        """Count coverage only after a matching stop acknowledgement."""
+
+        return self.FilledLots if self.protection is ProtectionStatus.ACCEPTED else 0
+
+    @property
+    def ExposedLots(self) -> int:
+        """Return confirmed fills without confirmed protection."""
+
+        return self.FilledLots - self.ProtectedLots
+
+
+class ExecutionBatch:
+    """Guard a single account against accidental continuation after a fill or a lost reply."""
+
+    def __init__(
+        self, submit: Callable[[OrderIntent], Receipt], now: Callable[[], datetime], *, gate: BuyingPowerGate | None = None,
+    ) -> None:
+        """Bind the sender, aware clock and optional shared account barrier."""
+
+        self._gate = gate
+        self._submit = submit
+        self._now = now
+        self._lock = Lock()
+        self._paused = False
+        self._requests: set[str] = set()
+
+    @property
+    def Paused(self) -> bool:
+        """Report unresolved execution, protection or post-fill buying power."""
+
+        return self._paused or (self._gate is not None and (self._gate.Halted or not self._gate.Current))
+
+    def _SubmitOnce(self, order: OrderIntent) -> Receipt | None:
+        """Treat a lost or inconsistent acknowledgement as unresolved, without retrying."""
+
+        try:
+            receipt = self._submit(order)
+
+        except (OSError, RuntimeError):
+            return None
+
+        if (
+            not isinstance(receipt, Receipt)
+            or receipt.request_id != order.request_id
+            or receipt.instrument_id != order.instrument_id
+            or type(receipt.accepted) is not bool
+            or type(receipt.filled_lots) is not int
+            or not 0 <= receipt.filled_lots <= order.lots
+            or (not receipt.accepted and receipt.filled_lots)
+            or (receipt.accepted and (not isinstance(receipt.order_id, str) or not receipt.order_id.strip()))
+        ):
+            return None
+
+        return receipt
+
+    def Execute(
+        self, order: OrderIntent, terms: InstrumentTerms, *, protection: OrderIntent | None = None,
+    ) -> ExecutionResult:
+        """Validate both legs, submit once and protect only the confirmed fill."""
+
+        now = self._now()
+        ValidateOrder(order, terms, now)
+        keys = {order.request_id}
+
+        if protection is not None:
+            ValidateOrder(protection, terms, now)
+
+            if (
+                protection.kind not in ("stop", "stop_limit")
+                or protection.request_id == order.request_id
+                or protection.side == order.side
+                or protection.lots != order.lots
+            ):
+                raise ValueError("invalid protective stop for this order")
+
+            keys.add(protection.request_id)
+
+        with self._lock:
+            if self._paused or keys & self._requests:
+                raise RuntimeError("batch paused or request already submitted")
+
+            # Block re-entry before dispatch. A callback failure must never re-enable writes.
+            self._paused = True
+
+        if self._gate is None:
+            self._requests.update(keys)
+
+            return self._Dispatch(order, terms, protection)
+
+        claimed = False
+        protection_accepted = False
+        halt = False
+
+        try:
+            self._gate.Begin(order.side, keys)
+            claimed = True
+
+            # Recheck both legs after waiting for positions and before any mutation.
+            now = self._now()
+            ValidateOrder(order, terms, now)
+
+            if protection is not None:
+                ValidateOrder(protection, terms, now)
+
+            self._gate.Commit(order.side, keys)
+            halt = True
+            self._requests.update(keys)
+            result = self._Dispatch(order, terms, protection)
+            protection_accepted = result.protection is ProtectionStatus.ACCEPTED
+            halt = (
+                result.fill in (FillStatus.UNKNOWN, FillStatus.WORKING)
+                or result.protection in (ProtectionStatus.UNKNOWN, ProtectionStatus.REJECTED)
+                or bool(result.FilledLots and result.protection is ProtectionStatus.NOT_SENT)
+            )
+
+            return result
+
+        finally:
+            if claimed:
+                self._gate.Finish(halt=halt, protection_accepted=protection_accepted)
+
+            with self._lock:
+                self._paused = halt
+
+    def _Dispatch(
+        self, order: OrderIntent, terms: InstrumentTerms, protection: OrderIntent | None,
+    ) -> ExecutionResult:
+        """Submit the primary leg once and invalidate buying power before protecting it."""
+
+        entry = self._SubmitOnce(order)
+        stop_receipt = None
+        status = ProtectionStatus.NOT_SENT if protection is not None else ProtectionStatus.NOT_REQUESTED
+
+        if entry is None:
+            fill = FillStatus.UNKNOWN
+
+        elif not entry.accepted:
+            fill = FillStatus.REJECTED
+
+            if self._gate is None:
+                with self._lock:
+                    self._paused = False
+
+        elif not entry.filled_lots:
+            fill = FillStatus.WORKING
+
+        else:
+            fill = FillStatus.FILLED if entry.filled_lots == order.lots else FillStatus.PARTIAL
+
+            if self._gate is not None:
+                self._gate.Invalidate()
+
+            if protection is not None:
+                protection = replace(protection, lots=entry.filled_lots)
+
+                try:
+                    ValidateOrder(protection, terms, self._now())
+
+                except ValueError:
+                    return ExecutionResult(order, entry, fill, status, protection, None)
+
+                stop_receipt = self._SubmitOnce(protection)
+
+                if stop_receipt is not None and stop_receipt.filled_lots and self._gate is not None:
+                    self._gate.Invalidate()
+
+                if stop_receipt is None or stop_receipt.filled_lots:
+                    status = ProtectionStatus.UNKNOWN
+
+                else:
+                    status = ProtectionStatus.ACCEPTED if stop_receipt.accepted else ProtectionStatus.REJECTED
+
+        return ExecutionResult(order, entry, fill, status, protection, stop_receipt)
+
+
+def ReconcileFee(
+    result: ExecutionResult,
+    read: Callable[[str, float], FeeObservation | None],
+    *,
+    timeout: float,
+    interval: float,
+    clock: Callable[[], float] = monotonic,
+    wait: Callable[[float], None] = sleep,
+) -> ExecutionResult:
+    """Poll a read-only source with a monotonic budget and preserve the original fill.
+
+    The reader is scoped to the same account and must honor the remaining timeout
+    passed to it. Only explicit posting evidence can confirm a charge, including
+    zero. A reader can signal inconsistent evidence with ValueError. As with
+    a failed request, a later call can resume after the last accepted observation.
+    """
+
+    if not isfinite(timeout) or timeout < 0 or not isfinite(interval) or interval <= 0:
+        raise ValueError("use a finite nonnegative timeout and a positive finite interval")
+
+    entry = result.entry
+
+    if not result.FilledLots or entry is None or not entry.order_id or result.fee_status is FeeStatus.CONFIRMED:
+        return result
+
+    started = clock()
+    latest = result.fee
+    revision = latest.revision if latest is not None else entry.revision
+
+    if type(revision) is not int or revision < 0:
+        return replace(result, fee_status=FeeStatus.UNRESOLVED)
+
+    # Accumulating 0.1-second waits can leave a spurious fraction of a polling slot.
+    # Limit reads independently of elapsed time using the configured decimal durations.
+    max_reads = ceil(Fraction(str(timeout)) / Fraction(str(interval)))
+
+    for _ in range(max_reads):
+        remaining = timeout - (clock() - started)
+
+        if remaining <= 0:
+            break
+
+        try:
+            observation = read(entry.order_id, remaining)
+
+        except (OSError, RuntimeError, ValueError):
+            break
+
+        remaining = timeout - (clock() - started)
+
+        if remaining <= 0:
+            break
+
+        if (
+            isinstance(observation, FeeObservation)
+            and observation.order_id == entry.order_id
+            and type(observation.revision) is int
+            and observation.revision > revision
+            and isinstance(observation.currency, str)
+            and len(observation.currency) == 3
+            and observation.currency.isascii()
+            and observation.currency.isalpha()
+            and observation.currency.isupper()
+            and (entry.fee_currency is None or observation.currency == entry.fee_currency)
+        ):
+            # A newer missing fee still invalidates older readings across polling sessions.
+            amount = observation.amount
+            valid = isinstance(amount, Decimal) and amount.is_finite() and amount >= 0
+            latest = observation if valid else replace(observation, amount=None, posted=False)
+            revision = observation.revision
+
+            if valid and observation.posted is True:
+                return replace(result, fee_status=FeeStatus.CONFIRMED, fee=observation)
+
+        before_wait = clock()
+        remaining = timeout - (before_wait - started)
+
+        if remaining <= 0:
+            break
+
+        wait(min(interval, remaining))
+
+        if clock() <= before_wait:
+            break
+
+    return replace(result, fee_status=FeeStatus.UNRESOLVED, fee=latest)

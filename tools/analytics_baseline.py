@@ -6,6 +6,7 @@ each Python interpreter. CHECKOUT contains the tksbrokerapi directory.
     python -I -B tools/analytics_baseline.py --source CHECKOUT
     python -I -B tools/analytics_baseline.py --source CHECKOUT --json > old.json
     python -I -B tools/analytics_baseline.py --source CHANGED --json > new.json
+    python -I -B tools/compare_analytics.py old.json new.json
 
 The fixture has 120 five-minute UTC bars, a repeated price pattern, a trend
 and one outlier. Measure log returns, Hampel filtering (window 5), Bollinger
@@ -14,7 +15,9 @@ All other parameters use the target's defaults.
 
 Each workload has one untimed warm-up, seven timed calls by default and a
 separate tracemalloc peak in bytes. Native allocations can escape tracing.
-Keep JIT, thread counts and hardware fixed. Compare fixture_sha256 and each
+Keep JIT, thread counts and hardware fixed. Even on the same host, NumPy's
+CPU dispatch for log can change the final bit of a return. Preserve the
+exact hashes and record the selected target. Compare fixture_sha256 and each
 measurement's sha256 before comparing median_ns and peak_bytes. The hashes
 include every output value, label and dtype. Review observations separately
 for model calls on 24 constants, index handling, offsets ±5 and PSAR prefix
@@ -25,6 +28,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
 import platform
 import statistics
 import sys
@@ -207,6 +211,19 @@ def TailProbe(routines: ModuleType, falling: bool) -> dict:
     }
 
 
+def NumpyLogTarget() -> str:
+    """Report the actual float64 log kernel where NumPy exposes its SIMD selection."""
+
+    inspect = getattr(getattr(np.lib, "introspect", None), "opt_func_info", None)
+
+    if inspect is None:
+        return "unreported"
+
+    functions = inspect(func_name="^log$", signature="float64")
+
+    return functions.get("log", {}).get("dd", {}).get("current", "unreported")
+
+
 def Run(source: Path, repeats: int) -> dict:
     """Record the runtime, data, timings, complete outputs and independent semantic probes."""
 
@@ -226,10 +243,16 @@ def Run(source: Path, repeats: int) -> dict:
 
     return {
         "source_sha256": digest,
+        "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "fixture_sha256": Fingerprint(bars.values.tolist()),
         "python": platform.python_version(),
         "host": f"{platform.system()} {platform.machine()}",
         "jit": not bool(vars(numba.config)["DISABLE_JIT"]),
+        "numpy_log_target": NumpyLogTarget(),
+        "thread_settings": {
+            key: os.environ.get(key)
+            for key in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMBA_NUM_THREADS")
+        },
         "packages": {key: version(key) for key in ("numpy", "pandas", "numba", "llvmlite", "scipy", "fuzzyroutines")},
         "rows": ROWS,
         "repeats": repeats,

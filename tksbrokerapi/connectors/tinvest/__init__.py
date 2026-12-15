@@ -1,0 +1,1 @@
+"""T-Invest connector mappings."""

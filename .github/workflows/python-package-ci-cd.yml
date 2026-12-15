@@ -12,6 +12,24 @@ on:
       - master
   workflow_dispatch:
     inputs:
+      publish_development:
+        description: Publish one 2.0.dev build from develop to PyPI and a versioned Docker tag
+        type: boolean
+        default: false
+
+      development_sha:
+        description: Full develop SHA for development publication only
+        type: string
+
+      publish_release:
+        description: Request an approved PyPI and Docker Hub release from master
+        type: boolean
+        default: false
+
+      release_sha:
+        description: Full master commit SHA to release (required for publication)
+        type: string
+
       sandbox_accounts:
         description: Run only read-only T-Invest sandbox acceptance
         type: boolean
@@ -22,10 +40,163 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
 
+  pre_build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: github.event_name == 'workflow_dispatch' && (inputs.publish_development || inputs.development_sha != '')
+        with:
+          persist-credentials: false
+      - name: Check the development request before building
+        if: github.event_name == 'workflow_dispatch' && (inputs.publish_development || inputs.development_sha != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEVELOPMENT_SHA: ${{ inputs.development_sha }}
+          PUBLISH_DEVELOPMENT: ${{ inputs.publish_development }}
+          OTHER_MODE: ${{ inputs.publish_release || inputs.sandbox_accounts || inputs.sandbox_trade }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash .github/scripts/development_gate.sh
+      - name: Verify the selected release commit
+        env:
+          REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          SANDBOX_REQUESTED: ${{ inputs.sandbox_accounts || inputs.sandbox_trade }}
+        run: |
+          if [[ "$REQUESTED" != true ]]; then
+            exit 0
+          fi
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo 'Start a new release dispatch to request a new deployment approval.' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REPOSITORY" != Fuzzy-Technologies/TKSBrokerAPI ||
+                "$GITHUB_REF" != refs/heads/master || "$REF_PROTECTED" != true ||
+                "$RELEASE_SHA" != "$GITHUB_SHA" || "$SANDBOX_REQUESTED" != false ]]; then
+            echo 'Select the full SHA of protected master and leave both sandbox options off.' >&2
+            exit 1
+          fi
+
+  building:
+    needs: pre_build
+    if: >-
+      ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release) }}
+    uses: ./.github/workflows/rest-compatibility.yml
+    with:
+      development_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_development }}
+      release_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+
+  # The manual integration probe consumes the exact PR wheel after its matrix and Docker pass.
+  sandbox-candidate:
+    needs: pre_build
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - name: Require a successful in-repository matrix for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/workflows/rest-compatibility.yml/runs?event=pull_request&head_sha=$GITHUB_SHA&status=success" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+              [.workflow_runs[] | select(.head_repository.full_name == $repo and
+                .head_branch == "integration/2.0" and .head_sha == $sha and .conclusion == "success")][0].id')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          name=$(gh api "$api/runs/$run/artifacts" |
+            jq -er --arg sha "$GITHUB_SHA" '
+              [.artifacts[] | select(.expired == false and (.name | contains("-" + $sha + "-attempt-")))]
+              | max_by(.id).name')
+          [[ "$name" =~ ^tksbrokerapi-2\.0\.dev[0-9]+-$GITHUB_SHA-attempt-[0-9]+$ ]]
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D candidate
+          cd candidate
+          sha256sum --strict --check SHA256SUMS
+          grep -Fxq "commit=$GITHUB_SHA" BUILD.txt
+          grep -Fxq "run_id=$run" BUILD.txt
+          test "$(find dist -type f -name '*.whl' | wc -l)" -eq 1
+          python -m pip install dist/*.whl
+          python -m pip check
+      - name: Read only sandbox accounts and instruments
+        env:
+          TKS_SANDBOX_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+        run: |
+          set -eu
+          test -n "$TKS_SANDBOX_TOKEN" || { echo FAIL_TOKEN; exit 1; }
+          cd "$RUNNER_TEMP"
+          if ! python -I -B - > /dev/null 2>&1 <<'PYTHON'
+          import os
+          import tempfile
+          from importlib.resources import files
+          from pathlib import Path
+
+          import requests
+          from tksbrokerapi.http_transport import HTTPTransport
+
+          host = "https://sandbox-invest-public-api.tbank.ru/rest"
+          rpc = host + "/tinkoff.public.invest.api.contract.v1."
+          headers = {"Authorization": "Bearer " + os.environ.pop("TKS_SANDBOX_TOKEN")}
+
+          def Decode(response):
+              """Reject error envelopes and malformed success responses."""
+
+              if response.status_code != 200:
+                  raise ValueError("Unexpected sandbox response")
+
+              body = response.json()
+
+              if not isinstance(body, dict) or "error" in body or "code" in body:
+                  raise ValueError("Invalid sandbox payload")
+
+              return body
+
+          with tempfile.TemporaryDirectory() as work:
+              roots = Path(work) / "roots.pem"
+              bank = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
+              roots.write_bytes(Path(requests.certs.where()).read_bytes() + b"\n" + bank)
+
+              with HTTPTransport(host, decode=Decode, headers=headers, ca_bundle=str(roots)) as transport:
+                  accounts = transport.Post(rpc + "UsersService/GetAccounts", {"status": "ACCOUNT_STATUS_ALL"})
+
+                  if not isinstance(accounts.get("accounts"), list) or accounts.get("hasNext") or accounts.get("nextPageToken"):
+                      raise ValueError("Incomplete sandbox response")
+
+                  found = False
+
+                  for group in ("Currencies", "Shares", "Bonds", "Etfs", "Futures"):
+                      result = transport.Post(rpc + "InstrumentsService/" + group, {"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"})
+                      rows = result.get("instruments")
+
+                      if not isinstance(rows, list) or not all(isinstance(row, dict) and row.get("ticker") for row in rows):
+                          raise ValueError("Invalid catalogue")
+
+                      found |= bool(rows)
+
+                  if not found:
+                      raise ValueError("Empty catalogue")
+          PYTHON
+          then
+            echo FAIL
+            exit 1
+          fi
+          echo PASS
+
   sandbox-accounts:
-    if: github.event_name == 'workflow_dispatch' && (inputs.sandbox_accounts || inputs.sandbox_trade)
+    needs: building
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && (inputs.sandbox_accounts || inputs.sandbox_trade)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -36,292 +207,319 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
-          python-version: '3.13'
-      - name: Install candidate wheel
+          python-version: '3.14'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.building.outputs.package }}
+          merge-multiple: true
+      - name: Install the checked candidate wheel
+        env:
+          EXPECTED_CHECKSUM: ${{ needs.building.outputs.checksum }}
         run: |
-          python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
-          python -m pip install "$RUNNER_TEMP"/wheels/*.whl
-      - name: Read sandbox instruments and accounts
-        working-directory: ${{ runner.temp }}
+          echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
+          sha256sum --strict --check SHA256SUMS
+          python -m pip install dist/*.whl
+          python -m pip check
+      - name: Verify the selected sandbox checks
+        shell: bash
         env:
           TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+          SANDBOX_TRADE: ${{ inputs.sandbox_trade }}
         run: |
-          test -n "$TKS_API_TOKEN" || { echo 'Set the TKS_SANDBOX_TOKEN Actions secret.'; exit 1; }
-          python - <<'PYTHON'
+          test -n "$TKS_API_TOKEN" || { echo FAIL; exit 1; }
+          work=$(mktemp -d "$RUNNER_TEMP/sandbox.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+          if ! python -I - >/dev/null 2>&1 <<'PYTHON'
           from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+          from tksbrokerapi.TKSEnums import TKS_SANDBOX_REST_URL
 
           client = TinkoffBrokerServer(token=None, sandbox=True)
-          accounts = client.RequestAccounts().get("accounts")
-          instruments = sum(len(group) for group in client.iList.values())
-          if not isinstance(accounts, list) or not instruments:
-              raise SystemExit("Sandbox did not return both an account list and an instrument catalog.")
-          print(f"Sandbox returned {len(accounts)} accounts and {instruments} instruments.")
+          if client.server != TKS_SANDBOX_REST_URL or not any(client.iList.values()):
+              raise SystemExit(1)
+          if not isinstance(client.RequestAccounts().get("accounts"), list):
+              raise SystemExit(1)
           PYTHON
-          tksbrokerapi --sandbox --accounts --output sandbox-accounts.md > sandbox-cli.log
-          test -s sandbox-accounts.md
-          echo "Installed CLI generated its sandbox account report."
-      - name: Trade on a temporary sandbox account
-        if: inputs.sandbox_trade
-        working-directory: ${{ runner.temp }}
-        env:
-          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
-        run: python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py"
-
-  pre_build:
-    if: github.event_name != 'workflow_dispatch' || !(inputs.sandbox_accounts || inputs.sandbox_trade)
-    name: 🔧 Pre-Building Environment
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.13"]
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Setup Python 3.13
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
-
-      - name: Cache Python packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Upgrade pip and install dependencies
-        run: |
-          echo 🔄 Upgrading pip and reinstalling all dependencies...
-          python -m pip install --upgrade pip --force-reinstall
-          pip install -r requirements-dev.txt
-
-      - name: Log Installed Dependencies
-        run: |
-          echo 📄 Installed packages:
-          pip list
-
-      - name: Pre-Build Completed
-        run: echo ✅ PRE-BUILDING stage completed successfully!
-
-  testing:
-    name: 📝 Running Tests
-    needs: pre_build
-    runs-on: ubuntu-latest
-    env:
-      PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/tksbrokerapi:${{ github.workspace }}/tests
-    strategy:
-      matrix:
-        python-version: ["3.12", "3.13"]
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Setup Python ${{ matrix.python-version }}
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
-
-      - name: Restore Python packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Install Test Dependencies
-        run: |
-          echo 🔄 Installing dev dependencies...
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Log Used Dependencies
-        run: |
-          echo 📄 Used packages:
-          pip list
-
-      - name: Run Tests
-        run: |
-          echo 🔍 Starting pytest...
-          pytest tests -v --disable-pytest-warnings
-
-      - name: Testing Completed
-        run: echo ✅ TESTING stage completed successfully!
-
-  building:
-    name: ⚙️ Building Package
-    needs: testing
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.setver.outputs.version }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Setup Python 3.13
-        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: "3.13"
-
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
-
-      - name: Restore Python packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: Install Build Dependencies
-        run: |
-          echo 🔄 Installing dev dependencies...
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Log Used Dependencies
-        run: |
-          echo 📄 Used packages:
-          pip list
-
-      - name: Build Package
-        run: |
-          echo 📦 Building distribution...
-          python -m build --sdist --wheel
-
-      - name: Test Package Installation
-        run: |
-          echo 📦 Testing distribution...
-          pip install ./dist/*.tar.gz
-
-      - name: Test the wheel in the release container before publication
-        run: bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
-
-      - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: python-package
-          path: dist/
-
-      - name: Set version from .version
-        id: setver
-        run: |
-          VERSION=$(cat .version | tr -d '\n')
-          echo "VERSION=$VERSION"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-
-      - name: Building Completed
-        run: echo ✅ BUILDING stage completed successfully!
+          then
+            echo FAIL
+            exit 1
+          fi
+          if [[ "$SANDBOX_TRADE" == true ]] && ! python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py" >/dev/null 2>&1; then
+            echo FAIL
+            exit 1
+          fi
+          echo PASS
 
   publish:
-    name: 🚀 Publishing to PyPI
+    name: Publish approved PyPI and Docker Hub release
     needs: building
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      inputs.publish_release && inputs.release_sha == github.sha &&
+      !inputs.sandbox_accounts && !inputs.sandbox_trade
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
-    strategy:
-      matrix:
-        python-version: ["3.13"]
+    # Configure required reviewers and a master-only deployment policy here.
+    environment: production-release
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Require approval for the checked artifacts from the current master SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_ARTIFACT: ${{ needs.building.outputs.package }}
+          IMAGE_ARTIFACT: ${{ needs.building.outputs.image }}
+        run: |
+          if ! [[ "$PACKAGE_ARTIFACT" =~ ^[0-9]+$ && "$IMAGE_ARTIFACT" =~ ^[0-9]+$ ]]; then
+            echo 'Both checked artifacts must come from the build job.' >&2
+            exit 1
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+              jq -e 'any(.[]; .state == "approved" and .user.type == "User" and
+                any(.environments[]?; .name == "production-release"))' > /dev/null; then
+            echo 'Publication requires a recorded human approval for production-release.' >&2
+            exit 1
+          fi
+          master_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          if [[ "$master_sha" != "$GITHUB_SHA" ]]; then
+            echo 'Master advanced. Dispatch a release for the current master SHA.' >&2
+            exit 1
+          fi
 
-      - name: Setup Python 3.13
+      - name: Checkout the approved revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python 3.14
         uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: '3.14'
 
-      - name: Check Python Version
-        run: |
-          echo 🐍 Using Python version:
-          python --version
+      - name: Install Twine
+        run: python -m pip install 'twine>=5.0'
 
-      - name: Restore Python packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: Download the checked Python distributions
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements-dev.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
+          artifact-ids: ${{ needs.building.outputs.package }}
+          merge-multiple: true
 
-      - name: Install Publish Dependencies
-        run: |
-          echo 🔄 Installing dev dependencies...
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-
-      - name: Log Used Dependencies
-        run: |
-          echo 📄 Used packages:
-          pip list
-
-      - name: Download Build Artifacts
-        uses: actions/download-artifact@v4
+      - name: Download the checked release image
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: python-package
-          path: dist/
+          artifact-ids: ${{ needs.building.outputs.image }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-image
 
-      - name: Verify Distribution
-        run: |
-          echo 🗂️ Showing files in dist/
-          ls -l dist/
-          echo 🔍 Verifying package metadata...
-          twine check dist/*
+      - name: Match the distributions and saved image to the approved receipt
+        env:
+          RELEASE_VERSION: ${{ needs.building.outputs.version }}
+          EXPECTED_RECEIPT: ${{ needs.building.outputs.receipt }}
+        run: python -I .github/scripts/release_receipt.py verify "$RUNNER_TEMP/release-image/release-image.tar"
 
-      - name: Publish Package to PyPI
+      - name: Verify the downloaded release artifacts
+        env:
+          RELEASE_VERSION: ${{ needs.building.outputs.version }}
         run: |
-          echo 🚀 Publishing distribution to PyPI...
-          python -m twine upload --verbose dist/* --skip-existing
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          shopt -s nullglob
+          wheels=(dist/"tksbrokerapi-$RELEASE_VERSION"-*.whl)
+          distributions=(dist/*)
+          [[ ${#wheels[@]} -eq 1 && ${#distributions[@]} -eq 2 ]]
+          test -f "${wheels[0]}"
+          test -f "dist/tksbrokerapi-$RELEASE_VERSION.tar.gz"
+          python -m twine check "${distributions[@]}"
+          docker image load --input "$RUNNER_TEMP/release-image/release-image.tar"
+          bash .github/scripts/check_docker_cli.sh tksbrokerapi:candidate "$RELEASE_VERSION"
+
+      - name: Verify release credentials and log in to Docker Hub
+        env:
+          PYPI_TOKEN: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
+          DOCKER_USERNAME: ${{ secrets.RELEASE_DOCKERHUB_USERNAME }}
+          DOCKER_TOKEN: ${{ secrets.RELEASE_DOCKERHUB_TOKEN }}
+        run: |
+          test -n "$PYPI_TOKEN" && test -n "$DOCKER_USERNAME" && test -n "$DOCKER_TOKEN" || {
+            echo 'Set all three release credentials in the production-release environment.' >&2
+            exit 1
+          }
+          printf '%s' "$DOCKER_TOKEN" | docker login --username "$DOCKER_USERNAME" --password-stdin
+
+      - name: Publish the checked distributions to PyPI
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
+        run: python -m twine upload --non-interactive dist/*
+
+      - name: Publish the checked image and promote it to latest
+        env:
+          RELEASE_VERSION: ${{ needs.building.outputs.version }}
+        run: |
+          image=tim55667757/tksbrokerapi
+          versioned_image="$image:$RELEASE_VERSION"
+          docker tag tksbrokerapi:candidate "$versioned_image"
+          docker push "$versioned_image"
+          docker image rm "$versioned_image"
+          docker pull "$versioned_image"
+          test "$(docker image inspect --format '{{.Id}}' "$versioned_image")" = \
+               "$(docker image inspect --format '{{.Id}}' tksbrokerapi:candidate)"
+          bash .github/scripts/check_docker_cli.sh "$versioned_image" "$RELEASE_VERSION"
+          docker tag "$versioned_image" "$image:latest"
+          docker push "$image:latest"
+
+  development-quality:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_development
+    needs: pre_build
+    uses: ./.github/workflows/quality.yml
+
+  publish-development:
+    name: Publish the checked development build
+    needs: [building, development-quality]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' && github.actor_id == '7660870' &&
+      github.ref == 'refs/heads/develop' && inputs.publish_development &&
+      inputs.development_sha == github.sha && !inputs.publish_release && !inputs.release_sha &&
+      !inputs.sandbox_accounts && !inputs.sandbox_trade
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: development-release
+    concurrency:
+      group: development-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASE_VERSION: ${{ needs.building.outputs.version }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      identity: ${{ steps.push.outputs.identity }}
+      latest: ${{ steps.before.outputs.latest }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require this run's package, Docker archive and receipt
+        env:
+          PACKAGE: ${{ needs.building.outputs.package }}
+          IMAGE: ${{ needs.building.outputs.image }}
+          RECEIPT: ${{ needs.building.outputs.receipt }}
+        run: |
+          [[ "$PACKAGE" =~ ^[0-9]+$ && "$IMAGE" =~ ^[0-9]+$ && "$PACKAGE" != "$IMAGE" && -n "$RECEIPT" ]]
+          [[ "$RELEASE_VERSION" == "2.0.dev$((GITHUB_RUN_NUMBER + 200))" ]]
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.building.outputs.package }}
+          merge-multiple: true
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.building.outputs.image }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/development
+      - name: Verify the exact checked files and both registry destinations
+        id: before
+        env:
+          EXPECTED_RECEIPT: ${{ needs.building.outputs.receipt }}
+          EXPECTED_CHECKSUM: ${{ needs.building.outputs.checksum }}
+        run: |
+          echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
+          sha256sum --strict --check SHA256SUMS
+          archive="$RUNNER_TEMP/development/release-image.tar"
+          python -I .github/scripts/release_receipt.py verify "$archive" --development
+          python -I -m pip install 'twine>=6,<8'
+          python -I -m twine check --strict dist/*
+          docker image load --input "$archive"
+          bash .github/scripts/check_docker_cli.sh tksbrokerapi:candidate "$RELEASE_VERSION"
+          python -I .github/scripts/check_development_pypi.py preflight
+          bash .github/scripts/development_image.sh preflight
+      - name: Check both development credentials before the first upload
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+          DOCKER_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKER_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          [[ -n "$PYPI_TOKEN" && -n "$DOCKER_USERNAME" && -n "$DOCKER_TOKEN" ]]
+          printf '%s' "$DOCKER_TOKEN" | docker login --username "$DOCKER_USERNAME" --password-stdin
+      - name: Confirm the approved revision still heads develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEVELOPMENT_SHA: ${{ inputs.development_sha }}
+          PUBLISH_DEVELOPMENT: ${{ inputs.publish_development }}
+          OTHER_MODE: ${{ inputs.publish_release || inputs.sandbox_accounts || inputs.sandbox_trade }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash .github/scripts/development_gate.sh
+      - name: Upload the checked wheel and sdist once
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+        run: python -I -m twine upload --non-interactive --repository-url https://upload.pypi.org/legacy/ dist/*
+      - name: Push only the matching development tag
+        id: push
+        env:
+          ORIGINAL_LATEST: ${{ steps.before.outputs.latest }}
+        run: bash .github/scripts/development_image.sh publish
+      - name: Clear Docker credentials
+        if: always()
+        run: docker logout
 
-      - name: Publishing Completed
-        run: echo ✅ PUBLISHING stage completed successfully!
-
-  docker:
-    name: 🐳 Build & Push Docker Image
-    needs: [publish, building]
+  verify-development:
+    name: Install from PyPI and run the public Docker image
+    needs: [building, publish-development]
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' && !(inputs.sandbox_accounts || inputs.sandbox_trade)
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASE_VERSION: ${{ needs.building.outputs.version }}
+      ORIGINAL_LATEST: ${{ needs.publish-development.outputs.latest }}
+      DIGEST: ${{ needs.publish-development.outputs.digest }}
+      IDENTITY: ${{ needs.publish-development.outputs.identity }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      - name: Log in to DockerHub
-        uses: docker/login-action@v3
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build & Push Docker Image
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.building.outputs.package }}
+          merge-multiple: true
+      - name: Resolve the new tag, pull by digest and run the downloaded CLI
+        run: bash .github/scripts/development_image.sh verify
+      - name: Compare both PyPI hashes and install outside the checkout
+        if: ${{ !cancelled() }}
+        env:
+          EXPECTED_CHECKSUM: ${{ needs.building.outputs.checksum }}
         run: |
-          image="tim55667757/tksbrokerapi"
-          version="${{ needs.building.outputs.version }}"
-          docker build --build-arg TKS_BUILD_VERSION="$version" -f deploy/Dockerfile -t "$image:$version" .
-          bash .github/scripts/check_docker_cli.sh "$image:$version" "$version"
-          docker push "$image:$version"
-          docker image rm "$image:$version"
-          docker pull "$image:$version"
-          bash .github/scripts/check_docker_cli.sh "$image:$version" "$version"
-          if [[ "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF" == refs/heads/release-* ]]; then
-            docker tag "$image:$version" "$image:latest"
-            docker push "$image:latest"
-          fi
-
-      - name: Docker Build Completed
-        run: echo ✅ DOCKER IMAGE published successfully!
+          echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
+          sha256sum --strict --check SHA256SUMS
+          python -I .github/scripts/check_development_pypi.py verify
+      - name: Record public delivery
+        run: |
+          {
+            echo '### Verified development delivery'
+            echo '~~~'
+            cat BUILD.txt SHA256SUMS
+            echo "tim55667757/tksbrokerapi:$RELEASE_VERSION"
+            echo "tim55667757/tksbrokerapi@$DIGEST"
+            echo "Image ID $IDENTITY"
+            echo "Unchanged latest $ORIGINAL_LATEST"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"

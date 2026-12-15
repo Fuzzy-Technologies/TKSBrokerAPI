@@ -3,7 +3,7 @@
 
 """
 This is simple trade scenario using TKSBrokerAPI module, without using additional technical analysis.
-See: https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Abstract-scenario-implementation-example
+See: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#abstract-scenario-implementation-example
 
 The actions will be the following:
 
@@ -22,13 +22,13 @@ The actions will be the following:
 - request the current user's portfolio after all trades and show changes.
 
 To understand the example, just save and run this script. Before doing this, don't forget to get a token and find out
-your accountId and set up their as environment variables (see the section "Auth" in `README_EN.md`).
+your accountId and set up their as environment variables (see the section "Auth" in `docs/1.x/README.md`).
 
 # In russian (на русском)
 
 Давайте рассмотрим один простой сценарий, основанный на сравнении объёмов текущих покупок и продаж, и реализуем его
 при помощи модуля TKSBrokerAPI, без использования дополнительных методов технического анализа. Смотрите также:
-https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md#Пример-реализации-абстрактного-сценария
+https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md#пример-реализации-абстрактного-сценария
 
 Действия будут следующие:
 
@@ -71,10 +71,10 @@ https://github.com/Tim55667757/TKSBrokerAPI#Пример-реализации-а
 
 from datetime import datetime, timedelta
 from dateutil.tz import tzlocal, tzutc
-from math import ceil
+from math import ceil, isfinite
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer, uLogger  # Main module for trading operations: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 
-uLogger.level = 10  # DEBUG (10) log level recommended by default for file `TKSBrokerAPI.log`
+uLogger.level = 10  # The console handler applies its own threshold.
 uLogger.handlers[0].level = 20  # Log level for STDOUT, INFO (20) recommended by default
 
 start = datetime.now(tzutc())
@@ -113,15 +113,23 @@ for ticker in TICKERS_LIST_FOR_TRADING:
     # User's portfolio is a dictionary with some sections: {"raw": {...}, "stat": {...}, "analytics": {...}}
     portfolio = trader.Overview(show=False)  # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview
 
+    funds = portfolio["stat"].get("funds") or {}
+    loading = portfolio.get("raw", {}).get("positions", {}).get("limitsLoadingInProgress")
+    unknown = any(
+        type(value) not in (int, float) or not isfinite(value)
+        for row in funds.values() for value in (row.get("free"), row.get("freeCostRUB"))
+    )
+
+    if loading or not funds or unknown or portfolio["analytics"].get("allocationComplete") is False:
+        uLogger.warning("Skipping this ticker until the portfolio and available cash are confirmed.")
+        continue
+
     uLogger.info("Total portfolio cost: {:.2f} rub; blocked: {:.2f} rub; changes: {}{:.2f} rub ({}{:.2f}%)".format(
         portfolio["stat"]["portfolioCostRUB"],
         portfolio["stat"]["blockedRUB"],
         "+" if portfolio["stat"]["totalChangesRUB"] > 0 else "", portfolio["stat"]["totalChangesRUB"],
         "+" if portfolio["stat"]["totalChangesPercentRUB"] > 0 else "", portfolio["stat"]["totalChangesPercentRUB"],
     ))
-
-    # How much money in different currencies do we have (total - blocked)?
-    funds = portfolio["stat"]["funds"]  # dict, e.g. {"rub": {"total": 10000.99, "totalCostRUB": 10000.99, "free": 1234.56, "freeCostRUB": 1234.56}, "usd": {"total": 250.55, "totalCostRUB": 15375.80, "free": 125.05, "freeCostRUB": 7687.50}, ...}
 
     uLogger.info("Available funds free for trading: {}".format("; ".join(["{:.2f} {}".format(funds[currency]["free"], currency) for currency in funds.keys()])))
 
@@ -157,7 +165,12 @@ for ticker in TICKERS_LIST_FOR_TRADING:
 
             # Getting distribution by currencies, cost of previously purchased assets and free money in that currency:
             distrByCurr = portfolio["analytics"]["distrByCurrencies"]  # asset distribution by currencies, cost in rub
-            assetsCostInRuble = distrByCurr[iCurr]["cost"]  # cost of all assets in that currency recalc in rub
+            assetsCostInRuble = distrByCurr.get(iCurr, {}).get("cost")
+
+            if iCurr not in funds or not assetsCostInRuble or assetsCostInRuble < 0:
+                uLogger.warning("Skipping entry because the instrument currency lacks a positive valuation.")
+                continue
+
             currencyFreeCostInRuble = funds[iCurr]["freeCostRUB"]  # free money in that currency recalc in rub
 
             # Checking reserve and volumes diff before buy:
@@ -200,7 +213,7 @@ for ticker in TICKERS_LIST_FOR_TRADING:
             # Calculating available lots for sell, average price and current price of instrument:
             lotsToSell = iData["availableLots"]
 
-            if iData["direction"] != "Long" or lotsToSell < 1:
+            if iData["currency"] not in funds or iData["direction"] != "Long" or lotsToSell < 1:
                 continue
 
             averagePrice = iData["average"]  # average price by all lots

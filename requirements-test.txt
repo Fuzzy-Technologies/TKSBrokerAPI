@@ -1,0 +1,2 @@
+pytest >= 7.1.2  # MIT License
+pytest-socket >= 0.7  # MIT License

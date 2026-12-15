@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 # Author: Timur Gilmullin
 
+"""Exercise rate limits without sleeping or depending on scheduling latency."""
+
+import threading
+from unittest.mock import Mock
 
 import pytest
-import time
-import threading
-from tksbrokerapi.TKSBrokerAPI import RateLimiter
 
+from tksbrokerapi import TKSBrokerAPI
+from tksbrokerapi.TKSBrokerAPI import RateLimiter
 
 TKS_METHOD_LIMITS = {
     "testMethod": 3,
@@ -15,13 +18,33 @@ TKS_METHOD_LIMITS = {
 
 
 class TestRateLimiter:
+    """Check request windows, server waits, and isolation across methods."""
 
     @pytest.fixture(scope="function")
     def limiter(self):
-        rl = RateLimiter(methodLimits=TKS_METHOD_LIMITS)
+        """Give each limiter a private method-limit mapping."""
+
+        rl = RateLimiter(methodLimits=TKS_METHOD_LIMITS.copy())
         rl.moreDebug = False
 
         return rl
+
+    @pytest.fixture(name="clock")
+    def Clock(self, monkeypatch):
+        """Advance the module's fake monotonic clock when the limiter sleeps."""
+
+        monotonic = Mock(return_value=100.0)
+
+        def Advance(seconds):
+            """Simulate the requested wait without blocking the test process."""
+
+            monotonic.return_value += seconds
+
+        sleep = Mock(side_effect=Advance)
+        monkeypatch.setattr(TKSBrokerAPI, "monotonic", monotonic)
+        monkeypatch.setattr(TKSBrokerAPI, "sleep", sleep)
+
+        return monotonic, sleep
 
     def test_CheckRateLimitCheckType(self, limiter):
         limiter.CheckRateLimit("testMethod")
@@ -35,43 +58,31 @@ class TestRateLimiter:
 
         assert limiter.counters["testMethod"] == 3
 
-    def test_CheckRateLimitBlockThenReset(self, limiter):
-        """
-        Verifies that CheckRateLimit enforces blocking after the limit is exceeded —
-        without waiting for a real 60-second interval.
-        """
-        # Call the method to reach the rate limit:
+    def test_CheckRateLimitBlockThenReset(self, limiter, clock):
+        """Require a wait for the remaining window and then count the next request."""
+
+        monotonic, sleep = clock
+
         for _ in range(3):
             limiter.CheckRateLimit("testMethod")
 
-        # Emulate that nearly 60 seconds have passed since the window started:
-        limiter.timestamps["testMethod"] -= 59.5
+        monotonic.return_value = 159.5
+        limiter.CheckRateLimit("testMethod")
 
-        t0 = time.monotonic()
-        limiter.CheckRateLimit("testMethod")  # Should not block due to nearly expired window
-        elapsed = time.monotonic() - t0
+        sleep.assert_called_once_with(0.5)
+        assert limiter.timestamps["testMethod"] == 160.0, "The new window must start after the wait"
+        assert limiter.counters["testMethod"] == 1, "The new window must count the next request"
 
-        assert elapsed < 1.0  # Should proceed immediately
-        assert limiter.counters["testMethod"] >= 1
+    def test_HandleServerRateLimitBlocksAndResets(self, limiter, clock):
+        """Honor the server's wait duration and reset an existing counter."""
 
-    def test_HandleServerRateLimitBlocksAndResets(self, limiter):
-        """
-        Verifies that HandleServerRateLimit resets counters correctly —
-        without actually sleeping for the full duration.
-        """
-        # Simulate server-enforced wait, but skip real delay by patching `sleep`:
-        originalSleep = time.sleep
+        _, sleep = clock
+        limiter.CheckRateLimit("testMethod")
+        limiter.HandleServerRateLimit("testMethod", 2)
 
-        try:
-            time.sleep = lambda s: None  # override sleep with no-op
-
-            limiter.HandleServerRateLimit("testMethod", 2)
-
-            assert limiter.counters["testMethod"] == 0
-            assert abs(time.monotonic() - limiter.timestamps["testMethod"]) < 1.0
-
-        finally:
-            time.sleep = originalSleep  # restore original sleep
+        sleep.assert_called_once_with(2)
+        assert limiter.counters["testMethod"] == 0, "The server wait must clear the existing count"
+        assert limiter.timestamps["testMethod"] == 102.0, "The new window must start after the server wait"
 
     def test_ParallelEventSync(self, limiter):
         def call():
