@@ -2,7 +2,7 @@
 # Author: Timur Gilmullin
 
 """
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -10,8 +10,8 @@
 
 The **TradeRoutines** library contains some methods used by trade scenarios implemented with TKSBrokerAPI module.
 
-- **TKSBrokerAPI module documentation:** https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
-- **TKSBrokerAPI CLI examples:** https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md
+- **TKSBrokerAPI module documentation:** https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
+- **TKSBrokerAPI CLI examples:** https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
 - [T-Invest API](https://developer.tbank.ru/invest/intro/intro/)
 - [T-Invest REST API documentation](https://developer.tbank.ru/invest/intro/developer/protocols/restapi)
 - [Open a brokerage account](https://www.tbank.ru/invest/account/)
@@ -1031,6 +1031,8 @@ def HampelCleaner(
 
     # Helper to compute window boundaries for rolling strategies:
     def GetBounds(pos, w):
+        """Clip the centered window to the series and return its start and exclusive stop indices."""
+
         return max(0, pos - w), min(n, pos + w + 1)
 
     # Step 3: Process each outlier individually:
@@ -1221,6 +1223,21 @@ def RollingStd(array: np.ndarray, window: int, ddof: int = 1) -> np.ndarray:
     return result
 
 
+def _FillIndicator(series: pd.Series, method: str) -> None:
+    """Preserve the directional fill names accepted by pandas 2 on pandas 3."""
+
+    direction = method.lower() if isinstance(method, str) else None
+
+    if direction in ("ffill", "pad"):
+        series.ffill(inplace=True)
+
+    elif direction in ("bfill", "backfill"):
+        series.bfill(inplace=True)
+
+    else:
+        raise ValueError("fill_method must be ffill, pad, bfill or backfill")
+
+
 def FastBBands(
     close: Union[pd.Series, np.ndarray],
     length: int = 5,
@@ -1231,6 +1248,7 @@ def FastBBands(
 ) -> Optional[pd.DataFrame]:
     """
     Calculates Bollinger Bands (BBANDS) using a fast NumPy-based implementation.
+    The output keeps the source Series index. Arrays use a positional index.
 
     :param close: Series or array of closing prices.
     :param length: Rolling window size for the moving average and standard deviation. The default is `5`.
@@ -1299,7 +1317,7 @@ def FastBBands(
 
     if "fill_method" in kwargs:
         for series in [lowerSeries, midSeries, upperSeries, bandwidthSeries, percentSeries]:
-            series.fillna(method=kwargs["fill_method"], inplace=True)
+            _FillIndicator(series, kwargs["fill_method"])
 
     # Create a final DataFrame:
     dataFrame = pd.DataFrame({
@@ -1309,6 +1327,9 @@ def FastBBands(
         bandwidthSeries.name: bandwidthSeries,
         percentSeries.name: percentSeries,
     })
+
+    if isinstance(close, pd.Series):
+        dataFrame.index = close.index
 
     dataFrame.name = f"BBANDS_{lengthParam}_{stdParam}"
     dataFrame.category = "volatility"
@@ -1408,6 +1429,8 @@ def FastPSAR(
 ) -> Optional[pd.DataFrame]:
     """
     Calculates the Parabolic SAR (PSAR) indicator using a fast NumPy-based implementation.
+    Preserve the Series index when either argument supplies one. Two Series
+    must have matching labels in the same order. Arrays use a positional index.
 
     :param high: Series or array of high prices.
     :param low: Series or array of low prices.
@@ -1436,7 +1459,10 @@ def FastPSAR(
     highArray = high.values if isinstance(high, pd.Series) else high
     lowArray = low.values if isinstance(low, pd.Series) else low
 
-    if highArray.size != lowArray.size:
+    if highArray.size != lowArray.size or highArray.size < 2:
+        return None
+
+    if isinstance(high, pd.Series) and isinstance(low, pd.Series) and not high.index.equals(low.index):
         return None
 
     afStart = af0 if af is None else af
@@ -1464,7 +1490,7 @@ def FastPSAR(
 
     if "fill_method" in kwargs:
         for series in [longSeries, shortSeries, afSeries, reversalSeries]:
-            series.fillna(method=kwargs["fill_method"], inplace=True)
+            _FillIndicator(series, kwargs["fill_method"])
 
     # Create the final DataFrame
     dataFrame = pd.DataFrame({
@@ -1473,6 +1499,12 @@ def FastPSAR(
         "af": afSeries,
         "reversal": reversalSeries,
     })
+
+    if isinstance(high, pd.Series):
+        dataFrame.index = high.index
+
+    elif isinstance(low, pd.Series):
+        dataFrame.index = low.index
 
     dataFrame.name = "PSAR"
     dataFrame.category = "trend"
@@ -1537,6 +1569,8 @@ def FastSampEn(series: np.ndarray, embeddingDim: int = 2, tolerance: float = 0.2
 
     # Count the number of matches of dimension m:
     def _Phi(m: int, stdValue: float) -> int:
+        """Count pairs of length-m subsequences whose elementwise differences stay within the scaled tolerance."""
+
         count = 0
         for i in range(length - m):
             for j in range(i + 1, length - m):
@@ -1710,8 +1744,16 @@ def EstimateTargetReachability(
     **kwargs
 ) -> tuple[float, str]:
     """
-    Estimates the probability of reaching a target price using two price series from different timeframes.
-    Implements full methodology: log returns, volatility with Bessel correction, effective drift, z-score,
+    Estimates the probability that the price is at or above the target at the forecast horizon.
+    Each timeframe contributes an upper-tail estimate at its own horizon. Use bar counts that represent
+    the same elapsed time when interpreting the blend as a forecast for one horizon.
+
+    With a target of 105, the path 100 → 106 → 102 touches the target before the horizon and ends below it.
+    The path 100 → 102 → 106 both touches the target and ends above it. For one price process `S`, upper
+    target `K` and horizon `T`, `P(S_T >= K) <= P(there exists t in [0, T] with S_t >= K)`. The blended,
+    optionally confidence-adjusted estimate has no proven lower-bound guarantee for observed touch frequency.
+
+    The method uses log returns, volatility with Bessel correction, effective drift, z-score,
     cumulative probability, Bayesian aggregation, volatility-based weighting, and fuzzy classification.
 
     References:
@@ -1729,7 +1771,7 @@ def EstimateTargetReachability(
     :param seriesLowTF: A close-price series from the lower timeframe.
     :param seriesHighTF: A close-price series from the higher timeframe.
     :param currentPrice: The current price of the asset.
-    :param targetPrice: The target price to be reached or exceeded.
+    :param targetPrice: The price threshold to meet or exceed at the forecast horizon.
     :param horizonLowTF: The forecast horizon in candles for the lower timeframe.
     :param horizonHighTF: The forecast horizon in candles for the higher timeframe.
     :param ddof: Degrees of freedom for volatility estimation (use 2 as per article).
@@ -1737,7 +1779,7 @@ def EstimateTargetReachability(
                             using `HampelCleaner()` (`False` by default). Recommended for real market data where spikes,
                             anomalies, or gaps may distort volatility and probability estimates.
     :param chaosTrust: Trust coefficient based on chaos metric ∈ [0.0, 1.0]. Default is `1.0` (no modification), see also `ChaosConfidence()`.
-    :param phaseTrust: Trust coefficient based on Bollinger-band phase ∈ [0.0, 1.0]. Default is` 1.0` (no modification), see also `PhaseConfidence()`.
+    :param phaseTrust: Trust coefficient based on Bollinger-band phase ∈ [0.0, 1.0]. Default is `1.0` (no modification), see also `PhaseConfidence()`.
     :param kwargs: Optional keyword arguments are forwarded to `HampelCleaner()` if `cleanWithHampel` is `True`.
                    Supported options (with default values):
         - `window` (5): Sliding window size for `HampelCleaner()`.
@@ -1753,9 +1795,10 @@ def EstimateTargetReachability(
         - `medianWindow` (`3`): Window size for `"medianWindow"` strategy.
 
     :return: A tuple `(pFinal, fFinal)`, where:
-        - `pFinal` is a float in range `[0.0, 1.0]` — final adjusted probability of reaching the target,
-           optionally modified by chaos and phase confidence if enabled.
+        - `pFinal` is a float in `[0.0, 1.0]`, blending the two terminal estimates. Set both trust coefficients
+          to `1.0` when applying confidence separately.
         - `fFinal` is a fuzzy label: one of `["Min", "Low", "Med", "High", "Max"]`, based on `pFinal`.
+        - Invalid inputs, unusable statistics or calculation errors return `(0.0, "Min")`.
     """
     try:
         # Convert lists to Pandas Series if needed:
@@ -1836,37 +1879,30 @@ def EstimateTargetReachability(
 
 
 def DetermineDecimalPrecision(values: Union[list, np.ndarray, pd.Series], maxDigits: int = 15, sampleSize: int = 100) -> int:
-    """
-    Determines the actual number of decimal digits used in values (not minimal sufficient, but visible).
-    Fast and suitable for float formatting before saving to CSV.
+    """Return the largest visible number of fractional digits in finite float64 values.
 
-    :param values: List, array or Series of floats.
-    :param maxDigits: Max digits to detect (default `15`).
-    :param sampleSize: How many values to sample if an array is large.
-
-    :return: actual max number of digits after the decimal point.
+    Inspect every batch until the requested precision is reached. The historical
+    `sampleSize` argument sets the batch size and never excludes a rare price.
+    This display helper retains the 1.x fixed-point float convention. Invalid or
+    empty input returns zero. Do not use the result to round financial quantities.
     """
+
     try:
-        array = np.asarray(values, dtype=np.float64)  # Convert to NumPy array of float64.
-        array = array[np.isfinite(array)]  # Remove NaN and infinities.
-
-        if len(array) == 0:  # If no valid values — return 0.
-            return 0
-
-        if len(array) > sampleSize:  # If an array is large — subsample randomly.
-            array = np.random.choice(array, size=sampleSize, replace=False)
-
+        array = np.asarray(values, dtype=np.float64).ravel()
+        batch_size = max(1, int(sampleSize))
         result = 0
-        for v in array:
-            s = f"{v:.{maxDigits}f}".rstrip("0").rstrip(".")  # Format float, remove trailing zeros and dot.
 
-            if "." in s:
-                result = max(result, len(s.split(".")[1]))  # Count digits after a decimal point.
+        for start in range(0, array.size, batch_size):
+            batch = array[start:start + batch_size]
 
-            if result >= maxDigits:  # Early exit if max reached.
-                break
+            for value in np.unique(batch[np.isfinite(batch)]):
+                digits = f"{value:.{maxDigits}f}".partition(".")[2].rstrip("0")
+                result = max(result, len(digits))
+
+                if result >= maxDigits:
+                    return result
 
         return result
 
-    except Exception:
-        return 0  # Fallback: return 0 in case of error.
+    except (ValueError, TypeError, OverflowError):
+        return 0

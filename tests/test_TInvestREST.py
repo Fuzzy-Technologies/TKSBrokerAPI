@@ -121,8 +121,8 @@ def test_SandboxFlagReachesCLIAndHistoryWorker(rest_client, monkeypatch):
         server.return_value.History.assert_called_once_with(interval="day")
 
 
-def test_OrderRequestsReuseTheirIdOnRetry(rest_client, monkeypatch):
-    """Exercise all three order builders without sending an order to any server."""
+def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
+    """An order ID identifies the submission while the transport sends it only once."""
 
     cache = Path("cached.json")
     cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
@@ -135,21 +135,19 @@ def test_OrderRequestsReuseTheirIdOnRetry(rest_client, monkeypatch):
     attempts = []
 
     def Send(session, request, **kwargs):
-        """Fail once per logical order and stop before order response processing."""
+        """Simulate ambiguous server failure for each submitted order."""
 
         attempts.append((request.url, json.loads(request.body)))
-        status = 503 if len(attempts) % 2 else 400
 
-        return Reply(request, status, {"code": 3, "message": "simulated refusal"})
+        return Reply(request, 503, {"code": 13, "message": "simulated server failure"})
 
     monkeypatch.setattr(requests.Session, "send", Send)
     client.Trade("Buy")
     client.Order("Buy", "Limit", 1, 100.0)
     client.Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
 
-    assert len(attempts) == 6, "Each of the three orders must have two simulated attempts"
-    assert attempts[::2] == attempts[1::2], "A retry changed the request or the idempotency key"
-    assert [url.rsplit("/", 1)[1] for url, _ in attempts[::2]] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"
+    assert len(attempts) == 3, "A trading request was replayed after an ambiguous failure"
+    assert [url.rsplit("/", 1)[1] for url, _ in attempts] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"
 
     for url, body in attempts:
         assert urlsplit(url).netloc == "sandbox-invest-public-api.tbank.ru", "An order escaped the chosen sandbox"
@@ -204,7 +202,7 @@ def test_TLSRootsAreScopedAndUserOverridesWin(rest_client, monkeypatch):
 
     client.server = "https://sandbox-invest-public-api.tbank.ru.example.org/rest"
     client.RequestAccounts()
-    assert observed.pop() == (True, True), "Custom hosts must use standard Requests trust and redirect behavior"
+    assert observed.pop() == (True, False), "Custom hosts must use standard Requests trust with redirects disabled"
 
 
 @pytest.mark.parametrize(
@@ -274,6 +272,20 @@ def test_OverviewOptionalPositionData(rest_client, monkeypatch, fields, expected
     (20, 10, 10, {"blockedLots": {"units": "1"}}, [("SELL", 1, 0)], 1),
     (10, 0, 10, {"blockedLots": {"units": "0"}}, [("SELL", 1, 0)], 0),
     (50, 0, 50, {"blockedLots": {"units": "3"}}, [], 2),
+    # Keep the stricter interpretation when the reported blocked lots fit the holding.
+    (200, 10, 190, {"blockedLots": {"units": "10"}}, [], 10),
+    (200, 0, 200, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 10),
+    (100, 10, 90, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (-200, 10, -190, {"blockedLots": {"units": "10"}}, [("BUY", 1, 0)], 10),
+    (50, 20, 30, {"blockedLots": {"units": "2"}}, [("SELL", 2, 0)], 3),
+    (50, 0, 50, {}, [("SELL", 2, 0)], 3),
+    (20, 0, 20, {}, [("SELL", 2, 0)], 0),
+    # Both quantityLots and the unit holding must rule out a reservation in lots.
+    (100, 10, 90, {"quantityLots": {"units": "9"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (-100, 10, -90, {"quantityLots": {"units": "-9"}, "blockedLots": {"units": "10"}}, [("BUY", 1, 0)], 0),
+    (100, 0, 100, {"quantityLots": {"units": "9"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (50, 10, 40, {"quantityLots": {"units": "10"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (50, 10, 40, {"quantityLots": {"units": "5"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 4),
     # Legacy unit-form needs an independent matching reservation.
     (20, 10, 10, {"blockedLots": {"units": "10"}}, [], 1),
     (20, 0, 20, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 1),
@@ -348,6 +360,24 @@ def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy_blocked, expected):
 
         else:
             trade.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [
+    {"direction": "Short"}, {"direction": "Unknown"}, {"lots": -2}, {"volume": -20}, {"lots": 0},
+    {"availableLots": 0.5}, {"availableLots": True}, {"availableLots": 3}, {"availableLots": None},
+])
+def test_RejectInconsistentCloseSnapshot(change):
+    """Do not reverse a holding or promote an invalid quantity to a one-lot order."""
+
+    client = object.__new__(broker.TinkoffBrokerServer)
+    client.moreDebug = False
+    share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 0, "availableLots": 1}
+    portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}
+    portfolio["stat"]["Shares"] = [dict(share, **change)]
+
+    with patch.object(client, "GetUniqueFIGIs", return_value=["FIGI"]), patch.object(client, "Trade") as trade:
+        client.CloseTrades(["DEMO"], portfolio)
+        trade.assert_not_called()
 
 
 def test_CloseAfterCancellationAndSeparateCustody(rest_client, monkeypatch):

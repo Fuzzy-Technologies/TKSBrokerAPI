@@ -1,0 +1,301 @@
+{
+  "reference": "TKSBrokerAPI 1.6.287 (git tag 1.6.287)",
+  "python": {
+    "entry_points": [
+      "tksbrokerapi.TKSBrokerAPI:TinkoffBrokerServer",
+      "tksbrokerapi.TKSBrokerAPI:Main",
+      "tksbrokerapi.TKSBrokerAPI:HistoryAutoUpdater",
+      "tksbrokerapi.TradeRoutines"
+    ],
+    "broker_properties": [
+      "tag",
+      "ticker",
+      "figi"
+    ],
+    "broker_methods": [
+      "Listing",
+      "DumpInstrumentsAsXLSX",
+      "DumpInstruments",
+      "ShowInstrumentInfo",
+      "SearchByTicker",
+      "SearchByFIGI",
+      "GetCurrentPrices",
+      "ShowInstrumentsInfo",
+      "SearchInstruments",
+      "GetUniqueFIGIs",
+      "GetListOfPrices",
+      "ShowListOfPrices",
+      "Overview",
+      "Deals",
+      "History",
+      "LoadHistory",
+      "ShowHistoryChart",
+      "Trade",
+      "Buy",
+      "Sell",
+      "CloseTrades",
+      "CloseAllTrades",
+      "Order",
+      "BuyLimit",
+      "BuyStop",
+      "SellLimit",
+      "SellStop",
+      "CloseOrders",
+      "CloseAllOrders",
+      "CloseAll",
+      "CloseAllByTicker",
+      "CloseAllByFIGI",
+      "IsInPortfolio",
+      "GetInstrumentFromPortfolio",
+      "IsInLimitOrders",
+      "GetLimitOrderIDs",
+      "IsInStopOrders",
+      "GetStopOrderIDs",
+      "OverviewLimits",
+      "ExtendBondsData",
+      "CreateBondsCalendar",
+      "ShowBondsCalendar",
+      "OverviewAccounts",
+      "OverviewUserInfo"
+    ],
+    "t_invest_only_methods": [
+      "SendAPIRequest",
+      "RequestTradingStatus",
+      "RequestPortfolio",
+      "RequestPositions",
+      "RequestPendingOrders",
+      "RequestStopOrders",
+      "RequestLimits",
+      "RequestAccounts",
+      "RequestUserInfo",
+      "RequestMarginStatus",
+      "RequestTariffLimits",
+      "RequestBondCoupons"
+    ],
+    "inactive_broker_names": [
+      "ParseOrderParameters"
+    ],
+    "trade_routines": [
+      "CanOpen",
+      "CanClose",
+      "RiskLong",
+      "RiskShort",
+      "ReachLong",
+      "ReachShort",
+      "FormatTimedelta",
+      "GetDatesAsString",
+      "NanoToFloat",
+      "FloatToNano",
+      "UpdateClassFields",
+      "SeparateByEqualParts",
+      "CalculateLotsForDeal",
+      "HampelFilter",
+      "HampelAnomalyDetection",
+      "CalculateAdaptiveCacheReserve",
+      "HampelCleaner",
+      "LogReturns",
+      "MeanReturn",
+      "Volatility",
+      "ZScore",
+      "BayesianAggregation",
+      "VolatilityWeight",
+      "RollingMean",
+      "RollingStd",
+      "FastBBands",
+      "FastPSAR",
+      "FastHurst",
+      "FastSampEn",
+      "FastDfa",
+      "ChaosMeasure",
+      "ChaosConfidence",
+      "PhaseLocation",
+      "PhaseConfidence",
+      "AdjustProbabilityByChaosAndPhaseTrust",
+      "EstimateTargetReachability",
+      "DetermineDecimalPrecision"
+    ],
+    "legacy_module_surfaces": {
+      "tksbrokerapi.TKSEnums": "TKS_* constants and T-Invest lookup tables. Broker codes are provider-specific.",
+      "tksbrokerapi.UniLogger": "UniLogger, SetLevel, EnableLogger and DisableLogger are legacy logging hooks.",
+      "tksbrokerapi.Templates": "Report rendering templates. The template implementation is internal."
+    },
+    "implementation_details": [
+      "Private names and helpers",
+      "RateLimiter and its state",
+      "Args and ParseArgs",
+      "Imported third-party symbols",
+      "REST transport, mutable request body and headers",
+      "Report template markup and logger layout"
+    ]
+  },
+  "cli": {
+    "entry_points": [
+      "tksbrokerapi",
+      "python -m tksbrokerapi",
+      "python tksbrokerapi/TKSBrokerAPI.py"
+    ],
+    "implicit_help": [
+      "-h",
+      "--help"
+    ],
+    "default_market_lots": 1,
+    "chart_modes": [
+      "interact",
+      "i",
+      "non-interact",
+      "ni"
+    ],
+    "inactive_grid_options": [
+      "--buy-limit-order-grid",
+      "--sell-limit-order-grid"
+    ],
+    "argument_groups": [
+      [["--no-cache"], []],
+      [["--sandbox"], []],
+      [["--token"], ["synthetic"]],
+      [["--account-id"], ["synthetic-account"]],
+      [["--ticker", "-t"], ["DEMO"]],
+      [["--figi", "-f"], ["SYNTHETIC-FIGI"]],
+      [["--depth"], ["3"]],
+      [["--no-cancelled", "--no-canceled"], []],
+      [["--output"], ["report.md"]],
+      [["--html", "--HTML"], []],
+      [["--interval"], ["day"]],
+      [["--only-missing"], []],
+      [["--csv-sep"], [";"]],
+      [["--crontab"], ["* * * * *"]],
+      [["--date-start", "-ds"], ["-1"]],
+      [["--wait-after-iteration", "-wa"], ["3"]],
+      [["--wait-next", "-wn"], ["2"]],
+      [["--debug-level", "--log-level", "--verbosity", "-v"], ["30"]],
+      [["--more", "--more-debug"], []],
+      [["--tag"], ["synthetic"]],
+      [["--version", "--ver"], []],
+      [["--list", "-l"], []],
+      [["--list-xlsx", "-x"], []],
+      [["--bonds-xlsx", "-b"], ["BOND"]],
+      [["--search", "-s"], ["demo"]],
+      [["--info", "-i"], []],
+      [["--calendar", "-c"], ["BOND"]],
+      [["--price"], []],
+      [["--prices", "-p"], ["DEMO", "OTHER"]],
+      [["--overview", "-o"], []],
+      [["--overview-digest"], []],
+      [["--overview-positions"], []],
+      [["--overview-orders"], []],
+      [["--overview-analytics"], []],
+      [["--overview-calendar"], []],
+      [["--deals", "-d"], ["week"]],
+      [["--history", "--get-history", "-gh"], ["yesterday"]],
+      [["--load-history", "-lh"], ["candles.csv"]],
+      [["--render-chart"], ["ni"]],
+      [["--history-auto-updater", "-hu"], ["DEMO"]],
+      [["--trade"], ["Buy"]],
+      [["--buy"], []],
+      [["--sell"], []],
+      [["--order"], ["Buy", "Limit", "1", "100"]],
+      [["--buy-limit"], ["1", "100"]],
+      [["--sell-limit"], ["1", "100"]],
+      [["--buy-stop"], ["1", "100"]],
+      [["--sell-stop"], ["1", "100"]],
+      [["--close-order", "--cancel-order"], ["demo-order"]],
+      [["--close-orders", "--cancel-orders"], ["demo-order"]],
+      [["--close-trade", "--cancel-trade"], []],
+      [["--close-trades", "--cancel-trades"], ["DEMO"]],
+      [["--close-all", "--cancel-all"], ["orders"]],
+      [["--limits", "--withdrawal-limits", "-w"], []],
+      [["--user-info", "-u"], []],
+      [["--account", "--accounts", "-a"], []]
+    ]
+  },
+  "configuration": {
+    "constructor": "TinkoffBrokerServer(token, accountId=None, useCache=True, defaultCache=None, moreDebug=False, *, sandbox=False)",
+    "credential_env": {
+      "token": "TKS_API_TOKEN",
+      "accountId": "TKS_ACCOUNT_ID"
+    },
+    "credential_precedence": "Nonempty constructor or CLI values take precedence. An account ID can be absent until an account-scoped operation.",
+    "trust_env": [
+      "REQUESTS_CA_BUNDLE",
+      "CURL_CA_BUNDLE"
+    ],
+    "example_yaml": "The scenario runners load config.yaml and secrets.yaml via ConfigDecorator. There is no global broker YAML configuration.",
+    "scenario_secret_keys": [
+      "userToken",
+      "userAccount",
+      "userName",
+      "comment"
+    ],
+    "anomaly_telegram_inputs": [
+      "botToken",
+      "chatId",
+      "TKS_BOT_TOKEN"
+    ]
+  },
+  "examples": {
+    "scenario1.py": "Procedural composition with TinkoffBrokerServer and module-level execution.",
+    "scenario1a.py": "Trade() constructs TradeScenario(TinkoffBrokerServer), then Run() calls Steps().",
+    "AnomalyVolumesDetector/TKSAVDetector.py": "TradeManager(config, secrets) builds TradeScenario subclasses with Run(instruments, portfolio) and Steps().",
+    "OrdersGridSetter/TKSOrdersGridSetter.py": "TradeManager(config, secrets) builds TradeScenario subclasses with Run(instruments) and Steps().",
+    "TestAnomalyFilter.py": "Module-level Hampel example with synthetic candles and chart.",
+    "HampelFilteringExample.ipynb": "Interactive Russian Hampel example.",
+    "HampelFilteringExample_EN.ipynb": "Interactive English Hampel example."
+  },
+  "returns": {
+    "Overview": "Mapping with raw, stat and analytics. Preserve positions, pending orders, stop orders, reservations and missing values.",
+    "SearchByTicker / SearchByFIGI": "Provider instrument mapping, optionally with currentPrice. Empty mapping on no match.",
+    "SearchInstruments": "Instrument-category mapping of matches by ticker.",
+    "GetCurrentPrices": "Mapping with buy/sell lists of price per instrument and quantity in lots. Also limitUp, limitDown, lastPrice and closePrice. The legacy implementation can return zero or None for absent quotes.",
+    "GetListOfPrices": "List of provider instrument mappings enriched with prices.",
+    "Deals": "Tuple of raw operations and custom statistics. Statistics depend on generating the report.",
+    "History": "Candle DataFrame with date, time, open, high, low, close and volume.",
+    "LoadHistory": "PriceGenerator DataFrame with parsed datetime and open, high, low, close and volume.",
+    "RequestBondCoupons / ExtendBondsData / CreateBondsCalendar": "Provider events mapping, enriched bond DataFrame and coupon-calendar DataFrame, respectively.",
+    "OverviewLimits / OverviewAccounts / OverviewUserInfo": "Mappings containing account and user data.",
+    "Trade / Buy / Sell / Order": "Broker receipt mappings. Market/limit and stop receipts have distinct order identity and status fields.",
+    "EstimateTargetReachability": "Tuple of blended forecast-horizon estimate and fuzzy label. Fallback (0.0, Min)."
+  },
+  "serialized_outputs": {
+    "catalog_cache": [
+      "dump.json",
+      "dump.sandbox.json"
+    ],
+    "catalog_workbook": [
+      "dump.xlsx",
+      "dump.sandbox.xlsx"
+    ],
+    "bonds_workbooks": [
+      "ext-bonds.xlsx",
+      "calendar.xlsx"
+    ],
+    "candle_csv_columns": [
+      "date",
+      "time",
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume"
+    ],
+    "candle_csv_format": "Headerless rows with comma as the default delimiter.",
+    "chart": "index.html",
+    "report_files": {
+      "instrumentsFile": "instruments.md",
+      "searchResultsFile": "search-results.md",
+      "pricesFile": "prices.md",
+      "infoFile": "info.md",
+      "calendarFile": "calendar.md",
+      "overviewFile": "overview.md",
+      "overviewDigestFile": "overview-digest.md",
+      "overviewPositionsFile": "overview-positions.md",
+      "overviewOrdersFile": "overview-orders.md",
+      "overviewAnalyticsFile": "overview-analytics.md",
+      "overviewBondsCalendarFile": "overview-calendar.md",
+      "reportFile": "deals.md",
+      "withdrawalLimitsFile": "limits.md",
+      "userAccountsFile": "accounts.md",
+      "userInfoFile": "user-info.md"
+    },
+    "html_reports": "Opt in via --html or --HTML or useHTMLReports."
+  }
+}

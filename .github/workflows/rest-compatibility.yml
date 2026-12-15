@@ -3,53 +3,230 @@ name: T-Invest REST compatibility
 on:
   pull_request:
     branches: [develop]
+  workflow_call:
+    inputs:
+      development_candidate:
+        type: boolean
+        default: false
+      release_candidate:
+        type: boolean
+        default: false
+    outputs:
+      package:
+        value: ${{ jobs.distributions.outputs.package }}
+      version:
+        value: ${{ jobs.distributions.outputs.version }}
+      checksum:
+        value: ${{ jobs.distributions.outputs.checksum }}
+      image:
+        value: ${{ jobs.container.outputs.image }}
+      receipt:
+        value: ${{ jobs.container.outputs.receipt }}
 
 permissions:
   contents: read
 
 jobs:
-  installed-client:
-    name: installed-client (${{ matrix.python }})${{ matrix.support == 'exploratory' && ' (exploratory)' || '' }}
+  distributions:
     runs-on: ubuntu-latest
-    continue-on-error: ${{ matrix.support == 'exploratory' }}
+    timeout-minutes: 10
+    outputs:
+      package: ${{ steps.package.outputs.artifact-id }}
+      version: ${{ steps.metadata.outputs.version }}
+      commit: ${{ steps.metadata.outputs.commit }}
+      checksum: ${{ steps.metadata.outputs.checksum }}
+    steps:
+      # Preserve the integration branch's exact head for the downloadable candidate.
+      # Ordinary PRs continue testing the synthetic merge commit.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: >-
+            ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+                github.head_ref == 'integration/2.0' &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: ${{ github.head_ref == 'integration/2.0' && '0' || '1' }}
+      - name: Require a current same-repository integration head
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop' && github.head_ref == 'integration/2.0'
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$HEAD_REPOSITORY" = "$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git rev-parse refs/remotes/origin/develop)" = "$BASE_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - run: python -m pip install 'build>=1.2,<2' 'twine>=5' pytest pytest-socket PyYAML==6.0.4
+      - name: Test build metadata and release handoff offline
+        run: python -I -m pytest -q --disable-socket tools/test_*.py
+      - name: Build once and validate metadata
+        run: |
+          test ! -e dist
+          python -m build --sdist --wheel
+          python -m twine check dist/*
+      - name: Identify both distributions and the checked-out revision
+        id: metadata
+        shell: bash
+        run: |
+          version=$(cat .version)
+          commit=$(git rev-parse HEAD)
+          [[ "$version" =~ ^2\.0\.(dev)?[0-9]+$ ]]
+          test -s "dist/tksbrokerapi-$version-py3-none-any.whl"
+          test -s "dist/tksbrokerapi-$version.tar.gz"
+          test "$(find dist -mindepth 1 | wc -l)" -eq 2
+          printf 'version=%s\ncommit=%s\nrun_id=%s\n' "$version" "$commit" "$GITHUB_RUN_ID" > BUILD.txt
+          sha256sum BUILD.txt dist/* > SHA256SUMS
+          cat SHA256SUMS
+          printf 'version=%s\ncommit=%s\n' "$version" "$commit" >> "$GITHUB_OUTPUT"
+          echo "checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload the wheel, source distribution and checksums
+        id: package
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: tksbrokerapi-${{ steps.metadata.outputs.version }}-${{ steps.metadata.outputs.commit }}-attempt-${{ github.run_attempt }}
+          path: |
+            dist/
+            BUILD.txt
+            SHA256SUMS
+          if-no-files-found: error
+      - name: Link the downloadable candidate
+        env:
+          ARTIFACT_URL: ${{ steps.package.outputs.artifact-url }}
+        run: |
+          {
+            echo "[Download candidate distributions]($ARTIFACT_URL)"
+            echo '```'
+            cat BUILD.txt SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  installed-client:
+    needs: distributions
+    name: installed-client (${{ matrix.os }}, ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {python: '3.12', support: required}
-          - {python: '3.13', support: required}
-          - {python: '3.14', support: exploratory}
-          - {python: '3.15', support: exploratory}
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.14', '3.15']
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.distributions.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: ${{ matrix.python }}
-          check-latest: ${{ matrix.support == 'exploratory' }}
-      - name: Check legacy chart dependencies on the candidate runtime
-        if: matrix.support == 'exploratory'
-        run: |
-          python -VV
-          python -m pip install --dry-run --only-binary=numpy,pandas,numba,llvmlite -r requirements.txt
-      - name: Install distribution and test dependencies
-        run: |
-          python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
-          python -m pip install "$RUNNER_TEMP"/wheels/*.whl pytest pytest-socket
-          python -m pip check
-      - name: Run installed CLI and offline regression suite
-        run: |
-          cd "$RUNNER_TEMP"
-          tksbrokerapi --version
-          tksbrokerapi --help | grep -F -- --sandbox
-          cp -r "$GITHUB_WORKSPACE/tests" .
-          python -m pytest -q --disable-socket tests
-
-      - name: Test the wheel in the release container before publication
-        if: matrix.python == '3.13'
-        run: bash .github/scripts/check_docker_cli.sh --wheel "$RUNNER_TEMP"/wheels/*.whl
-
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: matrix.python == '3.13'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: tksbrokerapi-1.x-wheel
-          path: ${{ runner.temp }}/wheels/*.whl
+          artifact-ids: ${{ needs.distributions.outputs.package }}
+          merge-multiple: true
+      - name: Match the candidate files to the build
+        shell: bash
+        env:
+          EXPECTED_CHECKSUM: ${{ needs.distributions.outputs.checksum }}
+        run: |
+          python -I - <<'PYTHON'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          manifest = Path("SHA256SUMS")
+          if hashlib.sha256(manifest.read_bytes()).hexdigest() != os.environ["EXPECTED_CHECKSUM"]:
+              raise SystemExit("Unexpected distribution manifest")
+          for line in manifest.read_text(encoding="utf-8").splitlines():
+              expected, name = line.split("  ", 1)
+              with Path(name).open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                      raise SystemExit(f"Checksum mismatch for {name}")
+          PYTHON
+      - name: Verify installed distributions and run offline regressions
+        run: python -I .github/scripts/check_runtime.py dist
+      - name: Exercise examples and assembled connector contracts from the wheel
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python -m pip install dist/*.whl pytest pytest-socket PyYAML
+          python -m pip check
+          mkdir -p "$RUNNER_TEMP/examples/docs"
+          cp -R docs/examples "$RUNNER_TEMP/examples/docs/"
+          cp --parents docs/migration.md docs/ru/migration.md "$RUNNER_TEMP/examples/"
+          mkdir "$RUNNER_TEMP/examples/tests"
+          cp tests/{conftest,example_workflows,contract_tinvest_2x,tinvest_fixtures,test_ExampleDiagnostics,test_scenario_cash}.py "$RUNNER_TEMP/examples/tests/"
+          cp -R tests/fixtures "$RUNNER_TEMP/examples/tests/"
+          cp .github/scripts/installed_origin.py "$RUNNER_TEMP/examples/tests/test_installed_origin.py"
+          cd "$RUNNER_TEMP/examples"
+          python -I -m pytest -q --disable-socket tests/test_installed_origin.py tests/example_workflows.py \
+            tests/contract_tinvest_2x.py tests/test_ExampleDiagnostics.py tests/test_scenario_cash.py
+
+      - name: Build the reference and check user guides against the package
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
+        run: |
+          python -m pip install -c requirements-tools.txt pdoc
+          python tools/PDocBuilder.py
+          for reference in .artifacts/api-reference .artifacts/api-reference/ru; do
+            for page in index.html tksbrokerapi.html search.js; do
+              test -s "$reference/$page"
+            done
+            for page in TKSBrokerAPI execution buying_power domain/money; do
+              test -s "$reference/tksbrokerapi/$page.html"
+            done
+          done
+          test -z "$(git status --porcelain -- docs)"
+          for guide in docs/migration.md docs/ru/migration.md docs/compatibility-policy.md docs/architecture.md; do
+            test -s "$guide"
+            grep -Fq "($guide)" README.md
+          done
+          python -I -m pytest -q --disable-socket tests/test_tinvest_compatibility.py
+
+  container:
+    needs: [distributions, installed-client]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      image: ${{ steps.image.outputs.artifact-id }}
+      receipt: ${{ steps.provenance.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.distributions.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.distributions.outputs.package }}
+          merge-multiple: true
+      - name: Build and test the container from the verified wheel
+        env:
+          EXPECTED_CHECKSUM: ${{ needs.distributions.outputs.checksum }}
+        run: |
+          echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
+          sha256sum --strict --check SHA256SUMS
+          bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
+      - name: Save the checked release image and record its receipt
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.release_candidate || (github.ref == 'refs/heads/develop' && inputs.development_candidate))
+        id: provenance
+        env:
+          RELEASE_VERSION: ${{ needs.distributions.outputs.version }}
+          DEVELOPMENT_CANDIDATE: ${{ inputs.development_candidate }}
+        run: |
+          docker image save --output "$RUNNER_TEMP/release-image.tar" tksbrokerapi:candidate
+          mode=()
+          if [[ "$DEVELOPMENT_CANDIDATE" == true ]]; then mode=(--development); fi
+          python3 -I .github/scripts/release_receipt.py record "$RUNNER_TEMP/release-image.tar" "${mode[@]}"
+      - name: Preserve the approved release candidate image
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.release_candidate || (github.ref == 'refs/heads/develop' && inputs.development_candidate))
+        id: image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: docker-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-image.tar
+          if-no-files-found: error
