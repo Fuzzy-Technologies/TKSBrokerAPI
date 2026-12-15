@@ -456,6 +456,40 @@ def _PostingNamespace(movement: Movement) -> str | None:
     return value
 
 
+def _PostingAliases(movement: Movement) -> tuple[tuple[str, str], ...]:
+    """Read optional native aliases while accepting legacy postings without them."""
+
+    value = getattr(movement.posting, "instrument_aliases", ())
+    if not isinstance(value, tuple) or any(
+        not isinstance(alias, tuple)
+        or len(alias) != 2
+        or not all(
+            isinstance(item, str) and item and item.strip() == item
+            for item in alias
+        )
+        for alias in value
+    ):
+        raise UnresolvedBasis("posting instrument aliases are invalid")
+    if len({namespace for namespace, _ in value}) != len(value):
+        raise UnresolvedBasis("posting instrument aliases are ambiguous")
+
+    return tuple(sorted(value))
+
+
+def _CheckAliasContinuity(movements: tuple[Movement, ...]) -> None:
+    """Reject conflicting explicit native aliases across one acquisition history."""
+
+    known: dict[str, str] = {}
+    for movement in movements:
+        primary_namespace = _PostingNamespace(movement)
+        for namespace, native_id in _PostingAliases(movement):
+            if namespace == primary_namespace:
+                raise UnresolvedBasis("an instrument alias duplicates its primary namespace")
+            previous = known.setdefault(namespace, native_id)
+            if previous != native_id:
+                raise UnresolvedBasis("instrument aliases conflict across acquisition history")
+
+
 def _AttachReceipt(
     slices: tuple[BasisSlice, ...], receipt: CashReceipt, quantum: Decimal,
 ) -> tuple[BasisSlice, ...]:
@@ -553,6 +587,7 @@ def BuildAcquisitionBook(
     movements = tuple(
         row for row in candidates if _PostingNamespace(row) == resolved_namespace
     )
+    _CheckAliasContinuity(movements)
     if any(
         row.posting.kind is not PostingKind.FEE and row.posting.currency != currency
         for row in movements

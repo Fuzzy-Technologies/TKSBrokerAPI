@@ -46,6 +46,71 @@ def Sale(order: str, event: str, units: int, cash: str, *, at: datetime) -> Post
     )
 
 
+def IdentifiedOrder(
+    order: str,
+    uid: str | None,
+    side: PostingKind,
+    cash: str,
+) -> tuple[Posting, Posting]:
+    """Create one execution and zero fee with optional future UID evidence."""
+
+    aliases = () if uid is None else (("instrument_uid", uid),)
+    at = AT if side is PostingKind.BUY else AT + timedelta(days=1)
+    payment = -Decimal(cash) if side is PostingKind.BUY else Decimal(cash)
+
+    def Create(
+        event: str,
+        source: str,
+        occurred_at: datetime,
+        kind: PostingKind,
+        amount: Decimal,
+        units: int = 0,
+    ) -> Posting:
+        """Construct against either the current or future posting schema."""
+
+        arguments = (
+            "demo", order, event, source, "figi:SYNTHETIC001", occurred_at,
+            kind, "RUB", amount,
+        )
+        keywords: dict[str, Any] = {"units": units}
+        if kind is not PostingKind.FEE:
+            keywords["accrued_in_payment"] = False
+        if "instrument_aliases" in Posting.__dataclass_fields__:
+            return Posting(
+                *arguments,
+                **keywords,
+                instrument_namespace="figi",
+                instrument_aliases=aliases,
+            )
+
+        class IdentifiedPosting(Posting):
+            """Expose future ledger identity fields to the compatibility test."""
+
+            __slots__ = ()
+
+            @property
+            def instrument_namespace(self) -> str:
+                """Return the primary native namespace."""
+
+                return "figi"
+
+            @property
+            def instrument_aliases(self) -> tuple[tuple[str, str], ...]:
+                """Return aliases retained by the posting bridge."""
+
+                return aliases
+
+        return IdentifiedPosting(*arguments, **keywords)
+
+    execution = Create(f"trade-{order}", f"source-{order}", at, side, payment, units=10)
+    fee = Create(
+        f"fee-{order}", f"fee-source-{order}",
+        at + timedelta(microseconds=1), PostingKind.FEE, Decimal(0),
+    )
+
+    return execution, fee
+
+
 def FixtureLedger(*extra: Posting):
     """Build the two-layer acceptance ledger: 2 at 100 and 3 at 110."""
 
@@ -352,6 +417,46 @@ def test_NativeInstrumentNamespacePreventsRawIdentityPooling() -> None:
         receipts=[scoped_receipt],
     )
     assert scoped.totals.income == 1
+
+
+@pytest.mark.parametrize(
+    ("second_uid", "buy", "expected"),
+    [
+        ("A", True, (20, Decimal(300))),
+        ("A", False, (0, Decimal(0))),
+        (None, True, (20, Decimal(300))),
+        (None, False, (0, Decimal(0))),
+    ],
+)
+def test_MatchingOrMissingNativeAliasesPreserveCrossOrderBasis(
+    second_uid: str | None,
+    buy: bool,
+    expected: tuple[int, Decimal],
+) -> None:
+    """Accept matching aliases and keep a missing alias distinct from a contradiction."""
+
+    second_side = PostingKind.BUY if buy else PostingKind.SELL
+    postings = (
+        *IdentifiedOrder("first", "A", PostingKind.BUY, "100"),
+        *IdentifiedOrder("second", second_uid, second_side, "200"),
+    )
+    book = BuildAcquisitionBook(ReconcileLedger("demo", postings), "figi:SYNTHETIC001", "RUB")
+
+    assert (book.totals.units, book.totals.clean_cost) == expected
+
+
+@pytest.mark.parametrize("buy", [True, False])
+def test_ConflictingNativeAliasesRejectCrossOrderBasis(buy: bool) -> None:
+    """Never pool or consume basis across contradictory explicit UID aliases."""
+
+    second_side = PostingKind.BUY if buy else PostingKind.SELL
+    postings = (
+        *IdentifiedOrder("first", "A", PostingKind.BUY, "100"),
+        *IdentifiedOrder("second", "B", second_side, "200"),
+    )
+
+    with pytest.raises(UnresolvedBasis, match="aliases conflict"):
+        BuildAcquisitionBook(ReconcileLedger("demo", postings), "figi:SYNTHETIC001", "RUB")
 
 
 def test_InputsAndResultsAreImmutable() -> None:
