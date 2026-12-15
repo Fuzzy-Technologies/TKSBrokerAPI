@@ -239,6 +239,88 @@ def test_RejectUntrackedSourceAfterRevisionSelection(checkout, monkeypatch):
         checkout()
 
 
+@pytest.mark.parametrize(("path", "content"), [
+    ("tksbrokerapi/ignored.py", "VALUE = 1\n"),
+    ("docs/adr/ignored.md", "# Unreviewed decision\n"),
+    ("setup.cfg", "[metadata]\nname = other\n"),
+    ("build/lib/tksbrokerapi/stale.py", "VALUE = 1\n"),
+])
+def test_RejectIgnoredBuildInput(checkout, monkeypatch, path, content):
+    """Ignored source and stale build output cannot hide behind a clean checkout SHA."""
+
+    Path(".gitignore").write_text(f"/{path}\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", "user.name", "Documentation Test"], check=True)
+    subprocess.run(["git", "config", "user.email", "docs@example.invalid"], check=True)
+    subprocess.run(
+        ["git", "add", ".gitignore", "setup.py", "PACKAGE_README.md", "tksbrokerapi/_version.py"],
+        check=True,
+    )
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, check=True, text=True,
+    ).stdout.strip()
+    monkeypatch.setenv("TKS_SOURCE_REVISION", revision)
+    candidate = Path(path)
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    candidate.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Ignored files can affect"):
+        checkout()
+
+
+def test_RejectStaleIgnoredPackageMetadata(checkout, monkeypatch):
+    """Cached egg-info cannot describe another version or documentation revision."""
+
+    Path(".gitignore").write_text("/*.egg-info/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", "user.name", "Documentation Test"], check=True)
+    subprocess.run(["git", "config", "user.email", "docs@example.invalid"], check=True)
+    subprocess.run(
+        ["git", "add", ".gitignore", "setup.py", "PACKAGE_README.md", "tksbrokerapi/_version.py"],
+        check=True,
+    )
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, check=True, text=True,
+    ).stdout.strip()
+    monkeypatch.setenv("TKS_SOURCE_REVISION", revision)
+    metadata = Path("tksbrokerapi.egg-info")
+    metadata.mkdir()
+    (metadata / "PKG-INFO").write_text(ArchiveMetadata("2.0.dev1", "b" * 40), encoding="utf-8")
+    (metadata / "SOURCES.txt").write_text("tksbrokerapi/_version.py\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="does not match the selected source"):
+        checkout()
+
+
+def test_AllowCurrentBuildOutputsAndToolCaches(checkout, monkeypatch):
+    """Matching build output and unrelated ignored caches do not make a checkout unusable."""
+
+    Path(".gitignore").write_text("/build/\n/dist/\n/.version\n/.pytest_cache/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", "user.name", "Documentation Test"], check=True)
+    subprocess.run(["git", "config", "user.email", "docs@example.invalid"], check=True)
+    subprocess.run(
+        ["git", "add", ".gitignore", "setup.py", "PACKAGE_README.md", "tksbrokerapi/_version.py"],
+        check=True,
+    )
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, check=True, text=True,
+    ).stdout.strip()
+    monkeypatch.setenv("TKS_SOURCE_REVISION", revision)
+    copied = Path("build/lib/tksbrokerapi/_version.py")
+    copied.parent.mkdir(parents=True)
+    shutil.copyfile("tksbrokerapi/_version.py", copied)
+    Path("dist").mkdir()
+    Path("dist/candidate.whl").write_bytes(b"not an input")
+    Path(".pytest_cache").mkdir()
+    Path(".pytest_cache/nodeids").write_text("[]", encoding="utf-8")
+
+    assert checkout() == "2.0.dev0"
+
+
 def test_RejectSourceArchiveMetadataInsideCheckout(checkout, monkeypatch):
     """An untracked root PKG-INFO cannot bypass checkout identity and dirty-tree checks."""
 

@@ -14,6 +14,9 @@ REVISION_VARIABLE = "TKS_SOURCE_REVISION"
 REVISION_TOKEN = "@SOURCE_REVISION@"
 REPOSITORY = "Fuzzy-Technologies/TKSBrokerAPI"
 SOURCE_URL = f"https://github.com/{REPOSITORY}"
+BUILD_CONTROL_FILES = {
+    "MANIFEST.in", "PACKAGE_README.md", "pyproject.toml", "setup.cfg", "setup.py",
+}
 
 
 def _ProjectUrls(revision: str) -> dict[str, str]:
@@ -68,7 +71,105 @@ def _CheckoutRevision() -> str | None:
     return result.stdout.strip()
 
 
-def _GitRevision() -> str:
+def _IgnoredPaths() -> list[str]:
+    """List ignored files without treating ordinary caches as source changes."""
+
+    result = subprocess.run(
+        ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+
+    if result.returncode:
+        raise ValueError("Git could not inspect ignored build inputs")
+
+    return [name for name in result.stdout.split("\0") if name]
+
+
+def _ValidateIgnoredInputs(revision: str, version: str) -> None:
+    """Reject ignored source or stale build metadata that can change a distribution."""
+
+    ignored = _IgnoredPaths()
+    unsafe = []
+
+    for name in ignored:
+        path = Path(name)
+        parts = path.parts
+
+        if (
+            (parts and parts[0] == "tksbrokerapi" and "__pycache__" not in parts
+             and (path.suffix in {".py", ".pyi"} or path.name == "py.typed"))
+            or (len(parts) == 3 and parts[:2] == ("docs", "adr") and path.suffix == ".md")
+            or (len(parts) == 1 and path.name in BUILD_CONTROL_FILES)
+        ):
+            unsafe.append(name)
+            continue
+
+        if len(parts) >= 3 and parts[0] == "build" and parts[1].startswith("lib"):
+            source = ROOT.joinpath(*parts[2:])
+
+            if not source.is_file() or source.read_bytes() != (ROOT / path).read_bytes():
+                unsafe.append(name)
+
+    if unsafe:
+        examples = ", ".join(unsafe[:3])
+        raise ValueError(f"Ignored files can affect package contents or documentation: {examples}")
+
+    egg_info = {Path(name).parts[0] for name in ignored if Path(name).parts[0].endswith(".egg-info")}
+
+    for directory in egg_info:
+        metadata = ROOT / directory / "PKG-INFO"
+        sources = ROOT / directory / "SOURCES.txt"
+
+        if not metadata.is_file() or not sources.is_file():
+            raise ValueError(f"Ignored build metadata is incomplete: {directory}")
+
+        raw = metadata.read_bytes()
+        parts = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
+
+        if len(parts) != 2:
+            raise ValueError(f"Ignored build metadata is malformed: {directory}")
+
+        fields = BytesParser().parsebytes(parts[0] + b"\n\n", headersonly=True)
+        urls = {}
+
+        for value in fields.get_all("Project-URL", []):
+            name, separator, url = value.partition(", ")
+
+            if not separator or name in urls:
+                raise ValueError(f"Ignored build metadata has ambiguous project URLs: {directory}")
+
+            urls[name] = url
+
+        try:
+            description = parts[1].decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"Ignored build metadata is not UTF-8: {directory}") from error
+
+        if (
+            fields.get_all("Name") != ["tksbrokerapi"]
+            or fields.get_all("Version") != [version]
+            or fields.get("Description-Content-Type") != "text/markdown"
+            or _ValidateDocumentation(description, urls) != revision
+        ):
+            raise ValueError(f"Ignored build metadata does not match the selected source: {directory}")
+
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z", "--", "tksbrokerapi"], cwd=ROOT,
+            capture_output=True, text=True, check=False,
+        )
+
+        if tracked.returncode:
+            raise ValueError("Git could not inspect tracked package sources")
+
+        expected = {name for name in tracked.stdout.split("\0") if name}
+        recorded = {line for line in sources.read_text(encoding="utf-8").splitlines() if line}
+        package_records = {name for name in recorded if name.startswith("tksbrokerapi/")}
+
+        if not expected <= recorded or not package_records <= expected:
+            raise ValueError(f"Ignored source manifest does not match the selected source: {directory}")
+
+
+def _GitRevision(version: str) -> str:
     """Resolve and verify the source commit without accepting a moving branch or a dirty tree."""
 
     supplied = os.getenv(REVISION_VARIABLE)
@@ -98,10 +199,12 @@ def _GitRevision() -> str:
         if status.returncode or status.stdout:
             raise ValueError("Source changes must be committed before building package metadata")
 
+        _ValidateIgnoredInputs(revision, version)
+
     return revision
 
 
-def BuildDocumentation() -> tuple[str, dict[str, str]]:
+def BuildDocumentation(version: str) -> tuple[str, dict[str, str]]:
     """Render metadata once, or preserve the exact revision recorded in a source archive."""
 
     metadata = ROOT / "PKG-INFO"
@@ -139,7 +242,7 @@ def BuildDocumentation() -> tuple[str, dict[str, str]]:
 
         return description, urls
 
-    revision = _GitRevision()
+    revision = _GitRevision(version)
     template = (ROOT / "PACKAGE_README.md").read_text(encoding="utf-8")
 
     if template.count(REVISION_TOKEN) != 7:
@@ -188,7 +291,7 @@ def BuildVersion() -> str:
 
 
 version = BuildVersion()
-description, project_urls = BuildDocumentation()
+description, project_urls = BuildDocumentation(version)
 # The container validation job reads the same version as the distribution metadata.
 (ROOT / ".version").write_text(f"{version}\n", encoding="ascii")
 setup(
