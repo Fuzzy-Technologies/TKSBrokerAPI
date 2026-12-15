@@ -4,11 +4,11 @@
 
 ## Context
 
-The [Linux replay](../../research/terminal/README.md#linux-observations) measured four isolated adapters against one installed projection implementation. All preserved the same data, blocked command and draft through resize and refresh. The standard library required no added packages. Blessed was the smallest installed alternative at 4.4 MiB, but its process peak reached 46.9 MiB. Both paths left scheduling and redraw logic in application code.
+The [Linux replay](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/f2a27c9136bbf4272f243a4eeb7be388c658adf1/research/terminal/README.md#linux-observations) measured four isolated adapters against one installed projection implementation. All preserved the same data, blocked command and draft through resize and refresh. The standard library required no added packages. Blessed was the smallest installed alternative at 4.4 MiB, but its process peak reached 46.9 MiB. Both paths left scheduling and redraw logic in application code.
 
 ## Decision
 
-**Defer the full-screen toolkit choice.** Keep the [line-oriented fallback](../../research/terminal/README.md#replay-the-experiment) usable without UI extras. Continue the [REPL work](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/319) against read-only projections. Keep the fixture layout and keys experimental.
+**Defer the full-screen toolkit choice.** Keep the [line-oriented fallback](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/f2a27c9136bbf4272f243a4eeb7be388c658adf1/research/terminal/README.md#replay-the-experiment) usable without UI extras. Continue the [REPL work](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/319) against read-only projections. Keep the fixture layout and keys experimental.
 
 ## Consequences
 
