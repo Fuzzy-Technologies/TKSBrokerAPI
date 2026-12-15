@@ -70,6 +70,18 @@ def _Instant(value: datetime) -> datetime:
     return instant
 
 
+def _ScheduleBounds(starts_at: datetime, ends_at: datetime) -> tuple[datetime, datetime]:
+    """Use the same real UTC instants for a schedule request and its saved evidence."""
+
+    start = _Instant(starts_at)
+    end = _Instant(ends_at)
+
+    if start >= end:
+        raise ValueError("calendar query bounds require an increasing interval")
+
+    return start, end
+
+
 @dataclass(frozen=True, slots=True)
 class TradingSession:
     """One named phase with UTC bounds and an optional original provider type."""
@@ -190,18 +202,7 @@ class TradingCalendar:
             raise ValueError("calendar query bounds must be provided together")
 
         if self.starts_at is not None and self.ends_at is not None:
-            if not all(
-                isinstance(value, datetime) and value.utcoffset() is not None
-                for value in (self.starts_at, self.ends_at)
-            ):
-                raise ValueError("calendar query bounds require explicit timezones")
-
-            starts_at = self.starts_at.astimezone(UTC)
-            ends_at = self.ends_at.astimezone(UTC)
-
-            if starts_at >= ends_at:
-                raise ValueError("calendar query bounds require an increasing interval")
-
+            starts_at, ends_at = _ScheduleBounds(self.starts_at, self.ends_at)
             object.__setattr__(self, "starts_at", starts_at)
             object.__setattr__(self, "ends_at", ends_at)
 

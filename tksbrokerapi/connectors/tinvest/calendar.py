@@ -53,16 +53,6 @@ def OpenTInvestTradingSchedules(
         if not isinstance(payload, Mapping):
             raise TypeError("T-Invest TradingSchedules response must be an object")
 
-        if "code" in payload or "error" in payload:
-            raise RuntimeError("T-Invest returned a trading schedule error")
-
-        if (
-            payload.get("hasNext", False) is not False
-            or payload.get("nextPageToken", "") != ""
-            or payload.get("nextCursor", "") != ""
-        ):
-            raise ValueError("T-Invest trading schedule response is incomplete")
-
         return ExchangeCalendar(
             payload,
             request.exchange,

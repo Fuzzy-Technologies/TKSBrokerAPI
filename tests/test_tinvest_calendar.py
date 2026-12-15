@@ -116,6 +116,7 @@ def test_MissingVenueIsExplicitlyUnavailable(environment: Environment) -> None:
     {"code": 7, "message": "denied"},
     {"exchanges": [], "hasNext": True},
     {"exchanges": [], "nextCursor": "cursor"},
+    None,
     {},
     [],
 ])
@@ -129,6 +130,60 @@ def test_InvalidOrIncompleteResponseIsNotUnavailable(response: object) -> None:
         ReadTradingSchedule(session, REQUEST)
 
     assert len(transport.calls) == 1 and transport.closed == 1
+
+
+@pytest.mark.parametrize(("marker", "failure"), [
+    ({"code": 7}, RuntimeError),
+    ({"error": "denied"}, RuntimeError),
+    ({"hasNext": True}, ValueError),
+    ({"nextPageToken": "token"}, ValueError),
+    ({"nextCursor": "cursor"}, ValueError),
+])
+def test_SavedAndFreshCalendarsRejectTheSameIncompleteEvidence(
+    marker: dict[str, object], failure: type[Exception],
+) -> None:
+    """A matching venue and query cannot turn a failed or partial read into cached evidence."""
+
+    payload = {"exchanges": [{"exchange": "MOEX", "days": [SHORT]}], **marker}
+    transport = RecordingTransport(payload)
+
+    with OpenTInvestTradingSchedules(_Config(), lambda supplied: transport) as session:
+        with pytest.raises(failure):
+            ReadTradingSchedule(session, REQUEST)
+
+        with pytest.raises(failure):
+            ExchangeCalendar(payload, "MOEX", zone=MOSCOW, starts_at=FROM, ends_at=TO)
+
+    assert len(transport.calls) == 1 and transport.closed == 1, "Schedule failure retried or leaked the transport"
+
+
+@pytest.mark.parametrize("fold", [0, 1])
+def test_NonexistentLocalBoundsCannotShiftTheQuery(fold: int) -> None:
+    """Neither UTC offset assigned to a skipped wall time can establish a query or cache key."""
+
+    zone = ZoneInfo("America/New_York")
+    skipped = datetime(2026, 3, 8, 2, 30, tzinfo=zone, fold=fold)
+    before = datetime(2026, 3, 8, 0, tzinfo=zone)
+    after = datetime(2026, 3, 8, 5, tzinfo=zone)
+
+    for start, end in ((skipped, after), (before, skipped)):
+        with pytest.raises(ValueError, match="nonexistent"):
+            TradingScheduleRequest("X", start, end, zone)
+
+        with pytest.raises(ValueError, match="nonexistent"):
+            ExchangeCalendar(None, "X", zone=zone, starts_at=start, ends_at=end)
+
+
+def test_RepeatedWallHourPreservesBothQueryInstants() -> None:
+    """A fall-back interval with matching clock labels spans two distinct UTC instants."""
+
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 30, tzinfo=zone)
+    second = first.replace(fold=1)
+    request = TradingScheduleRequest("X", first, second, zone)
+    calendar = ExchangeCalendar(None, "X", zone=zone, starts_at=first, ends_at=second)
+    assert request.starts_at == calendar.starts_at == datetime(2026, 11, 1, 5, 30, tzinfo=UTC), "Lost first hour"
+    assert request.ends_at == calendar.ends_at == datetime(2026, 11, 1, 6, 30, tzinfo=UTC), "Lost second hour"
 
 
 def test_TransportFailureIsNotRetriedOrRelabeled() -> None:

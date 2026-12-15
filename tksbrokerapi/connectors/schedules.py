@@ -1,11 +1,11 @@
 """Provider-neutral reads of one exchange trading schedule."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, tzinfo
+from datetime import datetime, tzinfo
 from typing import Final
 
 from tksbrokerapi.connectors.contract import Capability, ConnectorSession, Operation
-from tksbrokerapi.domain.records import TradingCalendar
+from tksbrokerapi.domain.records import TradingCalendar, _ScheduleBounds
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +23,7 @@ class TradingScheduleRequest:
     zone: tzinfo
 
     def __post_init__(self) -> None:
-        """Reject missing scope, naive bounds and an empty or reversed interval."""
+        """Reject missing scope, naive or nonexistent times and non-increasing intervals."""
 
         if (
             not isinstance(self.exchange, str)
@@ -35,17 +35,7 @@ class TradingScheduleRequest:
         if not isinstance(self.zone, tzinfo):
             raise TypeError("trading schedule requires an explicit timezone")
 
-        if not all(isinstance(value, datetime) and value.utcoffset() is not None for value in (
-            self.starts_at, self.ends_at,
-        )):
-            raise ValueError("trading schedule bounds require explicit timezones")
-
-        starts_at = self.starts_at.astimezone(UTC)
-        ends_at = self.ends_at.astimezone(UTC)
-
-        if starts_at >= ends_at:
-            raise ValueError("trading schedule requires an increasing interval")
-
+        starts_at, ends_at = _ScheduleBounds(self.starts_at, self.ends_at)
         object.__setattr__(self, "starts_at", starts_at)
         object.__setattr__(self, "ends_at", ends_at)
 

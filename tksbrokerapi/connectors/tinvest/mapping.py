@@ -264,12 +264,25 @@ def ExchangeCalendar(
     starts_at: datetime | None = None,
     ends_at: datetime | None = None,
 ) -> TradingCalendar:
-    """Select one venue and retain the exact interval that produced the response."""
+    """Reject failed or partial reads before selecting a venue from fresh or saved evidence."""
 
-    if response is not None and not isinstance(response, Mapping):
+    if response is None:
+        return TradingCalendar(_PROVIDER, venue, zone, None, starts_at, ends_at)
+
+    if not isinstance(response, Mapping):
         raise TypeError("T-Invest TradingSchedules response must be an object")
 
-    exchanges = response.get("exchanges") if response is not None else []
+    if "code" in response or "error" in response:
+        raise RuntimeError("T-Invest returned a trading schedule error")
+
+    if (
+        response.get("hasNext", False) is not False
+        or response.get("nextPageToken", "") != ""
+        or response.get("nextCursor", "") != ""
+    ):
+        raise ValueError("T-Invest trading schedule response is incomplete")
+
+    exchanges = response.get("exchanges")
 
     if not isinstance(exchanges, list) or not all(isinstance(row, Mapping) for row in exchanges):
         raise TypeError("T-Invest TradingSchedules requires an exchanges list")
