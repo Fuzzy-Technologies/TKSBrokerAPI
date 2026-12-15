@@ -1257,6 +1257,28 @@ def _FillIndicator(series: pd.Series, method: str) -> None:
         raise ValueError("fill_method must be ffill, pad, bfill or backfill")
 
 
+def _IndicatorFrame(columns: dict[str, np.ndarray], offset: int, options: dict) -> pd.DataFrame:
+    """Shift by candle position without wrapping, then apply any requested fills."""
+
+    result = {}
+
+    for name, values in columns.items():
+        series = pd.Series(values, name=name)
+
+        if offset != 0:
+            series = series.shift(offset)
+
+        if "fillna" in options:
+            series.fillna(options["fillna"], inplace=True)
+
+        if "fill_method" in options:
+            _FillIndicator(series, options["fill_method"])
+
+        result[name] = series
+
+    return pd.DataFrame(result)
+
+
 def FastBBands(
     close: Union[pd.Series, np.ndarray],
     length: int = 5,
@@ -1274,7 +1296,9 @@ def FastBBands(
     :param length: Rolling window size for the moving average and standard deviation. The default is `5`.
     :param std: Number of standard deviations to determine the width of the bands. The default is `2.0`.
     :param ddof: Delta degrees of freedom for standard deviation calculation. Default is `0`.
-    :param offset: How many periods to offset the resulting bands. The default is `0`.
+    :param offset: Shift by this many candles (positive to later rows, negative to earlier rows).
+        The default is `0`. Gaps start as NaN. Apply `fillna` before `fill_method`.
+        Negative shifts and backward fills can expose future values. Use them only for retrospective analysis.
     :param kwargs: Optional keyword arguments are forwarded for filling missing values.
 
         Supported options (with default values):
@@ -1318,38 +1342,13 @@ def FastBBands(
     bandwidth = 100 * ulr / mid
     percent = np.where(ulr == 0, np.nan, (closeArray - lower) / ulr)
 
-    # Offset results if needed:
-    if offsetParam != 0:
-        lower = np.roll(lower, offsetParam)
-        mid = np.roll(mid, offsetParam)
-        upper = np.roll(upper, offsetParam)
-        bandwidth = np.roll(bandwidth, offsetParam)
-        percent = np.roll(percent, offsetParam)
-
-    # Convert results to Pandas Series:
-    lowerSeries = pd.Series(lower, name=f"BBL_{lengthParam}_{stdParam}")
-    midSeries = pd.Series(mid, name=f"BBM_{lengthParam}_{stdParam}")
-    upperSeries = pd.Series(upper, name=f"BBU_{lengthParam}_{stdParam}")
-    bandwidthSeries = pd.Series(bandwidth, name=f"BBB_{lengthParam}_{stdParam}")
-    percentSeries = pd.Series(percent, name=f"BBP_{lengthParam}_{stdParam}")
-
-    # Handle fills:
-    if "fillna" in kwargs:
-        for series in [lowerSeries, midSeries, upperSeries, bandwidthSeries, percentSeries]:
-            series.fillna(kwargs["fillna"], inplace=True)
-
-    if "fill_method" in kwargs:
-        for series in [lowerSeries, midSeries, upperSeries, bandwidthSeries, percentSeries]:
-            _FillIndicator(series, kwargs["fill_method"])
-
-    # Create a final DataFrame:
-    dataFrame = pd.DataFrame({
-        lowerSeries.name: lowerSeries,
-        midSeries.name: midSeries,
-        upperSeries.name: upperSeries,
-        bandwidthSeries.name: bandwidthSeries,
-        percentSeries.name: percentSeries,
-    })
+    dataFrame = _IndicatorFrame({
+        f"BBL_{lengthParam}_{stdParam}": lower,
+        f"BBM_{lengthParam}_{stdParam}": mid,
+        f"BBU_{lengthParam}_{stdParam}": upper,
+        f"BBB_{lengthParam}_{stdParam}": bandwidth,
+        f"BBP_{lengthParam}_{stdParam}": percent,
+    }, offsetParam, kwargs)
 
     if isinstance(close, pd.Series):
         dataFrame.index = close.index
@@ -1460,7 +1459,9 @@ def FastPSAR(
     :param af0: Initial Acceleration Factor. The default is `0.02`.
     :param af: Acceleration Factor (not used separately, defaults to `af0`). Default is `None`.
     :param maxAf: Maximum Acceleration Factor. The default is `0.2`.
-    :param offset: How many periods to offset the resulting arrays. The default is `0`.
+    :param offset: Shift by this many candles (positive to later rows, negative to earlier rows).
+        The default is `0`. Gaps start as NaN. Apply `fillna` before `fill_method`.
+        Negative shifts and backward fills can expose future values. Use them only for retrospective analysis.
     :param kwargs: Optional keyword arguments are forwarded for filling missing values.
 
         Supported options (with default values):
@@ -1472,7 +1473,8 @@ def FastPSAR(
         - `long`: SAR points for long trends (upward movement).
         - `short`: SAR points for short trends (downward movement).
         - `af`: Acceleration Factor values over time.
-        - `reversal`: `1` if reversal detected on this candle, otherwise `0`.
+        - `reversal`: `1` if reversal detected on this candle, otherwise `0`. A nonzero offset uses
+          floating-point values so shifted gaps can be NaN.
         Returns `None` if input is invalid.
     """
     # Input validation:
@@ -1493,35 +1495,12 @@ def FastPSAR(
     # Core calculation:
     longSar, shortSar, afArray, reversalArray = _FastPSARCore(highArray, lowArray, afStart, maxAf)
 
-    # Offset results if needed:
-    if offset != 0:
-        longSar = np.roll(longSar, offset)
-        shortSar = np.roll(shortSar, offset)
-        afArray = np.roll(afArray, offset)
-        reversalArray = np.roll(reversalArray, offset)
-
-    # Convert to Pandas Series:
-    longSeries = pd.Series(longSar, name="long")
-    shortSeries = pd.Series(shortSar, name="short")
-    afSeries = pd.Series(afArray, name="af")
-    reversalSeries = pd.Series(reversalArray, name="reversal")
-
-    # Handle fills:
-    if "fillna" in kwargs:
-        for series in [longSeries, shortSeries, afSeries, reversalSeries]:
-            series.fillna(kwargs["fillna"], inplace=True)
-
-    if "fill_method" in kwargs:
-        for series in [longSeries, shortSeries, afSeries, reversalSeries]:
-            _FillIndicator(series, kwargs["fill_method"])
-
-    # Create the final DataFrame
-    dataFrame = pd.DataFrame({
-        "long": longSeries,
-        "short": shortSeries,
-        "af": afSeries,
-        "reversal": reversalSeries,
-    })
+    dataFrame = _IndicatorFrame({
+        "long": longSar,
+        "short": shortSar,
+        "af": afArray,
+        "reversal": reversalArray,
+    }, offset, kwargs)
 
     if isinstance(high, pd.Series):
         dataFrame.index = high.index
