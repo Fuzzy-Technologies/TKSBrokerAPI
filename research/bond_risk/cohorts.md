@@ -38,6 +38,31 @@ The same issuer appears in both training periods. Events can overlap. S01 must r
 
 The two [OFZ controls](fixtures/ofz.json) preserve the [contributed observations](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/370#issuecomment-7715586199) at 00:45 MSK on 15 December 2026. Both agency lists are empty. The entry amounts and Moscow settlement date belong to a separate scenario. Neither a default label nor a target score is known.
 
+## Link-and-hash acquisition boundary
+
+The research-only [manifest builder](acquisition.py) accepts externally retained
+response bytes and emits only attributed metadata plus their SHA-256 digests. It
+requires the stable event URL and ID, reporting and economic entities, issue
+identity, economic date, Moscow publication clock, UTC acquisition clock,
+transport evidence, parser version, factual label and source terms. Canonical
+output is independent of acquisition order. A correction is a new record linked
+to its predecessor; it never replaces the earlier vintage.
+
+The offline tests use synthetic response bytes and the two pilot publication
+clocks documented in [#389](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/389).
+They do not copy a disclosure, authorize automated collection or admit a real
+row to the cohort.
+
+```bash
+python -I -m pytest -q --disable-socket tools/test_bond_acquisition.py
+```
+
+Keep acquired bodies outside Git. A real manifest still requires a recorded
+rights decision, hashes from two reproducible acquisitions and affirmative
+issuer-filed evidence for every fulfilled-obligation control. Absence from a
+current register is not a negative label. Market rows remain blocked until the
+exact MOEX route, access result and redistribution terms are approved.
+
 ## Public event checks
 
 These retrospective comparisons are descriptive. A report timestamp identifies that report only. Without a verified feed vintage, keep it outside any earlier predictor set.
