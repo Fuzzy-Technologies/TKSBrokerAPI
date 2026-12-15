@@ -1,0 +1,401 @@
+"""Verify T-Invest cancel/repost replacement with synthetic REST fixtures only."""
+
+from collections.abc import Mapping
+from copy import deepcopy
+from enum import StrEnum
+from unittest.mock import Mock
+
+import pytest
+
+from tksbrokerapi import TKSBrokerAPI as broker
+from tksbrokerapi.connectors.tinvest.order_replacement import (
+    UnsupportedTInvestReplacement,
+    _OrderTemplate,
+    _Receipt,
+)
+from tksbrokerapi.order_replacement import (
+    ReplacementOutcome,
+    ReplacementSupport,
+    ReplaceRequest,
+)
+
+ACCOUNT = "fixture-account"
+OLD_ORDER = "exchange-old"
+OLD_KEY = "00000000-0000-4000-8000-000000000001"
+NEW_KEY = "00000000-0000-4000-8000-000000000002"
+TIME = "2026-12-15T12:00:00Z"
+DAY = "TIME_IN_FORCE_DAY"
+
+
+def State(status: str, filled: int, *, order_type: str = "ORDER_TYPE_LIMIT") -> dict[str, object]:
+    """Build an exact GetOrderState response for the original five-lot order."""
+
+    return {
+        "orderId": OLD_ORDER,
+        "orderRequestId": OLD_KEY,
+        "executionReportStatus": status,
+        "lotsRequested": "5",
+        "lotsExecuted": str(filled),
+        "instrumentUid": "instrument-uid",
+        "figi": "fixture-figi",
+        "direction": "ORDER_DIRECTION_BUY",
+        "orderType": order_type,
+        "initialSecurityPrice": {"units": "123", "nano": 450_000_000, "currency": "rub"},
+    }
+
+
+def Receipt(lots: int, *, status: str = "EXECUTION_REPORT_STATUS_NEW") -> dict[str, object]:
+    """Build the identity, quantity and price evidence required from PostOrder."""
+
+    return {
+        "orderId": "exchange-new",
+        "orderRequestId": NEW_KEY,
+        "executionReportStatus": status,
+        "lotsRequested": str(lots),
+        "lotsExecuted": "0",
+        "instrumentUid": "instrument-uid",
+        "figi": "fixture-figi",
+        "direction": "ORDER_DIRECTION_BUY",
+        "orderType": "ORDER_TYPE_LIMIT",
+        "initialSecurityPrice": {"units": "123", "nano": 450_000_000, "currency": "rub"},
+    }
+
+
+def Client(*replies: object, sandbox: bool = False) -> tuple[broker.TinkoffBrokerServer, list[tuple[str, dict]]]:
+    """Bind the public method to a recording in-memory SendAPIRequest seam."""
+
+    client = object.__new__(broker.TinkoffBrokerServer)
+    client.accountId = ACCOUNT
+    client.server = broker.TKS_SANDBOX_REST_URL if sandbox else broker.TKS_PRODUCTION_REST_URL
+    pending = list(replies)
+    calls: list[tuple[str, dict]] = []
+
+    def Send(
+        url: str, reqType: str = "GET", methodName: str | None = None,
+        _internalBody: dict | None = None, *, strict: bool = False,
+    ) -> Mapping[str, object]:
+        del methodName
+        assert reqType == "POST" and strict and _internalBody is not None
+        method = url.rsplit("/", 1)[-1]
+        assert method != "ReplaceOrder", "the non-transactional native route must never be called"
+        calls.append((method, deepcopy(_internalBody)))
+        reply = pending.pop(0)
+
+        if isinstance(reply, Exception):
+            raise reply
+
+        assert isinstance(reply, Mapping)
+
+        return reply
+
+    client.SendAPIRequest = Mock(side_effect=Send)
+
+    return client, calls
+
+
+def test_OriginalTimeInForceIsRequiredBeforeTransport() -> None:
+    """The caller must supply persisted DAY evidence rather than rely on a default."""
+
+    client, calls = Client()
+
+    with pytest.raises(TypeError, match="original_time_in_force"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5)
+
+    assert calls == []
+
+
+class _ForgedTimeInForce(StrEnum):
+    DAY = DAY
+
+
+@pytest.mark.parametrize(
+    "time_in_force",
+    [None, "", "TIME_IN_FORCE_UNSPECIFIED", "TIME_IN_FORCE_FILL_OR_KILL", _ForgedTimeInForce.DAY],
+)
+def test_UnsupportedOriginalTimeInForceFailsBeforeTransport(time_in_force: object) -> None:
+    """Unknown and immediate-or-cancel orders are outside the DAY fallback contract."""
+
+    client, calls = Client()
+
+    with pytest.raises(UnsupportedTInvestReplacement, match="DAY limit orders"):
+        client.ReplaceOrder(
+            OLD_ORDER, OLD_KEY, NEW_KEY, 5,
+            original_time_in_force=time_in_force,
+        )
+
+    assert calls == []
+
+
+@pytest.mark.parametrize(("pre_filled", "terminal_filled", "expected"), [
+    (0, 0, ReplacementOutcome.ACCEPTED),
+    (2, 3, ReplacementOutcome.PARTIAL),
+])
+def test_ActiveAndLatePartialFillPostOnlyTerminalRemainder(
+    pre_filled: int, terminal_filled: int, expected: ReplacementOutcome,
+) -> None:
+    """A fill racing cancellation reduces the repost instead of exceeding the target."""
+
+    pre_status = "EXECUTION_REPORT_STATUS_NEW" if pre_filled == 0 else "EXECUTION_REPORT_STATUS_PARTIALLYFILL"
+    client, calls = Client(
+        State(pre_status, pre_filled),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", terminal_filled),
+        Receipt(5 - terminal_filled),
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.support is ReplacementSupport.CANCEL_REPOST and result.outcome is expected
+    assert (result.filled_lots, result.replacement_lots) == (terminal_filled, 5 - terminal_filled)
+    assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState", "PostOrder"]
+    assert calls[0][1] == calls[2][1] == {
+        "accountId": ACCOUNT,
+        "orderId": OLD_ORDER,
+        "orderIdType": "ORDER_ID_TYPE_EXCHANGE",
+        "priceType": "PRICE_TYPE_CURRENCY",
+    }
+    assert calls[1][1] == {"accountId": ACCOUNT, "orderId": OLD_ORDER}
+    assert calls[3][1] == {
+        "accountId": ACCOUNT,
+        "instrumentId": "instrument-uid",
+        "orderId": NEW_KEY,
+        "quantity": str(5 - terminal_filled),
+        "price": {"units": "123", "nano": 450_000_000},
+        "direction": "ORDER_DIRECTION_BUY",
+        "orderType": "ORDER_TYPE_LIMIT",
+        "priceType": "PRICE_TYPE_CURRENCY",
+        "timeInForce": "TIME_IN_FORCE_DAY",
+    }
+    assert result.request.original_request_id == OLD_KEY
+    assert result.replacement is not None and result.replacement.request_id == NEW_KEY
+
+
+def test_ChangedOriginalQuantityBlocksRepost() -> None:
+    """The same IDs and price cannot authorize a repost when terminal quantity contradicts preflight."""
+
+    terminal = {**State("EXECUTION_REPORT_STATUS_CANCELLED", 3), "lotsRequested": "4"}
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        terminal,
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement_lots == 0
+    assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState"]
+
+
+def test_BooleanPriceNanoCannotEqualIntegerEvidence() -> None:
+    """Reject JSON booleans before Python can equate true with one nano."""
+
+    preflight = State("EXECUTION_REPORT_STATUS_NEW", 0)
+    preflight["initialSecurityPrice"] = {"units": "123", "nano": 1, "currency": "rub"}
+    terminal = State("EXECUTION_REPORT_STATUS_CANCELLED", 0)
+    terminal["initialSecurityPrice"] = {"units": "123", "nano": 1, "currency": "rub"}
+    receipt = Receipt(5)
+    receipt["initialSecurityPrice"] = {"units": "123", "nano": True, "currency": "rub"}
+    client, calls = Client(preflight, {"time": TIME}, terminal, receipt)
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement is None
+    assert [method for method, _ in calls].count("PostOrder") == 1
+
+
+def test_PriceUnitsMustFitSignedInt64InStateAndAcknowledgement() -> None:
+    """Do not send or trust a quotation that protobuf cannot represent."""
+
+    overflow = "9999999999999999999"
+    state = State("EXECUTION_REPORT_STATUS_NEW", 0)
+    state["initialSecurityPrice"] = {"units": overflow, "nano": 0, "currency": "rub"}
+    client, calls = Client(state)
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert [method for method, _ in calls] == ["GetOrderState"]
+
+    request = ReplaceRequest(OLD_ORDER, OLD_KEY, NEW_KEY, 5)
+    template = _OrderTemplate("instrument-uid", "ORDER_DIRECTION_BUY", overflow, 0, "rub", 5)
+    receipt = Receipt(5)
+    receipt["initialSecurityPrice"] = {"units": overflow, "nano": 0, "currency": "rub"}
+
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        _Receipt(receipt, request, template, 5)
+
+
+def test_OrderStateAccountIsOptionalButMustMatchWhenPresent() -> None:
+    """The response schema omits accountId; reject only a conflicting future extension."""
+
+    client, calls = Client({**State("EXECUTION_REPORT_STATUS_NEW", 0), "accountId": "foreign"})
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert [method for method, _ in calls] == ["GetOrderState"]
+
+
+def test_LostCancellationReplyCanBeResolvedOnlyByExactTerminalState() -> None:
+    """Do not repeat cancellation; an exact cancelled state is sufficient to continue."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        OSError("reply lost"),
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 3),
+        Receipt(2),
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.PARTIAL
+    assert result.cancellation is not None and result.cancellation.outcome.value == "unknown"
+    assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState", "PostOrder"]
+
+
+@pytest.mark.parametrize("terminal", [
+    State("EXECUTION_REPORT_STATUS_UNSPECIFIED", 3),
+    {**State("EXECUTION_REPORT_STATUS_CANCELLED", 3), "orderRequestId": "foreign"},
+    {**State("EXECUTION_REPORT_STATUS_CANCELLED", 3), "lotsExecuted": "03"},
+])
+def test_UnknownOrMismatchedTerminalStateBlocksRepost(terminal: dict[str, object]) -> None:
+    """Cancellation acknowledgement cannot substitute for exact terminal evidence."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        terminal,
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement_lots == 0
+    assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState"]
+
+
+@pytest.mark.parametrize("reply", [
+    OSError("submission reply lost"),
+    {**Receipt(2), "instrumentUid": "foreign"},
+    {**Receipt(2), "executionReportStatus": "EXECUTION_REPORT_STATUS_UNSPECIFIED"},
+])
+def test_UnknownRepostIsUnresolvedAndNeverRetried(reply: object) -> None:
+    """Retain the intended remainder without converting uncertainty to rejection."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 3),
+        reply,
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert (result.filled_lots, result.replacement_lots, result.replacement) == (3, 2, None)
+    assert [method for method, _ in calls].count("PostOrder") == 1
+
+
+@pytest.mark.parametrize("reply", [
+    {key: value for key, value in Receipt(2).items() if key != "orderRequestId"},
+    {**Receipt(2), "orderRequestId": "foreign"},
+    {key: value for key, value in Receipt(2).items() if key != "initialSecurityPrice"},
+    {**Receipt(2), "initialSecurityPrice": {"units": "999", "nano": 450_000_000, "currency": "rub"}},
+    {**Receipt(2), "initialSecurityPrice": {"units": "123", "nano": 450_000_001, "currency": "rub"}},
+    {**Receipt(2), "initialSecurityPrice": {"units": "123", "nano": 450_000_000}},
+    {**Receipt(2), "initialSecurityPrice": {"units": "123", "nano": 450_000_000, "currency": "usd"}},
+])
+def test_MissingOrMismatchedPostEvidenceIsUnresolved(reply: dict[str, object]) -> None:
+    """Never accept another request key or an order posted at another price."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 3),
+        reply,
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert (result.filled_lots, result.replacement_lots, result.replacement) == (3, 2, None)
+    assert [method for method, _ in calls].count("PostOrder") == 1
+
+
+@pytest.mark.parametrize(("change", "expected_reads"), [
+    ({"initialSecurityPrice": {"units": "0", "nano": 0}}, 1),
+    ({"initialSecurityPrice": {"units": "123", "nano": 450_000_000}}, 1),
+    ({"initialSecurityPrice": {"units": "123", "nano": 450_000_000, "currency": ""}}, 1),
+    ({"instrumentUid": ""}, 1),
+    ({"instrumentUid": " instrument-uid"}, 1),
+    ({"instrumentUid": 7}, 1),
+])
+def test_UnsupportedOrderIsNotCancelledOrReposted(change: dict[str, object], expected_reads: int) -> None:
+    """Reject definitions that the fallback cannot reproduce before any mutation."""
+
+    state = {**State("EXECUTION_REPORT_STATUS_NEW", 0), **change}
+    client, calls = Client(state, state)
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert [method for method, _ in calls] == ["GetOrderState"] * expected_reads
+    assert all(method not in {"CancelOrder", "PostOrder", "ReplaceOrder"} for method, _ in calls)
+
+
+def test_UnsupportedOrderTypeIsExplicitBeforeMutation() -> None:
+    """Surface a known unsupported definition instead of labelling it transport uncertainty."""
+
+    state = State("EXECUTION_REPORT_STATUS_NEW", 0, order_type="ORDER_TYPE_MARKET")
+    client, calls = Client(state)
+
+    with pytest.raises(UnsupportedTInvestReplacement, match="Only T-Invest limit orders"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert [method for method, _ in calls] == ["GetOrderState"]
+
+
+def test_FillDuringCancellationCompletesWithoutSecondOrder() -> None:
+    """A target satisfied before terminal reconciliation needs no replacement."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_FILL", 5),
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.COMPLETED
+    assert (result.filled_lots, result.replacement_lots) == (5, 0)
+    assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState"]
+
+
+def test_SandboxUsesOnlySandboxOrderRPCs() -> None:
+    """Keep the selected environment bound across all fallback stages."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_NEW", 0),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 0),
+        Receipt(5),
+        sandbox=True,
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.ACCEPTED
+    assert [method for method, _ in calls] == [
+        "GetSandboxOrderState", "CancelSandboxOrder", "GetSandboxOrderState", "PostSandboxOrder",
+    ]
+
+
+@pytest.mark.parametrize("bad_key", ["", "not-a-uuid", "00000000-0000-4000-8000-00000000000A"])
+def test_InvalidIdempotencyKeyFailsBeforeTransport(bad_key: str) -> None:
+    """Never normalize or invent either persisted request identity."""
+
+    client, calls = Client()
+
+    with pytest.raises(ValueError, match="canonical order request UUID"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, bad_key, 5, original_time_in_force=DAY)
+
+    assert calls == []

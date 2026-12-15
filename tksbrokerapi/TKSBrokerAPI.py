@@ -97,7 +97,7 @@ import threading
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentParser, Namespace
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -124,6 +124,10 @@ if packageDir not in sys.path:
 # Local application imports:
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
+from tksbrokerapi.connectors.tinvest.order_replacement import (
+    TInvestOrderReplacement,
+    UnsupportedTInvestReplacement,
+)
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
@@ -136,6 +140,7 @@ from tksbrokerapi._certificates import WriteBankTrustBundle as _WriteBankTrustBu
 from tksbrokerapi.http_transport import _CaptureLegacyResponse
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
 from tksbrokerapi.tinvest import TInvest as TInvest
+from tksbrokerapi.order_replacement import ReplacementResult, ReplaceRequest
 
 
 from tksbrokerapi.transport_errors import ClassifyHTTPError
@@ -330,7 +335,13 @@ def _RequireLots(lots: object, *, warn: bool = True) -> int:
 def _ValidateRequestId(request_id: str) -> None:
     """Accept only a canonical UUID so the persisted key and wire value always match."""
 
-    if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
+    try:
+        canonical = isinstance(request_id, str) and str(UUID(request_id)) == request_id
+
+    except (ValueError, AttributeError):
+        canonical = False
+
+    if not canonical:
         raise ValueError("A canonical order request UUID is required")
 
 
@@ -4411,6 +4422,76 @@ class TinkoffBrokerServer:
         :return: JSON with response from broker server.
         """
         return self.Order(operation="Sell", orderType="Stop", lots=lots, targetPrice=targetPrice, limitPrice=limitPrice, stopType=stopType, expDate=expDate)
+
+    def ReplaceOrder(
+        self,
+        order_id: str,
+        original_request_id: str,
+        replacement_request_id: str,
+        target_lots: int,
+        *,
+        original_time_in_force: str,
+    ) -> ReplacementResult:
+        """Safely replace one active T-Invest DAY limit order by cancelling and reposting.
+
+        ``target_lots`` is the desired total across the original and replacement
+        orders.  The connector first reads the active order to ensure that its
+        definition is reproducible in explicit currency units, cancels it,
+        reconciles the exact terminal state and posts only
+        ``target_lots - lotsExecuted`` with ``TIME_IN_FORCE_DAY``.  Orders
+        created with fill-and-kill or fill-or-kill semantics are outside this
+        fallback contract because ``OrderState`` does not expose their original
+        time-in-force.  Persist the original submission's time-in-force and pass
+        it as ``original_time_in_force``; only the exact value
+        ``TIME_IN_FORCE_DAY`` is accepted.  The T-Invest
+        ``ReplaceOrder`` endpoint is intentionally not called because the
+        provider documents it as a non-transactional cancel/create sequence.
+
+        Persist both request UUIDs before the call.  An uncertain repost is
+        returned as ``UNRESOLVED`` and is never retried automatically; reconcile
+        ``replacement_request_id`` before any later mutation.
+
+        :param original_time_in_force: exact time-in-force persisted with the
+                                       original submission; only
+                                       ``TIME_IN_FORCE_DAY`` is supported.
+        :raises UnsupportedTInvestReplacement: the persisted time-in-force is
+                                               unknown or not DAY.
+        """
+
+        if type(original_time_in_force) is not str or original_time_in_force != "TIME_IN_FORCE_DAY":
+            raise UnsupportedTInvestReplacement("Only T-Invest DAY limit orders can be safely reposted")
+
+        if not self.accountId:
+            raise ValueError("Account ID required")
+
+        _ValidateRequestId(original_request_id)
+        _ValidateRequestId(replacement_request_id)
+        request = ReplaceRequest(order_id, original_request_id, replacement_request_id, target_lots)
+        prefix = "/tinkoff.public.invest.api.contract.v1."
+        send_api_request = self.SendAPIRequest
+
+        def Post(route: str, payload: Mapping[str, object]) -> Mapping[str, object]:
+            """Use the existing strict single-shot transport for one adapter RPC."""
+
+            response = send_api_request(
+                self.server + prefix + route,
+                reqType="POST",
+                _internalBody=dict(payload),
+                strict=True,
+            )
+
+            if not isinstance(response, Mapping):
+                raise TypeError("T-Invest replacement response must be an object")
+
+            return response
+
+        adapter = TInvestOrderReplacement(
+            str(self.accountId),
+            Post,
+            sandbox=self.server == TKS_SANDBOX_REST_URL,
+        )
+
+        return adapter.Replace(request)
 
     def CloseOrders(self, orderIDs: list, allOrdersIDs: list = None, allStopOrdersIDs: list = None) -> None:
         """

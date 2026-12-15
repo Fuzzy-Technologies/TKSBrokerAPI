@@ -29,13 +29,31 @@ T-Invest must declare `cancel_repost`, not `native`. Its official API
 [implementation note](https://github.com/Tinkoff/investAPI/issues/368#issuecomment-1424403472)
 states that `ReplaceOrder` is sequential cancellation plus order creation and
 is not a transaction. The current
-[protocol](https://github.com/Tinkoff/investAPI/blob/main/src/docs/contracts/orders.proto)
+[protocol](https://github.com/RussianInvestments/investAPI/blob/main/src/docs/contracts/orders.proto)
 returns an ordinary `PostOrderResponse` for the new request; it carries no
 terminal state or fills for the old order. Its `quantity` is therefore the new
 working order quantity, not proof of the caller's total target. A pre-read is
 also insufficient because another fill can arrive before cancellation. The
 safe mapping is the explicit fallback below: cancel, reconcile the old order
 to an exact terminal state, then post only the confirmed remainder.
+
+The T-Invest fallback is restricted to working DAY limit orders. It requests
+`GetOrderState` by an explicit exchange ID and asks for
+`PRICE_TYPE_CURRENCY`, then posts the same exact price with
+`PRICE_TYPE_CURRENCY` and `TIME_IN_FORCE_DAY`. This keeps bond and futures
+read/write units stable. `OrderState` does not expose the original
+time-in-force, so fill-and-kill and fill-or-kill orders cannot be reproduced by
+this fallback and must not be passed to it. The caller must persist the
+original submission's time-in-force and pass it through the required
+`original_time_in_force` keyword; missing, unknown or non-DAY values fail
+before transport.
+
+The account is bound by the request because `OrderState` has no `accountId`
+response field. The returned exchange `orderId` and original `orderRequestId`
+must still match exactly. A successful `PostOrderResponse` must echo the new
+`orderRequestId`, the instrument, direction, requested lots and exact
+`initialSecurityPrice` units, nanos and nonempty currency; missing or
+contradictory evidence remains `unresolved`.
 
 The fallback has three ordered stages:
 
