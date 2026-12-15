@@ -100,8 +100,9 @@ def test_TradingExamples(script, monkeypatch):
 
     operations = []
     initialized = []
-    notify = Mock(return_value=Mock(status_code=200, text='{"ok":true}'))
-    monkeypatch.setattr(requests, "get", notify)
+    response = Mock(status_code=200, json=Mock(return_value={"ok": True}))
+    notify = Mock(return_value=response)
+    monkeypatch.setattr(requests, "post", notify)
 
     class Simulator:
         """Bounded, in-memory broker for the example strategies."""
@@ -202,7 +203,9 @@ def test_TradingExamples(script, monkeypatch):
 
     if script == DETECTOR:
         notify.assert_called_once()
-        assert "DEMO" in notify.call_args.args[0] and not operations, "Unexpected notification or simulated trade"
+        assert notify.call_args.args[0] == "https://api.telegram.org/botfake/sendMessage", "Alert data reached the URL"
+        payload = notify.call_args.kwargs["json"]
+        assert payload["chat_id"] == "fixture" and "DEMO" in payload["text"] and not operations, "Unexpected alert or trade"
 
     elif script == GRID:
         assert operations == [("DEMO", "Sell", 1)] * 3, "The simulated grid was not emitted"

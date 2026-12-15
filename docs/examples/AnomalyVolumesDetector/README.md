@@ -111,6 +111,12 @@ How you can find Chat ID for `chatId` variable:
   - go to url: https://api.telegram.org/bot<place_your_token_here>/getUpdates
   - find your message in response text and take `id` as `chatId` variable your need.
 
+### Telegram delivery
+
+Each alert is sent as a JSON POST. A Telegram `pre` entity keeps the original fixed-width layout and displays backticks, ampersands and Markdown symbols literally. Long alerts are sent in order in parts of at most 4,096 UTF-16 code units each. A failed or unconfirmed part stops the remaining sends and returns `partial`. Earlier parts may already be visible. The detector never automatically retries an alert.
+
+Keep HTTP request tracing disabled because Telegram embeds the bot token in the request path. To verify the example offline, install its dependencies plus `pytest` and `pytest-socket` and run `python -m pytest -q --disable-socket tests/test_TelegramNotifications.py` from the repository root. No credentials are needed.
+
 ### Methods
 
 * The `ConfigDecorator()` method is a wrapper (decorator) for loading configuration files and secrets, controlling the start time of iterations on a schedule, for a single run or in infinite mode, as well as for parameterizing the Trade Manager.
@@ -249,6 +255,12 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
   - отправьте любое сообщение боту;
   - подставьте свой токен и перейдите в браузере по ссылке вида: https://api.telegram.org/bot<положите_сюда_свой_токен>/getUpdates
   - в тексте ответа от сервера Телеграм найдите ваше сообщение и рядом с ним будет параметр `id`, который является искомым значением для переменной `chatId`.
+
+### Доставка уведомлений в Telegram
+
+Бот отправляет уведомление в теле POST-запроса в формате JSON. Разметка `pre` сохраняет моноширинный вид текста. Обратные кавычки, амперсанды и символы Markdown остаются в тексте. Длинное уведомление отправляется по частям до 4096 кодовых единиц UTF-16 каждая. Если Telegram не подтвердит очередную часть, бот вернёт `partial` и прекратит отправку. Предыдущие части уже могли дойти до адресата. Автоматических повторов нет.
+
+Не включайте трассировку HTTP-запросов. Telegram передаёт токен бота в пути запроса. Для автономной проверки установите зависимости примера, `pytest` и `pytest-socket`. Выполните в корне репозитория `python -m pytest -q --disable-socket tests/test_TelegramNotifications.py`. Учётные данные не нужны.
 
 ### Основные методы
 

@@ -1,7 +1,6 @@
 """Check the two standalone YAML examples with real logging and simulated broker and Telegram responses."""
 
 import io
-import json
 import logging
 import multiprocessing
 import runpy
@@ -141,9 +140,9 @@ def test_GridDiagnostics(run_example):
 def test_NotificationDiagnostics(run_example, monkeypatch, status, outcome):
     """Exercise a successful response, an echoed credential and a timeout containing the private URL."""
 
-    response = Mock(status_code=status, text=json.dumps({"ok": True, "message": TOKEN}))
+    response = Mock(status_code=status, json=Mock(return_value={"ok": True, "message": TOKEN}))
     notify = Mock(return_value=response, side_effect=None if status else requests.Timeout(f"api.telegram.org/{TOKEN}"))
-    monkeypatch.setattr(requests, "get", notify)
+    monkeypatch.setattr(requests, "post", notify)
     diagnostics = run_example(DETECTOR)
     notify.assert_called_once()
     assert notify.call_args.kwargs["allow_redirects"] is False
