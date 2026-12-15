@@ -380,6 +380,45 @@ def test_ExactOffsetCurrenciesAcrossOutputs(tmp_path, monkeypatch):
     assert source.read_text(encoding="utf-8") == wire, "an exporter modified the original observation"
 
 
+@pytest.mark.parametrize(("nav_nano", "complete", "percent"), [
+    (912345000, True, Decimal(100)),
+    (910000000, False, Decimal("100.0023238529382618174611040")),
+])
+def test_UnroundedForeignCashPreservesExactNavMismatch(
+    nav_nano: int, complete: bool, percent: Decimal,
+) -> None:
+    """Keep the provider NAV separate from exact cash conversion without a tolerance."""
+
+    portfolio = {
+        "accountId": "fixture", "totalAmountPortfolio": _Amount(100, nano=nav_nano),
+        "positions": [
+            {
+                "figi": "RUB000UTSTOM", "instrumentType": "currency",
+                "quantity": _Amount(100),
+            },
+            {
+                "figi": "BBG0013HGFT4", "instrumentType": "currency",
+                "quantity": _Amount(0, "usd", 10000000),
+                "currentPrice": _Amount(91, nano=234500000),
+            },
+        ],
+    }
+    limits = {
+        "money": [_Amount(100), _Amount(0, "usd", 10000000)],
+        "blocked": [], "securities": [], "limitsLoadingInProgress": False,
+    }
+    snapshot, requests = _Read(portfolio, limits)
+    data = QueryOverview(snapshot.data, Projection).data
+    allocation = data["allocation"]["currency"]
+
+    assert data["totals"] == {
+        "base_currency": "RUB", "nav": Decimal(100) + Decimal(nav_nano).scaleb(-9),
+        "known_value": Decimal("100.912345"), "complete": complete, "position_count": 2,
+    }, "foreign cash conversion hid the exact independent NAV"
+    assert sum(bucket["percent"] for bucket in allocation.values()) == percent
+    assert len(requests) == 2, "FX reconciliation added an unrelated provider read"
+
+
 def test_EmptyAndUnrequestedBlocks():
     """Recognize empty observations and preserve the selected environment without a route fallback."""
 
