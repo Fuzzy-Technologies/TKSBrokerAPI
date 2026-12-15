@@ -272,9 +272,18 @@ def test_TInvestPreservesSourceIdentity(
         # An empty collection is a successful observation.
         ({"positions": []}, None, None),
         # Missing positions could be an error payload and must not become an empty book.
+        (cast(Mapping[str, object], []), TypeError, "must be an object"),
         ({}, TypeError, r"^T-Invest portfolio must include a positions list$"),
         # Explicit provider errors take precedence over a seemingly valid position list.
         ({"positions": [], "code": 16, "message": "provider details"}, RuntimeError, r"^T-Invest returned a portfolio error$"),
+        ({"positions": [], "error": {}}, RuntimeError, r"^T-Invest returned a portfolio error$"),
+        ({"positions": [], "totalAmountPortfolio": {"error": {}}}, RuntimeError, "portfolio error"),
+        # A partial page or an ambiguous completion marker cannot establish an empty portfolio.
+        ({"positions": [], "hasNext": True}, ValueError, "incomplete"),
+        ({"positions": [], "hasNext": 0}, ValueError, "incomplete"),
+        ({"positions": [], "nextPageToken": "more"}, ValueError, "incomplete"),
+        ({"positions": [], "nextPageToken": False}, ValueError, "incomplete"),
+        ({"positions": [], "hasNext": False, "nextCursor": "more"}, ValueError, "incomplete"),
         # An explicit account mismatch must fail without exposing account identifiers.
         ({"positions": [], "accountId": "other-account"}, ValueError, r"^T-Invest portfolio account does not match the session$"),
         ({"positions": [_TINVEST_POSITION | {"figi": None, "instrumentUid": None}]}, ValueError, "UID or FIGI"),
@@ -308,6 +317,49 @@ def test_TInvestEmptyAndMalformedResponses(
         else:
             with pytest.raises(outcome, match=message):
                 _ReadHoldings(connector)
+
+    assert len(transport.calls) == transport.closed == 1, "Portfolio handling replayed the read or leaked its transport"
+
+
+@pytest.mark.parametrize(("fields", "outcome"), [
+    ({"accountId": "foreign"}, ValueError), ({"accountId": None}, ValueError),
+    ({"brokerAccountId": "foreign"}, ValueError),
+    ({"error": {"message": "private"}}, RuntimeError), ({"code": 0}, RuntimeError),
+    ({"quantity": {"units": "1", "nano": 0, "accountId": "foreign"}}, ValueError),
+    ({"quantityLots": {"units": "1", "nano": 0, "error": {}}}, RuntimeError),
+])
+def test_TInvestRejectsInvalidPositionScope(fields: dict[str, object], outcome: type[Exception]) -> None:
+    """Reject the entire response if a later position contradicts the session or reports an error."""
+
+    account = AccountRef("t-invest", Environment.SANDBOX, "fixture-account")
+    config = SessionConfig(account, "https://fixture.invalid")
+    row = _TINVEST_POSITION | {"positionUid": "second"} | fields
+    transport = FixtureTransport({"accountId": account.account_id, "positions": [_TINVEST_POSITION, row]})
+    message = r"^T-Invest portfolio account does not match the session$" if outcome is ValueError else (
+        r"^T-Invest returned a portfolio error$"
+    )
+
+    with OpenTInvestPortfolio(config, lambda _: transport) as connector, pytest.raises(outcome, match=message):
+        _ReadHoldings(connector)
+
+    assert len(transport.calls) == transport.closed == 1, "An invalid position caused another read or leaked the session"
+
+
+def test_TInvestCompleteAccountPositions() -> None:
+    """Accept both explicit and inherited account scope in a complete response."""
+
+    account = AccountRef("t-invest", Environment.SANDBOX, "fixture-account")
+    config = SessionConfig(account, "https://fixture.invalid")
+    row = _TINVEST_POSITION | {"accountId": account.account_id, "positionUid": "second"}
+    transport = FixtureTransport({
+        "accountId": account.account_id, "positions": [_TINVEST_POSITION, row],
+        "hasNext": False, "nextPageToken": "", "nextCursor": "",
+    })
+
+    with OpenTInvestPortfolio(config, lambda _: transport) as connector:
+        first, second = _ReadHoldings(connector).positions
+
+    assert first.source_id == "fixture-position" and second.source_id == "second", "A valid position was lost"
 
 
 def test_UntypedSandboxOperationCannotBypassLiveGuard() -> None:

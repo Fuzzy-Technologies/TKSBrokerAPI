@@ -185,6 +185,43 @@ def Allocation(positions: Sequence[ValuedHolding], dimension: str, nav: Decimal)
     return result
 
 
+def _UnallocatedCash(snapshot: Fields, positions: Sequence[ValuedHolding]) -> Fields:
+    """Preserve balances and reservations that cannot be assigned to individual holdings."""
+
+    # Custody may report a single aggregate for multiple holdings. Never
+    # distribute it across rows or include it again in the valuation.
+    evidence = {}
+
+    for key in ("unallocated_cash_balances", "unallocated_cash_reservations"):
+        if key not in snapshot:
+            continue
+
+        amounts = snapshot[key]
+
+        if not isinstance(amounts, Mapping) or not amounts:
+            raise ValueError("expected native cash amounts by currency")
+
+        normalized = {_Currency(code).upper(): _Amount(value) for code, value in amounts.items()}
+
+        if len(normalized) != len(amounts):
+            raise ValueError("duplicate native currency")
+
+        if key == "unallocated_cash_reservations" and any(amount <= 0 for amount in normalized.values()):
+            raise ValueError("expected positive unallocated reservations")
+
+        assigned = {
+            row.currency.upper() for row in positions
+            if row.asset == "cash" and row.currency and (key == "unallocated_cash_balances" or row.reserved_units is not None)
+        }
+
+        if assigned.intersection(normalized):
+            raise ValueError("native cash evidence already assigned to a holding")
+
+        evidence[key] = normalized
+
+    return evidence
+
+
 def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Result]) -> Result:
     """Build reusable blocks from one observation and hand them to the application projection."""
 
@@ -208,6 +245,7 @@ def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Res
         "allocation": {dimension: Allocation(positions, dimension, nav) for dimension in _DIMENSIONS},
         "orders": None if orders is None else _Rows(orders),
         "calendar": None if calendar is None else _Rows(calendar),
+        **_UnallocatedCash(snapshot, positions),
     })
 
 
