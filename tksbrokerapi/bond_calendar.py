@@ -30,6 +30,7 @@ from typing import Literal
 
 from tksbrokerapi.connectors.contract import (
     AccountRef,
+    Environment,
     InstrumentKind,
     InstrumentRef,
     NativeIdentifier,
@@ -62,20 +63,29 @@ def _CheckCash(value: Money) -> None:
 def _CheckInstrument(value: InstrumentRef) -> None:
     """Revalidate a provider-owned identity before it enters a financial key."""
 
-    if type(value) is not InstrumentRef:
+    if (
+        type(value) is not InstrumentRef or type(value.provider) is not str
+        or type(value.primary) is not NativeIdentifier or type(value.aliases) is not tuple
+        or any(type(alias) is not NativeIdentifier for alias in value.aliases)
+    ):
         raise TypeError("expected a normalized instrument reference")
 
     InstrumentRef.__post_init__(value)
-    NativeIdentifier.__post_init__(value.primary)
 
-    for alias in value.aliases:
+    for alias in (value.primary, *value.aliases):
+        if type(alias.namespace) is not str or type(alias.value) is not str:
+            raise TypeError("expected canonical native identifier text")
+
         NativeIdentifier.__post_init__(alias)
 
 
 def _CheckAccount(value: AccountRef) -> None:
     """Revalidate the provider, environment and opaque account identity."""
 
-    if type(value) is not AccountRef:
+    if (
+        type(value) is not AccountRef or type(value.provider) is not str
+        or type(value.environment) is not Environment or type(value.account_id) is not str
+    ):
         raise TypeError("expected a normalized account reference")
 
     AccountRef.__post_init__(value)
@@ -84,7 +94,10 @@ def _CheckAccount(value: AccountRef) -> None:
 def _CheckSnapshot(value: PortfolioSnapshot) -> None:
     """Revalidate a complete account observation and every nested position."""
 
-    if type(value) is not PortfolioSnapshot or type(value.account) is not AccountRef:
+    if (
+        type(value) is not PortfolioSnapshot or type(value.account) is not AccountRef
+        or type(value.observed_at) is not datetime
+    ):
         raise TypeError("expected a complete account portfolio")
 
     _CheckAccount(value.account)
@@ -93,7 +106,11 @@ def _CheckSnapshot(value: PortfolioSnapshot) -> None:
         raise TypeError("portfolio positions must be an immutable tuple")
 
     for position in value.positions:
-        if type(position) is not PortfolioPosition or not isinstance(position.kind, InstrumentKind):
+        if (
+            type(position) is not PortfolioPosition or type(position.kind) is not InstrumentKind
+            or type(position.quantity) is not Decimal
+            or (position.lots is not None and type(position.lots) is not Decimal)
+        ):
             raise TypeError("expected normalized positions")
 
         _CheckInstrument(position.instrument)

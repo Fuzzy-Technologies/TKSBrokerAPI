@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
+from enum import StrEnum
 from typing import Literal, cast
 
 import pytest
@@ -363,3 +364,79 @@ def test_ForgedNestedEvidenceIsRevalidatedBeforeAggregation() -> None:
         instrument=InstrumentRef("memory", NativeIdentifier("uid", "one"), (NativeIdentifier("figi", "one"),)),
     )
     assert _Rows(QueryBondCalendar(_CURRENT, [aliased]))[0]["Volume"] == 5
+
+
+def test_ForgedScalarSubclassesCannotChangeFinancialIdentityOrSign() -> None:
+    """Reject scalar subclasses before their Python comparison methods can affect matching or cash."""
+
+    class LyingDecimal(Decimal):
+        def __lt__(self, other: object) -> bool:
+            return False
+
+    class LyingText(str):
+        def __eq__(self, other: object) -> bool:
+            return other == "one"
+
+        def __hash__(self) -> int:
+            return hash("one")
+
+    negative = replace(_POSITION, quantity=LyingDecimal("-7"))
+
+    with pytest.raises(TypeError, match="normalized positions"):
+        QueryBondCalendar(replace(_CURRENT, positions=(negative,)), [_COUPON])
+
+    unrelated = InstrumentRef("memory", NativeIdentifier("uid", LyingText("two")))
+    position = replace(_POSITION, instrument=unrelated, quantity=Decimal(7))
+
+    with pytest.raises(TypeError, match="native identifier text"):
+        QueryBondCalendar(replace(_CURRENT, positions=(position,)), [_COUPON])
+
+
+def test_ForgedCanonicalContainerScalarsAreRejected() -> None:
+    """Keep subclasses out of account, timestamp, identity and immutable-container evidence."""
+
+    class Text(str):
+        pass
+
+    class Timestamp(datetime):
+        pass
+
+    class Identifiers(tuple[NativeIdentifier, ...]):
+        pass
+
+    class Namespace(StrEnum):
+        UID = "uid"
+
+    class Currency(StrEnum):
+        RUB = "RUB"
+
+    forged_account = AccountRef(Text("memory"), Environment.SANDBOX, "private-account-id")
+
+    with pytest.raises(TypeError, match="account reference"):
+        QueryBondCalendar(replace(_CURRENT, account=forged_account), [_COUPON])
+
+    forged_time = Timestamp(2026, 12, 15, 13, tzinfo=UTC)
+
+    with pytest.raises(TypeError, match="account portfolio"):
+        QueryBondCalendar(replace(_CURRENT, observed_at=forged_time), [_COUPON])
+
+    forged_aliases = InstrumentRef("memory", _BOND.primary)
+    forged_event = replace(_COUPON, instrument=forged_aliases)
+    object.__setattr__(forged_aliases, "aliases", Identifiers())
+
+    with pytest.raises(TypeError, match="instrument reference"):
+        QueryBondCalendar(_CURRENT, [forged_event])
+
+    forged_identifier = NativeIdentifier("uid", "one")
+    forged_namespace = InstrumentRef("memory", forged_identifier)
+    forged_event = replace(_COUPON, instrument=forged_namespace)
+    object.__setattr__(forged_identifier, "namespace", Namespace.UID)
+
+    with pytest.raises(TypeError, match="native identifier text"):
+        QueryBondCalendar(_CURRENT, [forged_event])
+
+    forged_event = replace(_COUPON)
+    object.__setattr__(forged_event, "currency", Currency.RUB)
+
+    with pytest.raises(ValueError, match="canonical obligation currency"):
+        QueryBondCalendar(_CURRENT, [forged_event])
