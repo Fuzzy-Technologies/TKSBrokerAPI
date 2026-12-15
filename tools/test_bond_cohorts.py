@@ -109,6 +109,19 @@ def test_ExactFractionalClocks() -> None:
     assert Instant("2022-01-03T12:00:00.000000000+00:00") == cutoff, "exact UTC cutoff changed"
     assert Instant("2022-01-03T15:00:00.123456000+03:00") == cutoff + timedelta(microseconds=123456)
     assert Instant("2022-01-03T12:00:00-00:00:00.000001000") == cutoff + timedelta(microseconds=1)
+    assert Instant("2022-01-03T12:00:00+00:00:00.000001000") == cutoff - timedelta(microseconds=1)
+
+
+@pytest.mark.parametrize("stamp", [
+    "2022-01-03T12:00:00+24:00",
+    "2022-01-03T12:00:00+00:60",
+    "2022-01-03T12:00:00-00:00:60",
+])
+def test_InvalidOffsets(stamp: str) -> None:
+    """Reject clocks outside the ISO offset range on every supported runtime."""
+
+    with pytest.raises(ValueError, match="Invalid UTC offset"):
+        Instant(stamp)
 
 
 @pytest.mark.parametrize(("clock", "value"), [
