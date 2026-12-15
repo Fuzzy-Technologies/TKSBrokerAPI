@@ -22,7 +22,7 @@ from threading import RLock
 from typing import cast
 
 from tksbrokerapi.connectors.contract import AccountRef, InstrumentRef
-from tksbrokerapi.connectors.streams import Topic
+from tksbrokerapi.connectors.streams import StreamClosed, Subscription, Topic
 
 
 class ObservationKind(StrEnum):
@@ -384,6 +384,101 @@ class SnapshotReconciler[Value, Delta]:
                 received_at = current.received_at
 
             return self._Stale(StaleReason.SESSION_RETIRED, received_at)
+
+
+class SnapshotSubscription[Value, Delta]:
+    """Read one bounded subscription and fail its exact snapshot on overflow."""
+
+    def __init__(
+        self,
+        subscription: Subscription,
+        reconciler: SnapshotReconciler[Value, Delta],
+        clock: Callable[[], datetime],
+    ) -> None:
+        """Bind transport loss to one already-scoped reconciler without decoding frames."""
+
+        if not isinstance(subscription, Subscription) or not isinstance(reconciler, SnapshotReconciler):
+            raise TypeError("snapshot subscription requires a subscription and reconciler")
+
+        if subscription.Topic != reconciler.Snapshot().topic:
+            raise ValueError("subscription and snapshot topics must match exactly")
+
+        if not callable(clock):
+            raise TypeError("snapshot subscription requires a UTC clock")
+
+        self._subscription = subscription
+        self._reconciler = reconciler
+        self._clock = clock
+        self._lock = RLock()
+        self._overflow_reported = False
+
+    @property
+    def Topic(self) -> Topic:
+        """Expose the exact transport and reconciliation scope."""
+
+        return self._subscription.Topic
+
+    @property
+    def Active(self) -> bool:
+        """Preserve the underlying acknowledgement and terminal decision."""
+
+        return self._subscription.Active
+
+    @property
+    def Failure(self) -> str | None:
+        """Expose the underlying terminal reason without translating it."""
+
+        return self._subscription.Failure
+
+    def _InvalidateOverflow(self) -> None:
+        """Map one observed queue loss to one topic-local stale decision."""
+
+        if self._subscription.Failure != "overflow":
+            return
+
+        with self._lock:
+            if self._overflow_reported:
+                return
+
+            current = self._reconciler.Snapshot()
+            termination_time: datetime | None
+
+            try:
+                termination_time = _Utc(self._clock(), "stream termination time")
+
+            except Exception:  # noqa: BLE001 - a diagnostic clock cannot mask authoritative loss
+                # The transport loss is authoritative even when an injected
+                # diagnostic clock fails.  Preserve the last confirmed UTC
+                # receipt; a reconciler without a baseline is already unusable.
+                termination_time = current.received_at
+
+            if termination_time is None:
+                self._overflow_reported = True
+
+                return
+
+            if current.received_at is not None and termination_time < current.received_at:
+                termination_time = current.received_at
+
+            self._reconciler.Invalidate(
+                current.session_id, self._subscription.Topic, StaleReason.OVERFLOW, termination_time,
+            )
+            self._overflow_reported = True
+
+    def Read(self, timeout: float | None = None) -> bytes:
+        """Read one frame, invalidating this topic before an overflow escapes."""
+
+        try:
+            return self._subscription.Read(timeout)
+
+        except StreamClosed:
+            self._InvalidateOverflow()
+            raise
+
+    def Close(self) -> None:
+        """Close only this reader; an intentional close is not evidence loss."""
+
+        self._subscription.Close()
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,10 +4,11 @@ The reconciliation layer consumes normalized, immutable values from one
 session topic. Values are limited to immutable scalars or enum leaves,
 recursively checked tuples or frozensets, and frozen dataclasses whose fields
 satisfy the same contract. Mutable built-ins and unknown wrappers are rejected.
-It does not open a stream, retry a connection, translate provider payloads or
-bridge transport overflow automatically. Callers must normalize observations
-and invalidate the exact topic when its transport closes after data loss. Use a
-complete baseline before applying ordered deltas.
+It does not open a stream, retry a connection or translate provider payloads.
+Callers normalize observations and use `SnapshotSubscription` around a bounded
+stream reader. When that reader observes an `overflow` closure, it invalidates
+the exact reconciler topic before re-raising `StreamClosed`; other topics remain
+independent. Use a complete baseline before applying ordered deltas.
 
 ```pycon
 >>> from datetime import UTC, datetime, timedelta
@@ -42,6 +43,14 @@ book, failed reducer or retired session keeps the last trustworthy value visible
 but stale; `Usable` remains false. Only a complete, consistent baseline can
 restore continuity. A heartbeat describes connection health and must not be
 submitted as market evidence.
+
+`SnapshotSubscription` requires an injected UTC clock and an exact topic match.
+Concurrent or repeated reads report one overflow only. An intentional reader
+close is not classified as data loss. The wrapper does not decode frames or run
+a background reader: invalidation occurs synchronously when the consumer reads
+the terminal `StreamClosed` result. A failing or non-UTC clock cannot mask that
+result: a current snapshot becomes stale at its last confirmed receipt time,
+while a snapshot without a baseline remains missing and unusable.
 
 `InventoryBalance.Available` subtracts reservations only when held and reserved
 units are exact, nonnegative and carry the same revision. Missing or mixed

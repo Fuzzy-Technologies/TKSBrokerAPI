@@ -30,6 +30,7 @@ from tksbrokerapi.stream_snapshots import (
     ReconciledSnapshot,
     SnapshotReconciler,
     SnapshotStatus,
+    SnapshotSubscription,
     StaleReason,
     StreamObservation,
 )
@@ -106,7 +107,7 @@ def test_InconsistentBookStaysVisibleButStaleUntilSnapshot() -> None:
 
 
 def test_OverflowInvalidatesOnlyItsTopic() -> None:
-    """Surface a bounded-queue loss without poisoning another feed."""
+    """Map a bounded-queue loss automatically without poisoning another feed."""
 
     deeper = Topic(ACCOUNT, Channel.ORDER_BOOK, INSTRUMENT, depth=20)
     left = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
@@ -128,17 +129,195 @@ def test_OverflowInvalidatesOnlyItsTopic() -> None:
         start=Start, close=lambda: None,
     ) as session:
         listener = session.Invoke(SUBSCRIBE, Listen(BOOK, capacity=2))
+        snapshots = SnapshotSubscription(listener, left, lambda: START + timedelta(seconds=2))
 
         for value in (b"one", b"two", b"three"):
             started[0].Publish(value)
 
         with pytest.raises(StreamClosed, match="overflow"):
-            listener.Read(0)
+            snapshots.Read(0)
 
-    stale = left.Invalidate("session-a", BOOK, StaleReason.OVERFLOW, START + timedelta(seconds=2))
+    stale = left.Snapshot()
+    withheld = left.Observe(Event(2, b"withheld", offset=3))
 
     assert stale.status is SnapshotStatus.STALE and stale.reason is StaleReason.OVERFLOW
     assert stale.value == b"left" and right.Snapshot().Usable and right.Snapshot().value == b"right"
+    assert withheld is stale, "A delta restored continuity after queue loss"
+
+    restored = left.Observe(Event(3, b"fresh", kind=ObservationKind.BASELINE, offset=4))
+    assert restored.Usable and restored.value == b"fresh"
+
+
+def test_OverflowIsReportedOnceAcrossConcurrentReaders() -> None:
+    """Keep repeated terminal reads from rewriting the stale decision or clock."""
+
+    reconciler = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
+    reconciler.Observe(Event(1, b"trusted", kind=ObservationKind.BASELINE))
+    started = []
+    clock_calls = 0
+    guard = Lock()
+
+    def Start(feed):
+        """Capture one accepted synthetic feed."""
+
+        started.append(feed)
+        feed.Accept()
+
+        return lambda: None
+
+    def Clock() -> datetime:
+        """Count actual invalidation decisions under concurrent terminal reads."""
+
+        nonlocal clock_calls
+
+        with guard:
+            clock_calls += 1
+
+        return START
+
+    with OpenStreams(
+        SessionConfig(ACCOUNT, "memory://fixture"), supports=lambda _: True,
+        start=Start, close=lambda: None,
+    ) as session:
+        reader = SnapshotSubscription(
+            session.Invoke(SUBSCRIBE, Listen(BOOK, capacity=1)), reconciler, Clock,
+        )
+        started[0].Publish(b"one")
+        started[0].Publish(b"two")
+
+        def ReadClosed(_: int) -> str:
+            """Return the terminal reason instead of leaking it from a worker."""
+
+            try:
+                reader.Read(0)
+
+            except StreamClosed as error:
+                return str(error)
+
+            raise AssertionError("overflowed subscription returned a frame")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            reasons = list(pool.map(ReadClosed, range(32)))
+
+    stale = reconciler.Snapshot()
+    assert reasons == ["overflow"] * 32 and clock_calls == 1
+    assert stale.reason is StaleReason.OVERFLOW and stale.received_at == START + timedelta(seconds=1)
+
+
+def test_NonOverflowClosureAndForeignBindingDoNotInvalidate() -> None:
+    """Keep deliberate close distinct and reject a bridge across topic scopes."""
+
+    deeper = Topic(ACCOUNT, Channel.ORDER_BOOK, INSTRUMENT, depth=20)
+    current = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
+    foreign = SnapshotReconciler("session-a", deeper, lambda _, delta: delta)
+    baseline = current.Observe(Event(1, b"trusted", kind=ObservationKind.BASELINE))
+    started = []
+
+    def Start(feed):
+        """Accept one synthetic registration."""
+
+        started.append(feed)
+        feed.Accept()
+
+        return lambda: None
+
+    with OpenStreams(
+        SessionConfig(ACCOUNT, "memory://fixture"), supports=lambda _: True,
+        start=Start, close=lambda: None,
+    ) as session:
+        listener = session.Invoke(SUBSCRIBE, Listen(BOOK))
+
+        with pytest.raises(ValueError, match="topics must match"):
+            SnapshotSubscription(listener, foreign, lambda: START)
+
+        with pytest.raises(TypeError, match="UTC clock"):
+            SnapshotSubscription(listener, current, None)
+
+        reader = SnapshotSubscription(listener, current, lambda: START + timedelta(seconds=2))
+        assert reader.Topic == BOOK and reader.Active and reader.Failure is None
+        started[0].Publish(b"frame")
+        assert reader.Read(0) == b"frame" and current.Snapshot() is baseline
+        reader.Close()
+        assert not reader.Active and reader.Failure == "closed"
+
+        with pytest.raises(StreamClosed, match="closed"):
+            reader.Read(0)
+
+    assert current.Snapshot() is baseline and baseline.Usable
+
+
+@pytest.mark.parametrize("clock", [
+    lambda: datetime(2026, 1, 1),
+    lambda: (_ for _ in ()).throw(RuntimeError("clock failed")),
+])
+def test_InvalidOverflowClockCannotPreserveCurrentSnapshot(clock) -> None:
+    """Keep the original terminal reason and fail stale using trusted receipt time."""
+
+    reconciler = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
+    baseline = reconciler.Observe(Event(1, b"trusted", kind=ObservationKind.BASELINE))
+    started = []
+
+    def Start(feed):
+        """Accept one synthetic registration."""
+
+        started.append(feed)
+        feed.Accept()
+
+        return lambda: None
+
+    with OpenStreams(
+        SessionConfig(ACCOUNT, "memory://fixture"), supports=lambda _: True,
+        start=Start, close=lambda: None,
+    ) as session:
+        reader = SnapshotSubscription(
+            session.Invoke(SUBSCRIBE, Listen(BOOK, capacity=1)), reconciler, clock,
+        )
+        started[0].Publish(b"one")
+        started[0].Publish(b"two")
+
+        with pytest.raises(StreamClosed, match="overflow"):
+            reader.Read(0)
+
+    stale = reconciler.Snapshot()
+    assert baseline.Usable and not stale.Usable
+    assert stale.reason is StaleReason.OVERFLOW and stale.received_at == baseline.received_at
+    assert stale.value == b"trusted", "Clock failure discarded the last trusted value"
+
+
+def test_InvalidOverflowClockKeepsMissingSnapshotUnusable() -> None:
+    """A clock failure cannot turn missing evidence into current data or mask overflow."""
+
+    reconciler = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
+    missing = reconciler.Snapshot()
+    started = []
+
+    def Start(feed):
+        """Accept one synthetic registration."""
+
+        started.append(feed)
+        feed.Accept()
+
+        return lambda: None
+
+    with OpenStreams(
+        SessionConfig(ACCOUNT, "memory://fixture"), supports=lambda _: True,
+        start=Start, close=lambda: None,
+    ) as session:
+        reader = SnapshotSubscription(
+            session.Invoke(SUBSCRIBE, Listen(BOOK, capacity=1)), reconciler,
+            lambda: (_ for _ in ()).throw(RuntimeError("clock failed")),
+        )
+        started[0].Publish(b"one")
+        started[0].Publish(b"two")
+
+        with pytest.raises(StreamClosed, match="overflow"):
+            reader.Read(0)
+
+        with pytest.raises(StreamClosed, match="overflow"):
+            reader.Read(0)
+
+    assert reconciler.Snapshot() is missing and not missing.Usable
+    assert missing.reason is StaleReason.MISSING_BASELINE and missing.received_at is None
 
 
 def test_InventoryAvailabilityRequiresOneRevision() -> None:
