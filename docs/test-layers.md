@@ -12,6 +12,12 @@ Run the offline layers from a clean checkout after installing the development de
 | Live read policy | `python -m pytest -q --disable-socket tests/contracts/test_access.py` | Offline simulation only. This branch contains no live job. |
 | Live order acceptance | Owner workstation only | Reconcile an independently authorized action using the original request key and confirmed broker state. No live trading credential or order belongs in CI. |
 
+## Checking provider messages
+
+Run `python -m pytest -q --disable-socket tests/contracts tests/test_tinvest_compatibility.py` and the affected transport tests. Inspect the prepared request and assert the resulting values or error, including the number of calls. Follow the [review protocol](../DEVELOPMENT_PROTOCOL.md#connector-review-and-functional-acceptance) for contradictory replies and uncertain writes.
+
+Use a pinned local copy of the provider contracts. The command `python tests/check_tinvest_proto.py /path/to/contracts` checks RPC names only. On revisions containing the [order fixture checker](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/4f8b807b2701856c17d822aae1b63f6c84500619/tests/check_tinvest_proto.py), add `--protoc protoc` and an `-I` directory for each additional import root. Record the messages actually checked. Compiling examples verifies their protobuf structure. Test REST serialization and agreement with the request separately.
+
 ## Adding a provider
 
 Use `contracts.connectors.ExerciseRead` inside the contract suite with a fixture session, one supported read, one unsupported operation, its expected exception class and a send counter. Pass actual operation keys. Assert the resulting snapshot against an independent fixture. The helper verifies local discovery and rejection followed by exactly one read. Keep sandbox and live entry points outside test discovery.
