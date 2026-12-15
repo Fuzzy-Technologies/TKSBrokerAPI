@@ -152,7 +152,7 @@ def _CheckOperation(item: _Row, matches: list[Posting]) -> _Trades:
 
     money = DecodeMoney(_Record(item.get("payment"), account_id))
 
-    if any(row.instrument_id != instrument or row.currency != money.currency for row in matches):
+    if any(row.NativeInstrument("instrument_uid") != instrument or row.currency != money.currency for row in matches):
         raise UnresolvedHistory("operation instrument or currency differs from evidence")
 
     if sum((row.payment for row in matches), Decimal(0)) != money.amount:

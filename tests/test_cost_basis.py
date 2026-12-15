@@ -1,0 +1,471 @@
+"""Allocate exact acquisition evidence without broker access or order mutation."""
+
+from dataclasses import FrozenInstanceError, replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, Inexact, localcontext
+from typing import Any, cast
+
+import pytest
+
+from tksbrokerapi.cost_basis import (
+    AllocateCostBasis,
+    BasisMethod,
+    BuildAcquisitionBook,
+    CashReceipt,
+    ConvertCostBasis,
+    FxRateEvidence,
+    UnresolvedBasis,
+)
+from tksbrokerapi.ledger import LotPeriod, Posting, PostingKind, ReconcileLedger
+
+AT = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def Buy(
+    order: str, event: str, units: int, clean: str, *, at: datetime = AT, accrued: str = "0",
+) -> Posting:
+    """Create one synthetic purchase whose payment includes any bond accrual."""
+
+    total = Decimal(clean) + Decimal(accrued)
+    return Posting(
+        "demo", order, event, f"source-{event}", "bond", at, PostingKind.BUY, "RUB",
+        -total, units=units, accrued_interest=Decimal(accrued), accrued_in_payment=bool(Decimal(accrued)),
+    )
+
+
+def Fee(order: str, event: str, amount: str, *, at: datetime = AT) -> Posting:
+    return Posting(
+        "demo", order, event, f"source-{event}", "bond", at, PostingKind.FEE, "RUB", -Decimal(amount),
+    )
+
+
+def Sale(order: str, event: str, units: int, cash: str, *, at: datetime) -> Posting:
+    return Posting(
+        "demo", order, event, f"source-{event}", "bond", at, PostingKind.SELL, "RUB",
+        Decimal(cash), units=units, accrued_in_payment=False,
+    )
+
+
+def IdentifiedOrder(
+    order: str,
+    uid: str | None,
+    side: PostingKind,
+    cash: str,
+) -> tuple[Posting, Posting]:
+    """Create one execution and zero fee with optional future UID evidence."""
+
+    aliases = () if uid is None else (("instrument_uid", uid),)
+    at = AT if side is PostingKind.BUY else AT + timedelta(days=1)
+    payment = -Decimal(cash) if side is PostingKind.BUY else Decimal(cash)
+
+    def Create(
+        event: str,
+        source: str,
+        occurred_at: datetime,
+        kind: PostingKind,
+        amount: Decimal,
+        units: int = 0,
+    ) -> Posting:
+        """Construct against either the current or future posting schema."""
+
+        arguments = (
+            "demo", order, event, source, "figi:SYNTHETIC001", occurred_at,
+            kind, "RUB", amount,
+        )
+        keywords: dict[str, Any] = {"units": units}
+        if kind is not PostingKind.FEE:
+            keywords["accrued_in_payment"] = False
+        if "instrument_aliases" in Posting.__dataclass_fields__:
+            return Posting(
+                *arguments,
+                **keywords,
+                instrument_namespace="figi",
+                instrument_aliases=aliases,
+            )
+
+        class IdentifiedPosting(Posting):
+            """Expose future ledger identity fields to the compatibility test."""
+
+            __slots__ = ()
+
+            @property
+            def instrument_namespace(self) -> str:
+                """Return the primary native namespace."""
+
+                return "figi"
+
+            @property
+            def instrument_aliases(self) -> tuple[tuple[str, str], ...]:
+                """Return aliases retained by the posting bridge."""
+
+                return aliases
+
+        return IdentifiedPosting(*arguments, **keywords)
+
+    execution = Create(f"trade-{order}", f"source-{order}", at, side, payment, units=10)
+    fee = Create(
+        f"fee-{order}", f"fee-source-{order}",
+        at + timedelta(microseconds=1), PostingKind.FEE, Decimal(0),
+    )
+
+    return execution, fee
+
+
+def FixtureLedger(*extra: Posting):
+    """Build the two-layer acceptance ledger: 2 at 100 and 3 at 110."""
+
+    first = Buy("a", "buy-a", 2, "200")
+    second = Buy("b", "buy-b", 3, "330", at=AT + timedelta(seconds=1))
+    return ReconcileLedger("demo", [first, Fee("a", "fee-a", ".03"), second, Fee("b", "fee-b", ".06"), *extra])
+
+
+def test_FifoAndAverageReconcileEveryMinorUnit() -> None:
+    """Reproduce #372 and show the selected average basis differs from FIFO."""
+
+    ledger = FixtureLedger()
+    fifo = AllocateCostBasis(BuildAcquisitionBook(ledger, "bond", "RUB"), 3)
+    average = AllocateCostBasis(BuildAcquisitionBook(
+        ledger, "bond", "RUB", method=BasisMethod.AVERAGE,
+    ), 3)
+
+    assert (fifo.totals.clean_cost, fifo.totals.fee) == (Decimal(310), Decimal(".05"))
+    assert (fifo.remaining.totals.clean_cost, fifo.remaining.totals.fee) == (Decimal(220), Decimal(".04"))
+    assert (average.totals.clean_cost, average.totals.fee) == (Decimal(318), Decimal(".05"))
+    assert (average.remaining.totals.clean_cost, average.remaining.totals.fee) == (Decimal(212), Decimal(".04"))
+    assert {source for row in fifo.selected for source in row.fee_source_ids} == {"source-fee-a", "source-fee-b"}
+
+    for allocation in (fifo, average):
+        assert allocation.totals.clean_cost + allocation.remaining.totals.clean_cost == 530
+        assert allocation.totals.fee + allocation.remaining.totals.fee == Decimal(".09")
+        assert allocation.totals.units + allocation.remaining.totals.units == 5
+
+
+def test_SuccessiveExitsSplitFillsRemaindersAndHistoricalLots() -> None:
+    """Retain a one-cent remainder and historical lot evidence over two exits."""
+
+    first = Buy("split", "part-1", 2, "20.01")
+    second = Buy("split", "part-2", 1, "10.00", at=AT + timedelta(microseconds=1))
+    fee = Fee("split", "fee", ".01", at=AT + timedelta(seconds=1))
+    terms = (
+        LotPeriod("bond", AT - timedelta(days=1), AT + timedelta(microseconds=1), 2),
+        LotPeriod("bond", AT + timedelta(microseconds=1), AT + timedelta(days=1), 1),
+    )
+    book = BuildAcquisitionBook(ReconcileLedger("demo", [second, fee, first], lot_history=terms), "bond", "RUB")
+    one = AllocateCostBasis(book, 1)
+    two = AllocateCostBasis(one.remaining, 1)
+
+    assert one.totals.clean_cost == Decimal("10.01") and one.totals.fee == Decimal(".01")
+    assert two.totals.clean_cost == Decimal("10.00") and two.totals.fee == 0
+    assert two.remaining.totals.clean_cost == Decimal("10.00")
+    assert {row.lot_size for row in (*one.selected, *two.selected, *two.remaining.slices)} == {1, 2}
+    assert two.remaining.totals.clean_cost + one.totals.clean_cost + two.totals.clean_cost == Decimal("30.01")
+
+
+def test_SameTimeTiesPreserveLedgerOrderBeforeReceiptEntitlement() -> None:
+    """Use canonical order/event ties and attach a same-time receipt only after postings."""
+
+    buy = Buy("a-buy", "buy", 2, "20")
+    sale = Sale("z-sale", "sale", 1, "11", at=AT)
+    receipt = CashReceipt(
+        "demo", "bond", "same-time-income", ("cash",), AT, "RUB", income=Decimal(3),
+    )
+    book = BuildAcquisitionBook(
+        ReconcileLedger("demo", [sale, buy, Fee("a-buy", "zero-fee", "0")]),
+        "bond", "RUB", receipts=[receipt],
+    )
+    assert book.totals.units == 1 and book.totals.clean_cost == 10 and book.totals.income == 3
+
+    prior_sale = replace(sale, order_key="a-sale")
+    later_buy = replace(buy, order_key="z-buy")
+    with pytest.raises(UnresolvedBasis, match="insufficient"):
+        BuildAcquisitionBook(
+            ReconcileLedger("demo", [later_buy, prior_sale, Fee("z-buy", "zero-fee", "0")]), "bond", "RUB",
+        )
+
+
+def test_ReplayConfirmedSaleAndAttachIncomeByEntitlement() -> None:
+    """A later buyer receives neither the earlier coupon nor its returned principal."""
+
+    early = Buy("a", "early", 2, "200", accrued="6")
+    receipt_at = AT + timedelta(days=1)
+    late = Buy("b", "late", 1, "90", at=receipt_at + timedelta(seconds=1))
+    sale = Sale("s", "sold", 1, "105", at=receipt_at + timedelta(days=1))
+    receipt = CashReceipt(
+        "demo", "bond", "coupon-1", ("operation-coupon",), receipt_at, "RUB",
+        income=Decimal("40.01"), returned_principal=Decimal(20),
+    )
+    ledger = ReconcileLedger("demo", [
+        late, Fee("b", "late-fee", "0"), sale, early, Fee("a", "early-fee", "0"),
+    ])
+    book = BuildAcquisitionBook(ledger, "bond", "RUB", receipts=[receipt], expected_units=2)
+
+    assert book.totals == replace(
+        book.totals, units=2, clean_cost=Decimal(190), accrued_interest=Decimal(3),
+        income=Decimal(20), returned_principal=Decimal(10),
+    )
+    assert book.totals.fee == 0
+    assert all(item.event_key == "coupon-1" for row in book.slices for item in row.receipts)
+    assert sum(len(row.receipts) for row in book.slices) == 1, "A post-entitlement buyer inherited a coupon"
+
+
+def test_AverageBasisPoolsReceiptsWithoutDuplicatingThem() -> None:
+    receipt = CashReceipt(
+        "demo", "bond", "distribution", ("cash",), AT + timedelta(days=1), "RUB",
+        income=Decimal("10.01"), returned_principal=Decimal(5),
+    )
+    ledger = FixtureLedger()
+    allocation = AllocateCostBasis(BuildAcquisitionBook(
+        ledger, "bond", "RUB", method=BasisMethod.AVERAGE, receipts=[receipt],
+    ), 3)
+    assert allocation.totals.income == Decimal("6.01") and allocation.remaining.totals.income == Decimal(4)
+    assert allocation.totals.returned_principal == 3 and allocation.remaining.totals.returned_principal == 2
+    assert sum(row.units for row in allocation.selected) == 3
+
+
+def test_AverageBasisPreservesPooledSourcesAndWithholdsCrossDateFx() -> None:
+    """Never apply pooled native cost to one arbitrary acquisition-date FX rate."""
+
+    later = AT + timedelta(days=1)
+    first = Buy("a", "first", 1, "100")
+    second = Buy("b", "second", 1, "200", at=later)
+    ledger = ReconcileLedger("demo", [
+        first, Fee("a", "fee-first", "0"), second, Fee("b", "fee-second", "0", at=later),
+    ])
+    allocation = AllocateCostBasis(BuildAcquisitionBook(
+        ledger, "bond", "RUB", method=BasisMethod.AVERAGE,
+    ), 1)
+    expected_sources = {"source-first", "source-second"}
+    expected_fee_sources = {"source-fee-first", "source-fee-second"}
+
+    assert allocation.totals.clean_cost == allocation.remaining.totals.clean_cost == 150
+    assert allocation.selected[0].acquisition_key == allocation.remaining.slices[0].acquisition_key
+    assert allocation.selected[0].acquisition_key == "average:first|second"
+    assert set(allocation.selected[0].source_ids) == set(allocation.remaining.slices[0].source_ids) == expected_sources
+    assert set(allocation.selected[0].fee_source_ids) == expected_fee_sources
+    assert set(allocation.remaining.slices[0].fee_source_ids) == expected_fee_sources
+
+    rates = {
+        ("RUB", "USD", AT.date()): FxRateEvidence("RUB", "USD", AT.date(), "day-1", Decimal(".01")),
+        ("RUB", "USD", later.date()): FxRateEvidence("RUB", "USD", later.date(), "day-2", Decimal(".02")),
+    }
+    converted = ConvertCostBasis(allocation, "USD", rates)
+    assert converted.totals is None and not converted.missing
+    assert converted.unavailable_reason == "average_basis_fx_unsupported"
+    assert ConvertCostBasis(allocation, "RUB", {}).totals == allocation.totals
+
+    for dates in ((), (later.date(),), (AT.date(), AT.date())):
+        malformed = replace(allocation, selected=(replace(allocation.selected[0], acquisition_dates=dates),))
+        rejected = ConvertCostBasis(malformed, "USD", rates)
+        assert rejected.totals is None and rejected.unavailable_reason == "invalid_acquisition_dates"
+
+    forged = replace(allocation, selected=(replace(
+        allocation.selected[0], acquisition_dates=(allocation.selected[0].occurred_at.date(),),
+    ),))
+    assert ConvertCostBasis(forged, "USD", rates).unavailable_reason == "average_basis_fx_unsupported"
+    contradictory = replace(allocation, method=BasisMethod.FIFO)
+    assert ConvertCostBasis(contradictory, "USD", rates).unavailable_reason == "incoherent_allocation"
+    contradictory_remainder = replace(allocation, remaining=replace(
+        allocation.remaining, method=BasisMethod.FIFO,
+    ))
+    assert ConvertCostBasis(contradictory_remainder, "USD", rates).unavailable_reason == "incoherent_allocation"
+
+    same_day = AllocateCostBasis(BuildAcquisitionBook(
+        FixtureLedger(), "bond", "RUB", method=BasisMethod.AVERAGE,
+    ), 3)
+    same_day_fx = ConvertCostBasis(same_day, "USD", {
+        ("RUB", "USD", AT.date()): FxRateEvidence("RUB", "USD", AT.date(), "same-day", Decimal(".01")),
+    })
+    assert same_day_fx.totals is None and same_day_fx.unavailable_reason == "average_basis_fx_unsupported"
+
+
+def test_ConversionUsesAcquisitionAndReceiptDatesOrWithholdsResult() -> None:
+    """Reverse or missing FX never implies parity and native evidence survives."""
+
+    receipt_at = AT + timedelta(days=1)
+    receipt = CashReceipt(
+        "demo", "bond", "coupon", ("cash-1",), receipt_at, "RUB", income=Decimal(10),
+    )
+    ledger = ReconcileLedger("demo", [Buy("a", "buy", 2, "200"), Fee("a", "fee", "2")])
+    allocation = AllocateCostBasis(BuildAcquisitionBook(ledger, "bond", "RUB", receipts=[receipt]), 1)
+    entry_rate = FxRateEvidence("RUB", "USD", AT.date(), "central-bank", Decimal(".01"))
+    receipt_rate = FxRateEvidence("RUB", "USD", receipt_at.date(), "central-bank", Decimal(".02"))
+    rates = {
+        ("RUB", "USD", AT.date()): entry_rate,
+        ("RUB", "USD", receipt_at.date()): receipt_rate,
+    }
+    converted = ConvertCostBasis(allocation, "USD", rates)
+
+    assert converted.totals and converted.totals.clean_cost == 1
+    assert converted.totals.fee == Decimal(".01") and converted.totals.income == Decimal(".10")
+    missing = ConvertCostBasis(allocation, "USD", {("USD", "RUB", AT.date()): entry_rate})
+    assert missing.totals is None and len(missing.missing) == 2
+    assert missing.unavailable_reason == "missing_rates"
+    assert missing.allocation == allocation and missing.allocation.totals.clean_cost == 100
+
+    extra_fifo_date = replace(
+        allocation, selected=(replace(
+            allocation.selected[0], acquisition_dates=(AT.date(), receipt_at.date()),
+        ),),
+    )
+    assert ConvertCostBasis(extra_fifo_date, "USD", rates).unavailable_reason == "invalid_acquisition_dates"
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"history_complete": False}, "incomplete"),
+        ({"expected_units": 6}, "custody"),
+        ({"expected_units": -1}, "nonnegative"),
+        ({"quantum": Decimal(".03")}, "power of ten"),
+    ],
+)
+def test_IncompleteHistoryAndUnmatchedCustodyFailClosed(change: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        BuildAcquisitionBook(FixtureLedger(), "bond", "RUB", **change)
+
+
+def test_TransfersConflictsInsufficientUnitsAndInvalidPrecisionFailClosed() -> None:
+    """Do not manufacture basis for transfers, corrections, excess exits or sub-quantum cash."""
+
+    ledger = FixtureLedger()
+    book = BuildAcquisitionBook(ledger, "bond", "RUB")
+    with pytest.raises(UnresolvedBasis, match="insufficient"):
+        AllocateCostBasis(book, 6)
+    with pytest.raises(ValueError, match="positive"):
+        AllocateCostBasis(book, 0)
+    with pytest.raises(UnresolvedBasis, match="representable"):
+        BuildAcquisitionBook(
+            ReconcileLedger("demo", [Buy("a", "tiny", 1, "1.001"), Fee("a", "tiny-fee", "0")]), "bond", "RUB",
+        )
+
+    with pytest.raises(UnresolvedBasis, match="fee evidence"):
+        BuildAcquisitionBook(ReconcileLedger("demo", [Buy("a", "unpriced", 1, "1")]), "bond", "RUB")
+
+    receipt = CashReceipt("demo", "bond", "same", ("one",), AT, "RUB", income=Decimal(1))
+    conflict = replace(receipt, source_ids=("two",), income=Decimal(2))
+    with pytest.raises(UnresolvedBasis, match="conflicting"):
+        BuildAcquisitionBook(ledger, "bond", "RUB", receipts=[receipt, conflict])
+
+    wrong = replace(receipt, account_id="other")
+    with pytest.raises(UnresolvedBasis, match="account"):
+        BuildAcquisitionBook(ledger, "bond", "RUB", receipts=[wrong])
+
+
+def test_NativeInstrumentNamespacePreventsRawIdentityPooling() -> None:
+    """Equal provider values in distinct native namespaces never share basis."""
+
+    def namespaced(
+        namespace: str, order: str, event: str, clean: str, kind: PostingKind,
+    ) -> Posting:
+        arguments = (
+            "demo", order, event, f"source-{event}", f"{namespace}:shared", AT,
+            kind, "RUB", -Decimal(clean),
+        )
+        keywords: dict[str, Any] = {
+            "units": 10 if kind is PostingKind.BUY else 0,
+            "accrued_in_payment": False if kind is PostingKind.BUY else None,
+        }
+        if "instrument_namespace" in Posting.__dataclass_fields__:
+            return Posting(*arguments, **keywords, instrument_namespace=namespace)
+
+        class NamespacedPosting(Posting):
+            __slots__ = ()
+
+            @property
+            def instrument_namespace(self) -> str:
+                return namespace
+
+        return NamespacedPosting(*arguments, **keywords)
+
+    figi = namespaced("figi", "figi-order", "figi-buy", "100", PostingKind.BUY)
+    figi_fee = namespaced(
+        "figi", "figi-order", "figi-fee", "0", PostingKind.FEE,
+    )
+    uid = namespaced("instrument_uid", "uid-order", "uid-buy", "200", PostingKind.BUY)
+    uid_fee = namespaced(
+        "instrument_uid", "uid-order", "uid-fee", "0", PostingKind.FEE,
+    )
+    ledger = ReconcileLedger("demo", [figi, figi_fee, uid, uid_fee])
+
+    with pytest.raises(UnresolvedBasis, match="custody"):
+        BuildAcquisitionBook(ledger, "shared", "RUB", expected_units=20)
+
+    figi_book = BuildAcquisitionBook(
+        ledger, "figi:shared", "RUB", instrument_namespace="figi",
+    )
+    uid_book = BuildAcquisitionBook(
+        ledger, "instrument_uid:shared", "RUB", instrument_namespace="instrument_uid",
+    )
+
+    assert (figi_book.instrument_namespace, figi_book.totals.units) == ("figi", 10)
+    assert (uid_book.instrument_namespace, uid_book.totals.units) == ("instrument_uid", 10)
+    assert (figi_book.totals.clean_cost, uid_book.totals.clean_cost) == (100, 200)
+    assert AllocateCostBasis(figi_book, 1).instrument_namespace == "figi"
+
+    unscoped_receipt = CashReceipt(
+        "demo", "figi:shared", "income", ("cash",), AT, "RUB", income=Decimal(1),
+    )
+    with pytest.raises(UnresolvedBasis, match="receipt instrument"):
+        BuildAcquisitionBook(
+            ledger, "figi:shared", "RUB", instrument_namespace="figi",
+            receipts=[unscoped_receipt],
+        )
+
+    scoped_receipt = replace(unscoped_receipt, instrument_namespace="figi")
+    scoped = BuildAcquisitionBook(
+        ledger, "figi:shared", "RUB", instrument_namespace="figi",
+        receipts=[scoped_receipt],
+    )
+    assert scoped.totals.income == 1
+
+
+@pytest.mark.parametrize(
+    ("second_uid", "buy", "expected"),
+    [
+        ("A", True, (20, Decimal(300))),
+        ("A", False, (0, Decimal(0))),
+        (None, True, (20, Decimal(300))),
+        (None, False, (0, Decimal(0))),
+    ],
+)
+def test_MatchingOrMissingNativeAliasesPreserveCrossOrderBasis(
+    second_uid: str | None,
+    buy: bool,
+    expected: tuple[int, Decimal],
+) -> None:
+    """Accept matching aliases and keep a missing alias distinct from a contradiction."""
+
+    second_side = PostingKind.BUY if buy else PostingKind.SELL
+    postings = (
+        *IdentifiedOrder("first", "A", PostingKind.BUY, "100"),
+        *IdentifiedOrder("second", second_uid, second_side, "200"),
+    )
+    book = BuildAcquisitionBook(ReconcileLedger("demo", postings), "figi:SYNTHETIC001", "RUB")
+
+    assert (book.totals.units, book.totals.clean_cost) == expected
+
+
+@pytest.mark.parametrize("buy", [True, False])
+def test_ConflictingNativeAliasesRejectCrossOrderBasis(buy: bool) -> None:
+    """Never pool or consume basis across contradictory explicit UID aliases."""
+
+    second_side = PostingKind.BUY if buy else PostingKind.SELL
+    postings = (
+        *IdentifiedOrder("first", "A", PostingKind.BUY, "100"),
+        *IdentifiedOrder("second", "B", second_side, "200"),
+    )
+
+    with pytest.raises(UnresolvedBasis, match="aliases conflict"):
+        BuildAcquisitionBook(ReconcileLedger("demo", postings), "figi:SYNTHETIC001", "RUB")
+
+
+def test_InputsAndResultsAreImmutable() -> None:
+    ledger = FixtureLedger()
+    with localcontext() as caller:
+        caller.prec = 2
+        caller.traps[Inexact] = True
+        book = BuildAcquisitionBook(ledger, "bond", "RUB")
+        allocation = AllocateCostBasis(book, 1)
+    assert book.totals.units == 5 and allocation.remaining.totals.units == 4
+    with pytest.raises(FrozenInstanceError):
+        cast(Any, allocation).currency = "USD"

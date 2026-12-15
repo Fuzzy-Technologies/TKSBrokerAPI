@@ -13,10 +13,14 @@ from tksbrokerapi.projections import QueryLedgerDeals
 
 CHANGE = datetime(2026, 3, 1, tzinfo=UTC)
 FILL = Posting(
-    "demo", "order", "fill", "first", "bond-uid", CHANGE - timedelta(seconds=1),
+    "demo", "order", "fill", "first", "instrument_uid:bond-uid", CHANGE - timedelta(seconds=1),
     PostingKind.BUY, "RUB", Decimal(-101), units=10, accrued_interest=Decimal(1), accrued_in_payment=True,
+    instrument_namespace="instrument_uid",
 )
-FEE = Posting("demo", "order", "charge", "first", "bond-uid", CHANGE, PostingKind.FEE, "RUB", Decimal(0))
+FEE = Posting(
+    "demo", "order", "charge", "first", "instrument_uid:bond-uid", CHANGE,
+    PostingKind.FEE, "RUB", Decimal(0), instrument_namespace="instrument_uid",
+)
 
 
 def _Money(units, nano=0):
@@ -59,8 +63,14 @@ def test_StableEvidenceAcrossOverlapsAndChangedIds(nano):
     fee = replace(FEE, payment=Decimal(f"{nano}e-9"))
     evidence = (FILL, second, fee)
     history = (
-        LotPeriod("bond-uid", CHANGE - timedelta(days=1), CHANGE, 10),
-        LotPeriod("bond-uid", CHANGE, CHANGE + timedelta(days=1), 1),
+        LotPeriod(
+            "instrument_uid:bond-uid", CHANGE - timedelta(days=1), CHANGE, 10,
+            "instrument_uid",
+        ),
+        LotPeriod(
+            "instrument_uid:bond-uid", CHANGE, CHANGE + timedelta(days=1), 1,
+            "instrument_uid",
+        ),
     )
     buy = _Buy(
         quantityDone="20", payment=_Money(-202), accruedInt=_Money(2),
@@ -102,6 +112,40 @@ def test_SeparateAccrualAndUnconfirmedCommission():
     assert total.amount == 101 and total.posted_fees is None, "Missing commission became zero or coupon vanished"
     assert ledger.movements[0].Lots is None, "Current terms rewrote history"
     assert ReconcileTInvestOperations("demo", _Page(), evidence=[]).movements == (), "Empty result acquired fills"
+
+
+def test_RawOperationInstrumentRequiresAnInstrumentUidIdentity() -> None:
+    """Never bind a raw T-Invest UID to an unrelated namespaced primary value."""
+
+    primary = replace(
+        FILL,
+        instrument_id="instrument_uid:bond-uid",
+        instrument_namespace="instrument_uid",
+    )
+    alias = replace(
+        FILL,
+        instrument_id="figi:shared",
+        instrument_namespace="figi",
+        instrument_aliases=(("instrument_uid", "bond-uid"),),
+    )
+    unrelated = replace(
+        FILL,
+        instrument_id="figi:bond-uid",
+        instrument_namespace="figi",
+    )
+    unscoped = replace(
+        FILL,
+        instrument_id="bond-uid",
+        instrument_namespace=None,
+    )
+
+    for evidence in (primary, alias):
+        ledger = ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[evidence])
+        assert ledger.movements[0].posting == evidence
+
+    for evidence in (unrelated, unscoped):
+        with pytest.raises(UnresolvedHistory, match="instrument or currency"):
+            ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[evidence])
 
 
 @pytest.mark.parametrize("patch", [
