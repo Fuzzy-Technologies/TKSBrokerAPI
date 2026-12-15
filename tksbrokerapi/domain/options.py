@@ -1,7 +1,8 @@
 """Provider-neutral option terms for a single listing, independent of order permissions."""
 
+from collections.abc import Hashable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 
@@ -37,11 +38,28 @@ class OptionPayment(StrEnum):
     MARGIN = "margin"
 
 
-def _CheckUtc(instant: datetime) -> None:
-    """Require UTC at both ends of an expiry comparison."""
+def _Utc(instant: datetime) -> datetime:
+    """Canonicalize zero-offset instants, including the repeated hour at a time change."""
 
     if not isinstance(instant, datetime) or instant.utcoffset() != timedelta(0):
         raise ValueError("option time must be in UTC")
+
+    return instant.astimezone(UTC).replace(fold=0)
+
+
+def _Identifiers(reference: Instrument) -> set[Hashable]:
+    """Use all known identities, including aliases when supplied by the reference."""
+
+    provider = getattr(reference, "provider", None)
+    aliases = getattr(reference, "aliases", ())
+
+    if not isinstance(provider, str) or not provider.strip() or getattr(reference, "primary", None) is None:
+        raise ValueError("option reference requires a provider and a primary identifier")
+
+    if not isinstance(aliases, tuple):
+        raise TypeError("expected immutable option aliases")
+
+    return {reference.primary, *aliases}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -67,9 +85,11 @@ class OptionTerms:
     def __post_init__(self) -> None:
         """Reject contradictory identities, inexact sizes and untyped contract fields."""
 
-        _CheckUtc(self.expires_at)
+        object.__setattr__(self, "expires_at", _Utc(self.expires_at))
+        listing = _Identifiers(self.instrument)
+        asset = _Identifiers(self.underlying)
 
-        if self.instrument.provider != self.underlying.provider or self.instrument.primary == self.underlying.primary:
+        if self.instrument.provider != self.underlying.provider or listing & asset:
             raise ValueError("option and underlying must be distinct and share a provider")
 
         if not isinstance(self.side, OptionSide):
@@ -98,6 +118,4 @@ class OptionTerms:
     def IsExpired(self, at: datetime) -> bool:
         """Treat equality as expired. A future expiry alone cannot establish tradability."""
 
-        _CheckUtc(at)
-
-        return at >= self.expires_at
+        return _Utc(at) >= self.expires_at

@@ -41,7 +41,4 @@ def ReadOption(session: ConnectorSession, instrument: InstrumentRef) -> Observat
     if terms.instrument.provider != account.provider or not {instrument.primary, *instrument.aliases} <= reported:
         raise ValueError("option identity does not match the request")
 
-    if reported.intersection((terms.underlying.primary, *terms.underlying.aliases)):
-        raise ValueError("option and underlying share an identifier")
-
     return result

@@ -79,6 +79,26 @@ The only supported alias is one `position_uid`, verified against `positionUid`.
 Other selectors fail locally. The underlying uses `basicAssetPositionUid`
 in the position namespace. A ticker or display name cannot substitute for it.
 
+For a T-Invest portfolio holding, preserve the provider's `positionUid` from
+`position.source_id` as a position alias. Supply the resulting reference to
+`ReadOption` within the same account and environment. If the returned position
+identifier differs or is missing, the read fails even for a matching listing UID.
+
+```pycon
+>>> from dataclasses import replace
+>>> from decimal import Decimal
+>>> from tksbrokerapi.connectors.contract import InstrumentKind, PortfolioPosition
+>>> listing = InstrumentRef("t-invest", NativeIdentifier("instrument_uid", "option-A"))
+>>> position = PortfolioPosition(listing, InstrumentKind.OPTION, Decimal(-10), source_id="position-A")
+>>> selected = position.instrument
+>>> if position.source_id is not None:
+...     alias = NativeIdentifier("position_uid", position.source_id)
+...     selected = replace(selected, aliases=(*selected.aliases, alias))
+>>> selected.primary.value, selected.aliases[0].value
+('option-A', 'position-A')
+
+```
+
 The [instrument schema](https://developer.tbank.ru/invest/services/instruments/methods)
 supplies `direction`, `strikePrice` and `expirationDate`. Offset timestamps
 normalize to UTC. Precision finer than microseconds is rejected.

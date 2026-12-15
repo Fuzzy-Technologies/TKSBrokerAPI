@@ -86,25 +86,37 @@ def _Read(row: dict[str, object]) -> OptionTerms:
         return ReadOption(session, _UID).rows[0]
 
 
-def test_OptionHoldingCanSelectTerms() -> None:
-    """Resolve the normalized option UID while keeping a short position distinct from put or call."""
+def _HeldOption(position_uid: str) -> InstrumentRef:
+    """Carry the portfolio's position identifier alongside every known listing identifier."""
 
     portfolio = Recorder({"positions": [{
-        "instrumentType": "option", "instrumentUid": "option-A", "positionUid": "position-A",
+        "instrumentType": "option", "instrumentUid": "option-A", "positionUid": position_uid,
         "quantity": {"units": "-10", "nano": 0}, "quantityLots": {"units": "-2", "nano": 0},
     }]})
-    options = Recorder({"instrument": _Row()})
 
     with OpenTInvestPortfolio(_CONFIG, lambda _: portfolio) as holdings:
         position, = holdings.Invoke(READ_PORTFOLIO, None).positions
         assert position.kind is InstrumentKind.OPTION, "The holding lost its asset class"
         assert position.quantity == -10 and position.lots == -2, "The portfolio lost its short exposure"
         assert not holdings.Supports(READ_OPTION), "A holding cannot establish metadata capability"
+        assert position.source_id == position_uid, "The portfolio lost its position identifier"
+
+    reference = position.instrument
+    alias = NativeIdentifier("position_uid", position.source_id)
+
+    return replace(reference, aliases=(*reference.aliases, alias))
+
+
+def test_OptionHoldingCanSelectTerms() -> None:
+    """Resolve both normalized identifiers while keeping a short position distinct from put or call."""
+
+    selected = _HeldOption("position-A")
+    options = Recorder({"instrument": _Row()})
 
     with OpenTInvestOptions(_CONFIG, lambda _: options) as contracts:
-        terms, = ReadOption(contracts, position.instrument).rows
+        terms, = ReadOption(contracts, selected).rows
         assert terms.side is OptionSide.CALL, "Short exposure does not change call to put"
-        assert terms.instrument.primary == position.instrument.primary, "The lookup changed listing identity"
+        assert terms.instrument == selected, "The lookup changed the listing or position identity"
 
 
 @pytest.mark.parametrize("config", [
@@ -193,9 +205,15 @@ def test_ValidateIndependentTerms() -> None:
 
     terms = _Read(_Row())
 
-    for underlying in (terms.instrument, replace(_UID, provider="another")):
+    for underlying in (
+        terms.instrument, replace(_UID, provider="another"), InstrumentRef("t-invest", _POSITION),
+        InstrumentRef("t-invest", NativeIdentifier("other", "X"), (_POSITION,)),
+    ):
         with pytest.raises(ValueError, match="distinct"):
             replace(terms, underlying=underlying)
+
+    ambiguous = replace(terms, expires_at=_EXPIRY.replace(fold=1))
+    assert ambiguous.expires_at.fold == 0 and ambiguous.IsExpired(_EXPIRY), "UTC expiry cannot depend on fold"
 
     for multiplier in (Decimal("NaN"), Decimal("Infinity"), Decimal(-1)):
         with pytest.raises(ValueError, match="multiplier"):
@@ -236,7 +254,8 @@ def test_RejectInvalidTerms(key: str, value: object) -> None:
 @pytest.mark.parametrize("at", ["envelope", "instrument", "strikePrice", "basicAssetSize"])
 @pytest.mark.parametrize(("bad", "error"), [
     ({"error": "failed"}, RuntimeError), ({"code": 7}, RuntimeError), ({"accountId": "foreign"}, ValueError),
-    ({"brokerAccountId": "foreign"}, ValueError), ({"hasNext": True}, ValueError), ({"nextCursor": "again"}, ValueError),
+    ({"brokerAccountId": "foreign"}, ValueError), ({"hasNext": True}, ValueError),
+    ({"nextCursor": "again"}, ValueError), ({"nextPageToken": "more"}, ValueError),
 ])
 def test_RejectBadMessages(at: str, bad: dict[str, object], error: type[Exception]) -> None:
     """Never use a partial or failed read as a valid option contract."""
@@ -274,14 +293,18 @@ def test_RejectSelectorsLocally(request_ref: InstrumentRef) -> None:
     assert not recorder.calls, "Invalid UID reached the transport"
 
 
-def test_DifferentPositionRejected() -> None:
+@pytest.mark.parametrize("reported", ["position-A", None])
+def test_DifferentPositionRejected(reported: str | None) -> None:
     """A matching UID cannot override a contradictory position alias."""
 
+    selected = _HeldOption("position-X")
+    response = Recorder({"instrument": {**_Row(), "positionUid": reported}})
+
     with (
-        OpenTInvestOptions(_CONFIG, lambda _: Recorder({"instrument": _Row()})) as session,
+        OpenTInvestOptions(_CONFIG, lambda _: response) as session,
         pytest.raises(ValueError, match="position identifiers"),
     ):
-        ReadOption(session, replace(_UID, aliases=(NativeIdentifier("position_uid", "another"),)))
+        ReadOption(session, selected)
 
 
 def test_UnsupportedOperationInInstrumentsGroup() -> None:
@@ -319,10 +342,12 @@ def test_IndependentConnectorAndScope() -> None:
         with pytest.raises(ValueError, match="identity"):
             ReadOption(session, underlying)
 
+    with pytest.raises(ValueError, match="distinct"):
+        replace(terms, underlying=replace(underlying, aliases=(instrument.primary,)))
+
     for bad in (
         replace(result, account=replace(account, environment=Environment.LIVE)),
         replace(result, rows=()), replace(result, rows=(terms, terms)),
-        replace(result, rows=(replace(terms, underlying=replace(underlying, aliases=(instrument.primary,))),)),
     ):
         with _FixtureSession(config, bad) as session, pytest.raises(ValueError):
             ReadOption(session, instrument)
