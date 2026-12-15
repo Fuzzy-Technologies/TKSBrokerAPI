@@ -72,3 +72,52 @@ def test_RejectMisalignedHighAndLow():
 
     assert analytics.FastPSAR(high, low) is None, "Mismatched candles were combined by position"
     assert analytics.FastPSAR(high[:1], low[-1:]) is None, "Two candles are required to establish direction"
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "Int64"])
+@pytest.mark.parametrize("index", [
+    pd.date_range("2026-10-25", periods=8, freq="h", tz="Europe/Vienna", name="candle"),
+    pd.MultiIndex.from_arrays(
+        [list("AAAABBBB"), [40, 30, 30, None, 5, 3, 2, 1]], names=["market", "source"],
+    ),
+])
+def test_CompleteNullableColumnsPreserveLabelsAndResults(dtype: str, index: pd.Index) -> None:
+    """Use complete extension columns from a frame with the same results as numeric arrays."""
+
+    close = pd.Series([5, 7, 6, 9, 7, 5, 4, 6], dtype=dtype, index=index)
+
+    if dtype == "Float64":
+        close = close / 4
+
+    frame = pd.DataFrame({"close": close, "high": close + 1, "low": close - 1})
+    original = frame.copy(deep=True)
+    bands = analytics.FastBBands(frame["close"], length=3)
+    expected = analytics.FastBBands(close.to_numpy(), length=3)
+    pd.testing.assert_frame_equal(bands, expected.set_axis(index), check_exact=True, check_index_type=True)
+
+    high, low = frame["high"], frame["low"]
+    expected = analytics.FastPSAR(high.to_numpy(), low.to_numpy())
+
+    for upper, lower in ((high, low), (high.to_numpy(), low), (high, low.to_numpy())):
+        sar = analytics.FastPSAR(upper, lower)
+        pd.testing.assert_frame_equal(sar, expected.set_axis(index), check_exact=True, check_index_type=True)
+
+    assert analytics.FastPSAR(high, low.iloc[::-1]) is None, "Reordered labels were paired"
+    pd.testing.assert_frame_equal(frame, original, check_exact=True, check_index_type=True)
+
+
+@pytest.mark.parametrize("as_series", [False, True])
+def test_IndicatorsRejectNonnumericPrices(as_series: bool) -> None:
+    """Return the documented invalid-input result for plausible strings instead of coercing prices."""
+
+    text = np.array(["4", "5", "6"])
+    numeric = np.array([4.0, 5.0, 6.0])
+
+    if as_series:
+        index = pd.Index(["A", "B", "C"], name="source")
+        text = pd.Series(text, index=index)
+        numeric = pd.Series(numeric, index=index)
+
+    assert analytics.FastBBands(text) is None, "Nonnumeric closing prices entered the indicator kernel"
+    assert analytics.FastPSAR(text, numeric) is None, "Nonnumeric highs entered the indicator kernel"
+    assert analytics.FastPSAR(numeric, text) is None, "Nonnumeric lows entered the indicator kernel"
