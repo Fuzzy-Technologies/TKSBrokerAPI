@@ -54,7 +54,7 @@ class AllocatedReceipt:
 
 @dataclass(frozen=True, slots=True)
 class BasisSlice:
-    """A remaining or selected part of one acquisition fill."""
+    """A remaining or selected part of one acquisition fill or explicit average pool."""
 
     acquisition_key: str
     occurred_at: datetime
@@ -65,7 +65,7 @@ class BasisSlice:
     fee_source_ids: tuple[str, ...]
     accrued_interest: Decimal
     lot_size: int | None
-    acquisition_dates: tuple[date, ...] = ()
+    acquisition_dates: tuple[date, ...]
     receipts: tuple[AllocatedReceipt, ...] = ()
 
 
@@ -321,6 +321,7 @@ def _AllocateAverage(
     pooled_sources = tuple(sorted({source for row in slices for source in row.source_ids}))
     pooled_fee_sources = tuple(sorted({source for row in slices for source in row.fee_source_ids}))
     pooled_dates = tuple(sorted({value for row in slices for value in row.acquisition_dates}))
+    pooled_key = "average:" + "|".join(sorted({row.acquisition_key for row in slices}))
     selected_receipts: list[list[AllocatedReceipt]] = [[] for _ in slices]
     remaining_receipts: list[list[AllocatedReceipt]] = [[] for _ in slices]
     receipt_keys = sorted({receipt.event_key for row in slices for receipt in row.receipts})
@@ -359,14 +360,14 @@ def _AllocateAverage(
     for index, row in enumerate(slices):
         if counts[index]:
             selected.append(replace(
-                row, source_ids=pooled_sources, fee_source_ids=pooled_fee_sources,
+                row, acquisition_key=pooled_key, source_ids=pooled_sources, fee_source_ids=pooled_fee_sources,
                 acquisition_dates=pooled_dates,
                 units=counts[index], clean_cost=selected_clean[index], fee=selected_fee[index],
                 accrued_interest=selected_accrued[index], receipts=tuple(selected_receipts[index]),
             ))
         if remaining_counts[index]:
             remaining.append(replace(
-                row, source_ids=pooled_sources, fee_source_ids=pooled_fee_sources,
+                row, acquisition_key=pooled_key, source_ids=pooled_sources, fee_source_ids=pooled_fee_sources,
                 acquisition_dates=pooled_dates,
                 units=remaining_counts[index], clean_cost=remaining_clean[index], fee=remaining_fee[index],
                 accrued_interest=remaining_accrued[index], receipts=tuple(remaining_receipts[index]),
@@ -564,6 +565,14 @@ def ConvertCostBasis(
 
     if not isinstance(allocation, BasisAllocation) or not _Currency(target_currency):
         raise ValueError("expected a basis allocation and normalized target currency")
+    if any(
+        not isinstance(row.acquisition_dates, tuple) or not row.acquisition_dates
+        or any(type(value) is not date for value in row.acquisition_dates)
+        or len(set(row.acquisition_dates)) != len(row.acquisition_dates)
+        or row.occurred_at.date() not in row.acquisition_dates
+        for row in allocation.selected
+    ):
+        return BasisConversion(allocation, target_currency, None, (), "invalid_acquisition_dates")
     if (
         allocation.method is BasisMethod.AVERAGE and allocation.currency != target_currency
         and len({value for row in allocation.selected for value in row.acquisition_dates}) > 1

@@ -173,6 +173,8 @@ def test_AverageBasisPreservesPooledSourcesAndWithholdsCrossDateFx() -> None:
     expected_fee_sources = {"source-fee-first", "source-fee-second"}
 
     assert allocation.totals.clean_cost == allocation.remaining.totals.clean_cost == 150
+    assert allocation.selected[0].acquisition_key == allocation.remaining.slices[0].acquisition_key
+    assert allocation.selected[0].acquisition_key == "average:first|second"
     assert set(allocation.selected[0].source_ids) == set(allocation.remaining.slices[0].source_ids) == expected_sources
     assert set(allocation.selected[0].fee_source_ids) == expected_fee_sources
     assert set(allocation.remaining.slices[0].fee_source_ids) == expected_fee_sources
@@ -185,6 +187,11 @@ def test_AverageBasisPreservesPooledSourcesAndWithholdsCrossDateFx() -> None:
     assert converted.totals is None and not converted.missing
     assert converted.unavailable_reason == "average_basis_spans_acquisition_dates"
     assert ConvertCostBasis(allocation, "RUB", {}).totals == allocation.totals
+
+    for dates in ((), (later.date(),), (AT.date(), AT.date())):
+        malformed = replace(allocation, selected=(replace(allocation.selected[0], acquisition_dates=dates),))
+        rejected = ConvertCostBasis(malformed, "USD", rates)
+        assert rejected.totals is None and rejected.unavailable_reason == "invalid_acquisition_dates"
 
 
 def test_ConversionUsesAcquisitionAndReceiptDatesOrWithholdsResult() -> None:
