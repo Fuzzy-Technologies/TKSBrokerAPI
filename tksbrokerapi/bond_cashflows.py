@@ -27,7 +27,7 @@ Neither a due date nor a projected payment establishes a personal receipt.
 
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Context, Inexact, InvalidOperation, Overflow
+from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow
 from typing import Literal
 
 from tksbrokerapi.domain.money import CleanBondValue, Money, Quotation
@@ -76,6 +76,25 @@ class CouponEstimate:
     payment_date: date
     reset_date: date
     amount: Money
+    source: str
+    vintage: date
+    convention: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FloatingCouponRate:
+    """One caller-supplied floating-rate path point with explicit units.
+
+    ``annual_rate`` uses ``percent_per_annum`` and ``accrual_factor`` uses
+    ``year_fraction``. ``principal`` is the contractual base per security for
+    this period; it is not inferred from a current nominal after amortization.
+    """
+
+    payment_date: date
+    reset_date: date
+    annual_rate: Quotation
+    accrual_factor: Quotation
+    principal: Money
     source: str
     vintage: date
     convention: str
@@ -274,6 +293,71 @@ def _Estimates(
         selected[estimate.payment_date] = estimate
 
     return selected
+
+
+def BuildFloatingCouponEstimates(
+    schedule: BondSchedule,
+    *,
+    valuation: date,
+    path: tuple[FloatingCouponRate, ...],
+) -> tuple[CouponEstimate, ...]:
+    """Convert an explicit floating-rate path into cash per security without I/O.
+
+    The caller resolves the reset path, year fractions and period principal.
+    This function applies only the stated ``principal * rate * fraction``
+    convention. It accepts points solely for unresolved future resets in the
+    schedule. Missing path points remain missing when the returned estimates
+    are projected; a passed reset cannot be backfilled by a forecast.
+    """
+
+    _Dates(valuation)
+    _Validate(schedule, valuation)
+
+    if not isinstance(path, tuple):
+        raise TypeError("expected an immutable floating-rate path")
+
+    exact = Context(prec=80, traps=[Inexact, InvalidOperation, Overflow])
+    estimates = []
+
+    for point in path:
+        if not isinstance(point, FloatingCouponRate):
+            raise TypeError("expected typed floating-rate path points")
+
+        _Dates(point.payment_date, point.reset_date, point.vintage)
+        _Cash(point.principal, schedule.nominal.currency, principal=True)
+
+        if (
+            not isinstance(point.annual_rate, Quotation)
+            or point.annual_rate.unit != "percent_per_annum"
+            or point.annual_rate.value < 0
+        ):
+            raise ValueError("annual rate must be nonnegative percent_per_annum")
+
+        if (
+            not isinstance(point.accrual_factor, Quotation)
+            or point.accrual_factor.unit != "year_fraction"
+            or point.accrual_factor.value <= 0
+        ):
+            raise ValueError("accrual factor must be a positive year_fraction")
+
+        amount = exact.multiply(
+            exact.multiply(point.principal.amount, point.annual_rate.value),
+            exact.multiply(point.accrual_factor.value, Decimal("0.01")),
+        )
+        estimates.append(
+            CouponEstimate(
+                payment_date=point.payment_date,
+                reset_date=point.reset_date,
+                amount=Money(amount, point.principal.currency),
+                source=point.source,
+                vintage=point.vintage,
+                convention=point.convention,
+            )
+        )
+
+    result = tuple(estimates)
+    _Estimates(schedule, valuation, result)
+    return result
 
 
 def _Balances(

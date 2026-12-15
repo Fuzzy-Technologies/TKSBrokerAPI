@@ -10,7 +10,9 @@ from tksbrokerapi.bond_cashflows import (
     BondMark,
     BondPayment,
     BondSchedule,
+    BuildFloatingCouponEstimates,
     CouponEstimate,
+    FloatingCouponRate,
     ProjectBondCashFlows,
 )
 from tksbrokerapi.domain.money import Money, Quotation
@@ -154,6 +156,100 @@ def test_ForecastChangesOnlyTheMissingCoupon():
     assert _Project(_FLOATING, estimates=(_FORECAST,), horizon=_PARTIAL).status == "scheduled", "Unused assumption"
     history = _Project(_FLOATING, valuation=_RESET)
     assert history.gaps == ((_END, "missing_reset_history"),), "A due fixing was labelled a future unknown"
+
+
+def test_ExplicitFloatingRatePathBuildsOnlyTheMissingCouponCash():
+    """Apply exact caller-supplied rate terms without changing independent legs or principal."""
+
+    point = FloatingCouponRate(
+        payment_date=_END,
+        reset_date=_RESET,
+        annual_rate=Quotation("5", "percent_per_annum"),
+        accrual_factor=Quotation("0.5", "year_fraction"),
+        principal=_PAR,
+        source="synthetic rate path/v1",
+        vintage=_BUY,
+        convention="caller-supplied principal and ACT/365 year fraction",
+    )
+    estimates = BuildFloatingCouponEstimates(_FLOATING, valuation=_BUY, path=(point,))
+    plan = _Project(_FLOATING, estimates=estimates)
+    changed = replace(point, annual_rate=Quotation("3.8", "percent_per_annum"))
+    alternative = _Project(
+        _FLOATING,
+        estimates=BuildFloatingCouponEstimates(_FLOATING, valuation=_BUY, path=(changed,)),
+    )
+    zero = replace(point, annual_rate=Quotation(0, "percent_per_annum"))
+    zero_plan = _Project(
+        _FLOATING,
+        estimates=BuildFloatingCouponEstimates(_FLOATING, valuation=_BUY, path=(zero,)),
+    )
+
+    assert estimates == (
+        CouponEstimate(
+            payment_date=_END,
+            reset_date=_RESET,
+            amount=Money("25.000", "RUB"),
+            source=point.source,
+            vintage=point.vintage,
+            convention=point.convention,
+        ),
+    ), "The supplied percentage or year-fraction unit was not applied exactly"
+    assert plan.status == alternative.status == "assumed" and not plan.gaps, "The path lost assumption status"
+    assert plan.cash_flows[-2].amount == Money("25", "RUB"), "The rate path produced the wrong coupon cash"
+    assert alternative.cash_flows[-2].amount == Money("19", "RUB"), "A changed rate did not change its period"
+    assert zero_plan.status == "assumed" and zero_plan.cash_flows[-2].amount == Money(0, "RUB")
+    assert tuple(leg for leg in plan.cash_flows if leg.estimate is None) == _Project(_FLOATING).cash_flows
+    assert plan.marks == alternative.marks == _Project(_FLOATING).marks, "A coupon path changed principal"
+
+
+def test_FloatingRatePathCanRemainPartiallyMissing():
+    """An empty or partial path leaves each unresolved reset dated and incomplete."""
+
+    estimates = BuildFloatingCouponEstimates(_FLOATING, valuation=_BUY, path=())
+    plan = _Project(_FLOATING, estimates=estimates)
+
+    assert not estimates
+    assert plan.gaps == ((_END, "missing_future_reset"),), "An absent path point became zero cash"
+    assert [leg.amount.amount for leg in plan.cash_flows] == [30, 300, 700], "Known legs vanished"
+
+
+@pytest.mark.parametrize("change", [
+    {"annual_rate": Quotation("5", "percent")},
+    {"annual_rate": Quotation("-0.1", "percent_per_annum")},
+    {"accrual_factor": Quotation("0.5", "day_count")},
+    {"accrual_factor": Quotation("0", "year_fraction")},
+    {"principal": Money(1000, "USD")},
+    {"principal": Money(0, "RUB")},
+    {"payment_date": _PARTIAL},
+    {"reset_date": _PARTIAL},
+    {"vintage": _FRIDAY},
+    {"source": ""},
+    {"convention": " "},
+])
+def test_FloatingRatePathRejectsAmbiguousOrIneligibleEvidence(change):
+    """Reject wrong units, terms and dates instead of manufacturing a coupon."""
+
+    point = FloatingCouponRate(
+        payment_date=_END,
+        reset_date=_RESET,
+        annual_rate=Quotation("5", "percent_per_annum"),
+        accrual_factor=Quotation("0.5", "year_fraction"),
+        principal=_PAR,
+        source="synthetic rate path/v1",
+        vintage=_BUY,
+        convention="caller-supplied principal and ACT/365 year fraction",
+    )
+
+    with pytest.raises((TypeError, ValueError)):
+        BuildFloatingCouponEstimates(_FLOATING, valuation=_BUY, path=(replace(point, **change),))
+
+
+@pytest.mark.parametrize("path", [[object()], (object(),)])
+def test_FloatingRatePathRequiresImmutableTypedPoints(path):
+    """Mutable or untyped path evidence cannot become forecast cash."""
+
+    with pytest.raises(TypeError):
+        BuildFloatingCouponEstimates(_FLOATING, valuation=_BUY, path=path)
 
 
 def test_ExplicitZeroCouponPreservesTheScheduledLeg():
