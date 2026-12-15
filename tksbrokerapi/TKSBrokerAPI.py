@@ -94,6 +94,9 @@ import re
 import json
 import traceback as tb
 import threading
+from copy import copy as _copy
+from datetime import UTC, datetime as _datetime
+from typing import cast
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentParser, ArgumentTypeError, Namespace
@@ -124,6 +127,9 @@ if packageDir not in sys.path:
 # Local application imports:
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
+from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
+from tksbrokerapi.connectors.contract import Environment
+from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
@@ -1024,6 +1030,9 @@ class TinkoffBrokerServer:
 
         request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
 
+        if url in READ_URLS and getattr(self, "_cli_account_read", False) is True:
+            request_options["auth"] = _KeepAccountBearer
+
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
@@ -1063,6 +1072,12 @@ class TinkoffBrokerServer:
             uLogger.debug("Broker response: HTTP %s", status)
 
         if 200 <= status < 300:
+            if strict_transport and rpc_method == "GetAccounts" and (status != 200 or "Content-Range" in response.headers):
+                # A partial directory cannot establish how many accounts the token can access.
+                raise TransportError(
+                    TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
+                )
+
             if interrupted:
                 if strict_transport:
                     raise TransportError(
@@ -5088,6 +5103,25 @@ class TinkoffBrokerServer:
 
         return view
 
+    def _DiscoverAccounts(self, environment: Environment) -> dict[str, object]:
+        """Read all statuses once on the selected origin without changing the legacy client's retry policy."""
+
+        origin = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
+
+        if self.server != origin:
+            raise ValueError("account discovery origin mismatch")
+
+        reader = _copy(self)
+        del reader.accountId
+        reader._cli_account_read = True
+        reader.retry = 0
+        reader.moreDebug = False
+
+        return reader.SendAPIRequest(
+            origin + "/tinkoff.public.invest.api.contract.v1.UsersService/GetAccounts",
+            reqType="POST", _internalBody={"status": "ACCOUNT_STATUS_ALL"}, strict=True,
+        )
+
     def RequestAccounts(self) -> dict:
         """
         Method for requesting all brokerage accounts (`accountId`s) of current user detected by `token`.
@@ -5607,17 +5641,7 @@ class TinkoffBrokerServer:
         if not isinstance(rawAccounts.get("accounts"), list):
             raise _ReportError("GetAccounts", rawAccounts)
 
-        # This is an array of dict with user accounts, its `accountId`s and some parsed data:
-        accounts = {
-            item["id"]: {
-                "type": TKS_ACCOUNT_TYPES.get(item["type"], item["type"]),
-                "name": item["name"],
-                "status": TKS_ACCOUNT_STATUSES.get(item["status"], item["status"]),
-                "opened": isoparse(item["openedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                "closed": isoparse(item["closedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if item.get("closedDate") and item["closedDate"] != "1970-01-01T00:00:00Z" else "—",
-                "access": TKS_ACCESS_LEVELS.get(item["accessLevel"], item["accessLevel"]),
-            } for item in rawAccounts["accounts"]
-        }
+        accounts = {item["id"]: _AccountDetails(item) for item in rawAccounts["accounts"]}
 
         # Raw and parsed data with some fields replaced in "stat" section:
         view = {
@@ -5680,12 +5704,24 @@ class TinkoffBrokerServer:
         :return: dict with raw parsed data from server and some calculated statistics about it.
         """
 
+        return TinkoffBrokerServer._UserInfo(self, show, onlyFiles)
+
+    def _UserInfo(self, show: bool, only_files: bool, *, selected: dict[str, str] | None = None) -> dict[str, object]:
+        """Limit the one-shot report and its margin request to the verified account."""
+
         overview = self.Overview(show=False)
-        rawUserInfo = self.RequestUserInfo()  # Raw response with common user info
-        overviewAccount = self.OverviewAccounts(show=False)  # Raw and parsed accounts data
-        rawAccounts = overviewAccount["rawAccounts"]  # Raw response with user accounts data
-        accounts = overviewAccount["stat"]  # Dict with only statistics about user accounts
-        rawMargins = {account: self.RequestMarginStatus(accountId=account) for account in accounts.keys()}  # Raw response with margin calculation for every account ID
+        rawUserInfo = self.RequestUserInfo()
+
+        if selected is None:
+            overviewAccount = self.OverviewAccounts(show=False)
+            rawAccounts = overviewAccount["rawAccounts"]
+            accounts = overviewAccount["stat"]
+
+        else:
+            rawAccounts = {"accounts": [selected]}
+            accounts = {self.accountId: _AccountDetails(selected)}
+
+        rawMargins = {account: self.RequestMarginStatus(accountId=account) for account in accounts}
         rawTariffLimits = self.RequestTariffLimits()  # Raw response with limits of current tariff
 
         for method, response in (("GetInfo", rawUserInfo), ("GetUserTariff", rawTariffLimits)):
@@ -5751,7 +5787,7 @@ class TinkoffBrokerServer:
         }
 
         # --- Prepare text table with user information in human-readable format:
-        if show or onlyFiles:
+        if show or only_files:
             info = [
                 "# Full user information\n\n",
                 "* **Actual date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
@@ -5832,10 +5868,10 @@ class TinkoffBrokerServer:
 
             infoText = "".join(info)
 
-            if show and not onlyFiles:
+            if show and not only_files:
                 uLogger.info(infoText)
 
-            if self.userInfoFile and (show or onlyFiles):
+            if self.userInfoFile and (show or only_files):
                 with open(self.userInfoFile, "w", encoding="UTF-8") as fH:
                     fH.write(infoText)
 
@@ -5849,6 +5885,33 @@ class TinkoffBrokerServer:
                     uLogger.info(f"🌐 User data report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
 
         return view
+
+
+def _KeepAccountBearer(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    """Supply explicit Requests auth so .netrc cannot replace the CLI account token."""
+
+    return request
+
+
+def _AccountDetails(item: dict[str, str]) -> dict[str, str]:
+    """Translate a listed account or the verified CLI row into report fields."""
+
+    kind = item.get("type") or "—"
+    opened = item.get("openedDate")
+    closed = item.get("closedDate")
+
+    # Check before isoparse drops sub-microsecond precision.
+    if closed and re.fullmatch(r"1970-01-01T00:00:00(?:\.0{1,9})?(?:Z|\+00:00)", closed):
+        closed = None
+
+    return {
+        "type": TKS_ACCOUNT_TYPES.get(kind, kind),
+        "name": item["name"] if item.get("name") is not None else "—",
+        "status": TKS_ACCOUNT_STATUSES.get(item["status"], item["status"]),
+        "opened": isoparse(opened).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if opened else "—",
+        "closed": isoparse(closed).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if closed else "—",
+        "access": TKS_ACCESS_LEVELS.get(item["accessLevel"], item["accessLevel"]),
+    }
 
 
 class InvalidDateRange(ValueError):
@@ -6100,6 +6163,18 @@ class Args:
         """Return None for a command-line option omitted by the caller."""
 
         return None
+
+
+class _AccountSelector(Action):
+    """Reject repeated IDs without echoing either value in the error."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        """Require one unambiguous account selector before constructing the client."""
+
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error("Specify --account-id only once.")
+
+        setattr(namespace, self.dest, values)
 
 
 class _SingleArgument(Action):
@@ -6360,7 +6435,7 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
     parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox for all requests (requires a Sandbox token).")
     parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://developer.tbank.ru/invest/intro/intro/token")
-    parser.add_argument("--account-id", type=str, default=None, help="Option: string with an user numeric account ID in Tinkoff Broker. It can be found in any broker's reports (see the contract number). Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.")
+    parser.add_argument("--account-id", action=_AccountSelector, type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
 
     parser.add_argument("--ticker", "-t", type=str, help="Option: instrument's ticker, e.g. `IBM`, `YNDX`, `GOOGL` etc. Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR`.")
     parser.add_argument("--figi", "-f", type=str, help="Option: instrument's FIGI, e.g. `BBG006L8G4H1` (for `YNDX`).")
@@ -6430,7 +6505,7 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--close-all", "--cancel-all", action=_SingleArgument, type=str, nargs="*", help="Action: close all available (not blocked) opened trades and orders, excluding for currencies. Also you can select one or more keywords case insensitive to specify trades type: `orders`, `shares`, `bonds`, `etfs` and `futures`, but not `currencies`. Currency positions you must closes manually using `--buy`, `--sell`, `--close-trade` or `--close-trades` operations. If the `--close-all` key present with the `--ticker` or `--figi` keys, then positions and all open limit and stop orders for the specified instrument are closed.")
 
     parser.add_argument("--limits", "--withdrawal-limits", "-w", action="store_true", help="Action: show table of funds available for withdrawal for current `accountId`. You can change `accountId` with the key `--account-id`. Also, you can define `--output` key to save this information to file, default: `limits.md`.")
-    parser.add_argument("--user-info", "-u", action="store_true", help="Action: show all available user's data (`accountId`s, common user information, margin status and tariff connections limit). Also, you can define `--output` key to save this information to file, default: `user-info.md`.")
+    parser.add_argument("--user-info", "-u", action="store_true", help="Show user information, the selected account's margin status and tariff limits. Use --output to change the default user-info.md file.")
     parser.add_argument("--account", "--accounts", "-a", action="store_true", help="Action: show simple table with all available user accounts. Also, you can define `--output` key to save this information to file, default: `accounts.md`.")
 
     cmdArgs = parser.parse_args()
@@ -6554,6 +6629,11 @@ def DebugWrapper(args: Args | Namespace) -> int:
 
             return exit_code
 
+        except AccountSelectionError as error:
+            print(error.selection.notice, file=sys.stderr)
+
+            return 255
+
         finally:
             finish = datetime.now(tzutc())
             uLogger.debug("🕒 TKSBrokerAPI Platform work duration: [%s]", finish - start)
@@ -6566,6 +6646,53 @@ def DebugWrapper(args: Args | Namespace) -> int:
 
     finally:
         uLog._EndCommand(log_token)
+
+
+def _BindReadAccount(trader: TinkoffBrokerServer, args: Args | Namespace) -> dict[str, str]:
+    """Verify one account for a selected report. Never grant a trading command this binding."""
+
+    environment = Environment.SANDBOX if args.sandbox else Environment.LIVE
+    requested = args.account_id if args.account_id is not None else os.environ.get("TKS_ACCOUNT_ID")
+
+    try:
+        payload = trader._DiscoverAccounts(environment)
+        directory = DecodeAccounts(payload, environment=environment, observed_at=_datetime.now(UTC))
+
+    except Exception:
+        # A transport exception or malformed provider message may contain private data.
+        directory = None
+
+    selection = ResolveAccount(directory, provider="t-invest", environment=environment, account_id=requested)
+
+    if selection.account is None:
+        raise AccountSelectionError(selection)
+
+    trader.accountId = selection.account.account_id
+    trader._cli_account_read = True
+
+    if selection.notice:
+        print(selection.notice, file=sys.stderr)
+
+    rows = cast(list[dict[str, str]], payload["accounts"])
+
+    return next(row for row in rows if row["id"] == trader.accountId)
+
+
+def _OverviewCommand(args: Args | Namespace) -> tuple[str, str] | None:
+    """Preserve the historical priority and output path for the first selected overview."""
+
+    for selected, details, filename in (
+        (args.overview, "full", "overviewFile"),
+        (args.overview_digest, "digest", "overviewDigestFile"),
+        (args.overview_positions, "positions", "overviewPositionsFile"),
+        (args.overview_orders, "orders", "overviewOrdersFile"),
+        (args.overview_analytics, "analytics", "overviewAnalyticsFile"),
+        (args.overview_calendar, "calendar", "overviewBondsCalendarFile"),
+    ):
+        if selected:
+            return details, filename
+
+    return None
 
 
 def _RunLegacyCommand(args: Args | Namespace) -> int:
@@ -6732,50 +6859,27 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
                 trader.GetListOfPrices(instruments=args.prices, show=True)  # WARNING: too long wait for a lot of instruments prices
 
-            elif args.overview:
+            elif (overview := _OverviewCommand(args)) is not None:
+                details, filename = overview
+                _BindReadAccount(trader, args)
+
                 if args.output is not None:
-                    trader.overviewFile = args.output
+                    setattr(trader, filename, args.output)
 
-                trader.Overview(show=True, details="full")
-
-            elif args.overview_digest:
-                if args.output is not None:
-                    trader.overviewDigestFile = args.output
-
-                trader.Overview(show=True, details="digest")
-
-            elif args.overview_positions:
-                if args.output is not None:
-                    trader.overviewPositionsFile = args.output
-
-                trader.Overview(show=True, details="positions")
-
-            elif args.overview_orders:
-                if args.output is not None:
-                    trader.overviewOrdersFile = args.output
-
-                trader.Overview(show=True, details="orders")
-
-            elif args.overview_analytics:
-                if args.output is not None:
-                    trader.overviewAnalyticsFile = args.output
-
-                trader.Overview(show=True, details="analytics")
-
-            elif args.overview_calendar:
-                if args.output is not None:
-                    trader.overviewBondsCalendarFile = args.output
-
-                trader.Overview(show=True, details="calendar")
+                trader.Overview(show=True, details=details)
 
             elif args.deals is not None:
                 if args.output is not None:
                     trader.reportFile = args.output
 
                 if 0 <= len(args.deals) < 3:
+                    start = args.deals[0] if args.deals else None
+                    end = args.deals[1] if len(args.deals) == 2 else None
+                    _QueryDates(start, end)
+                    _BindReadAccount(trader, args)
                     trader.Deals(
-                        start=args.deals[0] if len(args.deals) >= 1 else None,
-                        end=args.deals[1] if len(args.deals) == 2 else None,
+                        start=start,
+                        end=end,
                         show=True,  # Always show deals report in console
                         showCancelled=not args.no_cancelled,  # If --no-cancelled key then remove cancelled operations from the deals report. False by default.
                     )
@@ -6940,18 +7044,24 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     trader.CloseAll(*args.close_all)
 
             elif args.limits:
+                _BindReadAccount(trader, args)
+
                 if args.output is not None:
                     trader.withdrawalLimitsFile = args.output
 
                 trader.OverviewLimits(show=True)
 
             elif args.user_info:
+                selected = _BindReadAccount(trader, args)
+
                 if args.output is not None:
                     trader.userInfoFile = args.output
 
-                trader.OverviewUserInfo(show=True)
+                trader._UserInfo(show=True, only_files=False, selected=selected)
 
             elif args.account:
+                trader._cli_account_read = True
+
                 if args.output is not None:
                     trader.userAccountsFile = args.output
 
@@ -6963,6 +7073,9 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
             if trader._order_submission_failed is True:
                 exitCode = 1
+
+    except AccountSelectionError:
+        raise
 
     except Exception as error:
         # Configuration and transport exceptions may contain credentials, even without --more.

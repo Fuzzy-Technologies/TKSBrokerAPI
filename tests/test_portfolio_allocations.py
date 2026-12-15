@@ -67,6 +67,10 @@ def Client(tmp_path, monkeypatch, cash, missing=(), shares=0, mixed=False):
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", Mock(side_effect=AssertionError("Unexpected broker call")))
     Path("cache.json").write_text(json.dumps(catalogue), encoding="utf-8")
     client = broker.TinkoffBrokerServer(token="fake", accountId="fixture", defaultCache="cache.json", sandbox=True)
+    monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
+    client._DiscoverAccounts = Mock(return_value={"accounts": [{
+        "id": "fixture", "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY",
+    }]})
     cash_value = sum(units * rate for _, _, units, rate in cash)
     client.RequestPortfolio = Mock(return_value={
         "positions": positions, "totalAmountCurrencies": Amount(cash_value), "totalAmountShares": Amount(shares),

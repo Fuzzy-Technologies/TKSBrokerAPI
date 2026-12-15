@@ -2,7 +2,9 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
 import requests
 
 SANDBOX = "https://sandbox-invest-public-api.tbank.ru/rest"
@@ -10,7 +12,7 @@ PREFIX = SANDBOX + "/tinkoff.public.invest.api.contract.v1."
 ACCOUNT = {"accountId": "fixture-account"}
 
 
-def Payload(method):
+def Payload(method: str) -> Any:
     """Read an independent copy so that mutations never change subsequent responses."""
 
     source = Path(__file__).with_name("fixtures") / "tinvest_unary.json"
@@ -18,22 +20,35 @@ def Payload(method):
     return json.loads(source.read_text(encoding="utf-8"))[method]
 
 
-def Record(monkeypatch, payload, *, status=200, headers=None):
+def AccountList(*identifiers: str) -> dict[str, list[dict[str, str]]]:
+    """Create a token directory of open, read-only synthetic accounts."""
+
+    return {"accounts": [
+        {"id": account_id, "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY"}
+        for account_id in identifiers
+    ]}
+
+
+def Record(
+    monkeypatch: pytest.MonkeyPatch, payload: object, *, status: int = 200,
+    headers: dict[str, str] | None = None, directory: object = None,
+) -> list[requests.PreparedRequest]:
     """Replace the last HTTP boundary and record every prepared request before returning a fixture."""
 
-    captured = []
+    captured: list[requests.PreparedRequest] = []
 
-    def Send(adapter, request, **kwargs):
-        """Return the same synthetic response for every attempt, including unexpected retries."""
+    def Send(adapter: object, request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
+        """Serve the directory only for its own route, recording every attempt."""
 
         captured.append(request)
         response = requests.Response()
         response.request = request
-        response.url = request.url
+        response.url = request.url or ""
         response.status_code = status
         response.headers.update(headers or {})
         response.headers["Content-Type"] = "application/json"
-        response._content = json.dumps(payload).encode("utf-8")
+        discovery = directory is not None and response.url.endswith(".UsersService/GetAccounts")
+        response._content = json.dumps(directory if discovery else payload).encode("utf-8")
         response._content_consumed = True
 
         return response

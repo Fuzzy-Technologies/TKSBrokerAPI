@@ -10,7 +10,7 @@ import pytest
 import tksbrokerapi
 
 CORE = (
-    "client", "configuration", "connectors.contract", "buying_power", "execution", "ledger", "projections",
+    "client", "configuration", "connectors.contract", "account_discovery", "buying_power", "execution", "ledger", "projections",
 )
 INFRASTRUCTURE = (
     "socket", "socketserver", "ssl", "ftplib", "smtplib", "imaplib", "poplib",
