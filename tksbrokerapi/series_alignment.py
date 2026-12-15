@@ -138,6 +138,9 @@ class CandleBar:
         if end <= start:
             raise ValueError("a candle interval must have positive duration")
 
+        if source_at < end:
+            raise ValueError("a complete candle cannot be observed before its interval ends")
+
         if type(self.session) is not SessionKind:
             raise TypeError("a candle requires an exact session kind")
 

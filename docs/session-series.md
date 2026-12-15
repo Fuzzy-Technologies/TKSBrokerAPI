@@ -6,6 +6,10 @@ the canonical instrument, native quotation and volume units, sparse indexes,
 source timestamps and revisions. Its half-open `Intervals` can be passed to
 `DealsSeriesInput` from the `deals.series` projection.
 
+A complete candle must be observed at or after its closing instant. Evidence
+timestamped before the interval ends is contradictory and fails closed before
+deduplication or correction ordering.
+
 ```pycon
 >>> from datetime import UTC, date, datetime, timedelta
 >>> from decimal import Decimal

@@ -296,6 +296,7 @@ def test_RejectAmbiguousSessionAndForeignIdentityOrUnits() -> None:
     lambda: replace(Bar(1, AT, AT + MINUTE), low=Quotation(103, "RUB")),
     lambda: replace(Bar(1, AT, AT + MINUTE), high=Quotation(100, "USD")),
     lambda: replace(Bar(1, AT, AT + MINUTE), source_at=datetime(2026, 12, 15, 8)),
+    lambda: replace(Bar(1, AT, AT + MINUTE), source_at=AT + MINUTE - timedelta(microseconds=1)),
 ])
 def test_RejectIncompleteMalformedOrMixedUnitCandle(build: Callable[[], object]) -> None:
     """Reject malformed evidence before it reaches interval assignment."""
@@ -342,9 +343,10 @@ def _ForgedBar(**changes: object) -> CandleBar:
     _ForgedBar(complete=False),
     _ForgedBar(source=""),
     _ForgedBar(volume=Decimal("NaN")),
+    _ForgedBar(source_at=AT),
 ])
 def test_RejectLowLevelMalformedCandleShell(bar: CandleBar) -> None:
-    """Revalidate complete/source/volume fields even on an exact forged shell."""
+    """Revalidate complete/source/clock/volume fields even on an exact forged shell."""
 
     with pytest.raises(ValueError):
         AlignCandles(
