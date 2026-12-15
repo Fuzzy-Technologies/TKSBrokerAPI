@@ -1,6 +1,7 @@
 include CHANGELOG.md
 include docs/ru/CHANGELOG.md
 include README.md
+include PACKAGE_README.md
 include docs/1.x/README.md
 include docs/1.x/README_RU.md
 include LICENSE

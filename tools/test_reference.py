@@ -1,0 +1,171 @@
+"""Exercise the API preview checks without a pdoc or broker installation."""
+
+import re
+import shutil
+import subprocess
+from contextlib import ExitStack
+from pathlib import Path
+
+import PDocBuilder as builder
+import pytest
+
+
+def test_ImportBuilderAsModule() -> None:
+    """Keep the builder importable through the tools package as well as by script path."""
+
+    from tools import PDocBuilder
+
+    assert PDocBuilder.ROOT == builder.ROOT, "The module import changed the source directory"
+
+
+def test_LegacyGuideTopics() -> None:
+    """Keep the paired 1.x inventories and their local contents links intact during the 2.0 migration."""
+
+    outlines = []
+
+    for name in ("README.md", "README_RU.md"):
+        text = (builder.DOCS / "1.x" / name).read_text(encoding="utf-8")
+        # Example reports have their own Markdown headings inside code blocks.
+        prose = re.sub(r"^```.*?^```[^\n]*", "", text, flags=re.MULTILINE | re.DOTALL)
+        headings = re.findall(r"^(#{2,}) (.+)$", prose, flags=re.MULTILINE)
+        contents = re.findall(r"\[([^\]]+)\]\(#([^)]+)\)", prose.partition("\n## ")[0])
+        titles = [title for _, title in headings]
+        assert len(headings) >= 38 and len(contents) >= 30, f"Missing legacy topics in {name}"
+
+        for label, fragment in contents:
+            assert titles.count(label) == 1, f"Missing or ambiguous topic in {name}: {label}"
+            assert fragment.casefold() == label.casefold().replace(" ", "-"), f"Stale link in {name}: {fragment}"
+
+        outlines.append(([level for level, _ in headings], [titles.index(label) for label, _ in contents]))
+
+    assert outlines[0] == outlines[1], "English and Russian guide topics no longer correspond"
+
+
+def test_ClassScopedAnnotations() -> None:
+    """Keep distinct PEP 695 parameters local and remove temporary names even after a failed build."""
+
+    class First[Row]:
+        """One source of a forward reference."""
+
+    class Second[Row]:
+        """An independent source using the same parameter name."""
+
+    with pytest.raises(ValueError, match="Cannot shadow"), ExitStack() as stack:
+        builder._BindTypeParameters(stack, First, Second)
+        assert First.Row is First.__type_params__[0], "pdoc cannot resolve the first class's type parameter"
+        assert Second.Row is Second.__type_params__[0], "The second class received a foreign parameter"
+        builder._BindTypeParameters(stack, First)
+
+    assert not hasattr(First, "Row") and not hasattr(Second, "Row"), "Temporary type names survived rendering"
+
+
+def test_NestedModuleLinks(tmp_path: Path) -> None:
+    """Follow relative pages and decoded fragments from either edition, ignoring external links and comments."""
+
+    nested = tmp_path / "ru" / "domain"
+    nested.mkdir(parents=True)
+    (tmp_path / "market.html").write_text('<section id="Market.Read"></section>', encoding="utf-8")
+    (nested / "data.html").write_text(
+        '<a href="../../market.html?lang=en#Market%2ERead">Read</a>'
+        '<a href="https://example.invalid/data">External</a><!-- <img src="stale.svg"> -->',
+        encoding="utf-8",
+    )
+    (nested / "guide.md").write_text(
+        "[Read][market]\n\n[market]: ../../market.html#Market.Read\n\n"
+        "<!-- [Comment](missing.md) -->\n\n"
+        "`[Inline example](missing.md)`\n\n"
+        "```markdown\n[Fenced example](missing.md)\n```\n",
+        encoding="utf-8",
+    )
+    builder._CheckLinks(tmp_path)
+
+
+def test_OfflineDesignLinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Include the decision index, facade ADR and referenced guides with nested API links."""
+
+    docs = tmp_path / "source"
+    (docs / "adr").mkdir(parents=True)
+    (docs / "architecture.md").write_text("[Facade](adr/0008-broker-facade.md)", encoding="utf-8")
+    (docs / "adr" / "README.md").write_text("[Facade](0008-broker-facade.md)", encoding="utf-8")
+    (docs / "adr" / "0008-broker-facade.md").write_text(
+        "[Client lifecycle](../client-lifecycle.md) · [Operation](../connector-contract.md)", encoding="utf-8",
+    )
+    (docs / "client-lifecycle.md").write_text("# Owning a connector session", encoding="utf-8")
+    (docs / "connector-contract.md").write_text(
+        "[Adapter](../tksbrokerapi/connectors/tinvest/portfolio.py)", encoding="utf-8",
+    )
+    monkeypatch.setattr(builder, "DOCS", docs)
+    preview = tmp_path / "preview"
+    adapter = preview / "tksbrokerapi" / "connectors" / "tinvest" / "portfolio.html"
+    adapter.parent.mkdir(parents=True)
+    adapter.touch()
+
+    builder._CopyDesign(preview / "docs")
+
+    assert (preview / "docs" / "adr" / "README.md").is_file(), "The offline preview lost its decision index"
+    builder._CheckLinks(preview)
+
+
+def test_LanguageSwitchFollowsTheSelectedMember() -> None:
+    """Run the actual template script against browser URL semantics and simulated navigation events."""
+
+    node = shutil.which("node")
+
+    if node is None:
+        pytest.skip("The language switch script requires Node.js")
+
+    template = (builder.DOCS / "templates/module.html.jinja2").read_text(encoding="utf-8")
+    script = template.partition('<script id="language-anchor">')[2].partition("</script>")[0]
+    setup = """
+const assert = require("node:assert/strict");
+const link = new URL("file:///preview/ru/domain/market.html");
+const events = {};
+const listen = (event, handler) => events[event] = handler;
+const document = {currentScript: {previousElementSibling: link}, addEventListener: listen};
+const window = {location: new URL("file:///preview/domain/market.html#Market.Read"), addEventListener: listen};
+"""
+    checks = """
+assert.equal(link.href, "file:///preview/ru/domain/market.html#Market.Read");
+window.location.hash = "#Market.Enrich";
+events.hashchange();
+assert.equal(link.hash, "#Market.Enrich");
+window.location.hash = "";
+events.input();
+assert.equal(link.href, "file:///preview/ru/domain/market.html");
+"""
+    subprocess.run([node, "-e", setup + script + checks], check=True, timeout=10)
+
+
+@pytest.mark.parametrize(("file", "content", "problem"), [
+    ("market.html", '<a href="#Missing">Read</a>', "Unknown API anchor"),
+    ("market.html", '<img src="missing.svg">', "Missing local target"),
+    ("market.html", '<h6 id="returns">A</h6><h6 id="returns">B</h6>', "Duplicate HTML anchor"),
+    ("market.html", '<a href="../%2E%2E/secret.txt">Outside</a>', "Missing local target"),
+    ("architecture.md", "[Design](adr/missing.md)", "Missing local target"),
+    ("migration.md", "[API](market.html#OldName)", "Unknown API anchor"),
+    ("migration.md", "[API][ref]\n\n[ref]: market.html#OldName", "Unknown API anchor"),
+])
+def test_BrokenPreviewLinks(tmp_path: Path, file: str, content: str, problem: str) -> None:
+    """A missing file or stale HTML fragment must prevent replacement of the good preview."""
+
+    (tmp_path / "secret.txt").touch()
+    directory = tmp_path / "preview" / "ru"
+    directory.mkdir(parents=True)
+    (directory / "market.html").touch()
+    (directory / file).write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=problem):
+        builder._CheckLinks(directory.parent)
+
+
+def test_MissingPrivateDocstring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An omitted helper still requires a source docstring even without a public anchor."""
+
+    package = tmp_path / "example"
+    package.mkdir()
+    (package / "data.py").write_text("def _Read():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "PACKAGE", package)
+
+    with pytest.raises(ValueError, match="Missing source docstrings: .*#_Read"):
+        builder._CheckCoverage(tmp_path)

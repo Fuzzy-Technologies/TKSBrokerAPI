@@ -8,6 +8,11 @@
 {% set title = "Справочник Python API" if ru else "Python API reference" %}
 
 {% block title %}{{ module.modulename }} · {{ title }}{% endblock %}
+{# Give repeated Parameters, Returns and Raises headings a stable per-member target. #}
+{% macro docstring(var) %}
+    {{ default_docstring(var) | replace('<h6 id="', ('<h6 id="' | safe) ~ var.qualname ~ '-') }}
+{% endmacro %}
+
 {% block head %}
     {{ super() }}
     <link rel="alternate" hreflang="{{ other }}" href="{{ alternate }}">
@@ -22,6 +27,19 @@
     <p>
         <a href="{{ root }}tksbrokerapi.html">{{ title }}</a> ·
         <a href="{{ alternate }}" lang="{{ other }}" hreflang="{{ other }}">{{ "English" if ru else "Русский" }}</a>
+        <script id="language-anchor">
+            (() => {
+                const link = document.currentScript.previousElementSibling;
+                function SyncLanguageLink() {
+                    link.hash = window.location.hash;
+                }
+                SyncLanguageLink();
+                window.addEventListener("hashchange", SyncLanguageLink);
+                window.addEventListener("pageshow", SyncLanguageLink);
+                // pdoc clears the fragment with replaceState when a search starts.
+                document.addEventListener("input", SyncLanguageLink);
+            })();
+        </script>
     </p>
     <ul>
         <li><a href="{{ docs }}{{ 'ru/' if ru else '' }}migration.md">{{ "Переход на 2.0" if ru else "Migrate to 2.0" }}</a></li>
@@ -32,7 +50,7 @@
 
 {% block search_box %}
     {% if ru %}
-        {{ super() | replace('Search...', 'Поиск по API…') | replace('aria-label="search"', 'aria-label="Поиск по API"') }}
+        {{ super() | replace('Search...', 'Поиск по API…') | replace('aria-label="search"', 'aria-label="Поиск по API"' | safe) }}
     {% else %}
         {{ super() }}
     {% endif %}
@@ -59,12 +77,17 @@
                     through a provider-neutral interface. Use the same snapshot for multiple reports without another broker request.</p>
             {% endif %}
             <h2>{{ "С чего начать" if ru else "Where to start" }}</h2>
+            {% set portfolio = 'tksbrokerapi/tinvest.html#TInvest.ReadPortfolio' if 'tksbrokerapi.tinvest' in all_modules else 'tksbrokerapi/connectors/tinvest/portfolio.html#OpenTInvestPortfolio' %}
             <ul>
-                <li><a href="tksbrokerapi/connectors/tinvest/portfolio.html#OpenTInvestPortfolio">{{ "Получить портфель Т-Инвестиций" if ru else "Read a T-Invest portfolio" }}</a></li>
+                <li><a href="{{ portfolio }}">{{ "Получить портфель Т-Инвестиций" if ru else "Read a T-Invest portfolio" }}</a></li>
                 <li><a href="tksbrokerapi/connectors/contract.html#PortfolioSnapshot">{{ "Проверить позиции в портфеле" if ru else "Inspect portfolio positions" }}</a></li>
                 <li><a href="tksbrokerapi/presentation/renderers.html#Renderers">{{ "Выбрать формат отчёта" if ru else "Choose a report format" }}</a></li>
                 <li><a href="tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer">{{ "Продолжить работу с клиентом 1.x" if ru else "Use the existing 1.x client interface" }}</a></li>
             </ul>
+        </section>
+        <section class="engineering-reference">
+            <h2>{{ "Инженерные материалы" if ru else "Engineering reference" }}</h2>
+            <p><a href="{{ docs }}adr/README.md" hreflang="en">{{ "Архитектурные решения" if ru else "Architecture decision records" }}</a>{{ " (на английском)" if ru else "" }}</p>
         </section>
     {% else %}
         {{ super() }}

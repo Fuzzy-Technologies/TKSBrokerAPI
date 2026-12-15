@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tksbrokerapi"
-dynamic = ["version", "dependencies", "optional-dependencies"]
+dynamic = ["version", "readme", "urls", "dependencies", "optional-dependencies"]
 requires-python = ">=3.14"
 description = "Python trading platform and CLI with a provider-neutral portfolio interface and a T-Invest REST client."
 authors = [{name = "Timur Gilmullin", email = "tim55667757@gmail.com"}]
@@ -22,33 +22,6 @@ classifiers = [
     "Natural Language :: English",
     "Programming Language :: Python :: 3",
 ]
-
-[project.readme]
-content-type = "text/markdown"
-text = """
-![TKSBrokerAPI Logo](https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/ce324ca5ea63cd8f36704f071a0141e5c69a0072/docs/media/TKSBrokerAPI-Logo-neon.png)
-
-*By [Fuzzy Technologies](https://fuzzy-technologies.com/)*
-
-**English documentation**
-
-- [Moving from 1.6 to 2.0 with offline examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ce324ca5ea63cd8f36704f071a0141e5c69a0072/docs/migration.md)
-- [Project overview and 1.6 quick start](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ce324ca5ea63cd8f36704f071a0141e5c69a0072/README.md)
-- [Published 1.x API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ce324ca5ea63cd8f36704f071a0141e5c69a0072/CHANGELOG.md)
-
-**Документация на русском**
-
-- [Переход с 1.6 на 2.0 с примерами без подключения к брокеру](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ce324ca5ea63cd8f36704f071a0141e5c69a0072/docs/ru/migration.md)
-- [Руководство и примеры для 1.x](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ce324ca5ea63cd8f36704f071a0141e5c69a0072/docs/1.x/README_RU.md)
-- [Справочник API 1.x на английском](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
-- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ce324ca5ea63cd8f36704f071a0141e5c69a0072/docs/ru/CHANGELOG.md)
-"""
-
-[project.urls]
-Homepage = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ce324ca5ea63cd8f36704f071a0141e5c69a0072/README.md"
-Source = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI"
-Releases = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases"
 
 [project.scripts]
 tksbrokerapi = "tksbrokerapi.TKSBrokerAPI:Main"

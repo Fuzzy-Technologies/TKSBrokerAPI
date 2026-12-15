@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # Author: Timur Gilmullin
 
 """Build the English and Russian Python API references with `python tools/PDocBuilder.py`."""
@@ -8,12 +7,17 @@ import logging
 import re
 import sys
 from collections.abc import Iterator
-from contextlib import chdir
+from contextlib import ExitStack, chdir
+from html.parser import HTMLParser
 from pathlib import Path
 from shutil import copyfile, copytree
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote, urlsplit
 
-import pdoc
+if __package__:
+    from .CheckPackageDocs import ParseMarkdownNavigation
+else:
+    from CheckPackageDocs import ParseMarkdownNavigation
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "tksbrokerapi"
@@ -21,8 +25,24 @@ DOCS = ROOT / "docs"
 OUTPUT = ROOT / ".artifacts" / "api-reference"
 
 
+def _BindTypeParameters(stack: ExitStack, *owners: type) -> None:
+    """Expose class-scoped type parameters to pdoc's string annotation resolver only while rendering."""
+
+    for owner in owners:
+        for parameter in owner.__type_params__:
+            name = parameter.__name__
+
+            if hasattr(owner, name):
+                raise ValueError(f"Cannot shadow {owner.__qualname__}.{name} in the API reference")
+
+            setattr(owner, name, parameter)
+            stack.callback(delattr, owner, name)
+
+
 def Main() -> None:
     """Render the checked-out package with the repository's pdoc templates."""
+
+    import pdoc
 
     sys.path[:0] = [str(ROOT), str(PACKAGE)]
     pdoc.render.configure(
@@ -35,11 +55,18 @@ def Main() -> None:
     # The 1.x logger opens a file on import. Keep it outside the source tree.
     OUTPUT.parent.mkdir(exist_ok=True)
 
-    with TemporaryDirectory(dir=OUTPUT.parent) as work_dir, chdir(work_dir):
+    with TemporaryDirectory(dir=OUTPUT.parent) as work_dir, chdir(work_dir), ExitStack() as stack:
         log_dir = Path.cwd()
         reference = log_dir / "docs"
 
         try:
+            from tksbrokerapi.client import BrokerClient
+            from tksbrokerapi.connectors.tinvest.mapping import InstrumentCatalogue
+            from tksbrokerapi.domain.market import MarketReads
+
+            # pdoc 16 evaluates annotations from __init__ and forward references in the class dictionary.
+            _BindTypeParameters(stack, BrokerClient, InstrumentCatalogue, MarketReads)
+
             for language, destination in (("en", reference), ("ru", reference / "ru")):
                 pdoc.render.env.globals["reference_language"] = language
                 pdoc.pdoc(PACKAGE, r"!tksbrokerapi\._version$", output_directory=destination)
@@ -48,6 +75,7 @@ def Main() -> None:
             _CopyGuides(reference)
             _CheckCoverage(reference)
             _CheckNavigation(reference)
+            _CheckLinks(reference)
             _InstallPreview(reference)
 
         finally:
@@ -62,7 +90,8 @@ def _CopyGuides(reference: Path) -> None:
 
     files = (
         "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/1.x/README.md", "docs/1.x/README_RU.md",
-        "docs/architecture.md", "docs/compatibility-policy.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
+        "docs/compatibility-policy.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
+        "tests/test_connector_contract.py",
     )
 
     for name in files:
@@ -72,18 +101,37 @@ def _CopyGuides(reference: Path) -> None:
 
     copytree(DOCS / "media", reference / "docs" / "media")
 
+    _CopyDesign(reference / "docs")
+
     for language in ("", "ru"):
         guide = DOCS / language / "migration.md"
         text = guide.read_text(encoding="utf-8")
         page = Path(language) / "tksbrokerapi.html"
-        source_link = (OUTPUT / page).relative_to(guide.parent, walk_up=True).as_posix()
+        source_link = PACKAGE.relative_to(guide.parent, walk_up=True).as_posix()
+        local_page = (OUTPUT / page).relative_to(ROOT).as_posix()
         target = reference / "docs" / language / "migration.md"
         preview_link = (reference / page).relative_to(target.parent, walk_up=True).as_posix()
 
-        if f"({source_link})" not in text:
+        links, _ = ParseMarkdownNavigation(text)
+
+        if source_link not in links or f"`{local_page}`" not in text:
             raise ValueError(f"Missing API reference in {guide}")
 
-        target.write_text(text.replace(f"({source_link})", f"({preview_link})"), encoding="utf-8")
+        target.write_text(text.replace(f"]({source_link})", f"]({preview_link})"), encoding="utf-8")
+
+
+def _CopyDesign(destination: Path) -> None:
+    """Keep the design and its decisions connected to the generated module pages."""
+
+    guides = [DOCS / name for name in ("architecture.md", "client-lifecycle.md", "connector-contract.md")]
+    guides.extend(sorted((DOCS / "adr").glob("*.md")))
+
+    for guide in guides:
+        text = guide.read_text(encoding="utf-8")
+        target = destination / guide.relative_to(DOCS)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        text = re.sub(r"(\]\((?:\.\./)+tksbrokerapi/(?:\w+/)*\w+)\.py\)", r"\1.html)", text)
+        target.write_text(text, encoding="utf-8")
 
 
 def _InstallPreview(reference: Path) -> None:
@@ -191,7 +239,7 @@ def _CheckCoverage(reference: Path) -> None:
     sys.stdout.write(f"API anchors in both languages: {summary}. Missing source docstrings: {len(undocumented)}.\n")
 
     if undocumented:
-        sys.stdout.write("\n".join(undocumented) + "\n")
+        raise ValueError("Missing source docstrings: " + ", ".join(undocumented))
 
     if missing := groups["public"] - covered:
         raise ValueError("Missing public API anchors in English or Russian: " + ", ".join(sorted(missing)))
@@ -225,12 +273,14 @@ def _CheckNavigation(reference: Path) -> None:
         docs = reference / "docs"
         guide = docs / directory.relative_to(reference) / "migration.md"
         guide_text = guide.read_text(encoding="utf-8")
+        guide_links, guide_images = ParseMarkdownNavigation(guide_text)
         notes = (docs / "ru" if directory == russian else reference) / "CHANGELOG.md"
         graphic = docs / "media" / "TKSBrokerAPI-architecture.svg"
         manual = docs / "1.x" / ("README_RU.md" if directory == russian else "README.md")
+        decisions = docs / "adr" / "README.md"
         api = (directory / "tksbrokerapi.html").relative_to(guide.parent, walk_up=True).as_posix()
 
-        if f"({api})" not in guide_text:
+        if api not in guide_links:
             raise ValueError(f"Missing API reference in {guide}")
 
         for target in (notes, graphic, guide, manual):
@@ -239,12 +289,74 @@ def _CheckNavigation(reference: Path) -> None:
             if not target.is_file() or f'href="{link}"' not in landing:
                 raise ValueError(f"Missing {link} in the API reference for {guide}")
 
-            if target in (notes, graphic) and f"({target.relative_to(guide.parent, walk_up=True).as_posix()})" not in guide_text:
+        engineering = landing.partition('<section class="engineering-reference">')[2].partition("</section>")[0]
+        decision_link = decisions.relative_to(directory, walk_up=True).as_posix()
+
+        if not decisions.is_file() or f'href="{decision_link}" hreflang="en"' not in engineering:
+            raise ValueError(f"Missing English architecture decision records in the engineering section for {guide}")
+
+        for target, targets in ((notes, guide_links), (graphic, {src for _, src in guide_images})):
+            if target.relative_to(guide.parent, walk_up=True).as_posix() not in targets:
                 raise ValueError(f"Missing {target.name} in {guide}")
 
-        for target, anchor in re.findall(r'href="(tksbrokerapi/[^"]+\.html)#([^"]+)"', landing):
-            if f'id="{anchor}"' not in (directory / target).read_text(encoding="utf-8"):
-                raise ValueError(f"Unknown API reference {target}#{anchor}")
+
+class _PageLinks(HTMLParser):
+    """Collect actual HTML targets and links, excluding script text and commented markup."""
+
+    def __init__(self, path: Path) -> None:
+        """Track the navigation of one generated module."""
+
+        super().__init__()
+        self.path = path
+        self.anchors: set[str] = set()
+        self.links: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Include image and stylesheet paths as well as documentation links."""
+
+        for name, value in attrs:
+            if name == "id" and value:
+                if value in self.anchors:
+                    raise ValueError(f"Duplicate HTML anchor in {self.path}: {value}")
+
+                self.anchors.add(value)
+
+            elif name in ("src", "href") and value:
+                self.links.add(value)
+
+
+def _CheckLinks(reference: Path) -> None:
+    """Check local HTML fragments and the files linked by API pages and Markdown guides."""
+
+    anchors = {}
+    links = {}
+
+    for path in reference.rglob("*.html"):
+        page = _PageLinks(path.relative_to(reference))
+        page.feed(path.read_text(encoding="utf-8"))
+        page.close()
+        anchors[path] = page.anchors
+        links[path] = page.links
+
+    for path in reference.rglob("*.md"):
+        guide_links, guide_images = ParseMarkdownNavigation(path.read_text(encoding="utf-8"))
+        links[path] = guide_links | {src for _, src in guide_images}
+
+    for path, urls in sorted(links.items()):
+        for url in sorted(urls):
+            parts = urlsplit(url)
+
+            if parts.scheme or parts.netloc:
+                continue
+
+            target = (path.parent / unquote(parts.path)).resolve() if parts.path else path
+            fragment = unquote(parts.fragment)
+
+            if not target.is_relative_to(reference) or not target.exists():
+                raise ValueError(f"Missing local target in {path.relative_to(reference)}: {url}")
+
+            if target.suffix == ".html" and fragment and fragment not in anchors.get(target, set()):
+                raise ValueError(f"Unknown API anchor in {path.relative_to(reference)}: {url}")
 
 
 if __name__ == "__main__":
