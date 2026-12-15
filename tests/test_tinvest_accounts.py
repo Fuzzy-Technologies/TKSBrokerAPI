@@ -123,6 +123,9 @@ def test_InvalidNeighbour(changes: dict[str, object]) -> None:
 
 @pytest.mark.parametrize("row", [
     dict(READ, openedDate="2026-01-01X12:00:00Z"),
+    dict(READ, openedDate="2026-01-01T24:00:00Z"),
+    dict(READ, closedDate="1969-12-31T24:00:00Z"),
+    dict(CLOSED, closedDate="2026-01-01T24:00:00.000000001Z"),
     dict(READ, openedDate="2026-01-01T12:00:00.1234567890Z"),
     dict(READ, openedDate="2030-01-01T12:00:00Z"),
     dict(READ, openedDate="2026-12-15T10:00:00.000000001Z"),
