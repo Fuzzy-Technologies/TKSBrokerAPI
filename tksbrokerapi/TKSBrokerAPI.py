@@ -122,7 +122,7 @@ if packageDir not in sys.path:
     sys.path.insert(0, packageDir)
 
 # Local application imports:
-from tksbrokerapi.connectors.tinvest.bond_enrichment import CheckBondSource, EnrichBond
+from tksbrokerapi.connectors.tinvest.bond_enrichment import CheckBondSource, DecodeBondMoney, EnrichBond, MatchesBond
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice
@@ -176,10 +176,15 @@ def _BankTrustDirectory() -> TemporaryDirectory:
 def _BondQuoteLabel(points, nominal, *, describe: bool = False) -> str:
     """Format one percentage and its matching clean cash amount per bond."""
 
-    if points is None or pd.isna(points) or points <= 0:
+    try:
+        quote = Quotation(str(points), "percent")
+
+    except ValueError:
         return "N/A"
 
-    quote = Quotation(str(points), "percent")
+    if quote.value <= 0:
+        return "N/A"
+
     text = format(quote.value, "f")
 
     if "." in text:
@@ -192,6 +197,15 @@ def _BondQuoteLabel(points, nominal, *, describe: bool = False) -> str:
         label += f" ({cash.amount:.2f} {cash.currency.lower()})"
 
     return label
+
+
+def _FlagLabel(value: object) -> str:
+    """Keep unknown instrument flags distinct from explicit permissions or restrictions."""
+
+    if type(value) is not bool:
+        return "N/A"
+
+    return "Yes" if value else "No"
 
 
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
@@ -1318,6 +1332,12 @@ class TinkoffBrokerServer:
         infoText = ""
 
         if iJSON is not None and iJSON and isinstance(iJSON, dict):
+            if iJSON.get("type") == "Bonds":
+                CheckBondSource(iJSON)
+
+            trading_status = iJSON.get("tradingStatus")
+            exchange = iJSON.get("realExchange")
+            exchange_label = TKS_REAL_EXCHANGES.get(exchange, exchange if exchange is not None else "N/A")
             info = [
                 "# Main information\n\n",
                 "* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
@@ -1336,7 +1356,9 @@ class TinkoffBrokerServer:
             info.extend([
                 splitLine,
                 "| FIGI (Financial Instrument Global Identifier):              | {:<54} |\n".format(iJSON["figi"]),
-                "| Real exchange [Exchange section]:                           | {:<54} |\n".format("{} [{}]".format(TKS_REAL_EXCHANGES[iJSON["realExchange"]], iJSON["exchange"])),
+                "| Real exchange [Exchange section]:                           | {:<54} |\n".format(
+                    "{} [{}]".format(exchange_label, iJSON.get("exchange", "N/A"))
+                ),
             ])
 
             if "isin" in iJSON.keys() and iJSON["isin"]:
@@ -1347,22 +1369,37 @@ class TinkoffBrokerServer:
 
             info.extend([
                 splitLine,
-                "| Current broker security trading status:                     | {:<54} |\n".format(TKS_TRADING_STATUSES[iJSON["tradingStatus"]]),
+                "| Current broker security trading status:                     | {:<54} |\n".format(
+                    TKS_TRADING_STATUSES.get(trading_status, str(trading_status) if trading_status is not None else "N/A")
+                ),
                 splitLine,
-                "| Buy operations allowed:                                     | {:<54} |\n".format("Yes" if iJSON["buyAvailableFlag"] else "No"),
-                "| Sale operations allowed:                                    | {:<54} |\n".format("Yes" if iJSON["sellAvailableFlag"] else "No"),
-                "| Short positions allowed:                                    | {:<54} |\n".format("Yes" if iJSON["shortEnabledFlag"] else "No"),
+                "| Buy operations allowed:                                     | {:<54} |\n".format(_FlagLabel(iJSON.get("buyAvailableFlag"))),
+                "| Sale operations allowed:                                    | {:<54} |\n".format(_FlagLabel(iJSON.get("sellAvailableFlag"))),
+                "| Short positions allowed:                                    | {:<54} |\n".format(_FlagLabel(iJSON.get("shortEnabledFlag"))),
             ])
 
             if iJSON["figi"]:
                 self._figi = iJSON["figi"]
-                iJSON = iJSON | self.RequestTradingStatus()
+                status = self.RequestTradingStatus()
+
+                if iJSON.get("type") == "Bonds":
+                    CheckBondSource(status)
+
+                    if not MatchesBond(iJSON, status):
+                        raise ValueError("trading status returned a different listing")
+
+                    status = {
+                        key: status[key] for key in ("limitOrderAvailableFlag", "marketOrderAvailableFlag", "apiTradeAvailableFlag")
+                        if key in status
+                    }
+
+                iJSON = iJSON | status
 
                 info.extend([
                     splitLine,
-                    "| Limit orders allowed:                                       | {:<54} |\n".format("Yes" if iJSON["limitOrderAvailableFlag"] else "No"),
-                    "| Market orders allowed:                                      | {:<54} |\n".format("Yes" if iJSON["marketOrderAvailableFlag"] else "No"),
-                    "| API trade allowed:                                          | {:<54} |\n".format("Yes" if iJSON["apiTradeAvailableFlag"] else "No"),
+                    "| Limit orders allowed:                                       | {:<54} |\n".format(_FlagLabel(iJSON.get("limitOrderAvailableFlag"))),
+                    "| Market orders allowed:                                      | {:<54} |\n".format(_FlagLabel(iJSON.get("marketOrderAvailableFlag"))),
+                    "| API trade allowed:                                          | {:<54} |\n".format(_FlagLabel(iJSON.get("apiTradeAvailableFlag"))),
                 ])
 
             info.append(splitLine)
@@ -1403,8 +1440,11 @@ class TinkoffBrokerServer:
             if "currency" in iJSON.keys():
                 info.append("| Payment currency:                                           | {:<54} |\n".format(iJSON["currency"]))
 
-            if iJSON["type"] == "Bonds" and "nominal" in iJSON.keys() and "currency" in iJSON["nominal"].keys():
-                info.append("| Nominal currency:                                           | {:<54} |\n".format(iJSON["nominal"]["currency"]))
+            if iJSON["type"] == "Bonds":
+                nominal = DecodeBondMoney(iJSON, "nominal")
+
+                if nominal is not None:
+                    info.append("| Nominal currency:                                           | {:<54} |\n".format(nominal.currency.lower()))
 
             if "firstTradeDate" in iJSON.keys() and iJSON["firstTradeDate"]:
                 info.append("| First trade date:                                           | {:<54} |\n".format(iJSON["firstTradeDate"].replace("T", " ").replace("Z", "")))
@@ -1432,12 +1472,6 @@ class TinkoffBrokerServer:
 
             iExt = None
             if iJSON["type"] == "Bonds":
-                try:
-                    nominal = DecodeMoney(iJSON.get("nominal"))
-
-                except (ValueError, TypeError):
-                    nominal = None
-
                 size = f"{iJSON.get('issueSize', 'N/A')} / {iJSON.get('issueSizePlan', 'N/A')}"
                 par = f"{nominal.amount:.2f} {nominal.currency.lower()}" if nominal else "N/A"
                 info.extend([
@@ -1447,10 +1481,10 @@ class TinkoffBrokerServer:
                 ])
 
                 if "floatingCouponFlag" in iJSON.keys():
-                    info.append("| Floating coupon:                                            | {:<54} |\n".format("Yes" if iJSON["floatingCouponFlag"] else "No"))
+                    info.append("| Floating coupon:                                            | {:<54} |\n".format(_FlagLabel(iJSON["floatingCouponFlag"])))
 
                 if "amortizationFlag" in iJSON.keys():
-                    info.append("| Amortization:                                               | {:<54} |\n".format("Yes" if iJSON["amortizationFlag"] else "No"))
+                    info.append("| Amortization:                                               | {:<54} |\n".format(_FlagLabel(iJSON["amortizationFlag"])))
 
                 info.append(splitLine)
 
@@ -1479,11 +1513,10 @@ class TinkoffBrokerServer:
 
                             info.append(f"| {label:<58} | {display:<54} |\n")
 
-                if "aciValue" in iJSON.keys() and iJSON["aciValue"]:
-                    info.append("| Current accumulated coupon income (ACI):                    | {:<54} |\n".format("{:.2f} {}".format(
-                        NanoToFloat(str(iJSON["aciValue"]["units"]), iJSON["aciValue"]["nano"]),
-                        iJSON["aciValue"]["currency"]
-                    )))
+                if "aciValue" in iJSON:
+                    accrued = DecodeBondMoney(iJSON, "aciValue")
+                    display = f"{accrued.amount:.2f} {accrued.currency.lower()}" if accrued else "N/A"
+                    info.append(f"| Current accumulated coupon income (ACI):                    | {display:<54} |\n")
 
             if iJSON.get("currentPrice") and iJSON["type"] == "Bonds":
                 # Keep the mark and YTM on the same book. The two sides come from the supplied depth.
@@ -1495,6 +1528,9 @@ class TinkoffBrokerServer:
                 change = mark.get("changes")
                 close = mark.get("closePricePercent")
                 last = mark.get("lastPricePercent")
+
+                if mark.get("clean_price_reason") == "currency_mismatch":
+                    nominal = None
 
                 # A supplied display quote can fill an absent mark. It never feeds the YTM calculation.
                 if close is None:
@@ -1514,7 +1550,7 @@ class TinkoffBrokerServer:
                 ):
                     info.append(f"| {label + ':':<58} | {display:<54} |\n")
 
-            elif "currentPrice" in iJSON.keys():
+            elif iJSON.get("currentPrice"):
                 info.append(splitLine)
 
                 currency = iJSON["currency"] if "currency" in iJSON.keys() else ""  # nominal currency for bonds, otherwise currency of instrument
@@ -1557,8 +1593,12 @@ class TinkoffBrokerServer:
             if "lot" in iJSON.keys():
                 info.append("| Minimum lot to buy:                                         | {:<54} |\n".format(iJSON["lot"]))
 
-            if "step" in iJSON.keys() and iJSON["step"] != 0:
-                info.append("| Minimum price increment (step):                             | {:<54} |\n".format("{} {}".format(iJSON["step"], iJSON["currency"] if "currency" in iJSON.keys() else "")))
+            if iJSON.get("step"):
+                step = (
+                    _BondQuoteLabel(iJSON["step"], None, describe=True) if iJSON["type"] == "Bonds"
+                    else "{} {}".format(iJSON["step"], iJSON.get("currency", ""))
+                )
+                info.append(f"| Minimum price increment (step):                             | {step:<54} |\n")
 
             # Add bond payment calendar:
             if iJSON["type"] == "Bonds":
@@ -5305,6 +5345,7 @@ class TinkoffBrokerServer:
         :param assume_entitled: Assume entitlement only where the coupon record date is absent.
         :return: Prices per security in nominalCurrency, yields in percentage points, dates
             and per-metric status and reason. Missing cash flows cannot imply zero coupons.
+            Client tests and client-specific margin terms require a scoped snapshot.
         """
 
         if not instruments:
@@ -5358,7 +5399,17 @@ class TinkoffBrokerServer:
                     datetime_format=TKS_DATE_TIME_FORMAT,
                     mode="w",
             ) as writer:
-                bonds.to_excel(
+                # Excel only retains fifteen significant decimal digits in a numeric cell.
+                exported = bonds.copy(deep=False)
+
+                for column in ("issueSize", "issueSizePlan"):
+                    if column in bonds:
+                        exported[column] = pd.array([
+                            str(value) if type(value) is int and value >= 10**15 else value
+                            for value in bonds[column]
+                        ], dtype=object)
+
+                exported.to_excel(
                     writer,
                     sheet_name="Extended bonds data",
                     index=True,

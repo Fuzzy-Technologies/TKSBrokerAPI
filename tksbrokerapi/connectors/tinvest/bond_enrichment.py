@@ -1,11 +1,12 @@
 """Project T-Invest bond observations into the public extended-bond table without network I/O."""
 
+from collections.abc import Mapping
 from datetime import date
 from decimal import Context, Decimal, localcontext
 
 from tksbrokerapi.bond_pricing import PriceBond
 from tksbrokerapi.connectors.tinvest.bond_cashflows import DecodeCouponSchedule
-from tksbrokerapi.connectors.tinvest.mapping import _Timestamp
+from tksbrokerapi.connectors.tinvest.mapping import _Count, _Timestamp, _Uid
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Money, Quotation
 from tksbrokerapi.TKSEnums import TKS_REAL_EXCHANGES, TKS_TRADING_STATUSES
@@ -15,12 +16,30 @@ _METRICS = (
     "current_coupon_yield_pct", "annual_coupon_cash_yield_pct", "yield_to_maturity_pct", "repricing_error",
     "days_to_maturity", "days_to_next_coupon", "next_coupon_date", "next_coupon_amount", "next_coupon_period_days",
 )
+# A public workbook has no account boundary. Client tests, client margin
+# ratios and unfamiliar extensions must stay with their scoped source.
+_PUBLIC_FIELDS = {
+    "type", "step", "figi", "isin", "ticker", "classCode", "name", "assetUid", "exchange", "realExchange",
+    "bondType", "issueKind", "issueSize", "issueSizePlan", "stateRegDate", "placementDate", "maturityDate",
+    "callDate", "first1minCandleDate", "first1dayCandleDate", "currency", "indexedNominalFlag",
+    "amortizationFlag", "perpetualFlag", "couponQuantityPerYear", "floatingCouponFlag", "baseTypeName",
+    "riskLevel", "liquidityFlag", "subordinatedFlag", "countryOfRisk", "countryOfRiskName", "sector",
+    "forIisFlag", "forQualInvestorFlag", "blockedTcaFlag", "weekendFlag", "otcFlag", "lot", "tradingStatus",
+    "buyAvailableFlag", "sellAvailableFlag", "apiTradeAvailableFlag", "shortEnabledFlag",
+}
+_DETAIL_FIELDS = {
+    "brand": {"logoName", "logoBaseColor", "textColor"},
+    "initialNominal": {"units", "nano", "currency"},
+    "minPriceIncrement": {"units", "nano"},
+    "rateSpreadPct": {"units", "nano"},
+}
+_RATING_FIELDS = {"agencyName", "ratingLevel", "ratingDate", "forecast", "isUnderWatch", "pressReleaseLink"}
 
 
 def CheckBondSource(payload: object) -> None:
     """Reject account-bound messages on the public legacy path, including nested aliases."""
 
-    if isinstance(payload, dict):
+    if isinstance(payload, Mapping):
         if "accountId" in payload or "brokerAccountId" in payload:
             raise ValueError("account-scoped bond evidence requires a scoped connector snapshot")
 
@@ -32,12 +51,66 @@ def CheckBondSource(payload: object) -> None:
             CheckBondSource(item)
 
 
-def _Money(row: dict, key: str) -> Money | None:
+def MatchesBond(instrument: dict, evidence: dict) -> bool:
+    """Reject contradictory FIGIs or UID aliases on a selected book or trading status."""
+
+    if not isinstance(evidence, dict) or evidence.get("figi", instrument["figi"]) != instrument["figi"]:
+        return False
+
+    try:
+        expected, actual = _Uid(instrument), _Uid(evidence)
+
+    except ValueError:
+        return False
+
+    if "uid" not in evidence and "instrumentUid" not in evidence:
+        return True
+
+    return actual is not None and (expected == actual if expected is not None else "figi" in evidence)
+
+
+def _ValidMessage(value: object) -> bool:
+    """Never strip an error marker and export the remaining data as successful evidence."""
+
+    return isinstance(value, dict) and "code" not in value and "error" not in value
+
+
+def _Fields(source: dict, names: set[str]) -> dict:
+    """Detach public scalar attributes without silently carrying nested provider data."""
+
+    return {
+        key: value for key, value in source.items()
+        if key in names and (value is None or isinstance(value, (str, bool, int, float, Decimal)))
+    }
+
+
+def _PublicListing(instrument: dict) -> dict:
+    """Keep only recognized public listing fields, including every reported agency observation."""
+
+    row = _Fields(instrument, _PUBLIC_FIELDS)
+
+    for key, names in _DETAIL_FIELDS.items():
+        if key in instrument:
+            value = instrument[key]
+            row[key] = _Fields(value, names) if _ValidMessage(value) else None
+
+    if "ratings" in instrument:
+        ratings = instrument["ratings"]
+        row["ratings"] = (
+            [_Fields(item, _RATING_FIELDS) for item in ratings]
+            if isinstance(ratings, list) and all(map(_ValidMessage, ratings)) else None
+        )
+
+    return row
+
+
+def DecodeBondMoney(row: dict, key: str) -> Money | None:
     """A missing or invalid amount cannot supply a zero for pricing."""
 
     try:
         raw = row.get(key)
-        return DecodeMoney(raw) if isinstance(raw, dict) and not {"code", "error"}.intersection(raw) else None
+
+        return DecodeMoney(raw) if _ValidMessage(raw) else None
 
     except (ValueError, TypeError):
         return None
@@ -48,20 +121,17 @@ def _Quote(row: dict, key: str, unit: str) -> Quotation | None:
 
     try:
         raw = row.get(key)
-        return DecodeQuotation(raw, unit=unit) if isinstance(raw, dict) and not {"currency", "error", "code"}.intersection(raw) else None
+
+        return DecodeQuotation(raw, unit=unit) if _ValidMessage(raw) and "currency" not in raw else None
 
     except (ValueError, TypeError):
         return None
 
 
-def _PriceFields(row: dict, book: dict, nominal: Money | None) -> Quotation | None:
+def _PriceFields(row: dict, instrument: dict, book: dict, nominal: Money | None) -> Quotation | None:
     """Keep the original percentage and money columns separate from the exact valuation."""
 
-    if (
-        not isinstance(book, dict) or "error" in book or "code" in book
-        or book.get("figi", row["figi"]) != row["figi"]
-        or ("instrumentUid" in book and row.get("uid") and book["instrumentUid"] != row["uid"])
-    ):
+    if not _ValidMessage(book) or not MatchesBond(instrument, book):
         book = {}
 
     prices = {}
@@ -126,38 +196,42 @@ def EnrichBond(
 
     CheckBondSource((instrument, book, schedule))
 
-    if "error" in instrument or "code" in instrument:
+    if not _ValidMessage(instrument):
         raise ValueError("cannot price a failed instrument lookup")
 
-    row = instrument.copy()
-
-    for name in ("positionUid", "currentPrice", "rawCalendar"):
-        row.pop(name, None)
-
-    nominal, accrued, placement = (_Money(instrument, key) for key in ("nominal", "aciValue", "placementPrice"))
+    row = _PublicListing(instrument)
+    nominal, accrued, placement = (DecodeBondMoney(instrument, key) for key in ("nominal", "aciValue", "placementPrice"))
     row["nominalCurrency"] = nominal.currency.lower() if nominal else None
     row["aciCurrency"] = accrued.currency.lower() if accrued else None
+    row["placement_currency"] = placement.currency.lower() if placement else None
     row["nominal"] = float(nominal.amount) if nominal else None
     row["aciValue"] = float(accrued.amount) if accrued else None
     row["placementPrice"] = float(placement.amount) if placement else None
 
     for key in ("issueSize", "issueSizePlan"):
-        raw_size = row.get(key)
+        if key in row:
+            try:
+                row[key] = _Count(row, key)
 
-        if raw_size is not None:
-            text = str(raw_size)
-            row[key] = int(text) if text.isascii() and text.isdecimal() and len(text) <= 19 and int(text) < 2**63 else None
+            except ValueError:
+                row[key] = None
 
     for key, labels in (("tradingStatus", TKS_TRADING_STATUSES), ("realExchange", TKS_REAL_EXCHANGES)):
         row[key] = labels.get(row.get(key), row.get(key))
 
-    for key in ("klong", "kshort", "dlong", "dshort", "dlongMin", "dshortMin"):
+    # The historical coefficient columns reveal a customer's risk class.
+    # Preserve their names without inferring access to a scoped observation.
+    row["klong"] = row["kshort"] = None
+    row["client_terms_reason"] = "requires_scoped_snapshot"
+
+    for key in ("dlong", "dshort", "dlongMin", "dshortMin"):
         value = _Quote(instrument, key, "ratio")
         row[key] = float(value.value) if value else None
 
     row.setdefault("step", None)
     row["settlement_date"] = settlement.isoformat()
     row["assume_entitled"] = assume_entitled
+
     try:
         stamp = _Timestamp(instrument.get("maturityDate") or None)
 
@@ -182,8 +256,7 @@ def EnrichBond(
     unknown_terms = any(type(instrument.get(key)) is not bool for key in flags)
 
     with localcontext(Context(prec=60)):
-        quote = _PriceFields(row, {} if mismatch else book, nominal)
-        row.pop("uid", None)
+        quote = _PriceFields(row, instrument, {} if mismatch else book, nominal)
         result = PriceBond(
             settlement=settlement, maturity=maturity, nominal=nominal, quote=quote,
             accrued_interest=None if foreign_accrual else accrued,

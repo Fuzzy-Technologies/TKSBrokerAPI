@@ -131,6 +131,10 @@ Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses
 | `couponsYield` | Annualized average over returned periods as a percent of par. Use `coupon_rate_pct` only for a documented contractual annual rate. |
 | `currentYield` | Annualized remaining coupon cash less accrual as a percent of clean price. Use `yield_to_maturity_pct` for gross annual effective return including principal. |
 
+**Public data only** · The table and workbook exclude `requiredTests`, `dlongClient`, `dshortClient` and unrecognized provider extensions. The legacy `klong` and `kshort` columns stay blank with `client_terms_reason = "requires_scoped_snapshot"`. These [T-Invest terms](https://developer.tbank.ru/invest/services/instruments/methods) depend on the client. Use an account- and environment-specific [bond snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/382) for them. The generic `dlong`, `dshort`, `dlongMin` and `dshortMin` ratios remain separate from issuer risk.
+
+Read `placementPrice` in `placement_currency` and `aciValue` in `aciCurrency`. Both amounts are per bond. The workbook stores issue counts longer than 15 digits as text to preserve the exact integer.
+
 **Deprecated in 2.0** · `client.ExtendBondsData(instruments, legacy_estimates=True)` requests both old percentage estimates and emits `DeprecationWarning`. Earliest removal is 3.0. The corrected day count can change `currentYield`. Missing inputs or a zero denominator leave an estimate unavailable. An empty calendar leaves the aggregates missing. Mixed currencies prevent coupon totals. A sum of scheduled amounts cannot establish entitlement.
 
 A quote of 90 means 90% of outstanding par. `clean_price` and `dirty_price` are cash per bond in `nominalCurrency`. Dirty price includes accrued interest. A premium makes `discount_to_par_pct` negative. A supplied entry fee affects `acquisition_outlay` only. In the example below, 1.6 returned 0% on a 900 RUB purchase because there were no coupons. The offline calculation includes 1,000 RUB at maturity after 365 days.

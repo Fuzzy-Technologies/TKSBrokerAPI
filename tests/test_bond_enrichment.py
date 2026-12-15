@@ -131,6 +131,49 @@ def test_RawQuotePrecisionAndLotSize(bond_api):
     assert row["yield_to_maturity_pct_reason"] == "unconfirmed_entitlement", "Unverified entitlement must be explicit"
 
 
+def test_PublicBondProjectionExcludesScopedFields(bond_api, tmp_path):
+    """Keep client terms, provider extensions and stale calculated fields out of unscoped exports."""
+
+    broker, responses = bond_api
+    listing = responses[_SHORT]["listing"]
+    listing.update(
+        requiredTests=["private-test"], dlongClient=_Quote("0.4"), dshortClient=_Quote("0.45"),
+        extension={"note": "private-extension"}, currentYield=70, couponsYield=80,
+        ratings=[{"agencyName": "Agency", "ratingLevel": "A", "isUnderWatch": False, "extension": "private-note"}],
+        issueSize="9007199254740993", placementPrice={"currency": "usd", **_Quote("971")},
+        klong=_Quote("2"), kshort=_Quote("1"), dlong=_Quote("0.49"),
+    )
+    original = deepcopy(responses)
+    broker.bondsXLSXFile = str(tmp_path / "public.xlsx")
+    table = broker.ExtendBondsData(_SHORT, xlsx=True, settlement=_SETTLEMENT, assume_entitled=True)
+    excluded = {"requiredTests", "dlongClient", "dshortClient", "extension", "currentYield", "couponsYield"}
+    assert excluded.isdisjoint(table.columns), "Scoped or stale fields escaped into the public table"
+    row = table.iloc[0]
+    assert row["ratings"] == [
+        {"agencyName": "Agency", "ratingLevel": "A", "isUnderWatch": False},
+    ], "The public agency observation changed or retained scoped extensions"
+    assert row["issueSize"] == 9007199254740993, "The catalogue count passed through a float"
+    assert row["placement_currency"] == "usd" and row["nominalCurrency"] == "rub", "Money currencies were conflated"
+    assert row["klong"] is row["kshort"] is None, "A client risk class escaped into the public table"
+    assert row["client_terms_reason"] == "requires_scoped_snapshot", "Redacted client data needs a reason"
+    assert row["dlong"] == 0.49, "Standard margin terms were scaled or discarded"
+    assert row["clean_price"] == Decimal("992.20"), "Placement terms displaced the current mark"
+    row["ratings"][0]["agencyName"] = "Changed locally"
+    assert responses == original, "Editing a table row modified cached broker evidence"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True, read_only=True)
+
+    try:
+        headers, values = workbook["Extended bonds data"].values
+        exported = dict(zip(headers, values, strict=True))
+        assert excluded.isdisjoint(headers), "The workbook exported unscoped client or stale columns"
+        assert "private-" not in str(values), "An extension leaked into a nested spreadsheet cell"
+        assert exported["klong"] is exported["kshort"] is None, "A client coefficient escaped into the workbook"
+        assert exported["issueSize"] == "9007199254740993", "Excel altered an int64 count"
+
+    finally:
+        workbook.close()
+
+
 def test_PartialBatchKeepsIndependentObservations(bond_api):
     """A missing schedule and a missing price should leave different metrics usable."""
 
@@ -207,8 +250,8 @@ def test_BondCliExportsUnavailableReason(bond_api, monkeypatch, tmp_path):
         workbook.close()
 
 
-def test_InstrumentReportDistinguishesRatesAndMissingTerms(bond_api):
-    """Keep the rendered effective yield, unknown contractual rate and calendar distinct."""
+def _InstrumentCard(bond_api):
+    """Render a supplied card with independently recorded listing and market evidence."""
 
     broker, responses = bond_api
     broker.infoFile = broker.calendarFile = None
@@ -224,6 +267,14 @@ def test_InstrumentReportDistinguishesRatesAndMissingTerms(bond_api):
             "buy": [], "sell": [], "lastPrice": 99.22, "closePrice": None, "limitDown": None, "limitUp": None, "changes": 0,
         },
     }
+
+    return broker, instrument
+
+
+def test_InstrumentReportDistinguishesRatesAndMissingTerms(bond_api):
+    """Keep the rendered effective yield, unknown contractual rate and calendar distinct."""
+
+    broker, instrument = _InstrumentCard(bond_api)
     text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
     assert "Effective annual yield to maturity" in text and "14.3655%" in text, "Dated YTM did not reach the report"
     assert "Unavailable (unknown_contractual_rate)" in text, "Rounded coupons must not imply a contractual rate"
@@ -233,6 +284,94 @@ def test_InstrumentReportDistinguishesRatesAndMissingTerms(bond_api):
     assert "90% of nominal price (900.00 rub)" in text, "The supplied close was lost"
     assert "99.22% of nominal price (992.20 rub)" in text, "A second mark displaced the YTM price"
     assert "40.64 rub" in text and "2027-02-03" in text, "The payment calendar was lost"
+
+
+@pytest.mark.parametrize(("field", "payload", "reason"), [
+    ("nominal", None, "missing_principal"),
+    ("nominal", {"error": "failed", "currency": "rub", **_Quote("1000")}, "missing_principal"),
+    ("aciValue", {"error": "failed"}, "missing_accrual"),
+])
+def test_IncompleteBondCardKeepsUnavailableReason(bond_api, field, payload, reason):
+    """Render absent and failed money observations without supplying a zero or trusting an error."""
+
+    bond_api[1][_SHORT]["listing"][field] = payload
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(tradingStatus=8, realExchange=2)
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert f"Unavailable ({reason})" in text, "The unavailable valuation did not reach the report"
+    assert "99.22% of nominal price" in text, "Missing money erased an independent percentage"
+    assert ("992.20 rub" in text) == (field != "nominal"), "A failed nominal was used to convert a quote"
+
+
+def test_AccountBoundCardCannotReadMarkets(bond_api):
+    """Reject account-specific display inputs before any public read or output."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument["brand"] = {"brokerAccountId": "other"}
+
+    with pytest.raises(ValueError, match="account-scoped"):
+        broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+
+    broker.RequestTradingStatus.assert_not_called()
+    broker.SendAPIRequest.assert_not_called()
+
+
+def test_BondStepAndFallbackKeepPercentageUnits(bond_api):
+    """A ticket increment is in points. A display quote cannot provide an exchange rate."""
+
+    bond_api[1][_SHORT]["listing"].update(step=0.001, currency="usd")
+    broker, instrument = _InstrumentCard(bond_api)
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "0.001% of nominal price" in text, "A percentage tick received a currency label"
+    assert "99.22% of nominal price" in text and "992.20 rub" not in text, "An incompatible mark became cash"
+    assert "Unavailable (currency_mismatch)" in text, "Unexplained currency mismatch"
+
+
+def test_UnknownInstrumentFlagsAndEmptyDisplayBook(bond_api):
+    """Missing or malformed flags cannot determine access, and an empty display book carries no prices."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(floatingCouponFlag=None, currentPrice={}, buyAvailableFlag="false")
+    broker.RequestTradingStatus.return_value = {}
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    fields = {
+        parts[1].strip(): parts[2].strip() for line in text.splitlines()
+        if len(parts := line.split("|")) == 4
+    }
+    assert fields["Buy operations allowed:"] == fields["Limit orders allowed:"] == "N/A", "Unknown access was inferred"
+    assert fields["Floating coupon:"] == "N/A", "An unknown coupon type became a negative flag"
+    assert fields["Amortization:"] == "No" and fields["Sale operations allowed:"] == "Yes", "Known flags changed"
+
+
+@pytest.mark.parametrize("status", [
+    {"figi": _LONG}, {"instrumentUid": "different"}, {"uid": "correct", "instrumentUid": "different"},
+    {"extension": {"accountId": "other"}},
+])
+def test_TradingStatusCannotRedirectBondLookup(bond_api, status):
+    """Keep a reference to one bond even if the status response supplies another identity."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument["uid"] = "correct"
+    broker.RequestTradingStatus.return_value.update(status)
+
+    with pytest.raises(ValueError, match="different listing|account-scoped"):
+        broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+
+    broker.SendAPIRequest.assert_not_called()
+
+
+@pytest.mark.parametrize("aliases", [
+    {"uid": "other"}, {"uid": "expected", "instrumentUid": "other"}, {"instrumentUid": None},
+])
+def test_OrderBookCannotSwitchAliases(bond_api, aliases):
+    """An alternate or conflicting UID cannot validate a quote merely because its FIGI matches."""
+
+    broker, responses = bond_api
+    responses[_SHORT]["listing"]["instrumentUid"] = "expected"
+    responses[_SHORT]["GetOrderBook"].update(aliases)
+    row = broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert row["clean_price"] is None and row["yield_to_maturity_pct"] is None, "Conflicting UID price was used"
+    assert row["next_coupon_amount"] == Decimal("40.64"), "Rejection of a quote erased independent evidence"
 
 
 @pytest.mark.parametrize("defect", ["conflicting_uid", "cash_as_quote", "invalid_maturity", "missing_principal"])
