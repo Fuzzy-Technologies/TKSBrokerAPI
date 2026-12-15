@@ -42,10 +42,42 @@ Declare every expected field before reading observations. Preserve unsupported
 capabilities, omitted values, empty lists, invalid observations and conflicts
 as distinct gaps. Keep a missing group in the inventory as gap rows.
 A field is eligible only when observed or independently validated from a
-user, released by the cutoff on every supplied clock and unexpired. Zero
-points count. Caller scenarios retain their own origin and the original row.
+user, available by the cutoff and unexpired. Zero points count.
+Caller scenarios retain their own origin and the original row.
 An unrated corporate issuer still has an applicable issuer-grade slot.
 Only external scope evidence can exclude it for sovereign debt.
+
+### Historical archive replay
+
+By default, every supplied timestamp through retrieval must be at or
+before valuation. This always applies to broker opinions. For an agency
+issue grade or a registry payment status, a later download can preserve
+an earlier observation. First verify the archive vintage and historical
+availability upstream, then select the revision with
+[`AsOf` in #389](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/403).
+Pass only these selected records to `Evaluate` as `verified_archive`.
+The research control trusts the caller to perform that verification.
+A source name or a user override alone grants no exception.
+
+The replay checks the security, field, source, value, revision and all
+four timestamps. Publication must precede or coincide with first
+availability, which cannot follow retrieval. Effective, publication and
+first available times each have an inclusive valuation cutoff. The study
+keeps the original retrieval timestamp. Expiry still removes the value
+from coverage. A verified unresolved default continues to block the
+score until a timely verified resolution.
+
+The regression uses a grade and a default effective four minutes before
+valuation, published three minutes before, available two minutes before
+and retrieved one minute after. Both qualify. A broker observation on
+the same timeline and a cure first available after valuation are excluded.
+The standalone suite checks these rules independently. Its paired test
+also runs when the [cohort module](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/403)
+is present in the checkout.
+
+```bash
+python -B -m pytest -q --disable-socket research/bond_risk/test_evidence.py tools/test_bond_cohorts.py
+```
 
 ## Control arithmetic
 

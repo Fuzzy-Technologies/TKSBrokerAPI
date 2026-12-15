@@ -14,6 +14,7 @@ _LEVELS = ("Min", "Low", "Med", "High", "Max")
 
 _OBSERVED = {"observed", "validated_user"}
 _GAPS = {"unsupported", "empty_list", "omitted", "stale", "invalid", "conflicting"}
+_ARCHIVE_SOURCES = {"agency_rating": "agency", "payment_status": "registry"}
 _REQUIRED = {"payment_status", "currency_legs", "perpetual", "coupon_type"}
 
 
@@ -33,6 +34,23 @@ class Evidence:
     effective_at: datetime | None = None
     published_at: datetime | None = None
     retrieved_at: datetime | None = None
+    security_id: str | None = None
+    revision: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveRecord:
+    """One independently verified source revision selected by the historical replay."""
+
+    security_id: str
+    field: str
+    source: str
+    value: str
+    effective_at: datetime
+    published_at: datetime
+    available_at: datetime
+    retrieved_at: datetime
+    revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +94,7 @@ class Study:
     states: dict[str, str]
     groups: dict[str, Estimate]
     total: Estimate
+    verified_archive: tuple[ArchiveRecord, ...] = ()
 
 
 def _Aware(value: datetime) -> bool:
@@ -90,7 +109,25 @@ def _Points(value: object) -> bool:
     return type(value) is int and 0 <= value <= 100
 
 
-def _State(row: Evidence, as_of: datetime) -> str:
+def _ArchiveMatch(row: Evidence, record: ArchiveRecord) -> None:
+    """Bind the retrieval exception to the exact selected record, never to a field name alone."""
+
+    if (
+        _ARCHIVE_SOURCES.get(row.field) != row.source or row.group != "credit" or row.state != "observed"
+        or not isinstance(row.security_id, str) or not row.security_id.strip()
+        or type(row.revision) is not int or row.revision < 1 or type(record.revision) is not int
+        or not isinstance(row.raw, str) or not row.raw.strip()
+        or row.effective_at is None or row.published_at is None or row.retrieved_at is None
+        or not row.published_at <= row.available_at <= row.retrieved_at
+        or record != ArchiveRecord(
+            row.security_id, row.field, row.source, row.raw, row.effective_at, row.published_at,
+            row.available_at, row.retrieved_at, row.revision,
+        )
+    ):
+        raise ValueError("Invalid or mismatched archive evidence")
+
+
+def _State(row: Evidence, as_of: datetime, archive: ArchiveRecord | None) -> str:
     """Honor provider gaps, point-in-time eligibility and freshness independently of policy."""
 
     if (
@@ -106,6 +143,10 @@ def _State(row: Evidence, as_of: datetime) -> str:
 
     if any(not _Aware(time) for time in times if time is not None):
         raise ValueError("Observation timestamps require explicit offsets")
+
+    if archive is not None:
+        _ArchiveMatch(row, archive)
+        times = (row.available_at, row.effective_at, row.published_at)
 
     if any(time > as_of for time in times if time is not None):
         return "future"
@@ -202,15 +243,28 @@ def _Estimate(
     return Estimate(original, redistributed, coverage, usable_mass, bounds, score, tuple(warnings))
 
 
-def Evaluate(rows: tuple[Evidence, ...], budgets: dict[str, int], as_of: datetime, policy: Policy) -> Study:
-    """Run the same evidence checks at factor, group and aggregate level."""
+def Evaluate(
+    rows: tuple[Evidence, ...], budgets: dict[str, int], as_of: datetime, policy: Policy,
+    *, verified_archive: tuple[ArchiveRecord, ...] = (),
+) -> Study:
+    """Accept late retrieval only for verified agency and registry revisions supplied by the replay."""
 
     if not _Aware(as_of) or {row.group for row in rows} != budgets.keys() or any(
         type(value) is not int or value < 0 for value in budgets.values()
     ):
         raise ValueError("Supply the full group inventory, nonnegative budgets and an aware cutoff")
 
-    states = {row.field: _State(row, as_of) for row in rows}
+    if not isinstance(verified_archive, tuple) or not all(isinstance(item, ArchiveRecord) for item in verified_archive):
+        raise ValueError("Expected verified archive records")
+
+    archive = {item.field: item for item in verified_archive}
+    states = {row.field: _State(row, as_of, archive.get(row.field)) for row in rows}
+
+    if len(archive) != len(verified_archive) or archive.keys() - states.keys():
+        raise ValueError("Duplicate or unused archive record")
+
+    if verified_archive and any(row.security_id != verified_archive[0].security_id for row in rows):
+        raise ValueError("An archive replay must use one security")
 
     if len(states) != len(rows):
         raise ValueError("A field may enter only once")
@@ -239,7 +293,7 @@ def Evaluate(rows: tuple[Evidence, ...], budgets: dict[str, int], as_of: datetim
 
     total = _Estimate(weights, observed, usable, critical, policy.mode, default, bool(fills))
 
-    return Study(rows, as_of, policy, states, groups, total)
+    return Study(rows, as_of, policy, states, groups, total, verified_archive)
 
 
 AS_OF = datetime.fromisoformat("2026-12-14T12:04Z")
@@ -268,7 +322,7 @@ def Profile(name: str) -> tuple[Evidence, ...]:
         Evidence(
             *row, _AVAILABLE, _EXPIRY, effective_at=datetime.fromisoformat("2026-12-14T12:00Z"),
             published_at=datetime.fromisoformat("2026-12-14T12:01Z"),
-            retrieved_at=datetime.fromisoformat("2026-12-14T12:03Z"),
+            retrieved_at=datetime.fromisoformat("2026-12-14T12:03Z"), security_id="DEMO-BOND-1", revision=1,
         )
         for row in rows
     )

@@ -1,6 +1,6 @@
 """Offline adversarial controls for the synthetic #391 evidence experiment."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import timedelta
 from fractions import Fraction
 
@@ -9,6 +9,7 @@ import pytest
 from research.bond_risk.evidence import (
     AS_OF,
     BUDGETS,
+    ArchiveRecord,
     Evaluate,
     Experiment,
     Policy,
@@ -196,3 +197,147 @@ def test_InapplicableGroupAndUnratedCorporate():
     assert result.groups["credit"].observed == Fraction(1, 3), "Unrated corporate grades disappeared"
     assert result.total.observed == Fraction(5, 7), "Excluded assessments and unavailable grades were conflated"
     assert result.total.Comparable is None, "Unavailable agency evidence became comparable"
+
+
+def _ReplayInput():
+    """Prepare an archive grade, a broker lookup and a registry default retrieved one minute after cutoff."""
+
+    rows = list(_FULL)
+
+    for index, source, value, points in ((1, "agency", "BBB", 70), (3, "broker", "HIGH", 90), (4, "registry", "default", 100)):
+        rows[index] = replace(
+            rows[index], source=source, raw=value, points=points,
+            retrieved_at=AS_OF + timedelta(minutes=1),
+        )
+
+    return tuple(rows)
+
+
+def _Record(row):
+    """Build the corresponding synthetic source record before testing any mismatches."""
+
+    return ArchiveRecord(
+        row.security_id, row.field, row.source, row.raw, row.effective_at, row.published_at,
+        row.available_at, row.retrieved_at, row.revision,
+    )
+
+
+def test_VerifiedReplay():
+    """Keep actual extraction clocks while retaining a verified breach and excluding a late broker lookup."""
+
+    rows = _ReplayInput()
+    unverified = _Study(rows)
+    assert unverified.states["agency_rating"] == unverified.states["payment_status"] == "future", "Implicit trust"
+    assert "unresolved_default" not in unverified.total.warnings, "Unverified breach leaked into the past"
+
+    verified = (_Record(rows[1]), _Record(rows[4]))
+    study = Evaluate(rows, BUDGETS, AS_OF, _ADAPTIVE, verified_archive=verified)
+    assert study.verified_archive == verified and study.rows == rows, "Original archive inputs changed"
+    assert study.rows[4].retrieved_at == AS_OF + timedelta(minutes=1), "Retrieval was backdated"
+    assert study.states["agency_rating"] == study.states["payment_status"] == "observed", "Archive evidence lost"
+    assert study.states["broker_risk"] == "future" and study.total.observed == Fraction(7, 8), "Broker backfill"
+    assert study.groups["credit"].observed == 1, "Credit evidence was lost"
+    assert "unresolved_default" in study.total.warnings, "The known default became a missing-field warning"
+    assert study.groups["credit"].score is study.total.score is None, "A default failed to veto the result"
+
+
+@pytest.mark.parametrize("clock", ["effective_at", "published_at", "available_at"])
+@pytest.mark.parametrize("delay", [0, 1])
+def test_ArchiveCutoff(clock, delay):
+    """Each information clock is inclusive at the cutoff and excludes a one-microsecond delay."""
+
+    rows = list(_ReplayInput())
+    timestamp = AS_OF + timedelta(microseconds=delay)
+    changes = {clock: timestamp}
+
+    if clock == "published_at":
+        changes["available_at"] = timestamp
+
+    rows[4] = replace(rows[4], **changes)
+    study = Evaluate(tuple(rows), BUDGETS, AS_OF, _ADAPTIVE, verified_archive=(_Record(rows[4]),))
+    assert study.states["payment_status"] == ("future" if delay else "observed"), "Wrong notice boundary"
+    assert ("unresolved_default" in study.total.warnings) == (delay == 0), "Default leaked or disappeared"
+
+
+@pytest.mark.parametrize("changes", [
+    {"security_id": "DEMO-BOND-2"}, {"revision": 2}, {"revision": True}, {"source": "agency"},
+    {"value": "cured"}, {"published_at": AS_OF}, {"available_at": AS_OF}, {"retrieved_at": AS_OF},
+])
+def test_ArchiveSubstitution(changes):
+    """A verified revision cannot be borrowed by another observation or a different retrieval."""
+
+    rows = _ReplayInput()
+    forged = replace(_Record(rows[4]), **changes)
+
+    with pytest.raises(ValueError, match="archive"):
+        Evaluate(rows, BUDGETS, AS_OF, _ADAPTIVE, verified_archive=(forged,))
+
+
+@pytest.mark.parametrize("changes", [
+    {"security_id": ""}, {"revision": 0}, {"source": "provider"}, {"state": "validated_user"},
+    {"security_id": "DEMO-BOND-2"}, {"group": "structure"},
+    {"effective_at": None}, {"published_at": None}, {"retrieved_at": None},
+    {"published_at": AS_OF}, {"retrieved_at": AS_OF - timedelta(minutes=3)},
+])
+def test_InvalidArchiveRecord(changes):
+    """A matching record must still carry a complete, coherent and eligible source chain."""
+
+    rows = list(_ReplayInput())
+    rows[4] = replace(rows[4], **changes)
+
+    with pytest.raises(ValueError, match="archive"):
+        Evaluate(tuple(rows), BUDGETS, AS_OF, _ADAPTIVE, verified_archive=(_Record(rows[4]),))
+
+
+def test_ArchiveScope():
+    """Reject shortcuts, broker approvals and ambiguous or unused authorizations."""
+
+    rows = _ReplayInput()
+    grade = _Record(rows[1])
+
+    for proof in (True, (True,), (_Record(rows[3]),), (grade, grade), (replace(grade, field="other"),)):
+        with pytest.raises(ValueError, match="archive"):
+            Evaluate(rows, BUDGETS, AS_OF, _ADAPTIVE, verified_archive=proof)
+
+
+def test_ArchiveExpiryAndOverride():
+    """Expiry removes coverage but a verified default survives both expiry and an attempted override."""
+
+    rows = list(_ReplayInput())
+    rows[4] = replace(rows[4], expires_at=AS_OF)
+    verified = (_Record(rows[4]),)
+    stale = Evaluate(tuple(rows), BUDGETS, AS_OF, _ADAPTIVE, verified_archive=verified)
+    assert stale.states["payment_status"] == "stale", "Late retrieval refreshed an expired record"
+    assert stale.total.observed == Fraction(5, 8), "Expiry inflated coverage"
+    assert "unresolved_default" in stale.total.warnings and stale.total.score is None, "Expiry cured a default"
+
+    rows[4] = replace(rows[4], expires_at=AS_OF + timedelta(seconds=1), weight=0)
+    policy = replace(_CUSTOM, fills=(("payment_status", "overridden", 0),))
+    result = Evaluate(tuple(rows), BUDGETS, AS_OF, policy, verified_archive=verified)
+    assert "unresolved_default" in result.total.warnings and result.total.score is None, "Override cured a default"
+
+
+def test_HistoricalHandoff():
+    """Replay the same archive through both research stages when the cohort module is present."""
+
+    cohorts = pytest.importorskip("research.bond_risk.cohorts", reason="Requires the #389 historical replay")
+    rows = _ReplayInput()
+    sample = cohorts.Sample("DEMO-BOND-1", "DEMO-ISSUER", AS_OF, "train", "corporate", "pair")
+    readings = [cohorts.Reading(**asdict(_Record(rows[index]))) for index in (1, 3, 4)]
+    late = replace(readings[-1], revision=2, value="cured", available_at=AS_OF + timedelta(seconds=1))
+    selected, _ = cohorts.AsOf(sample, [*readings, late])
+    assert set(selected) == {"agency_rating", "payment_status"}, "Unexpected historical revisions"
+    verified = tuple(ArchiveRecord(**asdict(row)) for row in selected.values())
+    study = Evaluate(rows, BUDGETS, AS_OF, _ADAPTIVE, verified_archive=verified)
+    assert all(study.states[field] == "observed" for field in selected), "Replay lost selected records"
+    assert study.states["broker_risk"] == "future", "Late broker assessment entered historical replay"
+    assert "unresolved_default" in study.total.warnings and study.total.score is None, "Late cure hid default"
+
+    notice = replace(readings[-1], available_at=AS_OF + timedelta(seconds=1))
+    selected, _ = cohorts.AsOf(sample, [readings[0], readings[1], notice])
+    assert set(selected) == {"agency_rating"}, "A late payment notice entered cohort selection"
+    verified = tuple(ArchiveRecord(**asdict(row)) for row in selected.values())
+    late_rows = (*rows[:4], replace(rows[4], available_at=notice.available_at), *rows[5:])
+    study = Evaluate(late_rows, BUDGETS, AS_OF, _ADAPTIVE, verified_archive=verified)
+    assert study.states["payment_status"] == "future", "A later notice entered the estimate"
+    assert "unresolved_default" not in study.total.warnings, "Later default information leaked"
