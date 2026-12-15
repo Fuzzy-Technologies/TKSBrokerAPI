@@ -14,7 +14,7 @@ import subprocess
 import sys
 import webbrowser
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -49,12 +49,12 @@ def IsolatedRun(tmp_path, monkeypatch, request):
 
 @pytest.mark.parametrize("guide", ["migration.md", "ru/migration.md"])
 def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
-    """Run the two standalone examples and the two-step portfolio workflow from each guide."""
+    """Run the public facade and low-level portfolio examples from both guides offline."""
 
     text = (EXAMPLES.parent / guide).read_text(encoding="utf-8")
     blocks = re.findall(r"^```python[ \t]*\n(.*?)^```[ \t]*$", text, re.MULTILINE | re.DOTALL)
-    assert len(blocks) == 4 and all(block.strip() for block in blocks), f"Check the Python examples in {guide}"
-    cli, legacy, read, export = blocks
+    assert len(blocks) == 5 and all(block.strip() for block in blocks), f"Check the Python examples in {guide}"
+    cli, legacy, facade, read, export = blocks
 
     def Run(name: str, *parts: str) -> dict:
         """Execute a guide example in the isolated working directory."""
@@ -67,7 +67,21 @@ def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
     Run("cli", cli)
     assert capsys.readouterr().out.strip() == "['1', '12.50']", f"{guide} lost the 2.0 CLI input strings"
     Run("legacy", legacy)
+    reply = requests.Response()
+    reply.status_code = 200
+    reply._content_consumed = True
+    reply._content = json.dumps({"accountId": "demo", "positions": [{
+        "instrumentUid": "demo-share", "instrumentType": "share",
+        "quantity": {"units": "12", "nano": 500_000_000},
+    }]}).encode()
+
+    with patch.object(requests.Session, "send", return_value=reply) as send:
+        public = Run("facade", 'token, account = "synthetic", "demo"', facade)
+        send.assert_called_once()
+        assert send.call_args.args[0].url.endswith("/GetSandboxPortfolio"), f"{guide} switched environments"
+
     scope = Run("portfolio", read, export)
+    assert public["portfolio"].positions == scope["snapshot"].positions, f"{guide} changed the observed holdings"
     assert scope["view"].name == "portfolio", f"{guide} exported the wrong projection"
     requests.Session.send.assert_not_called()
 

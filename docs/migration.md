@@ -22,6 +22,7 @@ The [2.x compatibility policy](compatibility-policy.md) defines the labels used 
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
 | Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
 | Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
+| Compatible | Import `TInvest` alongside `TinkoffBrokerServer` and use `ReadPortfolio()` to retrieve a normalized portfolio in one call. |
 | Compatible | Run `tksbrokerapi overview snapshot.json` offline on a [saved overview snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot). The classic `--overview` still requests account data. |
 | Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
 
@@ -58,6 +59,19 @@ assert NanoToFloat(**row["quantity"]) == 12.5
 ```
 
 ## After · Read a 2.0 snapshot
+
+For a strategy that only needs holdings, use the public `TInvest` client. This example assumes the host already supplies `token` and `account` for the same sandbox session. It makes a sandbox request. For an offline rehearsal, skip to the next section.
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TInvest
+
+with TInvest(token=token, accountId=account, sandbox=True) as trader:
+    portfolio = trader.ReadPortfolio()
+```
+
+All three arguments are explicit. Construction performs no I/O. The context owns the connection and closes it even if the read fails. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows. A failed read raises an error and never changes the selected environment.
+
+### Try the connector offline
 
 Run the next two blocks in order. Both use a synthetic account and require no network or credentials. The connector binds the provider, environment and native account ID. The application supplies the transport factory.
 

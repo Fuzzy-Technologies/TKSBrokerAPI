@@ -1,6 +1,6 @@
 # ADR 0007 · Version public behavior and document replacements
 
-**Proposed** · [Compatibility policy](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/196) · [Migration guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/197)
+**Accepted** · [Compatibility policy](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/196) · [Migration guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/197)
 
 ## Context
 

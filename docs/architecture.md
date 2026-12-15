@@ -11,6 +11,7 @@ The diagram shows request flow. A broker implements the interface without becomi
 ## Public surface
 
 - Keep [TKSBrokerAPI.py](../tksbrokerapi/TKSBrokerAPI.py) as the Python entry point. Preserve `TinkoffBrokerServer`, subclassing, familiar method names and all existing CLI operations and aliases. New broker clients can add typed provider-specific methods.
+- Require the [T-Invest facade](adr/0008-broker-facade.md) for 2.0. A strategy opens one session and calls `ReadPortfolio()` without assembling a connector. Re-export `TInvest` from the entry point and keep its implementation in a separate module.
 - Keep the callable implementations and import path in [TradeRoutines.py](../tksbrokerapi/TradeRoutines.py). Preserve formulas, defaults, fuzzy labels and the FuzzyRoutines integration. See [target probabilities](adr/0002-target-probability.md).
 - Maintain every shipped [example](examples), including both Hampel notebooks, throughout migration. Record intentional signature, return value, default and file changes with a runnable replacement. Private and third-party robots may require migration.
 
@@ -20,6 +21,7 @@ The entry points assemble the client. A command and its Python equivalent call t
 
 | Boundary       | Responsibility                                                                    |
 | -------------- | --------------------------------------------------------------------------------- |
+| Broker facade  | Offer familiar Python methods and assemble a provider-specific client session.      |
 | Client session | Bind provider, environment, account and endpoint. Own the transport and caches.     |
 | Connector      | Resolve identifiers, map payloads and declare capabilities for the selected mode.   |
 | Domain         | Carry instruments, quantities, money, timestamps, order states and source identity. |
@@ -27,6 +29,10 @@ The entry points assemble the client. A command and its Python equivalent call t
 | Presentation   | Select fields from a snapshot. Format, serialize or export only when requested.    |
 
 Only the [connector](adr/0001-connectors.md) understands T-Invest wire formats. New brokers supply adapters without branching on broker names in the core. Keep strategy thresholds, signal selection and portfolio allocation in the caller.
+
+Run `python -m pytest -q --disable-socket tests/test_architecture.py` to check static imports in the package under test. Domain modules use standard Python values and other domain modules. The client, connector contract, execution, ledger and projections can share provider-neutral helpers. Include each new helper in the check before importing it into the core. In `overview.py`, only `ReadOverview` and the command adapter load serialization, and only the command adapter loads renderers.
+
+Keep network clients, servers and logging setup in adapters or application entry points. The check rejects standard network modules, direct stream factories such as `asyncio.open_connection` and logging setup such as `logging.basicConfig`. URL parsing, locks and logger types remain available. The check resolves relative imports and direct module aliases. It does not evaluate dynamic imports or follow assignments at runtime.
 
 ## First vertical slice
 

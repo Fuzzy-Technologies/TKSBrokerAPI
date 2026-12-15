@@ -1,6 +1,6 @@
 # ADR 0005 · Separate offline checks from broker access
 
-**Proposed** · [Deterministic tests](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/182) · [Test layers](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183)
+**Accepted** · [Deterministic tests](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/182) · [Test layers](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183)
 
 ## Context
 

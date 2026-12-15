@@ -1,6 +1,6 @@
 # ADR 0004 · Preserve monetary units through conversion and export
 
-**Proposed** · [Money and quotation contract](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/179)
+**Accepted** · [Money and quotation contract](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/179)
 
 ## Context
 

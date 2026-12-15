@@ -8,6 +8,8 @@
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+For portfolio reads in 2.x, import `TInvest` from this module. See `tksbrokerapi.tinvest.TInvest` for the session lifecycle and `ReadPortfolio()`.
+
 **TKSBrokerAPI** is the trading platform for automation and simplifying the implementation of trading scenarios,
 as well as working with Tinkoff Invest API server via the REST protocol. The TKSBrokerAPI Platform may be used in two ways:
 from the console, it has a rich keys and commands, or you can use it as Python module with `python import`.
@@ -102,7 +104,6 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from math import ulp
 from importlib.metadata import version
-from importlib.resources import files
 from multiprocessing import cpu_count
 
 # Third-party library imports:
@@ -130,8 +131,10 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi._certificates import WriteBankTrustBundle as _WriteBankTrustBundle
 from tksbrokerapi.http_transport import _CaptureLegacyResponse
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
+from tksbrokerapi.tinvest import TInvest as TInvest
 
 
 from tksbrokerapi.transport_errors import ClassifyHTTPError
@@ -163,9 +166,7 @@ def _BankTrustDirectory() -> TemporaryDirectory:
     """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
 
     directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
-    default_roots = Path(requests.certs.where()).read_bytes()
-    bank_root = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
-    Path(directory.name, "ca.pem").write_bytes(default_roots + b"\n" + bank_root)
+    _WriteBankTrustBundle(directory.name)
 
     return directory
 

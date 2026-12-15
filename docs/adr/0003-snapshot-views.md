@@ -1,6 +1,6 @@
 # ADR 0003 · Derive reports from one account snapshot
 
-**Proposed** · [Market model and presentation](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/258)
+**Accepted** · [Market model and presentation](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/258)
 
 ## Context
 
