@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from datetime import date
 from decimal import Context, Decimal, localcontext
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 from tksbrokerapi.bond_pricing import PriceBond
 from tksbrokerapi.connectors.tinvest.bond_cashflows import DecodeCouponSchedule
@@ -36,6 +36,8 @@ _DETAIL_FIELDS = {
 }
 _RATING_FIELDS = {"agencyName", "ratingLevel", "ratingDate", "forecast", "isUnderWatch", "pressReleaseLink"}
 
+type RawBond = dict[str, Any]
+
 
 def CheckBondSource(payload: object) -> None:
     """Reject account-bound messages on the public legacy path, including nested aliases."""
@@ -52,7 +54,7 @@ def CheckBondSource(payload: object) -> None:
             CheckBondSource(item)
 
 
-def MatchesBond(instrument: dict, evidence: dict) -> bool:
+def MatchesBond(instrument: RawBond, evidence: RawBond) -> bool:
     """Reject contradictory FIGIs or UID aliases on a selected book or trading status."""
 
     if not isinstance(evidence, dict) or evidence.get("figi", instrument["figi"]) != instrument["figi"]:
@@ -70,13 +72,13 @@ def MatchesBond(instrument: dict, evidence: dict) -> bool:
     return actual is not None and (expected == actual if expected is not None else "figi" in evidence)
 
 
-def _ValidMessage(value: object) -> TypeGuard[dict]:
+def _ValidMessage(value: object) -> TypeGuard[RawBond]:
     """Never strip an error marker and export the remaining data as successful evidence."""
 
     return isinstance(value, dict) and "code" not in value and "error" not in value
 
 
-def BondTradingFlags(instrument: dict, status: object) -> dict[str, bool | None]:
+def BondTradingFlags(instrument: RawBond, status: object) -> dict[str, bool | None]:
     """Never use stale listing permissions to fill a missing or failed current status."""
 
     CheckBondSource(status)
@@ -97,7 +99,7 @@ def BondTradingFlags(instrument: dict, status: object) -> dict[str, bool | None]
     }
 
 
-def _Fields(source: dict, names: set[str]) -> dict:
+def _Fields(source: RawBond, names: set[str]) -> RawBond:
     """Detach public scalar attributes without silently carrying nested provider data."""
 
     fields: dict[str, object] = {}
@@ -115,7 +117,7 @@ def _Fields(source: dict, names: set[str]) -> dict:
     return fields
 
 
-def _PublicListing(instrument: dict) -> dict:
+def _PublicListing(instrument: RawBond) -> RawBond:
     """Keep only recognized public listing fields, including every reported agency observation."""
 
     row = _Fields(instrument, _PUBLIC_FIELDS)
@@ -135,7 +137,7 @@ def _PublicListing(instrument: dict) -> dict:
     return row
 
 
-def DecodeBondMoney(row: dict, key: str) -> Money | None:
+def DecodeBondMoney(row: RawBond, key: str) -> Money | None:
     """A missing or invalid amount cannot supply a zero for pricing."""
 
     try:
@@ -147,7 +149,7 @@ def DecodeBondMoney(row: dict, key: str) -> Money | None:
         return None
 
 
-def _Quote(row: dict, key: str, unit: str) -> Quotation | None:
+def _Quote(row: RawBond, key: str, unit: str) -> Quotation | None:
     """Read wire precision before any display rounding."""
 
     try:
@@ -159,7 +161,7 @@ def _Quote(row: dict, key: str, unit: str) -> Quotation | None:
         return None
 
 
-def _PriceFields(row: dict, instrument: dict, book: dict, nominal: Money | None) -> Quotation | None:
+def _PriceFields(row: RawBond, instrument: RawBond, book: RawBond, nominal: Money | None) -> Quotation | None:
     """Keep the original percentage and money columns separate from the exact valuation."""
 
     if not _ValidMessage(book) or not MatchesBond(instrument, book):
@@ -186,7 +188,7 @@ def _PriceFields(row: dict, instrument: dict, book: dict, nominal: Money | None)
     return last
 
 
-def _CouponTotals(row: dict, settlement: date, nominal: Money | None, accrued: Money | None, legacy: bool) -> None:
+def _CouponTotals(row: RawBond, settlement: date, nominal: Money | None, accrued: Money | None, legacy: bool) -> None:
     """Report only comparable cash. Deprecated ratios are opt-in and exclude principal."""
 
     currency = nominal.currency if nominal else None
@@ -218,9 +220,9 @@ def _CouponTotals(row: dict, settlement: date, nominal: Money | None, accrued: M
 
 
 def EnrichBond(
-    instrument: dict, book: dict, schedule: dict, *, settlement: date,
+    instrument: RawBond, book: RawBond, schedule: RawBond, *, settlement: date,
     legacy_estimates: bool = False, assume_entitled: bool = False,
-) -> dict:
+) -> RawBond:
     """Value one collected listing on an explicit date, retaining unavailable metrics and reasons.
 
     The legacy table uses display floats for market columns. Only the original

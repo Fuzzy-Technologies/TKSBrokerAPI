@@ -6,7 +6,7 @@
 
 The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
 
-To browse the API for this checkout, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open the generated [Python API reference](../.artifacts/api-reference/tksbrokerapi.html) locally.
+Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build the reference locally, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
 
 Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
 
@@ -22,6 +22,7 @@ The [2.x compatibility policy](compatibility-policy.md) defines the labels used 
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
 | Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
 | Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
+| Compatible | Import `TInvest` alongside `TinkoffBrokerServer` and use `ReadPortfolio()` to retrieve a normalized portfolio in one call. |
 | Compatible | Run `tksbrokerapi overview snapshot.json` offline on a [saved overview snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot). The classic `--overview` still requests account data. |
 | Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
 
@@ -37,6 +38,8 @@ from tksbrokerapi.TKSBrokerAPI import ParseArgs
 with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
     print(ParseArgs().buy_limit)
 ```
+
+In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `255` for an invalid expression.
 
 ## Before · Read the 1.6 response
 
@@ -58,6 +61,19 @@ assert NanoToFloat(**row["quantity"]) == 12.5
 ```
 
 ## After · Read a 2.0 snapshot
+
+For a strategy that only needs holdings, use the public `TInvest` client. This example assumes the host already supplies `token` and `account` for the same sandbox session. It makes a sandbox request. For an offline rehearsal, skip to the next section.
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TInvest
+
+with TInvest(token=token, accountId=account, sandbox=True) as trader:
+    portfolio = trader.ReadPortfolio()
+```
+
+All three arguments are explicit. Construction performs no I/O. The context owns the connection and closes it even if the read fails. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows. A failed read raises an error and never changes the selected environment.
+
+### Try the connector offline
 
 Run the next two blocks in order. Both use a synthetic account and require no network or credentials. The connector binds the provider, environment and native account ID. The application supplies the transport factory.
 
@@ -150,6 +166,7 @@ A quote of 90 means 90% of outstanding par. `clean_price` and `dirty_price` are 
 ... )
 >>> print(f"{result.yield_to_maturity_pct:.4f}%")
 11.1111%
+
 ```
 
 For coupon income, `current_coupon_yield_pct` is the next coupon divided by the clean price, times 100. Read `next_coupon_amount` and `next_coupon_period_days` alongside it. For annual coupon cash divided by clean price in percent, supply `annual_coupon_cash` to `PriceBond` and use `annual_coupon_cash_yield_pct`.

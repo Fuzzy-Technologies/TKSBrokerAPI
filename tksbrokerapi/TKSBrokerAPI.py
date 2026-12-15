@@ -8,6 +8,8 @@
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+For portfolio reads in 2.x, import `TInvest` from this module. See `tksbrokerapi.tinvest.TInvest` for the session lifecycle and `ReadPortfolio()`.
+
 **TKSBrokerAPI** is the trading platform for automation and simplifying the implementation of trading scenarios,
 as well as working with Tinkoff Invest API server via the REST protocol. The TKSBrokerAPI Platform may be used in two ways:
 from the console, it has a rich keys and commands, or you can use it as Python module with `python import`.
@@ -97,14 +99,14 @@ from uuid import UUID, uuid4
 from argparse import Action, ArgumentParser, Namespace
 from datetime import date as CalendarDate
 from warnings import warn
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from math import ulp
 from importlib.metadata import version
-from importlib.resources import files
 from multiprocessing import cpu_count
 
 # Third-party library imports:
@@ -125,7 +127,7 @@ if packageDir not in sys.path:
 from tksbrokerapi.connectors.tinvest.bond_enrichment import BondTradingFlags, CheckBondSource, DecodeBondMoney, EnrichBond
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
@@ -133,8 +135,10 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi._certificates import WriteBankTrustBundle as _WriteBankTrustBundle
 from tksbrokerapi.http_transport import _CaptureLegacyResponse
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
+from tksbrokerapi.tinvest import TInvest as TInvest
 
 
 from tksbrokerapi.transport_errors import ClassifyHTTPError
@@ -166,9 +170,7 @@ def _BankTrustDirectory() -> TemporaryDirectory:
     """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
 
     directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
-    default_roots = Path(requests.certs.where()).read_bytes()
-    bank_root = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
-    Path(directory.name, "ca.pem").write_bytes(default_roots + b"\n" + bank_root)
+    _WriteBankTrustBundle(directory.name)
 
     return directory
 
@@ -275,6 +277,32 @@ def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
     return NanoToFloat(value.get("units", 0), value.get("nano", 0))
 
 
+class InvalidSearchPattern(ValueError):
+    """An instrument search pattern could not be compiled as a regular expression."""
+
+
+class _InvalidSearchOptions(ValueError):
+    """A search command supplied incompatible or unsupported query arguments."""
+
+
+def _CompileInstrumentSearch(pattern: str) -> re.Pattern[str]:
+    """Preserve regex matching without exposing the source pattern in a compiler error."""
+
+    compiled: re.Pattern[str] | None = None
+
+    if isinstance(pattern, str):
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE)
+
+        except (re.PatternError, OverflowError, RecursionError):
+            compiled = None
+
+    if compiled is None:
+        raise InvalidSearchPattern("Invalid instrument search regular expression")
+
+    return compiled
+
+
 class UnresolvedOrder(RuntimeError):
     """The broker has not confirmed the outcome of an earlier order request."""
 
@@ -323,12 +351,14 @@ def _StopExpiry(value: str | None) -> str:
     return instant.strftime(TKS_DATE_TIME_FORMAT_EXT)
 
 
-def _RequireLots(lots: object) -> int:
+def _RequireLots(lots: object, *, warn: bool = True) -> int:
     """Reject invalid broker int64 sizes without rounding, coercion or a fallback order."""
 
     if type(lots) is not int or not 1 <= lots <= 2**63 - 1:
         message = "Invalid lots. Supply a positive integer within the signed 64-bit range."
-        uLogger.warning(message)
+
+        if warn:
+            uLogger.warning(message)
 
         raise ValueError(message)
 
@@ -1988,23 +2018,27 @@ class TinkoffBrokerServer:
 
     def SearchInstruments(self, pattern: str, show: bool = True, onlyFiles=False) -> dict:
         """
-        This method search and show information about instruments by part of its ticker, FIGI or name.
+        Search tickers, FIGIs and instrument names with a case-insensitive regular expression.
         If `searchResultsFile` string is not empty then also save information to this file.
 
-        :param pattern: string with part of ticker, FIGI or instrument's name.
+        :param pattern: Python regular expression. Use `re.escape(text)` for a literal substring search.
+                        An empty expression matches all instruments.
         :param show: if `True` then print results to console, if `False` — return list of result only.
         :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: list of dictionaries with all found instruments.
+        :return: dictionaries grouped by instrument type and ticker.
+        :raises InvalidSearchPattern: if the expression is invalid, before loading the catalogue.
         """
+
+        compiled_pattern = _CompileInstrumentSearch(pattern)
+
         if not self.iList:
             self.iList = self.Listing()
 
         searchResults = {iType: {} for iType in self.iList}  # same as iList but will contain only filtered instruments
-        compiledPattern = re.compile(pattern, re.IGNORECASE)
 
         for iType in self.iList:
             for instrument in self.iList[iType].values():
-                searchResult = compiledPattern.search(" ".join(
+                searchResult = compiled_pattern.search(" ".join(
                     [instrument["ticker"], instrument["figi"], instrument["name"]]
                 ))
 
@@ -5675,13 +5709,18 @@ class TinkoffBrokerServer:
         """
         Method for parsing and show all available user's data (`accountId`s, common user information, margin status and tariff connections limit).
 
+        In each margin record, `diff` is the broker's `amountOfMissingFunds`. The historical `missing` key
+        holds the selected account's total cash in that currency, including reserved funds. It remains
+        `None` for other accounts or when the balance is unavailable.
+
         See also: `OverviewAccounts()`, `RequestAccounts()`, `RequestUserInfo()`, `RequestMarginStatus()` and `RequestTariffLimits()` methods.
 
         :param show: if `False` then only dictionary returns, if `True` then also print user's data to log.
         :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
         :return: dict with raw parsed data from server and some calculated statistics about it.
         """
-        overview = self.Overview(show=False)  # Request current user portfolio for the ability to calculate missing funds
+
+        overview = self.Overview(show=False)
         rawUserInfo = self.RequestUserInfo()  # Raw response with common user info
         overviewAccount = self.OverviewAccounts(show=False)  # Raw and parsed accounts data
         rawAccounts = overviewAccount["rawAccounts"]  # Raw response with user accounts data
@@ -5783,7 +5822,7 @@ class TinkoffBrokerServer:
                     for label, key in (
                         ("Liquid portfolio", "liquid"), ("Margin starting", "start"),
                         ("Margin minimum", "min"), ("Margin difference", "diff"),
-                        ("Sufficiency level", "level"), ("Not covered funds", "missing"),
+                        ("Sufficiency level", "level"), ("Total cash balance", "missing"),
                     ):
                         value = margin[key]
                         if value is None:
@@ -6054,51 +6093,105 @@ class _OrderArguments(Action):
         """Prevent a later, empty option from hiding an invalid explicit size."""
 
         if getattr(namespace, self.dest, None) is not None:
-            uLogger.warning("Repeated order option. Specify lots only once.")
-            parser.error("repeated order option")
+            parser.error("Repeated order option. Specify lots only once.")
 
         setattr(namespace, self.dest, values)
 
 
+def _ValidateCommandPrice(value, field: str, *, allow_zero: bool = False, check_wire: bool = True) -> None:
+    """Validate decimal input and any wire representation that requires no instrument metadata."""
+
+    minimum = "non-negative" if allow_zero else "positive"
+    message = f"Invalid {field}. Supply a {minimum} finite decimal price."
+
+    try:
+        price = Decimal(value)
+
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(message) from None
+
+    if not price.is_finite() or price < 0 or (not allow_zero and price == 0):
+        raise ValueError(message)
+
+    if check_wire and price != 0:
+        try:
+            EncodeQuotation(Quotation(price, "native"))
+
+        except (InvalidOperation, ValueError):
+            raise ValueError(f"Invalid {field}. Supply a price representable in signed 64-bit units and billionths.") from None
+
+
 def _CommandLots(args: Args | Namespace) -> int | None:
-    """Check all size-bearing commands before the CLI initializes its broker session."""
+    """Validate the opening command and return its lot count before broker initialization."""
 
     commands = (
-        (args.trade, 1, True), (args.buy, 0, True), (args.sell, 0, True),
-        (args.order, 2, False), (args.buy_limit, 0, False), (args.sell_limit, 0, False),
-        (args.buy_stop, 0, False), (args.sell_stop, 0, False),
+        ("--trade", args.trade, 1, 5, 1),
+        ("--buy", args.buy, 0, 4, 0),
+        ("--sell", args.sell, 0, 4, 0),
+        ("--order", args.order, 4, 7, 2),
+        ("--buy-limit", args.buy_limit, 2, 2, 0),
+        ("--sell-limit", args.sell_limit, 2, 2, 0),
+        ("--buy-stop", args.buy_stop, 2, 5, 0),
+        ("--sell-stop", args.sell_stop, 2, 5, 0),
     )
-    selected = [command for command in commands if command[0] is not None]
-
-    if len(selected) > 1:
-        uLogger.warning("Conflicting order options. Specify a single order and its lots.")
-
-        raise ValueError("conflicting order options")
+    selected = [command for command in commands if command[1] is not None]
 
     if not selected:
         return None
 
-    values, index, market = selected[0]
+    closing = getattr(args, "close_trade", False) or any(
+        getattr(args, name, None) is not None for name in ("close_order", "close_orders", "close_trades", "close_all")
+    )
 
-    if not isinstance(values, (tuple, list)) or len(values) <= index:
-        if market and isinstance(values, (tuple, list)) and len(values) == index:
-            return 1
+    if len(selected) > 1 or closing:
+        raise ValueError("Conflicting order options. Specify a single order or position action.")
 
-        uLogger.warning("Invalid order arguments. Check the direction, type and lots.")
+    option, values, minimum, maximum, index = selected[0]
 
-        raise ValueError("missing order arguments")
+    if not isinstance(values, (tuple, list)) or not minimum <= len(values) <= maximum:
+        count = str(minimum) if minimum == maximum else f"{minimum} to {maximum}"
+
+        raise ValueError(f"{option} requires {count} arguments. See --help for the argument order.")
+
+    if option in ("--trade", "--order") and values[0] not in ("Buy", "Sell"):
+        raise ValueError(f"Invalid {option} direction. Specify Buy or Sell.")
+
+    if option == "--order" and values[1] not in ("Limit", "Stop"):
+        raise ValueError("Invalid --order type. Specify Limit or Stop.")
+
+    if len(values) == index:
+        return 1
 
     raw = values[index]
 
     if type(raw) is str and re.fullmatch(r"[+]?[0-9]{1,19}", raw):
         raw = int(raw)
 
-    return _RequireLots(raw)
+    lots = _RequireLots(raw, warn=False)
+    prices = values[index + 1:]
+
+    if option in ("--trade", "--buy", "--sell"):
+        for value, field in zip(prices, ("take-profit price", "stop-loss price")):
+            _ValidateCommandPrice(value, field, allow_zero=True)
+
+    else:
+        stop_order = option in ("--buy-stop", "--sell-stop") or (option == "--order" and values[1] == "Stop")
+        _ValidateCommandPrice(prices[0], "target price")
+
+        if len(prices) > 1:
+            # The generic limit command historically accepts an unused stop-limit price.
+            _ValidateCommandPrice(prices[1], "limit price", allow_zero=True, check_wire=stop_order)
+
+        if stop_order and len(prices) > 2 and prices[2] not in (None, "", "Limit", "SL", "TP"):
+            raise ValueError(f"Invalid {option} stop type. Specify Limit, SL or TP.")
+
+    return lots
 
 
-def ParseArgs():
-    """This function gets and parses command line keys."""
-    parser = ArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
+def ParseArgs() -> Namespace:
+    """Parse command line keys and report malformed selected search patterns as usage errors."""
+
+    parser = _SearchArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
 
     parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
     parser.usage = "\n/as module/ python TKSBrokerAPI.py [some options] [one command]\n/as CLI tool/ tksbrokerapi [some options] [one command]"
@@ -6139,7 +6232,8 @@ def ParseArgs():
     parser.add_argument("--list", "-l", action="store_true", help="Action: get and print all available instruments and some information from broker server. Also, you can define `--output` key to save list of instruments to file, default: `instruments.md`.")
     parser.add_argument("--list-xlsx", "-x", action="store_true", help="Action: get all available instruments from server for current account and save raw data into xlsx-file for further used by data scientists or stock analytics, default: `dump.xlsx`.")
     parser.add_argument("--bonds-xlsx", "-b", type=str, nargs="*", help="Action: get all available bonds if only key present or list of bonds with FIGIs or tickers and transform it to the wider Pandas DataFrame with more information about bonds: main info, current prices, bonds payment calendar, coupon data and effective yields where supported. And then export data to XLSX-file, default: `ext-bonds.xlsx` or you can change it with `--output` key. WARNING! This is too long operation if a lot of bonds requested from broker server.")
-    parser.add_argument("--search", "-s", type=str, nargs=1, help="Action: search for an instruments by part of the name, ticker or FIGI. Also, you can define `--output` key to save results to file, default: `search-results.md`.")
+    parser.add_argument("--search", "-s", type=str, nargs=1, help="Search ticker, FIGI or name with a case-insensitive regular expression. Use --search-literal for literal text. Use --output to set the report path (default search-results.md).")
+    parser.add_argument("--search-literal", metavar="TEXT", help="Search ticker, FIGI or name for a case-insensitive literal substring. Choose one search option per command. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. `--ticker` key or `--figi` key must be defined!")
     parser.add_argument("--calendar", "-c", type=str, nargs="*", help="Action: show bonds payment calendar as a table. Calendar build for one or more tickers or FIGIs, or for all bonds if only key present. If the `--output` key present then calendar saves to file, default: `calendar.md`. Also, created XLSX-file with bond payments calendar for further used by data scientists or stock analytics, `calendar.xlsx` by default. WARNING! This is too long operation if a lot of bonds requested from broker server.")
     parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. `--ticker` key or `--figi` key must be defined!")
@@ -6181,7 +6275,63 @@ def ParseArgs():
     parser.add_argument("--account", "--accounts", "-a", action="store_true", help="Action: show simple table with all available user accounts. Also, you can define `--output` key to save this information to file, default: `accounts.md`.")
 
     cmdArgs = parser.parse_args()
+
+    try:
+        _CommandLots(cmdArgs)
+
+    except ValueError as error:
+        parser.error(str(error))
+
     return cmdArgs
+
+
+def _CommandSearchPattern(args: Args | Namespace) -> str | None:
+    """Select one query and return the regular expression for the existing matcher."""
+
+    literal = getattr(args, "search_literal", None)
+    expression = args.search
+
+    if literal is not None and expression is not None:
+        raise _InvalidSearchOptions("Choose either --search or --search-literal.")
+
+    if args.version or args.history_auto_updater is not None or args.list or args.list_xlsx or args.bonds_xlsx is not None:
+        return None
+
+    if literal is not None:
+        if not isinstance(literal, str):
+            raise _InvalidSearchOptions("Literal instrument search requires text.")
+
+        return re.escape(literal)
+
+    if expression is None or (isinstance(expression, (tuple, list)) and not expression):
+        return None
+
+    if isinstance(expression, (tuple, list)):
+        expression = expression[0]
+
+    if not isinstance(expression, str):
+        raise _InvalidSearchOptions("Instrument search requires a regular expression as text.")
+
+    _CompileInstrumentSearch(expression)
+
+    return expression
+
+
+class _SearchArgumentParser(ArgumentParser):
+    """Check selected search semantics after argparse handles help and syntax."""
+
+    def parse_args(self, args: Sequence[str] | None = None, namespace: Namespace | None = None) -> Namespace:
+        """Report a malformed search pattern without initializing the command."""
+
+        parsed = super().parse_args(args, namespace)
+
+        try:
+            _CommandSearchPattern(parsed)
+
+        except (InvalidSearchPattern, _InvalidSearchOptions) as error:
+            self.error(str(error))
+
+        return parsed
 
 
 def Main(**kwargs):
@@ -6276,8 +6426,22 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
         uLogger.debug("Host CPU count: [{}]".format(CPU_COUNT))
 
     try:
+        search_pattern = _CommandSearchPattern(args)
+
+    except (InvalidSearchPattern, _InvalidSearchOptions) as error:
+        uLogger.error("%s", error)
+
+        return 255
+
+    try:
         command_lots = _CommandLots(args)
 
+    except ValueError as error:
+        uLogger.warning("%s", error)
+
+        return 255
+
+    try:
         if args.version:
             print(
                 f"⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
@@ -6366,11 +6530,11 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 else:
                     trader.ExtendBondsData(instruments=args.bonds_xlsx, xlsx=True)  # request list of given bonds
 
-            elif args.search:
+            elif search_pattern is not None:
                 if args.output is not None:
                     trader.searchResultsFile = args.output
 
-                trader.SearchInstruments(pattern=args.search[0], show=True)
+                trader.SearchInstruments(pattern=search_pattern, show=True)
 
             elif args.info:
                 if not (args.ticker or args.figi):
@@ -6507,60 +6671,40 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     )
 
             elif args.trade is not None:
-                if 1 <= len(args.trade) <= 5:
-                    trader.Trade(
-                        operation=args.trade[0],
-                        lots=command_lots,
-                        tp=Decimal(args.trade[2]) if len(args.trade) >= 3 else 0.,
-                        sl=Decimal(args.trade[3]) if len(args.trade) >= 4 else 0.,
-                        expDate=args.trade[4] if len(args.trade) == 5 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 1 to 5 values after `--trade`: [`Buy` or `Sell`] [lots ≥ 1] [take profit ≥ 0] [stop loss ≥ 0] [TP/SL expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Trade(
+                    operation=args.trade[0],
+                    lots=command_lots,
+                    tp=Decimal(args.trade[2]) if len(args.trade) >= 3 else 0.,
+                    sl=Decimal(args.trade[3]) if len(args.trade) >= 4 else 0.,
+                    expDate=args.trade[4] if len(args.trade) == 5 else "Undefined",
+                )
 
             elif args.buy is not None:
-                if 0 <= len(args.buy) <= 4:
-                    trader.Buy(
-                        lots=command_lots,
-                        tp=Decimal(args.buy[1]) if len(args.buy) >= 2 else 0.,
-                        sl=Decimal(args.buy[2]) if len(args.buy) >= 3 else 0.,
-                        expDate=args.buy[3] if len(args.buy) == 4 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 0 to 4 values after `--buy`: [lots ≥ 1] [take profit ≥ 0] [stop loss ≥ 0] [TP/SL expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Buy(
+                    lots=command_lots,
+                    tp=Decimal(args.buy[1]) if len(args.buy) >= 2 else 0.,
+                    sl=Decimal(args.buy[2]) if len(args.buy) >= 3 else 0.,
+                    expDate=args.buy[3] if len(args.buy) == 4 else "Undefined",
+                )
 
             elif args.sell is not None:
-                if 0 <= len(args.sell) <= 4:
-                    trader.Sell(
-                        lots=command_lots,
-                        tp=Decimal(args.sell[1]) if len(args.sell) >= 2 else 0.,
-                        sl=Decimal(args.sell[2]) if len(args.sell) >= 3 else 0.,
-                        expDate=args.sell[3] if len(args.sell) == 4 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 0 to 4 values after `--sell`: [lots ≥ 1] [take profit ≥ 0] [stop loss ≥ 0] [TP/SL expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Sell(
+                    lots=command_lots,
+                    tp=Decimal(args.sell[1]) if len(args.sell) >= 2 else 0.,
+                    sl=Decimal(args.sell[2]) if len(args.sell) >= 3 else 0.,
+                    expDate=args.sell[3] if len(args.sell) == 4 else "Undefined",
+                )
 
             elif args.order is not None:
-                if 4 <= len(args.order) <= 7:
-                    trader.Order(
-                        operation=args.order[0],
-                        orderType=args.order[1],
-                        lots=command_lots,
-                        targetPrice=Decimal(args.order[3]),
-                        limitPrice=Decimal(args.order[4]) if len(args.order) >= 5 else 0.,
-                        stopType=args.order[5] if len(args.order) >= 6 else "Limit",
-                        expDate=args.order[6] if len(args.order) == 7 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 4 to 7 values after `--order`: [`Buy` or `Sell`] [`Limit` or `Stop`] [lots ≥ 1] [target price > 0] [optional: limit price ≥ 0] [stop type: `Limit`, `SL`, or `TP`] [expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.Order(
+                    operation=args.order[0],
+                    orderType=args.order[1],
+                    lots=command_lots,
+                    targetPrice=Decimal(args.order[3]),
+                    limitPrice=Decimal(args.order[4]) if len(args.order) >= 5 else 0.,
+                    stopType=args.order[5] if len(args.order) >= 6 else "Limit",
+                    expDate=args.order[6] if len(args.order) == 7 else "Undefined",
+                )
 
             elif args.buy_limit:
                 trader.BuyLimit(lots=command_lots, targetPrice=Decimal(args.buy_limit[1]))
@@ -6569,32 +6713,22 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader.SellLimit(lots=command_lots, targetPrice=Decimal(args.sell_limit[1]))
 
             elif args.buy_stop is not None:
-                if 2 <= len(args.buy_stop) <= 5:
-                    trader.BuyStop(
-                        lots=command_lots,
-                        targetPrice=Decimal(args.buy_stop[1]),
-                        limitPrice=Decimal(args.buy_stop[2]) if len(args.buy_stop) >= 3 else 0.,
-                        stopType=args.buy_stop[3] if len(args.buy_stop) >= 4 else "Limit",
-                        expDate=args.buy_stop[4] if len(args.buy_stop) == 5 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("You must specify 2-5 parameters for buy stop-order: [lots] [target price] [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%Y-%m-%d %H:%M:%S`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.BuyStop(
+                    lots=command_lots,
+                    targetPrice=Decimal(args.buy_stop[1]),
+                    limitPrice=Decimal(args.buy_stop[2]) if len(args.buy_stop) >= 3 else 0.,
+                    stopType=args.buy_stop[3] if len(args.buy_stop) >= 4 else "Limit",
+                    expDate=args.buy_stop[4] if len(args.buy_stop) == 5 else "Undefined",
+                )
 
             elif args.sell_stop is not None:
-                if 2 <= len(args.sell_stop) <= 5:
-                    trader.SellStop(
-                        lots=command_lots,
-                        targetPrice=Decimal(args.sell_stop[1]),
-                        limitPrice=Decimal(args.sell_stop[2]) if len(args.sell_stop) >= 3 else 0.,
-                        stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
-                        expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
-                    )
-
-                else:
-                    uLogger.error("❌ You must specify 2 to 5 values after `--sell-stop`: [lots ≥ 1] [target price > 0] [optional: limit price ≥ 0] [stop type: `Limit`, `SL`, or `TP`] [expiration date or `Undefined`]. See: `python TKSBrokerAPI.py --help`")
-                    exitCode = 1
+                trader.SellStop(
+                    lots=command_lots,
+                    targetPrice=Decimal(args.sell_stop[1]),
+                    limitPrice=Decimal(args.sell_stop[2]) if len(args.sell_stop) >= 3 else 0.,
+                    stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
+                    expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
+                )
 
             # elif args.buy_order_grid is not None:
             #     # update order grid work with api v2
