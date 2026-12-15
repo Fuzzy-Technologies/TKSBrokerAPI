@@ -99,7 +99,10 @@ Late revisions cannot rewrite the frozen result.
   logistic ranking control per panel. Fit mean log loss from zero with
   150 gradient steps of 0.25 and L2 coefficient 0.1 excluding the intercept.
   Split one unit of training weight equally among each issuer-date's complete
-  issues. Abstain on single-class training. No probability calibration is claimed.
+  issues. Abstain on single-class training. The two panels can have different
+  feature coverage. Before reading validation labels, require the same frozen
+  outcome on each training issuer-date consulted by both panels, including
+  unresolved and censored cases. No probability calibration is claimed.
 - Enter tied scores together. Average precision weights precision at each
   threshold by the recall increase. ROC area awards half credit to ties.
   Report own and matched results alongside event prevalence as motivated

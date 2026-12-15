@@ -186,6 +186,40 @@ def test_FitNeverRequestsValidationLabels():
     assert Freeze(_INPUTS, 2020, {}).beta is None, "Empty training evidence produced a fitted model"
 
 
+@pytest.mark.parametrize("observed", [True, False], ids=["clear", "unresolved"])
+def test_SharedTrainingLabelsMustAgreeBeforeOpeningValidation(observed: bool) -> None:
+    """Reject panels trained on different outcomes for the same issuer-date before joining labels."""
+
+    key = next(key for key, rows in _TRAIN.items() if rows[0].default_at)
+    changed = (replace(_TRAIN[key][0], default_at=None),) if observed else ()
+    independent = Freeze(_INPUTS, 2020, _TRAIN)
+    augmented = Freeze(_INPUTS, 2020, {**_TRAIN, key: changed}, augmented=True)
+    lookup = Mock()
+    lookup.get.return_value = ()
+
+    with pytest.raises(ValueError, match="training outcomes"):
+        Evaluate((independent, augmented), lookup)
+
+    lookup.get.assert_not_called()
+
+
+def test_PanelSpecificAbstentionDoesNotRequireTrainingLabels() -> None:
+    """A missing broker grade can remove training support without opening that issuer's outcome."""
+
+    samples = tuple(
+        replace(row, readings=tuple(item for item in row.readings if item.field != "broker_risk"))
+        if row.issuer_id == "I01" else row for row in _INPUTS
+    )
+    reduced = {key: value for key, value in _TRAIN.items() if key[0] != "I01"}
+    lookup = Mock()
+    lookup.get.side_effect = reduced.get
+    independent = Freeze(samples, 2020, _TRAIN)
+    augmented = Freeze(samples, 2020, lookup, augmented=True)
+    counts, _ = Evaluate((independent, augmented), Outcomes(_FOLD.validation))
+    assert {call.args[0] for call in lookup.get.call_args_list} == reduced.keys(), "Unusable outcomes were read"
+    assert counts["observed"] == 8, "Missing training features changed the validation denominator"
+
+
 def test_MultipleIssuesUseTheMaximumAndOneTrainingVote():
     """Duplicating identical issue features cannot overweight an issuer in a balanced sample."""
 

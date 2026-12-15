@@ -93,6 +93,7 @@ class Endpoint:
 
 
 type History = Mapping[Key, tuple[Endpoint, ...]]
+type TrainingLabels = tuple[tuple[Key, str], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,9 +339,10 @@ def _Issuers(rows: tuple[Sample, ...], augmented: bool) -> tuple[_Issuer, ...]:
     return tuple(result)
 
 
-def _Logistic(train: tuple[_Issuer, ...], history: History) -> Vector | None:
-    """Fit one fixed L2 control to earlier labels. Give each issuer-date one unit of training mass."""
+def _Logistic(train: tuple[_Issuer, ...], history: History) -> tuple[Vector | None, TrainingLabels]:
+    """Fit the L2 control with unit mass per issuer-date and retain every consulted training outcome."""
 
+    labels = []
     rows: list[tuple[Vector, int, int]] = []
     count = 0
 
@@ -349,6 +351,7 @@ def _Logistic(train: tuple[_Issuer, ...], history: History) -> Vector | None:
             continue
 
         label = Label(issuer.key, history)
+        labels.append((issuer.key, label))
 
         if label in ("default", "clear"):
             count += 1
@@ -357,7 +360,7 @@ def _Logistic(train: tuple[_Issuer, ...], history: History) -> Vector | None:
             )
 
     if len({target for _, target, _ in rows}) < 2:
-        return None
+        return None, tuple(labels)
 
     beta = (0.0,) * len(rows[0][0])
 
@@ -372,7 +375,7 @@ def _Logistic(train: tuple[_Issuer, ...], history: History) -> Vector | None:
 
         beta = tuple(value - 0.25 * (gradient[i] / count + (0.1 * value if i else 0)) for i, value in enumerate(beta))
 
-    return beta
+    return beta, tuple(labels)
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,13 +392,14 @@ class Prediction:
 
 @dataclass(frozen=True, slots=True)
 class Frozen:
-    """Preserve fitted coefficients and membership for later negative controls."""
+    """Preserve fitted coefficients, consulted training outcomes and membership for later controls."""
 
     split: Split
     augmented: bool
     names: tuple[str, ...]
     beta: Vector | None
     predictions: tuple[Prediction, ...]
+    training_labels: TrainingLabels
 
 
 def Freeze(
@@ -408,7 +412,7 @@ def Freeze(
         raise ValueError("The five-input comparison has no broker slot")
 
     split = Partition(samples, year)
-    beta = _Logistic(_Issuers(split.train, augmented), training)
+    beta, training_labels = _Logistic(_Issuers(split.train, augmented), training)
     names = _MODELS + (_EXTRA if compare is not None else ())
     predictions = []
 
@@ -435,7 +439,7 @@ def Freeze(
             issuer.key, issuer.state, issuer.issues, len(issuer.usable), maxima, tuple(map(len, columns)),
         ))
 
-    return Frozen(split, augmented, names, beta, tuple(predictions))
+    return Frozen(split, augmented, names, beta, tuple(predictions), training_labels)
 
 
 def Discrimination(pairs: tuple[tuple[float, bool], ...]) -> tuple[float | None, float | None]:

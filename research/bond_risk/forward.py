@@ -183,6 +183,12 @@ def Evaluate(
     ):
         raise ValueError("Both panels must use the same issuer-dates and critical evidence")
 
+    # Missing features can change training support, but shared outcomes must agree.
+    training = dict(independent.training_labels)
+
+    if any(key in training and training[key] != label for key, label in augmented.training_labels):
+        raise ValueError("Both panels must use the same training outcomes for shared issuer-dates")
+
     cohort = {key for key, state in roster.items() if state != "active"}
     labels = {key: Label(key, history) if roster[key] == "eligible" else "unknown" for key in cohort}
     binary = {key: label == "default" for key, label in labels.items() if label in ("default", "clear")}
