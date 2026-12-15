@@ -10,6 +10,26 @@ from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 from statistics import correlation, mean
+from typing import TypedDict, cast
+
+
+class _FactorRow(TypedDict):
+    """The versioned CSV columns accepted by the research register."""
+
+    field: str
+    group: str
+    rationale: str
+    direction: str
+    unit: str
+    domain: str
+    source: str
+    window: str
+    expiry: str
+    applies: str
+    requirement: str
+    family: str
+    calibration: str
+    overlap: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +65,7 @@ def Register() -> tuple[Factor, ...]:
     """Read the local register and attach the common research conventions."""
 
     with Path(__file__).with_suffix(".csv").open(encoding="utf-8", newline="") as stream:
-        return tuple(Factor(**row) for row in csv.DictReader(stream))
+        return tuple(Factor(**cast(_FactorRow, row)) for row in csv.DictReader(stream))
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +256,7 @@ def ProxyControl(rows: tuple[tuple[str, str, int], ...]) -> Fraction:
         raise ValueError("A proxy comparison needs at least one observation")
 
     labels = {row.field: row.overlap.split() for row in Register()}
-    canonical = {}
+    canonical: dict[str, tuple[str, int]] = {}
     blocks = defaultdict(list)
 
     for identity, block, value in rows:
