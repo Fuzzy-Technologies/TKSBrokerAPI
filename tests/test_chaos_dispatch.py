@@ -51,10 +51,37 @@ def test_DispatchPreservesModelOutput(model: str, function: str) -> None:
 
 @pytest.mark.parametrize(("model", "expected"), [("hurst", 0.5), ("sampen", 0.0), ("unknown", 0.5)])
 def test_UnusedDfaCannotWarn(model: str, expected: float) -> None:
-    """Constant input exposes accidental DFA evaluation through a logarithm of zero."""
+    """Keep the other estimators warning-free on a constant series."""
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
         result = TradeRoutines.ChaosMeasure(np.ones(24), model)
 
     assert result == expected, f"Unexpected result on constant prices for {model}."
+
+
+@pytest.mark.parametrize("price", [0.0, 1.0, 125.25])
+def test_ZeroDfaFluctuationPreservesConfidence(price: float) -> None:
+    """An exactly flat profile retains the existing log limit and zero confidence."""
+
+    prices = np.full(120, price)
+
+    with np.errstate(divide="raise", invalid="raise"):
+        direct = TradeRoutines.FastDfa(prices)
+        selected = TradeRoutines.ChaosMeasure(prices, "dfa")
+
+    assert direct == selected == -np.inf, "Zero fluctuation changed the historical DFA output."
+    assert TradeRoutines.ChaosConfidence(selected, "dfa") == 0.0, "A flat series gained DFA confidence."
+    assert TradeRoutines.FastDfa(prices[:12]) == 0.5, "The short-series fallback must take precedence."
+
+
+@pytest.mark.parametrize("amplitude", [1.0, 1e-20])
+def test_PositiveDfaFluctuationKeepsItsScale(amplitude: float) -> None:
+    """Each detrended four-point profile has residuals (2, -1, -4, 3) / 5."""
+
+    prices = amplitude * np.tile([1.0, -1.0, -1.0, 1.0], 3)
+    expected = np.log(amplitude * np.sqrt(0.3)) / np.log(4)
+
+    assert TradeRoutines.FastDfa(prices, scale=4) == pytest.approx(expected, rel=1e-13), (
+        "A positive fluctuation was rounded away or the scaling formula changed."
+    )
