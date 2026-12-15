@@ -1362,7 +1362,8 @@ def FastBBands(
 @jit(nopython=True)
 def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf: float) -> tuple:
     """
-    Core calculation of Parabolic SAR (PSAR) using NumPy arrays.
+    Calculate unshifted PSAR from at least two high/low pairs. The first
+    update has a single prior candle. Later updates use both prior candles.
 
     :param highArray: Numpy array of `high` prices.
     :param lowArray: Numpy array of `low` prices.
@@ -1371,6 +1372,7 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
 
     :return: Tuple of arrays `(long, short, af, reversal)`.
     """
+
     size = highArray.shape[0]
 
     longSar = np.full(size, np.nan)
@@ -1399,6 +1401,8 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
         high = highArray[i]
         low = lowArray[i]
 
+        # At i=1 both clamp inputs use candle 0. Index -1 would read the final candle.
+        older_index = max(0, i - 2)
         newSar = sar + af * (ep - sar)  # Calculate the new SAR.
 
         if falling:
@@ -1408,7 +1412,7 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
                 ep = low
                 af = min(af + af0, maxAf)
 
-            newSar = max(max(float(highArray[i - 1]), float(highArray[i - 2])), newSar)
+            newSar = max(max(float(highArray[i - 1]), float(highArray[older_index])), newSar)
 
         else:
             reverse = low < newSar
@@ -1417,7 +1421,7 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
                 ep = high
                 af = min(af + af0, maxAf)
 
-            newSar = min(min(float(lowArray[i - 1]), float(lowArray[i - 2])), newSar)
+            newSar = min(min(float(lowArray[i - 1]), float(lowArray[older_index])), newSar)
 
         if reverse:
             newSar = ep
@@ -1451,6 +1455,11 @@ def FastPSAR(
 ) -> Optional[pd.DataFrame]:
     """
     Calculates the Parabolic SAR (PSAR) indicator using a fast NumPy-based implementation.
+    At least two candles are required. Before shifting or filling, the first row
+    has no SAR, the initial acceleration factor and a zero reversal flag. The
+    first two candles establish direction. The second row uses only the first
+    candle for the price clamp. Subsequent rows use the two preceding candles.
+
     Preserve the Series index when either argument supplies one. Two Series
     must have matching labels in the same order. Arrays use a positional index.
 
