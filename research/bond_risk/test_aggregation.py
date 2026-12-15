@@ -4,10 +4,14 @@ from dataclasses import replace
 from math import inf, nan, nextafter
 
 import pytest
-from fuzzyroutines.exceptions import InvalidDomainError, InvalidParameterError, NumericalError
+from fuzzyroutines.exceptions import (
+    InvalidDomainError,
+    InvalidParameterError,
+    NumericalError,
+)
 from fuzzyroutines.inference import AffineConsequent
 
-from research.bond_risk.aggregation import Compare, Constrain, Mean, _MAMDANI, _ZERO
+from research.bond_risk.aggregation import _MAMDANI, _ZERO, Compare, Constrain, Mean
 
 
 def _Run(credit, liquidity, market, rate, event="clear"):

@@ -13,7 +13,10 @@ Interest cover 0.80 proxies credit, relative spread 0.20 and depth shortfall
 0.25 proxy liquidity, drawdown 0.25 proxies market risk and modified duration
 0.30 proxies rate risk. All five observations are present. Leave yield
 premium out to isolate these four groups. Use [#391](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/391)
-upstream for incomplete evidence and dated event verification.
+upstream for incomplete evidence and dated event verification. Its executable
+research implementation is [PR #411](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/411);
+integrate that experiment before interpreting these complete-data controls
+together with missing or stale evidence policies.
 
 The arithmetic control divides the sum of weighted grades by total mass.
 Equal factor weights give 0.36. Group means in the order above are 0.80,

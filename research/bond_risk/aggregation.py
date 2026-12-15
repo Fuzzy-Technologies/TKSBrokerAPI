@@ -6,12 +6,30 @@ from math import isfinite
 from statistics import median
 from time import process_time
 from timeit import repeat
+from typing import TypedDict
 
-from fuzzyroutines import IntegrationDomain, NegationPolicy, SNormPolicy, TNormPolicy
+from fuzzyroutines import (
+    ContinuousUniverse,
+    IntegrationDomain,
+    NegationPolicy,
+    SNormPolicy,
+    TNormPolicy,
+)
 from fuzzyroutines.exceptions import UndefinedResultError
 from fuzzyroutines.inference import (
-    AffineConsequent, AllOf, AnyOf, ConstantConsequent, FuzzyVariable, InferencePolicy,
-    MamdaniModel, MamdaniRule, SugenoModel, SugenoRule, TermCondition,
+    AffineConsequent,
+    AllOf,
+    AnyOf,
+    ConstantConsequent,
+    FuzzyVariable,
+    InferencePolicy,
+    MamdaniModel,
+    MamdaniResult,
+    MamdaniRule,
+    SugenoModel,
+    SugenoResult,
+    SugenoRule,
+    TermCondition,
 )
 from fuzzyroutines.presets import CreateUniversalFuzzyScale
 
@@ -52,6 +70,15 @@ class Decision:
     comparable: float | None
 
 
+class Comparison(TypedDict):
+    """Typed research evidence returned by one matched comparison."""
+
+    groups: dict[str, float]
+    strengths: tuple[float, ...]
+    traces: tuple[MamdaniResult, SugenoResult, SugenoResult] | tuple[()]
+    controls: dict[str, Decision]
+
+
 def Constrain(raw: float | None, event: str) -> Decision:
     """Preserve externally verified unresolved defaults even when the rules abstain."""
 
@@ -68,6 +95,20 @@ def Constrain(raw: float | None, event: str) -> Decision:
 
 
 _SCALE = CreateUniversalFuzzyScale()
+
+
+def _ScaleUniverse() -> ContinuousUniverse:
+    """Require the continuous domain used by the declared universal scale."""
+
+    universe = _SCALE.terms[0].fuzzySet.universe
+
+    if not isinstance(universe, ContinuousUniverse):
+        raise TypeError("the universal fuzzy scale must use a continuous universe")
+
+    return universe
+
+
+_UNIVERSE = _ScaleUniverse()
 _INPUTS = tuple(FuzzyVariable(name, _SCALE.terms) for name in ("credit", "liquidity", "market", "rate"))
 _LOGIC = InferencePolicy(TNormPolicy("logic"), SNormPolicy("logic"), NegationPolicy("standard"))
 _HIGH = (TermCondition("liquidity", "High"), TermCondition("market", "High"))
@@ -97,7 +138,7 @@ def _Sugeno(first_order: bool) -> SugenoModel:
         )
         for name, condition, _, value, weight in _RULES
     )
-    return SugenoModel(_INPUTS, rules, _LOGIC, _SCALE.terms[0].fuzzySet.universe)
+    return SugenoModel(_INPUTS, rules, _LOGIC, _UNIVERSE)
 
 
 _ZERO = _Sugeno(False)
@@ -107,7 +148,7 @@ _FIRST = _Sugeno(True)
 def Compare(
     *, interest_cover: float, relative_spread: float, depth_fraction: float,
     drawdown: float, modified_duration: float, event: str,
-) -> dict:
+) -> Comparison:
     """Evaluate five observed adverse grades. Missing evidence is outside this matched design."""
 
     rows = (
@@ -127,14 +168,20 @@ def Compare(
 
     except UndefinedResultError:
         # All three models share exactly the same antecedents and firing weights.
-        traces = ()
-        strengths = (0.0,) * len(_RULES)
-        values = (None, None, None)
+        traces: tuple[MamdaniResult, SugenoResult, SugenoResult] | tuple[()] = ()
+        strengths: tuple[float, ...] = (0.0,) * len(_RULES)
+        values: tuple[float | None, float | None, float | None] = (None, None, None)
 
     else:
-        traces = (_MAMDANI.Evaluate(groups, IntegrationDomain(0, 1)), zero, _FIRST.Evaluate(groups))
-        strengths = tuple(rule.firingStrength for rule in zero.rules)
-        values = tuple(trace.value for trace in traces)
+        mamdani = _MAMDANI.Evaluate(groups, IntegrationDomain(0, 1))
+        first = _FIRST.Evaluate(groups)
+        traces = (mamdani, zero, first)
+        strengths = tuple(float(rule.firingStrength) for rule in zero.rules)
+        values = (
+            None if mamdani.value is None else float(mamdani.value),
+            float(zero.value),
+            float(first.value),
+        )
 
     names = ("flat", "hierarchy", "mamdani", "zero", "first")
     results = zip(names, (flat, hierarchy, *values), strict=True)
