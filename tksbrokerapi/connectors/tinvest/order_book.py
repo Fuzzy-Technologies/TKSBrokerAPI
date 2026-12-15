@@ -143,7 +143,12 @@ def DecodeOrderBook(
 
         for item in ladder:
             level = Message(item)
-            price = DecodeQuotation(Message(level.get("price")), unit=terms.quote_unit)
+            raw_price = Message(level.get("price"))
+
+            if "currency" in raw_price or "priceCurrency" in raw_price:
+                raise ValueError("order book price must be a Quotation without currency fields")
+
+            price = DecodeQuotation(raw_price, unit=terms.quote_unit)
             quantity = _Count(level, "quantity", positive=True)
 
             if quantity is None:

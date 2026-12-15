@@ -165,6 +165,22 @@ def test_PercentBookAndNanoPrecision():
     assert _Value(book, lots=1, terms=terms).gross_cash == Money("1250.0000000125", "RUB")
 
 
+@pytest.mark.parametrize("ladder", ["bids", "asks"])
+@pytest.mark.parametrize("currency_field", ["currency", "priceCurrency"])
+def test_RejectNestedPriceCurrencies(ladder, currency_field):
+    """Matching RUB on a nested MoneyValue cannot make it a percent-of-par quotation."""
+
+    listing = replace(_LISTING, tick=Quotation("0.01", "percent"))
+    terms = BookTerms(listing, InstrumentKind.BOND, "rub", Money(1000, "rub"))
+    raw = _Payload()
+    raw["bids"] = [{"quantity": "1", "price": {"units": "1000", "nano": 0}}]
+    raw["asks"] = [{"quantity": "1", "price": {"units": "1020", "nano": 0}}]
+    raw[ladder][0]["price"][currency_field] = "rub"
+
+    with pytest.raises(ValueError, match="Quotation"):
+        _Decode(raw, BookRequest(terms, 10))
+
+
 def test_TimeAndPresence():
     """A trade timestamp never substitutes for the exchange book's time or levels."""
 
