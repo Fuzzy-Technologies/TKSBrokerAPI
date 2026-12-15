@@ -13,6 +13,10 @@ python -I -m pytest -q --disable-socket tools/test_bond_cohorts.py
 
 ## Point-in-time contract
 
+Use offset-aware timestamps that are exact to the microsecond. The replay accepts
+extra trailing zeros and rejects finer nonzero digits in either the local time
+or the UTC offset. Truncation could admit a disclosure after the cutoff.
+
 1. Start with [split membership](fixtures/splits.csv) from the universe at each cutoff, including securities that later disappear. The key is security ID and UTC valuation instant. Resolve ISIN, venue code, issuer and consolidated group via a dated crosswalk. Keep predecessor IDs across corporate actions. Exclude ambiguous mappings and report the gap. A fixture pair shares cutoff, currency, class and remaining-term band with distinct issuers. Match before looking at outcomes. Group repeated issuers in one fold and cluster uncertainty by issuer.
 2. Select [observations](fixtures/observations.csv) by economic time, then source revision, within each field. Require an effective, published and first available time at or before valuation. Publication lag equals publication time minus effective time. First availability includes feed delay. Preserve offset timestamps and retrieval times. A later archive download requires proof of historical availability. Broker judgments require an actual contemporaneous capture. Unknown publication or availability excludes the observation. Keep a missingness reason and never supply a safer value. Restrict model features to eligible values and approved missingness indicators. Exclude keys, matches, splits and extraction metadata. Remove broker fields and derived proxies in independent mode.
 3. In this **synthetic** exercise, expire clean prices after 24 hours. Evaluate the first occurrence of each endpoint in the next 90 calendar days, excluding the cutoff and including day 90. Allow seven additional days for disclosure and purge the full 97 days before the next fold. Write these dates and rules into each real experiment before sampling. The fixture thresholds are test parameters.

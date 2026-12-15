@@ -89,6 +89,47 @@ def test_ArchiveAndUnknownVintage() -> None:
     assert AsOf(sample, [uncertain]) == AsOf(sample, []), "Unknown later revisions leaked through missingness"
 
 
+@pytest.mark.parametrize("stamp", [
+    "2022-01-03T12:00:00.000000001Z",
+    "2022-01-03T15:00:00,000000001+03:00",
+    "2022-01-03T07:00:00.1234567-05:00",
+    "2022-01-03T12:00:00-00:00:00.000000001",
+])
+def test_RejectTruncatedClocks(stamp: str) -> None:
+    """Never move a later disclosure onto the valuation boundary by dropping fractional digits."""
+
+    with pytest.raises(ValueError, match="microsecond"):
+        Instant(stamp)
+
+
+def test_ExactFractionalClocks() -> None:
+    """Keep exact timestamps from feeds that pad microseconds to nanoseconds."""
+
+    cutoff = Instant("2022-01-03T12:00Z")
+    assert Instant("2022-01-03T12:00:00.000000000+00:00") == cutoff, "exact UTC cutoff changed"
+    assert Instant("2022-01-03T15:00:00.123456000+03:00") == cutoff + timedelta(microseconds=123456)
+    assert Instant("2022-01-03T12:00:00-00:00:00.000001000") == cutoff + timedelta(microseconds=1)
+
+
+@pytest.mark.parametrize(("clock", "value"), [
+    ("occurred_at", "2022-04-03T15:00:00.000000001+03:00"),
+    ("known_at", "2022-04-10T12:00:00.000000001+00:00"),
+])
+def test_OutcomeJustBeyondWindow(clock: str, value: str) -> None:
+    """Check the inclusive horizon and disclosure deadline before accepting follow-up."""
+
+    samples, _ = LoadInputs()
+    complete = {
+        "security_id": samples[0].security_id, "as_of": samples[0].as_of.isoformat(), "event": "complete",
+        "occurred_at": "2022-04-03T15:00:00.000000000+03:00", "known_at": "2022-04-10T12:00:00.000000000Z",
+    }
+    counts = CountOutcomes(samples[:1], [complete])
+    assert next(iter(counts.values()))["complete"] == 1, "exact deadlines must remain inclusive"
+
+    with pytest.raises(ValueError, match="microsecond"):
+        CountOutcomes(samples[:1], [dict(complete, **{clock: value})])
+
+
 def test_AmbiguousReadings() -> None:
     """Forbid naive clocks, conflicting versions, inverted provenance and outcome columns."""
 

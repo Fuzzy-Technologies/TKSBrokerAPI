@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -22,7 +23,11 @@ FOLLOW_UP = {"complete", "matured", "censored"}
 
 
 def Instant(value: str) -> datetime:
-    """Normalize offset-aware ISO timestamps before comparisons across feeds."""
+    """Normalize offset-aware ISO timestamps without truncating the clock or its UTC offset."""
+
+    # fromisoformat silently drops digits beyond microseconds, including in the offset.
+    if re.search(r"[.,][0-9]{6}0*[1-9]", value):
+        raise ValueError("Timestamp must be exact at microsecond precision")
 
     parsed = datetime.fromisoformat(value)
 
