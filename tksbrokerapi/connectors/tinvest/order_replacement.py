@@ -10,6 +10,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from uuid import UUID
 
 from tksbrokerapi.order_replacement import (
     CancellationOutcome,
@@ -73,6 +74,7 @@ class _OrderTemplate:
     price_nano: int
     price_currency: str
     requested_lots: int
+    figi: str | None = None
 
     def Payload(self, account_id: str, request_id: str, lots: int) -> dict[str, object]:
         """Build the exact repost body with the replacement idempotency key."""
@@ -156,7 +158,66 @@ def _Template(payload: Mapping[str, object], requested_lots: int) -> _OrderTempl
     ):
         raise ValueError("T-Invest limit order price is invalid")
 
-    return _OrderTemplate(instrument_id, direction, units, nano, currency, requested_lots)
+    figi = payload.get("figi")
+
+    if figi == "":
+        figi = None
+
+    if figi is not None and (type(figi) is not str or figi.strip() != figi):
+        raise ValueError("T-Invest FIGI must be a canonical string")
+
+    _CheckCurrency(payload, currency)
+
+    return _OrderTemplate(instrument_id, direction, units, nano, currency, requested_lots, figi)
+
+
+def _CheckCurrency(payload: Mapping[str, object], currency: str) -> None:
+    """Reject explicit order currency conflicts with the per-security price."""
+
+    value = payload.get("currency", currency)
+
+    if type(value) is not str or value.upper() != currency.upper():
+        raise ValueError("T-Invest order and price currencies differ")
+
+
+def _CheckStages(payload: Mapping[str, object], filled: int) -> None:
+    """Reported trade lots are a lower bound on cumulative fills, never an additional fill."""
+
+    stages = payload.get("stages", [])
+
+    if not isinstance(stages, list):
+        raise TypeError("T-Invest order stages must be a list")
+
+    seen = set()
+    total = 0
+
+    for stage in stages:
+        if not isinstance(stage, Mapping):
+            raise TypeError("invalid T-Invest execution stage")
+
+        trade = stage.get("tradeId")
+        lots = _Integer(stage.get("quantity"), "stage lots")
+
+        if type(trade) is not str or not trade or trade != trade.strip() or trade in seen or not lots:
+            raise ValueError("invalid or duplicate T-Invest execution")
+
+        seen.add(trade)
+        total += lots
+
+    if total > filled:
+        raise ValueError("T-Invest executions exceed reported cumulative fills")
+
+
+def _CheckAccount(payload: Mapping[str, object], account_id: str) -> None:
+    """The request binds the account. Any extra account field must agree."""
+
+    for record in (payload, payload.get("initialSecurityPrice")):
+        if isinstance(record, Mapping):
+            for name in ("accountId", "brokerAccountId"):
+                value = record.get(name, account_id)
+
+                if type(value) is not str or value != account_id:
+                    raise ValueError("T-Invest response contradicts the request account")
 
 
 def _State(
@@ -167,12 +228,10 @@ def _State(
     if not isinstance(payload, Mapping) or "code" in payload or "error" in payload:
         raise ValueError("T-Invest returned no usable order state")
 
-    response_account = payload.get("accountId") if "accountId" in payload else account_id
+    _CheckAccount(payload, account_id)
 
     if (
-        type(response_account) is not str
-        or response_account != account_id
-        or payload.get("orderId") != request.original_order_id
+        payload.get("orderId") != request.original_order_id
         or payload.get("orderRequestId") != request.original_request_id
     ):
         raise ValueError("T-Invest order state belongs to another request")
@@ -180,6 +239,8 @@ def _State(
     requested = _Integer(payload.get("lotsRequested"), "requested lots")
     filled = _Integer(payload.get("lotsExecuted"), "executed lots")
     status = _Status(payload.get("executionReportStatus"))
+
+    _CheckStages(payload, filled)
 
     if not requested or filled > requested:
         raise ValueError("T-Invest order quantities are inconsistent")
@@ -220,15 +281,31 @@ def _Cancellation(payload: object, order_id: str) -> CancellationReceipt:
 
 
 def _Receipt(
-    payload: object, request: ReplaceRequest, template: _OrderTemplate, lots: int,
+    payload: object, request: ReplaceRequest, template: _OrderTemplate, lots: int, *, account_id: str,
 ) -> ReplacementReceipt:
     """Require an acknowledgement for the exact replacement request and size."""
 
     if not isinstance(payload, Mapping) or "code" in payload or "error" in payload:
         raise ValueError("T-Invest returned no usable replacement acknowledgement")
 
-    if payload.get("orderRequestId") != request.replacement_request_id:
+    _CheckAccount(payload, account_id)
+    _CheckCurrency(payload, template.price_currency)
+
+    if template.figi is not None and payload.get("figi") not in (None, "", template.figi):
+        raise ValueError("T-Invest acknowledgement contradicts the original FIGI")
+
+    order_id = payload.get("orderId")
+    key = payload.get("orderRequestId")
+
+    if type(key) is not str or key != request.replacement_request_id:
         raise ValueError("T-Invest acknowledgement belongs to another request")
+
+    # PostOrderResponse.order_id identifies the new exchange order.
+    # A new idempotency key cannot rehabilitate the cancelled exchange ID.
+    if "orderId" in payload and (
+        type(order_id) is not str or order_id != order_id.strip() or order_id == request.original_order_id
+    ):
+        raise ValueError("T-Invest did not identify a distinct replacement order")
 
     if _Integer(payload.get("lotsRequested"), "replacement lots") != lots:
         raise ValueError("T-Invest acknowledged another replacement quantity")
@@ -274,9 +351,7 @@ def _Receipt(
     if status in _REJECTED:
         return ReplacementReceipt(request.replacement_request_id, False)
 
-    order_id = payload.get("orderId")
-
-    if status not in _ACCEPTED or not isinstance(order_id, str) or not order_id.strip():
+    if status not in _ACCEPTED or type(order_id) is not str or not order_id:
         raise ValueError("T-Invest replacement acknowledgement is ambiguous")
 
     return ReplacementReceipt(request.replacement_request_id, True, order_id)
@@ -318,6 +393,16 @@ class TInvestOrderReplacement:
 
         if not isinstance(request, ReplaceRequest):
             raise TypeError("T-Invest replacement requires a ReplaceRequest")
+
+        try:
+            keys = (request.original_request_id, request.replacement_request_id)
+            canonical = all(type(key) is str and str(UUID(key)) == key for key in keys)
+
+        except ValueError:
+            canonical = False
+
+        if not canonical:
+            raise ValueError("A canonical order request UUID is required")
 
         reconciled_template: _OrderTemplate | None = None
 
@@ -401,7 +486,7 @@ class TInvestOrderReplacement:
                 reconciled_template.Payload(self._account_id, replacement.replacement_request_id, lots),
             )
 
-            return _Receipt(payload, replacement, reconciled_template, lots)
+            return _Receipt(payload, replacement, reconciled_template, lots, account_id=self._account_id)
 
         return ReplacementService(
             self.Support,

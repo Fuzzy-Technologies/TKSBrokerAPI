@@ -1,0 +1,32 @@
+{
+  "PostOrderRequest": {
+    "accountId": "fixture-account",
+    "instrumentId": "instrument-uid",
+    "orderId": "00000000-0000-4000-8000-000000000002",
+    "quantity": "2",
+    "price": {
+      "units": "123",
+      "nano": 450000000
+    },
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_LIMIT",
+    "priceType": "PRICE_TYPE_CURRENCY",
+    "timeInForce": "TIME_IN_FORCE_DAY"
+  },
+  "PostOrderResponse": {
+    "orderId": "exchange-new",
+    "orderRequestId": "00000000-0000-4000-8000-000000000002",
+    "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+    "lotsRequested": "2",
+    "lotsExecuted": "0",
+    "instrumentUid": "instrument-uid",
+    "figi": "fixture-figi",
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_LIMIT",
+    "initialSecurityPrice": {
+      "units": "123",
+      "nano": 450000000,
+      "currency": "rub"
+    }
+  }
+}

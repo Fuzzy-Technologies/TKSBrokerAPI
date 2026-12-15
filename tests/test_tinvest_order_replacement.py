@@ -1,8 +1,10 @@
 """Verify T-Invest cancel/repost replacement with synthetic REST fixtures only."""
 
+import json
 from collections.abc import Mapping
 from copy import deepcopy
 from enum import StrEnum
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -271,7 +273,7 @@ def test_PriceUnitsMustFitSignedInt64InStateAndAcknowledgement() -> None:
     receipt["initialSecurityPrice"] = {"units": overflow, "nano": 0, "currency": "rub"}
 
     with pytest.raises(ValueError, match="signed 64-bit"):
-        _Receipt(receipt, request, template, 5)
+        _Receipt(receipt, request, template, 5, account_id=ACCOUNT)
 
 
 @pytest.mark.parametrize("account", ["foreign", _ForgedAccount(ACCOUNT)])
@@ -284,6 +286,91 @@ def test_OrderStateAccountIsOptionalButMustMatchWhenPresent(account: str) -> Non
 
     assert result.outcome is ReplacementOutcome.UNRESOLVED
     assert [method for method, _ in calls] == ["GetOrderState"]
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("override", [
+    {"orderId": OLD_ORDER}, {"orderId": " " + OLD_ORDER}, {"orderId": OLD_ORDER + " "},
+    {"accountId": "other"}, {"accountId": None}, {"accountId": ""}, {"accountId": 123},
+    {"accountId": _ForgedAccount(ACCOUNT)}, {"brokerAccountId": "other"},
+    {"accountId": ACCOUNT, "brokerAccountId": "other"}, {"figi": "another-instrument"},
+    {"currency": "usd"},
+    {"orderId": _ForgedAccount("exchange-new")}, {"orderRequestId": _ForgedAccount(NEW_KEY)},
+    {"initialSecurityPrice": {"units": "123", "nano": 450_000_000, "currency": "rub", "accountId": "other"}},
+])
+def test_ContradictoryReplacementCannotBeConfirmed(override: dict[str, object], sandbox: bool) -> None:
+    """Replay the independent #462 receipt controls without repeating an uncertain mutation."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 3),
+        Receipt(2) | override,
+        sandbox=sandbox,
+    )
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+    post = "PostSandboxOrder" if sandbox else "PostOrder"
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert (result.filled_lots, result.replacement_lots, result.replacement) == (3, 2, None)
+    assert result.request.replacement_request_id == NEW_KEY
+    assert len(calls) == 4 and [name for name, _ in calls].count(post) == 1
+    assert calls[-1][1]["orderId"] == NEW_KEY
+
+
+@pytest.mark.parametrize("scope", [{}, {"accountId": ACCOUNT}, {"brokerAccountId": ACCOUNT}])
+def test_OptionalAccountEchoOnNewOrder(scope: dict[str, str]) -> None:
+    """Use a protobuf-checked response. Only the defensive controls add account fields."""
+
+    path = Path(__file__).with_name("fixtures") / "orders_PostOrder.json"
+    contract = json.loads(path.read_text(encoding="utf-8"))
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 3) | {"stages": [
+            {"tradeId": "first", "quantity": "2"}, {"tradeId": "second", "quantity": "1"},
+        ]},
+        contract["PostOrderResponse"] | scope,
+    )
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.PARTIAL
+    assert result.replacement is not None and result.replacement.order_id == "exchange-new"
+    assert len(calls) == 4 and calls[-1] == ("PostOrder", contract["PostOrderRequest"])
+
+
+@pytest.mark.parametrize("change", [
+    {"figi": "another-instrument"}, {"currency": "usd"}, {"brokerAccountId": "other"},
+    {"stages": [{"tradeId": "1", "quantity": "4"}]},
+    {"stages": [{"tradeId": "1", "quantity": "2"}, {"tradeId": "2", "quantity": "2"}]},
+    {"stages": [{"tradeId": "1", "quantity": "1"}, {"tradeId": "1", "quantity": "1"}]},
+])
+def test_ContradictoryTerminalStateBlocksNewOrder(change: dict[str, object]) -> None:
+    """Any conflict in known aliases, price currency or cumulative stages blocks reposting."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 3) | change,
+        Receipt(2),
+    )
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement is None
+    assert [name for name, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState"]
+
+
+@pytest.mark.parametrize("old,new", [(OLD_KEY, "invalid"), ("invalid", NEW_KEY)])
+def test_DirectAdapterRequiresPersistableKeys(old: str, new: str) -> None:
+    """Invalid replacement keys must not reach preflight or cancellation."""
+
+    post = Mock()
+    adapter = TInvestOrderReplacement(ACCOUNT, post, sandbox=True)
+
+    with pytest.raises(ValueError, match="UUID"):
+        adapter.Replace(ReplaceRequest(OLD_ORDER, old, new, 5))
+
+    post.assert_not_called()
 
 
 def test_LostCancellationReplyCanBeResolvedOnlyByExactTerminalState() -> None:

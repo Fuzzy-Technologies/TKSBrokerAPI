@@ -55,6 +55,16 @@ must still match exactly. A successful `PostOrderResponse` must echo the new
 `initialSecurityPrice` units, nanos and nonempty currency; missing or
 contradictory evidence remains `unresolved`.
 
+The [order response contract](https://developer.tbank.ru/invest/services/orders/methods)
+distinguishes the exchange ID (`orderId`) from the client idempotency
+key (`orderRequestId`). In this cancel/repost path a reply that reuses the
+cancelled exchange ID cannot confirm a new order. The account field is absent
+from the declared response. If supplied as an extension it must match the
+bound account. On a conflict, keep the confirmed original fills and intended
+remainder. Reconcile using the new request key with
+[`ORDER_ID_TYPE_REQUEST`](https://developer.tbank.ru/invest/api/orders-service-get-order-state).
+An unresolved reply never authorizes another submission.
+
 The fallback has three ordered stages:
 
 1. request cancellation of the original order;
