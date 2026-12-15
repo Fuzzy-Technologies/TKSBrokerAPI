@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from datetime import date
 from decimal import Context, Decimal, localcontext
+from typing import TypeGuard
 
 from tksbrokerapi.bond_pricing import PriceBond
 from tksbrokerapi.connectors.tinvest.bond_cashflows import DecodeCouponSchedule
@@ -69,19 +70,49 @@ def MatchesBond(instrument: dict, evidence: dict) -> bool:
     return actual is not None and (expected == actual if expected is not None else "figi" in evidence)
 
 
-def _ValidMessage(value: object) -> bool:
+def _ValidMessage(value: object) -> TypeGuard[dict]:
     """Never strip an error marker and export the remaining data as successful evidence."""
 
     return isinstance(value, dict) and "code" not in value and "error" not in value
 
 
+def BondTradingFlags(instrument: dict, status: object) -> dict[str, bool | None]:
+    """Never use stale listing permissions to fill a missing or failed current status."""
+
+    CheckBondSource(status)
+
+    if isinstance(status, dict) and not MatchesBond(instrument, status):
+        raise ValueError("trading status returned a different listing")
+
+    if (
+        not isinstance(status, dict) or not _ValidMessage(status)
+        or status.get("hasNext", False) is not False
+        or status.get("nextCursor", "") != "" or status.get("nextPageToken", "") != ""
+    ):
+        status = {}
+
+    return {
+        key: status[key] if type(status.get(key)) is bool else None
+        for key in ("limitOrderAvailableFlag", "marketOrderAvailableFlag", "apiTradeAvailableFlag")
+    }
+
+
 def _Fields(source: dict, names: set[str]) -> dict:
     """Detach public scalar attributes without silently carrying nested provider data."""
 
-    return {
-        key: value for key, value in source.items()
-        if key in names and (value is None or isinstance(value, (str, bool, int, float, Decimal)))
-    }
+    fields: dict[str, object] = {}
+
+    for key, value in source.items():
+        if key not in names:
+            continue
+
+        if key.endswith("Flag") or key == "isUnderWatch":
+            fields[key] = value if type(value) is bool else None
+
+        elif value is None or isinstance(value, (str, bool, int, float, Decimal)):
+            fields[key] = value
+
+    return fields
 
 
 def _PublicListing(instrument: dict) -> dict:
@@ -138,9 +169,12 @@ def _PriceFields(row: dict, instrument: dict, book: dict, nominal: Money | None)
 
     for name in ("limitUp", "limitDown", "lastPrice", "closePrice"):
         quote = _Quote(book, name, "percent")
-        prices[name] = quote if quote and quote.value > 0 else None
-        row[name + "Percent"] = float(quote.value) if prices[name] else None
-        row[name] = float(CleanBondValue(quote, nominal).amount) if prices[name] and nominal and nominal.amount > 0 else None
+        if quote is not None and quote.value <= 0:
+            quote = None
+
+        prices[name] = quote
+        row[name + "Percent"] = float(quote.value) if quote else None
+        row[name] = float(CleanBondValue(quote, nominal).amount) if quote and nominal and nominal.amount > 0 else None
 
     last, close = prices["lastPrice"], prices["closePrice"]
     row["changes"] = float(100 * (last.value - close.value) / close.value) if last and close else None
@@ -217,7 +251,8 @@ def EnrichBond(
                 row[key] = None
 
     for key, labels in (("tradingStatus", TKS_TRADING_STATUSES), ("realExchange", TKS_REAL_EXCHANGES)):
-        row[key] = labels.get(row.get(key), row.get(key))
+        status = row.get(key)
+        row[key] = labels.get(status, status) if isinstance(status, str) else status
 
     # The historical coefficient columns reveal a customer's risk class.
     # Preserve their names without inferring access to a scoped observation.
@@ -289,6 +324,7 @@ def EnrichBond(
             row[name + "_reason"] = reason
             row[name + "_status"] = result.Status(name)
 
+        row["next_coupon_currency"] = result.next_coupon_amount.currency.lower() if result.next_coupon_amount else None
         row["day_basis"] = result.day_basis
         row["daysToMaturity"] = result.days_to_maturity
         _CouponTotals(row, settlement, nominal, accrued, legacy_estimates)

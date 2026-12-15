@@ -122,7 +122,7 @@ if packageDir not in sys.path:
     sys.path.insert(0, packageDir)
 
 # Local application imports:
-from tksbrokerapi.connectors.tinvest.bond_enrichment import CheckBondSource, DecodeBondMoney, EnrichBond, MatchesBond
+from tksbrokerapi.connectors.tinvest.bond_enrichment import BondTradingFlags, CheckBondSource, DecodeBondMoney, EnrichBond
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice
@@ -1383,15 +1383,7 @@ class TinkoffBrokerServer:
                 status = self.RequestTradingStatus()
 
                 if iJSON.get("type") == "Bonds":
-                    CheckBondSource(status)
-
-                    if not MatchesBond(iJSON, status):
-                        raise ValueError("trading status returned a different listing")
-
-                    status = {
-                        key: status[key] for key in ("limitOrderAvailableFlag", "marketOrderAvailableFlag", "apiTradeAvailableFlag")
-                        if key in status
-                    }
+                    status = BondTradingFlags(iJSON, status)
 
                 iJSON = iJSON | status
 
@@ -1464,11 +1456,11 @@ class TinkoffBrokerServer:
             if "maturityDate" in iJSON.keys() and iJSON["maturityDate"]:
                 info.append("| Maturity date:                                              | {:<54} |\n".format(iJSON["maturityDate"].replace("T", " ").replace("Z", "")))
 
-            if "perpetualFlag" in iJSON.keys() and iJSON["perpetualFlag"]:
-                info.append("| Perpetual bond:                                             | Yes                                                    |\n")
+            if "perpetualFlag" in iJSON:
+                info.append(f"| Perpetual bond:                                             | {_FlagLabel(iJSON['perpetualFlag']):<54} |\n")
 
-            if "otcFlag" in iJSON.keys() and iJSON["otcFlag"]:
-                info.append("| Over-the-counter (OTC) securities:                          | Yes                                                    |\n")
+            if "otcFlag" in iJSON and (iJSON["type"] == "Bonds" or iJSON["otcFlag"] is True):
+                info.append(f"| Over-the-counter (OTC) securities:                          | {_FlagLabel(iJSON['otcFlag']):<54} |\n")
 
             iExt = None
             if iJSON["type"] == "Bonds":
@@ -1492,26 +1484,24 @@ class TinkoffBrokerServer:
                     info.append("| Number of coupon payments per year:                         | {:<54} |\n".format(iJSON["couponQuantityPerYear"]))
 
                 if iJSON["figi"]:
-                    iExt = self.ExtendBondsData(instruments=iJSON["figi"], xlsx=False)  # extended bonds data
+                    pricing = self._CollectBond(iJSON)
+                    iExt = pd.DataFrame([pricing], dtype=object, index=[iJSON["ticker"]])
 
-                    if not iExt.empty:
-                        pricing = iExt.iloc[0]
+                    for key, label in (
+                        ("days_to_maturity", "Calendar days to maturity"),
+                        ("coupon_rate_pct", "Contractual coupon rate"),
+                        ("current_coupon_yield_pct", "Next coupon / clean price"),
+                        ("yield_to_maturity_pct", "Effective annual yield to maturity"),
+                    ):
+                        value = pricing[key]
 
-                        for key, label in (
-                            ("days_to_maturity", "Calendar days to maturity"),
-                            ("coupon_rate_pct", "Contractual coupon rate"),
-                            ("current_coupon_yield_pct", "Next coupon / clean price"),
-                            ("yield_to_maturity_pct", "Effective annual yield to maturity"),
-                        ):
-                            value = pricing[key]
+                        if pricing[key + "_status"] != "available":
+                            display = f"Unavailable ({pricing[key + '_reason']})"
 
-                            if pricing[key + "_status"] != "available":
-                                display = f"Unavailable ({pricing[key + '_reason']})"
+                        else:
+                            display = f"{value:.4f}%" if key.endswith("_pct") else str(value)
 
-                            else:
-                                display = f"{value:.4f}%" if key.endswith("_pct") else str(value)
-
-                            info.append(f"| {label:<58} | {display:<54} |\n")
+                        info.append(f"| {label:<58} | {display:<54} |\n")
 
                 if "aciValue" in iJSON:
                     accrued = DecodeBondMoney(iJSON, "aciValue")
@@ -1601,7 +1591,7 @@ class TinkoffBrokerServer:
                 info.append(f"| Minimum price increment (step):                             | {step:<54} |\n")
 
             # Add bond payment calendar:
-            if iJSON["type"] == "Bonds":
+            if iExt is not None:
                 strCalendar = self.ShowBondsCalendar(extBonds=iExt, show=False)   # bond payment calendar
                 info.extend(["\n#", strCalendar])
 
@@ -5329,6 +5319,21 @@ class TinkoffBrokerServer:
 
         return calendar
 
+    def _CollectBond(
+        self, instrument: dict, *, settlement: CalendarDate | None = None,
+        legacy_estimates: bool = False, assume_entitled: bool = False,
+    ) -> dict:
+        """Attach quotes and coupons to exactly the listing whose terms the caller displays."""
+
+        CheckBondSource(instrument)
+        self._figi = instrument["figi"]
+        as_of = settlement or datetime.now(tzutc()).date()
+
+        return EnrichBond(
+            instrument, self._ReadOrderBook(), self.RequestBondCoupons(iJSON=instrument),
+            settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
+        )
+
     # noinspection PyTypeChecker
     def ExtendBondsData(
         self, instruments: list[str] | str, xlsx: bool = False, *, settlement: CalendarDate | None = None,
@@ -5375,14 +5380,11 @@ class TinkoffBrokerServer:
             if not instrument or instrument.get("type") != "Bonds":
                 continue
 
-            CheckBondSource(instrument)
-
             if instrument.get("figi") != figi:
                 raise ValueError("bond lookup returned a different listing")
 
-            row = EnrichBond(
-                instrument, self._ReadOrderBook(), self.RequestBondCoupons(iJSON=instrument),
-                settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
+            row = self._CollectBond(
+                instrument, settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
             )
             row["actualDateTime"] = observed.strftime(TKS_DATE_TIME_FORMAT)
             row["settlement_basis"] = "explicit" if settlement else "observation_date_utc"

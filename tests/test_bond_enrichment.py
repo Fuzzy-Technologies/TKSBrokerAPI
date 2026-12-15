@@ -174,6 +174,35 @@ def test_PublicBondProjectionExcludesScopedFields(bond_api, tmp_path):
         workbook.close()
 
 
+def test_CouponKeepsItsOwnCurrencyAndMalformedFlagsStayUnknown(bond_api, tmp_path):
+    """The coupon has independent units even when missing nominal and accrual prevent a valuation."""
+
+    broker, responses = bond_api
+    listing = responses[_SHORT]["listing"]
+    listing.update(
+        nominal=None, aciValue=None, currency="usd", buyAvailableFlag="false", sellAvailableFlag=0,
+        apiTradeAvailableFlag=True, liquidityFlag=1, otcFlag="true", ratings=[{"isUnderWatch": "false"}],
+    )
+    broker.bondsXLSXFile = str(tmp_path / "coupon.xlsx")
+    row = broker.ExtendBondsData(_SHORT, xlsx=True, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert row["next_coupon_amount"] == Decimal("40.64"), "Independent known coupon disappeared"
+    assert row["next_coupon_currency"] == "rub" and row["currency"] == "usd", "Coupon inherited settlement units"
+    assert row["ratings"] == [{"isUnderWatch": None}], "A malformed watch flag implied an agency observation"
+    assert row["apiTradeAvailableFlag"] is True, "Known availability became unknown"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True, read_only=True)
+
+    try:
+        headers, values = workbook["Extended bonds data"].values
+        exported = dict(zip(headers, values, strict=True))
+        assert exported["next_coupon_currency"] == "rub", "Coupon units disappeared in the workbook"
+
+        for field in ("buyAvailableFlag", "sellAvailableFlag", "liquidityFlag", "otcFlag"):
+            assert row[field] is exported[field] is None, f"Malformed {field} became a permission or restriction"
+
+    finally:
+        workbook.close()
+
+
 def test_PartialBatchKeepsIndependentObservations(bond_api):
     """A missing schedule and a missing price should leave different metrics usable."""
 
@@ -255,7 +284,7 @@ def _InstrumentCard(bond_api):
 
     broker, responses = bond_api
     broker.infoFile = broker.calendarFile = None
-    broker.ExtendBondsData = partial(broker.ExtendBondsData, settlement=_SETTLEMENT, assume_entitled=True)
+    broker._CollectBond = partial(broker._CollectBond, settlement=_SETTLEMENT, assume_entitled=True)
     broker.RequestTradingStatus = Mock(return_value={
         "limitOrderAvailableFlag": True, "marketOrderAvailableFlag": True, "apiTradeAvailableFlag": True,
     })
@@ -269,6 +298,48 @@ def _InstrumentCard(bond_api):
     }
 
     return broker, instrument
+
+
+def test_CardUsesOneSuppliedPrincipalAndAccrual(bond_api):
+    """A later catalogue revision cannot silently replace the terms shown in a supplied card."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(nominal={"currency": "rub", **_Quote("700")}, aciValue={"currency": "rub", **_Quote("0")})
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    expected = 100 * ((Decimal("740.64") / Decimal("694.54")) ** (Decimal(365) / 50) - 1)
+    assert "694.54 rub" in text and f"{expected:.4f}%" in text, "Cash conversion and YTM used different terms"
+    assert broker.SendAPIRequest.call_count == 2, "A supplied listing needs only the price and coupons"
+    broker.SearchByFIGI.assert_not_called()
+    instrument["nominal"]["currency"] = "usd"
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "Unavailable (currency_mismatch)" in text and "694.54 usd" not in text, "USD par valued a RUB quote"
+
+
+@pytest.mark.parametrize("status", [
+    {}, None, {"error": "failed", "limitOrderAvailableFlag": True}, {"code": 13, "apiTradeAvailableFlag": True},
+    {"hasNext": True, "marketOrderAvailableFlag": True}, {"nextCursor": "more", "limitOrderAvailableFlag": True},
+    {"nextPageToken": "more", "apiTradeAvailableFlag": True}, {"limitOrderAvailableFlag": "true"},
+])
+def test_InvalidStatusCannotRestoreStalePermissions(bond_api, status):
+    """Only explicit booleans from a successful, complete status read may describe order access."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(
+        limitOrderAvailableFlag=True, marketOrderAvailableFlag=True, apiTradeAvailableFlag=True,
+        perpetualFlag="false", otcFlag="false",
+    )
+    broker.RequestTradingStatus.return_value = status
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    fields = {
+        parts[1].strip(): parts[2].strip() for line in text.splitlines()
+        if len(parts := line.split("|")) == 4
+    }
+
+    for field in (
+        "Limit orders allowed:", "Market orders allowed:", "API trade allowed:",
+        "Perpetual bond:", "Over-the-counter (OTC) securities:",
+    ):
+        assert fields[field] == "N/A", f"Invalid or stale {field} reached the card"
 
 
 def test_InstrumentReportDistinguishesRatesAndMissingTerms(bond_api):
