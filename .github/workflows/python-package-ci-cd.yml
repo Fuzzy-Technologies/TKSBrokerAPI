@@ -202,6 +202,17 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Require a fresh trade-only dispatch on develop
+        if: inputs.sandbox_trade
+        shell: bash
+        env:
+          CONFLICTING_MODE: >-
+            ${{ inputs.sandbox_accounts || inputs.publish_development || inputs.publish_release ||
+            inputs.development_sha != '' || inputs.release_sha != '' }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/develop &&
+             "$GITHUB_RUN_ATTEMPT" == 1 &&
+             "$CONFLICTING_MODE" == false ]]
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -219,6 +230,11 @@ jobs:
           echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
           sha256sum --strict --check SHA256SUMS
           python -m pip install dist/*.whl
+          python -m pip check
+      - name: Install the YAML dependency of the two sandbox examples
+        if: inputs.sandbox_trade
+        run: |
+          python -m pip install --only-binary=:all: PyYAML==6.0.4
           python -m pip check
       - name: Verify the selected sandbox checks
         shell: bash
@@ -244,11 +260,24 @@ jobs:
             echo FAIL
             exit 1
           fi
-          if [[ "$SANDBOX_TRADE" == true ]] && ! python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py" >/dev/null 2>&1; then
+          if [[ "$SANDBOX_TRADE" == true ]]; then
+            # Preserve exact bytes, including extra newlines and NULs, without logging runner output.
+            set -o pipefail
+            if ! result=$(python -I "$GITHUB_WORKSPACE/tests/sandbox_trade_smoke.py" 2>/dev/null | base64 --wrap=0); then
+              echo FAIL
+              exit 1
+            fi
+            case "$result" in
+              "$(echo PASS_SANDBOX | base64)") echo PASS_SANDBOX ;;
+              "$(echo PASS_SANDBOX_SKIP_USER_INFO_MULTI_ACCOUNT | base64)") echo PASS_SANDBOX_SKIP_USER_INFO_MULTI_ACCOUNT ;;
+              *) echo FAIL; exit 1 ;;
+            esac
+          elif [[ "$SANDBOX_TRADE" == false ]]; then
+            echo PASS
+          else
             echo FAIL
             exit 1
           fi
-          echo PASS
 
   publish:
     name: Publish approved PyPI and Docker Hub release

@@ -1,58 +1,411 @@
 """Opt-in acceptance test against the T-Invest sandbox, using the installed wheel."""
+import json
 import logging
+import os
 import re
 import runpy
-import subprocess
+import sys
 import time
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from decimal import Decimal
+from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
-from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+import requests
+
+from tksbrokerapi.retry import READ_URLS
+from tksbrokerapi.TKSBrokerAPI import Main, TinkoffBrokerServer, _CancellationConfirmed
+from tksbrokerapi.transport_errors import ParseSuccessPayload
+
+SANDBOX = "https://sandbox-invest-public-api.tbank.ru/rest"
+PREFIX = SANDBOX + "/tinkoff.public.invest.api.contract.v1."
+WRITES = {
+    "OrdersService/PostOrder", "OrdersService/CancelOrder",
+    "StopOrdersService/PostStopOrder", "StopOrdersService/CancelStopOrder",
+}
 
 
-def broker_error(receipt):
-    # Report the bank's public error identifiers without logging account or order identifiers.
-    message = str(receipt.get("message", ""))
-    description = str(receipt.get("description", ""))
-    codes = re.findall(r"(?<![A-Za-z0-9-])(?:[0-9]{5}|[A-Z][0-9]{1,4})(?![A-Za-z0-9-])",
-                       f"{message} {description}", re.I)
-    # Error prose can contain identifiers. Keep short alphabetic words only.
-    words = re.findall(r"(?<![\w-])[A-Za-z]{2,18}(?![\w-])", message)
-    return f"gRPC {receipt.get('code')}, T-Invest {','.join(codes) or 'unspecified'} ({' '.join(words[:20])})"
+def CheckLots(reply: dict, quantity: str, *, readback: bool = False) -> None:
+    """Compare order status and counts before allowing a subsequent operation."""
+
+    status = reply.get("executionReportStatus")
+    # Legacy fill receipts may omit execution counts. A later state read must prove them.
+    default = quantity if not readback and status == "EXECUTION_REPORT_STATUS_FILL" else 0
+    executed = str(reply.get("lotsExecuted", default))
+
+    if (
+        not isinstance(quantity, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", quantity)
+        or str(reply.get("lotsRequested", None if readback else quantity)) != quantity
+        or not re.fullmatch(r"[0-9]{1,19}", executed)
+    ):
+        raise RuntimeError("Invalid sandbox lot count")
+
+    filled = int(executed)
+
+    if not (
+        (status == "EXECUTION_REPORT_STATUS_NEW" and filled == 0)
+        or (status == "EXECUTION_REPORT_STATUS_FILL" and filled == int(quantity))
+        or (status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and 0 < filled < int(quantity))
+        or (readback and status == "EXECUTION_REPORT_STATUS_CANCELLED" and filled == 0)
+    ):
+        raise RuntimeError("Inconsistent sandbox order state")
 
 
+def _MatchesAccount(record: dict, account: str) -> bool:
+    """Optional account echoes may be absent, but all supplied aliases must agree."""
 
-def rpc(client, method, **body):
+    return all(record.get(key, account) == account for key in ("accountId", "brokerAccountId"))
+
+
+def _CheckRecord(record: object, account: str) -> None:
+    """Stop before a conflicting or failed observation can authorize a sandbox operation."""
+
+    if not isinstance(record, dict) or "code" in record or "error" in record or not _MatchesAccount(record, account):
+        raise RuntimeError("Unexpected sandbox account in response")
+
+
+def _CheckEvidence(method: str, response: dict, body: dict) -> None:
+    """Check account discovery and the observations used by both the smoke test and CLI matrix."""
+
+    if method == "UsersService/GetAccounts":
+        rows = response.get("accounts")
+
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise RuntimeError("Incomplete sandbox account inventory")
+
+        for row in rows:
+            _CheckRecord(row, Identifier(row.get("id")))
+
+        return
+
+    if method == "SandboxService/OpenSandboxAccount":
+        _CheckRecord(response, Identifier(response.get("accountId")))
+
+        return
+
+    if "accountId" not in body:
+        return
+
+    account = body["accountId"]
+    _CheckRecord(response, account)
+
+    for key in ("balance", "totalAmountPortfolio"):
+        if key in response:
+            _CheckRecord(response[key], account)
+
+    for key in ("orders", "stopOrders", "positions", "securities"):
+        rows = response.get(key, [])
+
+        if not isinstance(rows, list):
+            raise RuntimeError("Incomplete sandbox response")
+
+        for row in rows:
+            _CheckRecord(row, account)
+
+            for field in ("quantity", "blockedLots"):
+                if isinstance(row.get(field), dict):
+                    _CheckRecord(row[field], account)
+
+
+def rpc(client, method, *, expected_figi: str = "", expected_side: str = "", **body):
     """Use the package transport against the sandbox only."""
-    if client.server != "https://sandbox-invest-public-api.tbank.ru/rest":
+
+    if client.server != SANDBOX:
         raise RuntimeError("Sandbox endpoint required")
+
     response = client.SendAPIRequest(
-        f"{client.server}/tinkoff.public.invest.api.contract.v1.{method}",
-        reqType="POST", _internalBody=body,
+        PREFIX + method,
+        reqType="POST", _internalBody=body, strict=True,
     )
-    if not isinstance(response, dict) or "code" in response:
-        code = str(response.get("code", "unknown")) if isinstance(response, dict) else "unknown"
-        raise RuntimeError(f"{method} failed (broker code {code})")
+
+    if not isinstance(response, dict) or "code" in response or "error" in response:
+        raise RuntimeError("Sandbox RPC failed")
+
+    if response.get("hasNext", False) is not False or any(
+        response.get(key, "") != "" for key in ("nextPageToken", "nextCursor")
+    ):
+        raise RuntimeError("Incomplete sandbox response")
+
+    _CheckEvidence(method, response, body)
+
+    if method == "OrdersService/GetOrderState":
+        if response.get("orderId") != body["orderId"]:
+            raise RuntimeError("Unexpected sandbox order in response")
+
+        if not expected_figi or response.get("figi") != expected_figi:
+            raise RuntimeError("Sandbox fill belongs to another instrument")
+
+        direction = "ORDER_DIRECTION_" + expected_side
+
+        if expected_side not in {"BUY", "SELL"} or response.get("direction") != direction:
+            raise RuntimeError("Unexpected sandbox order direction")
+
+        # All explicit order-state scenarios in this runner submit exactly one lot.
+        CheckLots(response, "1", readback=True)
+
     return response
 
 
-def account_ids(client):
-    return {account["id"] for account in rpc(client, "UsersService/GetAccounts")["accounts"]}
+def Identifier(value) -> str:
+    """Reject blank and decorated IDs before comparing bindings or issuing cancellations."""
+
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise RuntimeError("Invalid sandbox identifier")
+
+    return value
+
+
+def Accounts(client) -> dict:
+    """Index the complete inventory, including old and closed accounts."""
+
+    response = rpc(client, "UsersService/GetAccounts", status="ACCOUNT_STATUS_ALL")
+    index = {}
+
+    for row in response["accounts"]:
+        key = row["id"]
+
+        if key in index:
+            raise RuntimeError("Ambiguous sandbox account inventory")
+
+        index[key] = row
+
+    return index
+
+
+def CheckExisting(previous: dict, current: dict) -> None:
+    """Do not fund or certify cleanup against an inconsistent inventory."""
+
+    if any(key not in current or current[key].get("status") != row.get("status")
+           for key, row in previous.items()):
+        raise RuntimeError("Existing sandbox accounts changed during acceptance")
+
+
+def ActiveOrders(client, account: str) -> tuple[set[str], set[str]]:
+    """Require two complete inventories and reject duplicates or cross-account orders."""
+
+    regular = rpc(client, "OrdersService/GetOrders", accountId=account)
+    stops = rpc(client, "StopOrdersService/GetStopOrders", accountId=account)
+
+    return set(OrderRows(regular, "orders", "orderId", account)), set(OrderRows(stops, "stopOrders", "stopOrderId", account))
+
+
+def OrderRows(response: dict, key: str, field: str, account: str) -> dict[str, dict]:
+    """Index a complete active order list without accepting foreign or ambiguous rows."""
+
+    rows = response.get(key)
+
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise RuntimeError("Incomplete sandbox active order inventory")
+
+    indexed = {}
+
+    for row in rows:
+        order_id = Identifier(row.get(field))
+
+        if order_id in indexed or row.get("accountId", account) != account or "code" in row or "error" in row:
+            raise RuntimeError("Unverified sandbox active order")
+
+        indexed[order_id] = row
+
+    return indexed
+
+
+def CheckCancellation(receipt: dict, field: str, order_id: str) -> None:
+    """Require a successful cancellation with no conflicting identifier when echoed."""
+
+    if not _CancellationConfirmed(receipt) or receipt.get(field, order_id) != order_id:
+        raise RuntimeError("Unconfirmed sandbox cancellation")
+
+
+def Cleanup(client, account: str, previous: dict, attempts: set[tuple[str, str]]) -> None:
+    """Cancel remaining orders once, then verify closure even when a preceding check failed."""
+
+    try:
+        regular, stops = ActiveOrders(client, account)
+
+        for stop_id in stops:
+            if ("stopOrderId", stop_id) in attempts:
+                continue
+
+            receipt = rpc(client, "StopOrdersService/CancelStopOrder", accountId=account, stopOrderId=stop_id)
+            CheckCancellation(receipt, "stopOrderId", stop_id)
+
+        for order_id in regular:
+            if ("orderId", order_id) in attempts:
+                continue
+
+            receipt = rpc(client, "OrdersService/CancelOrder", accountId=account, orderId=order_id)
+            CheckCancellation(receipt, "orderId", order_id)
+
+        for attempt in range(5):
+            if not any(ActiveOrders(client, account)):
+                break
+
+            if attempt < 4:
+                time.sleep(0.5)
+
+        else:
+            raise RuntimeError("Sandbox orders remain active")
+
+    finally:
+        try:
+            rpc(client, "SandboxService/CloseSandboxAccount", accountId=account)
+
+        finally:
+            # A lost close acknowledgement permits readback only, never a repeated write.
+            for attempt in range(5):
+                current = Accounts(client)
+
+                CheckExisting(previous, current)
+
+                if account not in current or current[account].get("status") == "ACCOUNT_STATUS_CLOSED":
+                    break
+
+                if attempt < 4:
+                    time.sleep(0.5)
+
+            else:
+                raise RuntimeError("Sandbox account closure unconfirmed")
+
+
+def CheckWrite(route: str, body: dict, response: requests.Response, *, allow_rejection: bool = False) -> None:
+    """Latch uncertain replies before callers can catch the transport error and continue."""
+
+    stop = route == "StopOrdersService/PostStopOrder"
+
+    if allow_rejection and stop and response.status_code == 400:
+        # The marketable-stop case accepts this explicit rejection only.
+        rejection = response.json()
+
+        if (
+            body.get("direction") == "STOP_ORDER_DIRECTION_BUY" and body.get("quantity") == "1"
+            and body.get("stopOrderType") == "STOP_ORDER_TYPE_STOP_LOSS"
+            and type(rejection.get("code")) is int and rejection["code"] == 3
+            and "stopOrderId" not in rejection and "orderId" not in rejection
+            and _MatchesAccount(rejection, body["accountId"])
+        ):
+            return
+
+    reply = ParseSuccessPayload(response.content, status_code=response.status_code)
+
+    if (
+        "code" in reply or "error" in reply
+        or reply.get("executionReportStatus") in {"EXECUTION_REPORT_STATUS_REJECTED", "EXECUTION_REPORT_STATUS_CANCELLED"}
+        or not _MatchesAccount(reply, body["accountId"])
+    ):
+        raise RuntimeError("Unverified sandbox acknowledgement")
+
+    if route in {"OrdersService/CancelOrder", "StopOrdersService/CancelStopOrder"}:
+        field = "orderId" if route == "OrdersService/CancelOrder" else "stopOrderId"
+        CheckCancellation(reply, field, Identifier(body.get(field)))
+
+        return
+
+    Identifier(reply.get("stopOrderId" if stop else "orderId"))
+
+    for field, request_field in (("orderRequestId", "orderId"), ("figi", "instrumentId"), ("direction", "direction")):
+        if field in reply and reply[field] != body.get(request_field):
+            raise RuntimeError("Unrelated sandbox acknowledgement")
+
+    if not stop:
+        CheckLots(reply, body.get("quantity", ""))
+
+
+@contextmanager
+def TradeScope(account: str, attempts: set[tuple[str, str]]):
+    """Constrain the package, its CLI and examples to one disposable account and sandbox route."""
+
+    send = requests.Session.send
+    failed = False
+    allow_rejection = False
+
+    @contextmanager
+    def ExpectedRejection():
+        """Allow exactly the next write to exercise the marketable-stop rejection path."""
+
+        nonlocal allow_rejection
+        allow_rejection = True
+
+        try:
+            yield
+
+        finally:
+            allow_rejection = False
+
+    def BoundSend(session, request, **kwargs):
+        """Block unknown destinations and prevent later trading after an interrupted write."""
+
+        nonlocal allow_rejection, failed
+        route = request.url.removeprefix(PREFIX)
+        write = route in WRITES
+
+        try:
+            if request.method != "POST" or not request.url.startswith(PREFIX):
+                raise RuntimeError("Unexpected sandbox destination")
+
+            if not write and request.url not in READ_URLS and route != "MarketDataService/GetTradingStatuses":
+                raise RuntimeError("Unexpected sandbox RPC")
+
+            scoped = route == "UsersService/GetMarginAttributes" or route.startswith(
+                ("OrdersService/", "StopOrdersService/", "OperationsService/", "SandboxService/")
+            )
+            body = json.loads(request.body) if scoped else {}
+
+            if scoped and (failed or body.get("accountId") != account or not _MatchesAccount(body, account)):
+                raise RuntimeError("Sandbox account scope violation")
+
+            if route in {"OrdersService/CancelOrder", "StopOrdersService/CancelStopOrder"}:
+                field = "orderId" if route == "OrdersService/CancelOrder" else "stopOrderId"
+                key = field, Identifier(body.get(field))
+
+                if key in attempts:
+                    raise RuntimeError("Repeated sandbox cancellation")
+
+                # A stale order list is not permission to replay a write with an unknown outcome.
+                attempts.add(key)
+
+            allow = allow_rejection
+
+            if write:
+                allow_rejection = False
+
+            response = send(session, request, **kwargs)
+
+            if write:
+                CheckWrite(route, body, response, allow_rejection=allow)
+
+            return response
+
+        except Exception:
+            failed = True
+
+            raise
+
+    with patch.object(requests.Session, "send", BoundSend), patch.dict(os.environ, {"TKS_ACCOUNT_ID": account}):
+        yield ExpectedRejection
+
+    if failed:
+        raise RuntimeError("Sandbox request failed")
 
 
 def market_round_trip(client, instrument):
     """Check both legacy market methods against broker-confirmed fills."""
+
     trading = rpc(client, "MarketDataService/GetTradingStatus", instrumentId=instrument["figi"])
     if not trading.get("marketOrderAvailableFlag"):
         raise RuntimeError("Instrument is currently unavailable for market orders")
-    for submit in (client.Buy, client.Sell):
+    for submit, side in ((client.Buy, "BUY"), (client.Sell, "SELL")):
         receipt = submit(lots=1)
-        if not receipt.get("orderId"):
-            raise RuntimeError(f"{submit.__name__} rejected: {broker_error(receipt)}")
+        if client._order_submission_failed or not receipt.get("orderId"):
+            raise RuntimeError("Market order rejected")
         for attempt in range(10):
-            state = rpc(client, "OrdersService/GetOrderState", accountId=client.accountId, orderId=receipt["orderId"])
-            if state["executionReportStatus"] == "EXECUTION_REPORT_STATUS_FILL" and int(state["lotsExecuted"]) == 1:
+            state = rpc(client, "OrdersService/GetOrderState", accountId=client.accountId, orderId=receipt["orderId"],
+                        expected_figi=instrument["figi"], expected_side=side)
+
+            if state["executionReportStatus"] == "EXECUTION_REPORT_STATUS_FILL" and state["lotsExecuted"] == "1":
                 break
             time.sleep(1)
         else:
@@ -68,8 +421,8 @@ def VerifyPortfolioClose(client, instrument):
     client.figi = figi
     receipt = client.Buy(lots=1)
 
-    if not receipt.get("orderId"):
-        raise RuntimeError(f"Portfolio test purchase rejected: {broker_error(receipt)}")
+    if client._order_submission_failed or not receipt.get("orderId"):
+        raise RuntimeError("Portfolio test purchase rejected")
 
     def Quantity():
         """Read the number of securities directly from the sandbox portfolio."""
@@ -96,13 +449,19 @@ def VerifyPortfolioClose(client, instrument):
         "--overview", "--overview-digest", "--overview-positions", "--overview-orders",
         "--overview-analytics", "--overview-calendar", "--close-trade",
     ):
-        result = subprocess.run(
-            ["tksbrokerapi", "--sandbox", "--account-id", account_id, "--figi", figi, action],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
-        )
+        # Keep the installed entry point under the same request guard as the API calls.
+        argv = ["tksbrokerapi", "--sandbox", "--account-id", account_id, "--figi", figi, action]
 
-        if result.returncode:
-            raise RuntimeError(f"Portfolio CLI {action} failed with exit code {result.returncode}")
+        with patch.object(sys, "argv", argv):
+            try:
+                Main()
+
+            except SystemExit as result:
+                if result.code != 0:
+                    raise RuntimeError("Portfolio CLI failed") from None
+
+            else:
+                raise RuntimeError("Portfolio CLI returned no status")
 
     for _ in range(10):
         if Quantity() == 0:
@@ -116,6 +475,8 @@ def VerifyPortfolioClose(client, instrument):
 
 
 def exercise_order(client):
+    """Require an accepted, cancelled stop before making any additional submission."""
+
     client.figi = "BBG004730N88"  # SBER ordinary shares on MOEX
     instrument = client.SearchByFIGI(requestPrice=True)
     quote = instrument["currentPrice"]
@@ -128,25 +489,41 @@ def exercise_order(client):
           f"reference={reference}, tick={tick}.", flush=True)
 
     def verify_stop():
+        """Confirm the exact submitted stop is listed and then removed by cancellation."""
+
         price = float(((reference * Decimal("1.02")) // tick) * tick)
         receipt = client.BuyStop(lots=1, targetPrice=price)
-        if not receipt.get("stopOrderId"):
-            raise RuntimeError(f"BuyStop rejected: {broker_error(receipt)}")
-        stop_id = receipt["stopOrderId"]
-        if not any(row["stopOrderId"] == stop_id for row in client.RequestStopOrders()):
-            raise RuntimeError("New stop order not listed")
+
+        if client._order_submission_failed or not receipt.get("stopOrderId"):
+            raise RuntimeError("BuyStop rejected")
+
+        account = client.accountId
+        stop_id = Identifier(receipt["stopOrderId"])
+        response = rpc(client, "StopOrdersService/GetStopOrders", accountId=account)
+        active = OrderRows(response, "stopOrders", "stopOrderId", account).get(stop_id)
+        expected_uid = instrument.get("uid")
+        expected_order_type = "STOP_ORDER_TYPE_STOP_LIMIT"  # BuyStop uses Limit by default.
+
+        if (
+            active is None or active.get("figi") != instrument["figi"]
+            or active.get("direction") != "STOP_ORDER_DIRECTION_BUY" or str(active.get("lotsRequested")) != "1"
+            or active.get("orderType", expected_order_type) != expected_order_type
+            or (expected_uid and active.get("instrumentUid", expected_uid) != expected_uid)
+        ):
+            raise RuntimeError("New sandbox stop order unverified")
+
         client.CloseOrders([stop_id], allOrdersIDs=[], allStopOrdersIDs=[stop_id])
-        rows = rpc(client, "StopOrdersService/GetStopOrders", accountId=client.accountId)["stopOrders"]
-        if any(row["stopOrderId"] == stop_id for row in rows):
+
+        if client._order_submission_failed:
+            raise RuntimeError("Unconfirmed stop cancellation")
+
+        response = rpc(client, "StopOrdersService/GetStopOrders", accountId=account)
+
+        if stop_id in OrderRows(response, "stopOrders", "stopOrderId", account):
             raise RuntimeError("Stop order still active after cancellation")
         print("BuyStop: one lot accepted, listed and cancelled.", flush=True)
 
-    stop_error = None
-    try:
-        verify_stop()
-    except (RuntimeError, KeyError) as error:
-        stop_error = error
-        print(f"Stop-order check: {error}", flush=True)
+    verify_stop()
 
     if not trading.get("limitOrderAvailableFlag"):
         # Some instruments may be tradeable outside the primary MOEX session.
@@ -173,23 +550,30 @@ def exercise_order(client):
                 print(f"Testing one sandbox lot of {item['ticker']}.", flush=True)
                 break
         else:
-            client.ticker = "SBER"
+            raise RuntimeError("No suitable sandbox instrument for limit orders")
 
     floor = Decimal(str(quote.get("limitDown") or 0))
     target = max(reference * Decimal("0.99"), floor + tick)
     target = (target // tick) * tick
     receipt = client.BuyLimit(lots=1, targetPrice=float(target))
-    if not receipt.get("orderId"):
-        raise RuntimeError(f"BuyLimit rejected: {broker_error(receipt)}")
+    if client._order_submission_failed or not receipt.get("orderId"):
+        raise RuntimeError("BuyLimit rejected")
     order_id = receipt["orderId"]
     print("BuyLimit: broker accepted one lot.", flush=True)
 
     def state():
-        return rpc(client, "OrdersService/GetOrderState", accountId=client.accountId, orderId=order_id)
+        """Read the exact submitted order back from the sandbox."""
+
+        return rpc(client, "OrdersService/GetOrderState", accountId=client.accountId, orderId=order_id,
+                   expected_figi=instrument["figi"], expected_side="BUY")
 
     status = state()["executionReportStatus"]
     if status == "EXECUTION_REPORT_STATUS_NEW":
         client.CloseOrders([order_id], allOrdersIDs=[order_id], allStopOrdersIDs=[])
+
+        if client._order_submission_failed:
+            raise RuntimeError("Unconfirmed limit cancellation")
+
     for attempt in range(8):
         result = state()
         status = result["executionReportStatus"]
@@ -198,41 +582,114 @@ def exercise_order(client):
             print(f"GetOrderState: {status}, executed lots: {executed}.", flush=True)
             market_round_trip(client, instrument)
             VerifyPortfolioClose(client, instrument)
-            if stop_error:
-                raise stop_error
             return
         time.sleep(1)
     raise RuntimeError(f"Unexpected final order state: {status}, executed lots: {executed}")
 
 
-def main():
-    logging.disable(logging.CRITICAL)
-    client = TinkoffBrokerServer(token=None, sandbox=True)
+def RequireOptIn() -> None:
+    """Do not allow the interpreter to remove the matrix assertions."""
+
+    if not __debug__ or os.environ.get("SANDBOX_TRADE") != "true":
+        raise RuntimeError("SANDBOX_TRADE=true and enabled assertions required")
+
+
+def RunAcceptance(client) -> str:
+    """Verify account ownership and report whether account-wide user info was in scope."""
+
+    RequireOptIn()
+
     client.retry = 0
-    existing = account_ids(client)
-    created = rpc(client, "SandboxService/OpenSandboxAccount", name=f"TKSBrokerAPI test {uuid4().hex[:12]}")
-    temporary_id = created["accountId"]
-    if not temporary_id or temporary_id in existing:
+    client._strict_order_receipts = True
+    existing = Accounts(client)
+    name = f"TKSBrokerAPI test {uuid4().hex[:12]}"
+    created = rpc(client, "SandboxService/OpenSandboxAccount", name=name)
+    account = Identifier(created.get("accountId"))
+
+    if account in existing:
         raise RuntimeError("A fresh sandbox account ID was required")
+
+    for attempt in range(5):
+        current = Accounts(client)
+        row = current.get(account)
+
+        if row is not None:
+            break
+
+        if attempt < 4:
+            time.sleep(0.5)
+
+    if (
+        not row or row.get("name") != name or row.get("status") != "ACCOUNT_STATUS_OPEN"
+        or row.get("closedDate") not in (None, "1970-01-01T00:00:00Z")
+    ):
+        raise RuntimeError("Unverified sandbox account ownership")
+
+    attempts = set()
+
     try:
-        client.accountId = temporary_id
+        CheckExisting(existing, current)
+
+        if row.get("accessLevel") != "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS":
+            raise RuntimeError("Unexpected sandbox account access")
+
+        client.accountId = account
         amount = {"currency": "rub", "units": "100000", "nano": 0}
-        balance = rpc(client, "SandboxService/SandboxPayIn", accountId=temporary_id, amount=amount)["balance"]
-        if int(balance["units"]) != 100000 or balance["currency"].lower() != "rub":
-            raise RuntimeError("Virtual funding was not confirmed")
-        portfolio = client.RequestPortfolio()
-        if int(portfolio["totalAmountPortfolio"]["units"]) != 100000:
-            raise RuntimeError("Portfolio did not show the virtual deposit")
-        print("Temporary sandbox account opened. Portfolio confirmed 100000 virtual RUB.", flush=True)
-        exercise_order(client)
-        matrix_path = Path(__file__).with_name("sandbox_matrix.py")
-        runpy.run_path(str(matrix_path))["RunMatrix"](client, rpc)
+        balance = rpc(client, "SandboxService/SandboxPayIn", accountId=account, amount=amount)["balance"]
+        portfolio = rpc(client, "OperationsService/GetPortfolio", accountId=account)
+
+        for value in (balance, portfolio["totalAmountPortfolio"]):
+            if (
+                value["units"] != amount["units"] or value["currency"].lower() != "rub"
+                or type(value["nano"]) is not int or value["nano"] != 0
+            ):
+                raise RuntimeError("Virtual funding was not confirmed")
+
+        if any(ActiveOrders(client, account)):
+            raise RuntimeError("Unexpected orders on a new sandbox account")
+
+        with TradeScope(account, attempts) as expected_rejection:
+            exercise_order(client)
+            matrix_path = Path(__file__).with_name("sandbox_matrix.py")
+            run = runpy.run_path(str(matrix_path))["RunMatrix"]
+            user_info = run(client, rpc, expected_rejection=expected_rejection)
+
     finally:
-        rpc(client, "SandboxService/CloseSandboxAccount", accountId=temporary_id)
-        if temporary_id in account_ids(client):
-            raise RuntimeError("Temporary sandbox account is still open")
-        print("Temporary sandbox account closed and closure verified.", flush=True)
+        Cleanup(client, account, existing, attempts)
+
+    if type(user_info) is not bool:
+        raise RuntimeError("Missing sandbox matrix result")
+
+    return "PASS_SANDBOX" if user_info else "PASS_SANDBOX_SKIP_USER_INFO_MULTI_ACCOUNT"
+
+
+def main():
+    """Require manual opt-in, contain all report files and suppress private diagnostics."""
+
+    RequireOptIn()
+
+    # The two configured examples require PyYAML. Check before creating any broker resource.
+    import_module("yaml")
+    prior = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+
+    try:
+        with (
+            TemporaryDirectory(prefix="tks-sandbox-") as work, chdir(work),
+            open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink),
+            patch.dict(os.environ, {"TKS_ACCOUNT_ID": ""}),
+        ):
+            return RunAcceptance(TinkoffBrokerServer(token=None, sandbox=True))
+
+    finally:
+        logging.disable(prior)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        outcome = main()
+
+    except (Exception, SystemExit):  # noqa: BLE001 - only fixed diagnostics may leave the manual runner.
+        raise SystemExit("FAIL_SANDBOX") from None
+
+    print(outcome)

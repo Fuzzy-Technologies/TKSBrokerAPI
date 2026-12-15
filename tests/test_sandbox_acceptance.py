@@ -1,0 +1,729 @@
+"""Rehearse the manual sandbox runner without credentials or network access."""
+
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+HERE = Path(__file__).parent
+
+if not (HERE / "sandbox_trade_smoke.py").exists() and (HERE / "test_installed_origin.py").is_file():
+    pytest.skip("Installed distributions omit the manual sandbox scripts", allow_module_level=True)
+
+import sandbox_matrix as matrix
+import sandbox_trade_smoke as smoke
+
+
+@pytest.mark.parametrize("flag", [None, "false", "1", "TRUE"])
+def test_RequireExplicitTradeFlag(monkeypatch, flag):
+    """Do not even construct a client without an exact manual opt-in."""
+
+    if flag is None:
+        monkeypatch.delenv("SANDBOX_TRADE", raising=False)
+
+    else:
+        monkeypatch.setenv("SANDBOX_TRADE", flag)
+
+    factory = Mock(side_effect=AssertionError("unexpected client construction"))
+    monkeypatch.setattr(smoke, "TinkoffBrokerServer", factory)
+
+    with pytest.raises(RuntimeError, match="SANDBOX_TRADE"):
+        smoke.main()
+
+    factory.assert_not_called()
+
+
+def test_UncertainStopEndsSmokeBeforeNextBuy():
+    """Never progress from an unverified stop to a limit buy."""
+
+    client = Mock(server="https://sandbox-invest-public-api.tbank.ru/rest", accountId="temporary")
+    client.SearchByFIGI.return_value = {"figi": "SBER", "step": 1, "currentPrice": {"lastPrice": 500}}
+    client.SendAPIRequest.return_value = {"limitOrderAvailableFlag": True}
+    client.BuyStop.side_effect = RuntimeError("unconfirmed stop")
+    client.BuyLimit.side_effect = AssertionError("submitted another order")
+
+    with pytest.raises(RuntimeError, match="unconfirmed stop"):
+        smoke.exercise_order(client)
+
+    client.BuyLimit.assert_not_called()
+
+
+@pytest.mark.parametrize("change, envelope", [
+    ({"accountId": "another"}, {}), ({"figi": "another"}, {}),
+    ({"direction": "STOP_ORDER_DIRECTION_SELL"}, {}), ({"lotsRequested": "2"}, {}),
+    ({"instrumentUid": "another"}, {}), ({"orderType": "STOP_ORDER_TYPE_STOP_LOSS"}, {}),
+    ({"code": 7}, {}), ({}, {"hasNext": True}),
+])
+def test_UnverifiedStopReadbackPreventsNextOrder(change, envelope):
+    """A returned stop ID requires readback consistent with the submitted instrument and terms."""
+
+    client = Mock(server=smoke.SANDBOX, accountId="temporary", _order_submission_failed=False)
+    instrument = {"figi": "SBER", "uid": "security", "step": 1, "currentPrice": {"lastPrice": 500}}
+    active = {
+        "stopOrderId": "expected", "figi": "SBER", "instrumentUid": "security", "direction": "STOP_ORDER_DIRECTION_BUY",
+        "lotsRequested": "1", "orderType": "STOP_ORDER_TYPE_STOP_LIMIT", **change,
+    }
+    client.SearchByFIGI.return_value = instrument
+    client.BuyStop.return_value = {"stopOrderId": "expected"}
+    client.RequestStopOrders.return_value = [active]
+    client.BuyLimit.side_effect = AssertionError("submitted after an unverified stop")
+    client.SendAPIRequest.side_effect = [
+        {"limitOrderAvailableFlag": True}, {"stopOrders": [active], **envelope}, {"stopOrders": []},
+    ]
+
+    with pytest.raises(RuntimeError, match="sandbox"):
+        smoke.exercise_order(client)
+
+    client.CloseOrders.assert_not_called()
+    client.BuyLimit.assert_not_called()
+
+
+@pytest.mark.parametrize("fields", [{}, {"instrumentUid": "security", "orderType": "STOP_ORDER_TYPE_STOP_LIMIT"}])
+def test_VerifiedStopMayAdvanceAfterCancellation(fields):
+    """The expected one-lot buy stop advances the smoke test only after valid absence readback."""
+
+    client = Mock(server=smoke.SANDBOX, accountId="temporary", _order_submission_failed=False)
+    client.SearchByFIGI.return_value = {"figi": "SBER", "uid": "security", "step": 1, "currentPrice": {"lastPrice": 500}}
+    client.BuyStop.return_value = {"stopOrderId": "expected"}
+    client.BuyLimit.side_effect = RuntimeError("reached the next scenario")
+    active = {"stopOrderId": "expected", "figi": "SBER", "direction": "STOP_ORDER_DIRECTION_BUY", "lotsRequested": "1", **fields}
+    client.SendAPIRequest.side_effect = [{"limitOrderAvailableFlag": True}, {"stopOrders": [active]}, {"stopOrders": []}]
+
+    with pytest.raises(RuntimeError, match="reached the next scenario"):
+        smoke.exercise_order(client)
+
+    client.CloseOrders.assert_called_once_with(["expected"], allOrdersIDs=[], allStopOrdersIDs=["expected"])
+    client.BuyLimit.assert_called_once()
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_CancellationCannotConfirmAnotherIdentifier(monkeypatch, stop):
+    """A contradictory cancel acknowledgement must stop trading without repeating the cancel."""
+
+    field, service, suffix = ("stopOrderId", "StopOrdersService", "StopOrder") if stop else (
+        "orderId", "OrdersService", "Order",
+    )
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps({"time": "2026-01-02T03:04:05Z", field: "another"}).encode()
+    send = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", send)
+    attempts = set()
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", attempts):
+        for order_id in ("expected", "next"):
+            with pytest.raises(RuntimeError):
+                requests.post(smoke.PREFIX + f"{service}/Cancel{suffix}", json={"accountId": "temporary", field: order_id})
+
+    send.assert_called_once()
+    assert attempts == {(field, "expected")}, "A later cancellation got past the failed write"
+
+
+def test_MatrixStopsOnFirstFailure(monkeypatch, tmp_path, capsys):
+    """Abort the whole matrix before a second CLI call, without printing broker data."""
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SANDBOX_TRADE", "true")
+    monkeypatch.setenv("TKS_ACCOUNT_ID", "temporary")
+    client = Mock(server="https://sandbox-invest-public-api.tbank.ru/rest", accountId="temporary")
+    command = Mock(side_effect=AssertionError("private reply"))
+    monkeypatch.setattr(matrix.api, "Main", command)
+
+    with pytest.raises(RuntimeError, match="catalog"):
+        matrix.RunMatrix(client, Mock())
+
+    command.assert_called_once()
+    assert "private reply" not in capsys.readouterr().out
+
+
+def test_MissingYamlBeforeFirstRequest(monkeypatch):
+    """A missing example dependency must not leave a temporary account behind."""
+
+    monkeypatch.setenv("SANDBOX_TRADE", "true")
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    factory = Mock()
+    monkeypatch.setattr(smoke, "TinkoffBrokerServer", factory)
+
+    with pytest.raises(ModuleNotFoundError):
+        smoke.main()
+
+    factory.assert_not_called()
+
+
+@pytest.fixture
+def sandbox(monkeypatch):
+    """Record each lifecycle call and supply the two consecutive open-account inventories."""
+
+    monkeypatch.setenv("SANDBOX_TRADE", "true")
+    monkeypatch.setenv("TKS_ACCOUNT_ID", "ambient")
+    monkeypatch.setattr(smoke.time, "sleep", Mock())
+    monkeypatch.setattr(smoke, "uuid4", Mock(return_value=Mock(hex="123456789012")))
+    monkeypatch.setattr(smoke, "exercise_order", Mock())
+    monkeypatch.setattr(smoke.runpy, "run_path", Mock(return_value={"RunMatrix": Mock(return_value=True)}))
+    client = Mock(server=smoke.SANDBOX)
+    client.history = []
+    previous = {"id": "previous", "status": "ACCOUNT_STATUS_OPEN"}
+    new = {
+        "id": "temporary", "status": "ACCOUNT_STATUS_OPEN",
+        "name": "TKSBrokerAPI test 123456789012", "accessLevel": "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS",
+    }
+    cash = {"currency": "rub", "units": "100000", "nano": 0}
+    client.replies = {
+        "GetAccounts": [{"accounts": [previous]}, {"accounts": [previous, new]}, {"accounts": [previous]}],
+        "OpenSandboxAccount": [{"accountId": "temporary"}],
+        "SandboxPayIn": [{"balance": cash}],
+        "GetPortfolio": [{"accountId": "temporary", "totalAmountPortfolio": cash}],
+        "GetOrders": [{"orders": []} for _ in range(3)],
+        "GetStopOrders": [{"stopOrders": []} for _ in range(3)],
+        "CancelOrder": [{"time": "2026-01-02T03:04:05Z"}],
+        "CancelStopOrder": [{"time": "2026-01-02T03:04:05Z"}],
+        "CloseSandboxAccount": [{}],
+    }
+
+    def Send(url, *, reqType, _internalBody, strict):
+        """Refuse unexpected writes, retries, identities and non-strict transport use."""
+
+        assert url.startswith(smoke.PREFIX) and reqType == "POST" and strict
+        method = url.rsplit("/", 1)[-1]
+        client.history.append((method, _internalBody))
+
+        if method == "GetAccounts":
+            assert _internalBody == {"status": "ACCOUNT_STATUS_ALL"}
+
+        elif method != "OpenSandboxAccount":
+            assert _internalBody["accountId"] == "temporary"
+
+        reply = client.replies[method].pop(0)
+
+        if isinstance(reply, Exception):
+            raise reply
+
+        return reply
+
+    client.SendAPIRequest.side_effect = Send
+
+    return client
+
+
+def test_DisposableAccountRoundTrip(sandbox, monkeypatch, tmp_path, capsys):
+    """Verify closure despite delayed account snapshots and remove reports after the job."""
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(smoke, "import_module", Mock())
+    monkeypatch.setattr(smoke, "TinkoffBrokerServer", Mock(return_value=sandbox))
+    accounts = sandbox.replies["GetAccounts"]
+    accounts[1]["accounts"][1].update(accountId="temporary", brokerAccountId="temporary")
+    sandbox.replies["SandboxPayIn"][0]["balance"].update(brokerAccountId="temporary")
+    sandbox.replies["GetOrders"][0].update(nextCursor="")
+    accounts.insert(1, accounts[0])
+    accounts.insert(3, accounts[2])
+    accounts[-1] = {"accounts": [*accounts[-1]["accounts"], {"id": "temporary", "status": "ACCOUNT_STATUS_CLOSED"}]}
+    folders = []
+
+    def Report(client, rpc, *, expected_rejection):
+        """Exercise private outputs and check the account and working directory boundary."""
+
+        assert client.accountId == os.environ["TKS_ACCOUNT_ID"] == "temporary"
+        folders.append(Path.cwd())
+        Path("report.md").write_text("private", encoding="utf-8")
+        print("private")
+
+        return True
+
+    smoke.runpy.run_path.return_value["RunMatrix"].side_effect = Report
+    assert smoke.main() == "PASS_SANDBOX"
+    assert len(folders) == 1 and not folders[0].exists()
+    assert os.environ["TKS_ACCOUNT_ID"] == "ambient" and Path.cwd() == tmp_path
+    assert "private" not in capsys.readouterr().out
+    assert [name for name, _ in sandbox.history][-3:] == ["CloseSandboxAccount", "GetAccounts", "GetAccounts"]
+    smoke.exercise_order.assert_called_once_with(sandbox)
+
+
+@pytest.mark.parametrize("row", [
+    {"name": "foreign"}, {"status": "ACCOUNT_STATUS_CLOSED"}, {"id": "previous"}, {"closedDate": "2026-01-01"},
+    {"accountId": "previous"}, {"brokerAccountId": "previous"}, {"code": 7}, {"error": {}},
+])
+def test_UnverifiedAccountNeverMutated(sandbox, row):
+    """A forged open reply or an ambiguous inventory authorizes neither funding nor closure."""
+
+    sandbox.replies["GetAccounts"][1]["accounts"][1].update(row)
+
+    with pytest.raises(RuntimeError):
+        smoke.RunAcceptance(sandbox)
+
+    assert [name for name, _ in sandbox.history] == ["GetAccounts", "OpenSandboxAccount", "GetAccounts"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"accountId": "previous"}, {"accountId": " "}, {"accountId": "temporary", "brokerAccountId": "previous"},
+    {}, TimeoutError(),
+])
+def test_UnknownOpenCannotBeReplayed(sandbox, reply):
+    """Do not guess a new account ID or mutate an existing account after ambiguous creation."""
+
+    sandbox.replies["OpenSandboxAccount"] = [reply]
+
+    with pytest.raises((RuntimeError, TimeoutError)):
+        smoke.RunAcceptance(sandbox)
+
+    assert [name for name, _ in sandbox.history] == ["GetAccounts", "OpenSandboxAccount"]
+
+
+def test_InterruptedTradeCancelsBothNamespacesAndVerifiesClosure(sandbox):
+    """The cleanup target stays pinned even if the trading client selects a different account."""
+
+    def Interrupted(client):
+        """Lose the submission response while the account changes."""
+
+        client.accountId = "previous"
+
+        raise TimeoutError("lost ack")
+
+    smoke.exercise_order.side_effect = Interrupted
+    sandbox.replies["GetOrders"][1] = {"orders": [{"orderId": "same"}]}
+    sandbox.replies["GetStopOrders"][1] = {"stopOrders": [{"stopOrderId": "same"}]}
+
+    with pytest.raises(TimeoutError):
+        smoke.RunAcceptance(sandbox)
+
+    smoke.runpy.run_path.assert_not_called()
+    assert [call for call in sandbox.history if call[0].startswith("Cancel")] == [
+        ("CancelStopOrder", {"accountId": "temporary", "stopOrderId": "same"}),
+        ("CancelOrder", {"accountId": "temporary", "orderId": "same"}),
+    ]
+    assert [name for name, _ in sandbox.history][-4:] == ["GetOrders", "GetStopOrders", "CloseSandboxAccount", "GetAccounts"]
+
+
+@pytest.mark.parametrize("orders", [
+    {}, {"orders": {}}, {"orders": [], "hasNext": True}, {"orders": [{"orderId": " "}]},
+    {"orders": [], "hasNext": 0}, {"orders": [], "nextPageToken": False},
+    {"orders": [{"orderId": "a", "accountId": "previous"}]}, {"orders": [{"orderId": "a"}] * 2},
+    {"orders": [{"orderId": "a", "brokerAccountId": "previous"}]}, {"orders": [], "nextCursor": "more"},
+])
+def test_FailClosedOnIncompleteOrderInventory(sandbox, orders):
+    """Neither cancel unknown orders nor accept incomplete lists as proof of cleanup."""
+
+    sandbox.replies["GetOrders"][1] = orders
+
+    with pytest.raises(RuntimeError):
+        smoke.RunAcceptance(sandbox)
+
+    assert [name for name, _ in sandbox.history][-2:] == ["CloseSandboxAccount", "GetAccounts"]
+    assert not any(name.startswith("Cancel") for name, _ in sandbox.history)
+
+
+@pytest.mark.parametrize("reply", [
+    TimeoutError(), {}, {"time": "yesterday"}, {"code": 3},
+    {"time": "2026-01-02T03:04:05Z", "orderId": "another"},
+])
+def test_UnknownCancelCannotBeReplayed(sandbox, reply):
+    """The cleanup path must still attempt account closure after losing a cancellation receipt."""
+
+    sandbox.replies["GetOrders"][1] = {"orders": [{"orderId": "pending"}]}
+    sandbox.replies["CancelOrder"] = [reply]
+
+    with pytest.raises((RuntimeError, TimeoutError)):
+        smoke.RunAcceptance(sandbox)
+
+    assert [name for name, _ in sandbox.history][-3:] == ["CancelOrder", "CloseSandboxAccount", "GetAccounts"]
+
+
+def test_StuckStopFailsEvenAfterAccountClosure(sandbox):
+    """Use bounded reads and no repeated mutations for an apparently successful cancellation."""
+
+    sandbox.replies["GetStopOrders"][1:] = [{"stopOrders": [{"stopOrderId": "pending"}]}] * 6
+    sandbox.replies["GetOrders"].extend([{"orders": []}] * 4)
+
+    with pytest.raises(RuntimeError, match="remain active"):
+        smoke.RunAcceptance(sandbox)
+
+    names = [name for name, _ in sandbox.history]
+    assert names.count("CancelStopOrder") == 1 and names.count("GetStopOrders") == 7
+    assert names[-2:] == ["CloseSandboxAccount", "GetAccounts"]
+
+
+@pytest.mark.parametrize("attempt", range(1, 7))
+def test_ClosureReadbackBudget(sandbox, attempt):
+    """Retry reads up to five times without repeating an account mutation."""
+
+    accounts = sandbox.replies["GetAccounts"]
+    accounts[2:2] = [accounts[1]] * (attempt - 1)
+
+    if attempt <= 5:
+        assert smoke.RunAcceptance(sandbox) == "PASS_SANDBOX"
+
+    else:
+        with pytest.raises(RuntimeError, match="closure unconfirmed"):
+            smoke.RunAcceptance(sandbox)
+
+    names = [name for name, _ in sandbox.history]
+    assert names[names.index("CloseSandboxAccount"):] == ["CloseSandboxAccount"] + ["GetAccounts"] * min(attempt, 5)
+    assert smoke.time.sleep.call_count == min(attempt - 1, 4), "Unexpected wait before or after a read"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "lost-previous", "closed-previous"])
+def test_UnconfirmedAccountClosureCannotPass(sandbox, failure):
+    """Closing is single-shot. Readback must preserve the previous sandbox account."""
+
+    accounts = sandbox.replies["GetAccounts"]
+
+    if failure == "timeout":
+        sandbox.replies["CloseSandboxAccount"] = [TimeoutError()]
+
+    elif failure == "lost-previous":
+        accounts[-1] = {"accounts": []}
+
+    else:
+        accounts[-1] = {"accounts": [{"id": "previous", "status": "ACCOUNT_STATUS_CLOSED"}]}
+
+    with pytest.raises((TimeoutError, RuntimeError)):
+        smoke.RunAcceptance(sandbox)
+
+    names = [name for name, _ in sandbox.history]
+    assert names.count("CloseSandboxAccount") == 1 and names[-1] == "GetAccounts"
+
+
+@pytest.mark.parametrize(("endpoint", "body"), [
+    ("https://example.invalid/OrdersService/PostOrder", {"accountId": "temporary"}),
+    (smoke.PREFIX + "OrdersService/PostOrder", {"accountId": "previous"}),
+    (smoke.PREFIX + "OperationsService/GetPortfolio", {"accountId": "previous"}),
+    (smoke.PREFIX + "UsersService/GetMarginAttributes", {"accountId": "previous"}),
+    (smoke.PREFIX + "SandboxService/CloseSandboxAccount", {"accountId": "temporary"}),
+    (smoke.PREFIX + "OrdersService/ReplaceOrder", {"accountId": "temporary"}),
+    (smoke.PREFIX + "OrdersService/PostOrder", {"accountId": "temporary", "brokerAccountId": "previous"}),
+])
+def test_ScopeViolationDisablesFollowingOrder(monkeypatch, endpoint, body):
+    """Use real prepared requests, but never reach a network adapter, even after a swallowed error."""
+
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", set()):
+        with pytest.raises(RuntimeError):
+            requests.post(endpoint, json=body)
+
+        with pytest.raises(RuntimeError):
+            requests.post(smoke.PREFIX + "OrdersService/PostOrder", json={"accountId": "temporary"})
+
+    transport.assert_not_called()
+
+
+def test_LostCancelFollowedByStaleListNeverReplaysTheRequest(sandbox, monkeypatch):
+    """Observe the original order once more, then its disappearance, without cancelling twice."""
+
+    transport = Mock(side_effect=requests.Timeout())
+    monkeypatch.setattr(requests.Session, "send", transport)
+    sandbox.replies["GetStopOrders"][1] = {"stopOrders": [{"stopOrderId": "pending"}]}
+
+    def Cancel(client):
+        """Start the one cancellation that later loses its acknowledgement."""
+
+        requests.post(smoke.PREFIX + "StopOrdersService/CancelStopOrder",
+                      json={"accountId": client.accountId, "stopOrderId": "pending"})
+
+    smoke.exercise_order.side_effect = Cancel
+
+    with pytest.raises(requests.Timeout):
+        smoke.RunAcceptance(sandbox)
+
+    transport.assert_called_once()
+    assert not any(name.startswith("Cancel") for name, _ in sandbox.history)
+    assert [name for name, _ in sandbox.history][-4:] == ["GetOrders", "GetStopOrders", "CloseSandboxAccount", "GetAccounts"]
+
+
+def test_ReportingCaseNeverAllowsOrders(monkeypatch, tmp_path):
+    """Even a command masking the blocked submission with a successful report must fail."""
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SANDBOX_TRADE", "true")
+    monkeypatch.setenv("TKS_ACCOUNT_ID", "temporary")
+    client = Mock(server=smoke.SANDBOX, accountId="temporary")
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+
+    def UnexpectedWrite():
+        """Simulate a regression that tries to trade during an instrument catalogue read."""
+
+        with pytest.raises(RuntimeError):
+            requests.post(smoke.PREFIX + "OrdersService/PostOrder", json={"accountId": "temporary"})
+
+        Path("qa-catalog.md").write_text("SBER " * 8, encoding="utf-8")
+
+        raise SystemExit(0)
+
+    monkeypatch.setattr(matrix.api, "Main", UnexpectedWrite)
+
+    with pytest.raises(RuntimeError, match="catalog"):
+        matrix.RunMatrix(client, Mock())
+
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("response", [{"orderId": "foreign"}, {"accountId": "foreign", "orderId": "confirmed"}])
+def test_UnrelatedOrderStateCannotConfirmFill(response):
+    """The account and exchange order must match before the next submission."""
+
+    client = Mock(server=smoke.SANDBOX)
+    client.SendAPIRequest.return_value = response
+
+    with pytest.raises(RuntimeError, match="Unexpected sandbox"):
+        smoke.rpc(client, "OrdersService/GetOrderState", accountId="temporary", orderId="confirmed")
+
+
+def test_FundingRequiresIntactInventory(sandbox):
+    """Stop before payment if a previously known account disappears."""
+
+    sandbox.replies["GetAccounts"][1]["accounts"].pop(0)
+
+    with pytest.raises(RuntimeError, match="Existing sandbox accounts"):
+        smoke.RunAcceptance(sandbox)
+
+    assert "SandboxPayIn" not in [method for method, _ in sandbox.history]
+    smoke.exercise_order.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["GetAccounts", "GetPortfolio", "GetStopOrders"])
+@pytest.mark.parametrize("change", [{"nextPageToken": False}, {"nextCursor": "more"}, {"nextCursor": None}])
+def test_AmbiguousPaginationStopsBeforeFirstTrade(sandbox, method, change):
+    """Do not confuse a false-like page token with a complete collection."""
+
+    sandbox.replies[method][0].update(change)
+
+    with pytest.raises(RuntimeError, match="Incomplete sandbox response"):
+        smoke.RunAcceptance(sandbox)
+
+    smoke.exercise_order.assert_not_called()
+
+
+@pytest.mark.parametrize(("method", "field", "conflict"), [
+    ("SandboxPayIn", None, {"brokerAccountId": "previous"}),
+    ("SandboxPayIn", "balance", {"accountId": "previous"}),
+    ("GetPortfolio", "totalAmountPortfolio", {"brokerAccountId": "previous"}),
+    ("GetPortfolio", "totalAmountPortfolio", {"error": {}}),
+    ("GetPortfolio", None, {"positions": [{"brokerAccountId": "previous"}]}),
+    ("GetPortfolio", None, {"positions": [{"quantity": {"accountId": "previous"}}]}),
+])
+def test_RejectConflictingFundingEvidence(sandbox, method, field, conflict):
+    """Matching RUB totals cannot authorize trading against contradictory account evidence."""
+
+    reply = sandbox.replies[method][0]
+    (reply[field] if field else reply).update(conflict)
+
+    with pytest.raises(RuntimeError, match="sandbox"):
+        smoke.RunAcceptance(sandbox)
+
+    smoke.exercise_order.assert_not_called()
+    calls = [name for name, _ in sandbox.history]
+    assert calls.count("SandboxPayIn") == 1, "The runner retried a funding request"
+    assert calls[-2:] == ["CloseSandboxAccount", "GetAccounts"], "The verified account was not cleaned up"
+
+
+def test_AmbiguousFundingStopsBeforeFirstTrade(sandbox):
+    """Boolean zero is invalid evidence of virtual funding."""
+
+    sandbox.replies["SandboxPayIn"][0]["balance"]["nano"] = False
+
+    with pytest.raises(RuntimeError, match="funding"):
+        smoke.RunAcceptance(sandbox)
+
+    smoke.exercise_order.assert_not_called()
+
+
+@pytest.mark.parametrize(("status", "data"), [
+    (307, b"{}"), (408, b"{}"), (503, b"{}"), (200, b"{"), (200, b"{}"),
+    (200, b'{"orderId":"one","accountId":"other"}'), (200, b'{"orderId":"one","code":7}'),
+    (200, b'{"orderId":"one","brokerAccountId":"other","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}'),
+    (200, b'{"orderId":"one","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW","lotsExecuted":"1"}'),
+    (200, b'{"orderId":"one","executionReportStatus":"EXECUTION_REPORT_STATUS_FILL","lotsExecuted":"0"}'),
+    (200, b'{"orderId":"one","executionReportStatus":"EXECUTION_REPORT_STATUS_FILL","lotsExecuted":"2"}'),
+    (200, b'{"orderId":"one","executionReportStatus":"EXECUTION_REPORT_STATUS_FILL","lotsRequested":"2"}'),
+    (200, b'{"orderId":"one","executionReportStatus":"EXECUTION_REPORT_STATUS_PARTIALLYFILL","lotsExecuted":"1"}'),
+])
+def test_UnverifiedReplyBlocksSubsequentSubmission(monkeypatch, status, data):
+    """Even if the application catches an uncertain response, no second order reaches the wire."""
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = data
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", set()):
+        for key in ("first", "second"):
+            with pytest.raises(RuntimeError):
+                requests.post(smoke.PREFIX + "OrdersService/PostOrder",
+                              json={"accountId": "temporary", "orderId": key, "quantity": "1"})
+
+    transport.assert_called_once()
+
+
+@pytest.mark.parametrize(("route", "status", "data"), [
+    ("StopOrdersService/PostStopOrder", 200, b'{"stopOrderId":"stop"}'),
+    ("OrdersService/PostOrder", 200, b'{"orderId":"id","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}'),
+    ("OrdersService/CancelOrder", 200, b'{"time":"2026-01-02T03:04:05Z"}'),
+])
+def test_ExpectedOrderReply(route, status, data):
+    """Allow normal accepted writes and confirmed cancellations."""
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = data
+    smoke.CheckWrite(route, {"accountId": "temporary", "orderId": "id", "quantity": "1"}, response)
+
+
+@pytest.mark.parametrize(("change", "omit"), [
+    ({"figi": "other"}, ()), ({"direction": "ORDER_DIRECTION_SELL"}, ()), ({"lotsRequested": "2"}, ()),
+    ({}, ("direction",)), ({}, ("lotsRequested",)), ({}, ("direction", "lotsRequested")),
+])
+def test_WrongFillCannotAuthorizeRoundTrip(change, omit):
+    """A matching order identifier alone cannot justify a sale."""
+
+    client = Mock(server=smoke.SANDBOX, accountId="temporary", _order_submission_failed=False)
+    client.Buy.return_value = {"orderId": "expected"}
+    client.Buy.__name__ = "Buy"
+    state = {
+        "orderId": "expected", "figi": "expected", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+        "lotsExecuted": "1", "direction": "ORDER_DIRECTION_BUY", "lotsRequested": "1", **change,
+    }
+
+    for field in omit:
+        del state[field]
+
+    client.SendAPIRequest.side_effect = [{"marketOrderAvailableFlag": True}, state]
+
+    with pytest.raises(RuntimeError):
+        smoke.market_round_trip(client, {"figi": "expected"})
+
+    client.Sell.assert_not_called()
+
+
+def test_SingleLotReadbackMatchesBothSides():
+    """Keep local checks out of the wire payload and handle legitimate multi-lot acknowledgements."""
+
+    client = Mock(server=smoke.SANDBOX, accountId="temporary", _order_submission_failed=False)
+    client.Buy.__name__, client.Sell.__name__ = "Buy", "Sell"
+    client.Buy.return_value, client.Sell.return_value = {"orderId": "BUY"}, {"orderId": "SELL"}
+    client.SendAPIRequest.side_effect = [
+        {"marketOrderAvailableFlag": True},
+        *[{"orderId": side, "figi": "expected", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+           "lotsExecuted": "1", "lotsRequested": "1", "direction": "ORDER_DIRECTION_" + side} for side in ("BUY", "SELL")],
+    ]
+    smoke.market_round_trip(client, {"figi": "expected"})
+    assert [call.kwargs["_internalBody"] for call in client.SendAPIRequest.call_args_list[1:]] == [
+        {"accountId": "temporary", "orderId": side} for side in ("BUY", "SELL")
+    ]
+    smoke.CheckLots({"executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"}, "2")
+
+
+def test_UserInfoOnlyOnSingleAccount(sandbox):
+    """A multi-account user-info report would read other accounts' margins. Record that omission."""
+
+    active = {"id": "temporary", "status": "ACCOUNT_STATUS_OPEN"}
+    other = dict(active, id="previous")
+    read = Mock(side_effect=[{"accounts": [active]}, {"accounts": [other, active]}, {"accounts": [other]}])
+    assert matrix.SingleAccount(sandbox, read, "temporary") is True
+    assert matrix.SingleAccount(sandbox, read, "temporary") is False
+
+    with pytest.raises(RuntimeError):
+        matrix.SingleAccount(sandbox, read, "temporary")
+
+    for flag in ({"hasNext": 0}, {"nextPageToken": False}):
+        with pytest.raises(RuntimeError):
+            matrix.SingleAccount(sandbox, Mock(return_value={"accounts": [active], **flag}), "temporary")
+
+    smoke.runpy.run_path.return_value["RunMatrix"].return_value = False
+    assert smoke.RunAcceptance(sandbox) == "PASS_SANDBOX_SKIP_USER_INFO_MULTI_ACCOUNT"
+
+
+def test_MarketableStopCannotAcceptForeignRejection():
+    """A provider rejection is expected only for a request on the current account."""
+
+    reply = requests.Response()
+    reply.status_code = 400
+    reply._content = b'{"code":3,"brokerAccountId":"previous"}'
+    body = {
+        "accountId": "temporary", "direction": "STOP_ORDER_DIRECTION_BUY",
+        "quantity": "1", "stopOrderType": "STOP_ORDER_TYPE_STOP_LOSS",
+    }
+
+    with pytest.raises(RuntimeError):
+        smoke.CheckWrite("StopOrdersService/PostStopOrder", body, reply, allow_rejection=True)
+
+
+def test_MarketableStopRejectionIsSingleUse(monkeypatch):
+    """The specific 400/3 reply is fatal outside the one authorized matrix case."""
+
+    response = requests.Response()
+    response.status_code = 400
+    response._content = b'{"code":3}'
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+    url = smoke.PREFIX + "StopOrdersService/PostStopOrder"
+    body = {
+        "accountId": "temporary", "direction": "STOP_ORDER_DIRECTION_BUY",
+        "quantity": "1", "stopOrderType": "STOP_ORDER_TYPE_STOP_LOSS",
+    }
+
+    with pytest.raises(RuntimeError):
+        smoke.CheckWrite("StopOrdersService/PostStopOrder", body, response)
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", set()) as allow, allow():
+        assert requests.post(url, json=body) is response
+
+        with pytest.raises(RuntimeError):
+            requests.post(url, json=body)
+
+    assert transport.call_count == 2
+
+
+@pytest.mark.parametrize("side", ["Buy", "Sell"])
+@pytest.mark.parametrize("kind", ["", "Limit", "Stop"])
+def test_ActualOrderBuilderUsesFigiAndCorrectDirection(monkeypatch, tmp_path, side, kind):
+    """Exercise all package paths with a distinct UID, exchange ID and request key."""
+
+    monkeypatch.chdir(tmp_path)
+    instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "uid": "different", "lot": 1, "currency": "rub", "step": 0.01}
+    cache = tmp_path / "catalog.json"
+    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    client = smoke.TinkoffBrokerServer(token="synthetic", accountId="temporary", defaultCache=str(cache), sandbox=True)
+    client.ticker = "DEMO"
+    client._strict_order_receipts = True
+    client.GetCurrentPrices = Mock(return_value={"closePrice": None, "lastPrice": None})
+    stop = kind == "Stop"
+    expected = ("STOP_" if stop else "") + "ORDER_DIRECTION_" + side.upper()
+    identifier = "stopOrderId" if stop else "orderId"
+    sent = []
+
+    def Send(adapter, request, **kwargs):
+        """Return a synthetic provider acknowledgement from below the real request guard."""
+
+        body = json.loads(request.body)
+        sent.append((request.url.rsplit("/", 1)[-1], body["instrumentId"], body["direction"]))
+        data = {
+            identifier: "exchange", "orderRequestId": body["orderId"], "accountId": "temporary",
+            "instrumentUid": "different", "figi": "SYNTHETIC", "direction": expected,
+        }
+
+        if not stop:
+            data.update(executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsExecuted="1")
+
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = 200
+        response._content = json.dumps(data).encode()
+        response._content_consumed = True
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+
+    with smoke.TradeScope("temporary", set()):
+        result = getattr(client, side + kind)(lots=1, **({"targetPrice": 1} if kind else {}))
+
+    assert result[identifier] == "exchange" and not client._order_submission_failed
+    assert sent == [("PostStopOrder" if stop else "PostOrder", "SYNTHETIC", expected)]
