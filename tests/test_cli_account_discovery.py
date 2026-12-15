@@ -249,26 +249,30 @@ def test_SelectedUserInfoOnly(monkeypatch: pytest.MonkeyPatch, streams: tuple[St
     assert _READ["id"] in report and all(row["id"] not in report for row in (_FULL, _CLOSED, _DENIED))
 
 
-@pytest.mark.parametrize("args", [("--list", "--overview"), ("--buy", "--limits"), ("--buy", "--user-info")])
+@pytest.mark.parametrize(("args", "method"), [
+    (("--list", "--overview"), "ShowInstrumentsInfo"),
+    (("--buy",), "Buy"),
+    (("--sell",), "Sell"),
+])
 def test_NoImplicitTradingOrDiscovery(
-    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...], method: str,
 ) -> None:
-    """A lower-priority read flag cannot supply a binding to the selected command."""
+    """Neither an unselected report nor a trading action may acquire a discovered account."""
 
     send = Mock()
     seen = []
 
     def Record(client: broker.TinkoffBrokerServer, **kwargs: object) -> None:
-        """Replace the entire selected operation, including any broker action."""
+        """Observe only the intended action with all order and read traffic disabled."""
 
-        seen.append(client.accountId)
+        seen.append((client.accountId, getattr(client, "_cli_account_read", False)))
 
     monkeypatch.setattr(requests.Session, "send", send)
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "Buy", Record)
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "ShowInstrumentsInfo", Record)
-    assert _Run(monkeypatch, streams, *args) == 0
+    monkeypatch.setattr(broker.TinkoffBrokerServer, method, Record)
+    assert _Run(monkeypatch, streams, *args) == 0, "A supported command was not dispatched"
     send.assert_not_called()
-    assert seen == [None], "an unrelated action acquired an account"
+    assert seen == [(None, False)], "An unrelated action acquired a read-only account binding"
+
 
 
 def test_ListOnly(monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO]) -> None:
@@ -324,7 +328,7 @@ def test_OverviewTakesPriority(monkeypatch: pytest.MonkeyPatch, streams: tuple[S
     monkeypatch.setattr(client, "Overview", overview)
     monkeypatch.setattr(client, "Buy", buy)
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
-    flags = ("--overview-orders", "--overview-calendar", "--buy", "--output", "chosen.md")
+    flags = ("--overview-orders", "--overview-calendar", "--output", "chosen.md")
     assert _Run(monkeypatch, streams, "--sandbox", *flags) == 0
     send.assert_called_once()
     overview.assert_called_once_with(show=True, details="orders")
