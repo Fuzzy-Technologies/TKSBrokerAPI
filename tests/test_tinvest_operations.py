@@ -104,6 +104,34 @@ def test_SeparateAccrualAndUnconfirmedCommission():
     assert ReconcileTInvestOperations("demo", _Page(), evidence=[]).movements == (), "Empty result acquired fills"
 
 
+def test_RawOperationInstrumentRequiresAnInstrumentUidIdentity() -> None:
+    """Never bind a raw T-Invest UID to an unrelated namespaced primary value."""
+
+    primary = replace(
+        FILL,
+        instrument_id="instrument_uid:bond-uid",
+        instrument_namespace="instrument_uid",
+    )
+    alias = replace(
+        FILL,
+        instrument_id="figi:shared",
+        instrument_namespace="figi",
+        instrument_aliases=(("instrument_uid", "bond-uid"),),
+    )
+    unrelated = replace(
+        FILL,
+        instrument_id="figi:bond-uid",
+        instrument_namespace="figi",
+    )
+
+    for evidence in (primary, alias):
+        ledger = ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[evidence])
+        assert ledger.movements[0].posting == evidence
+
+    with pytest.raises(UnresolvedHistory, match="instrument or currency"):
+        ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[unrelated])
+
+
 @pytest.mark.parametrize("patch", [
     {"brokerAccountId": "foreign"}, {"brokerAccountId": None}, {"accountId": "foreign"},
     {"instrumentUid": "different"}, {"id": "revised"}, {"state": "OPERATION_STATE_CANCELED"},

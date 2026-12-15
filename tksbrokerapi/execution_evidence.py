@@ -69,7 +69,46 @@ def _InstrumentEvidence(instrument: object, provider: str) -> tuple[str, str, tu
         namespaces.add(alias_namespace)
         aliases.append((alias_namespace, alias_value))
 
-    return namespace, value, tuple(sorted(aliases))
+    return namespace, f"{namespace}:{value}", tuple(sorted(aliases))
+
+
+def _HistoricalInstrumentEvidence(
+    instrument_id: object,
+    namespace: object,
+    aliases: object,
+) -> tuple[str, str | None, tuple[tuple[str, str], ...]]:
+    """Retain full native lot identity while accepting legacy raw terms explicitly."""
+
+    value = _Identity(instrument_id, "lot instrument")
+
+    if namespace is None:
+        if aliases != ():
+            raise UnresolvedHistory("lot aliases require a primary namespace")
+
+        return value, None, ()
+
+    namespace = _Identity(namespace, "lot instrument namespace")
+
+    if not isinstance(aliases, tuple):
+        raise UnresolvedHistory("lot instrument aliases must be immutable")
+
+    normalized: list[tuple[str, str]] = []
+    namespaces = {namespace}
+
+    for alias in aliases:
+        if not isinstance(alias, tuple) or len(alias) != 2:
+            raise UnresolvedHistory("invalid lot instrument alias")
+
+        alias_namespace = _Identity(alias[0], "lot instrument alias namespace")
+        alias_value = _Identity(alias[1], "lot instrument alias")
+
+        if alias_namespace in namespaces:
+            raise UnresolvedHistory("lot instrument identifier namespaces must be unique")
+
+        namespaces.add(alias_namespace)
+        normalized.append((alias_namespace, alias_value))
+
+    return value, namespace, tuple(sorted(normalized))
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +277,8 @@ class HistoricalLotTerm:
     end: datetime
     lot_size: int
     source_id: str
+    instrument_namespace: str | None = None
+    instrument_aliases: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +320,11 @@ def BuildLotHistory(
         if row.provider != provider or row.environment is not environment:
             raise UnresolvedHistory("historical lot evidence crosses provider or environment scope")
 
-        instrument_id = _Identity(row.instrument_id, "lot instrument")
+        instrument_id, instrument_namespace, instrument_aliases = _HistoricalInstrumentEvidence(
+            row.instrument_id,
+            row.instrument_namespace,
+            row.instrument_aliases,
+        )
         _Identity(row.source_id, "lot source")
         start, end = _UTC(row.start), _UTC(row.end)
 
@@ -287,20 +332,85 @@ def BuildLotHistory(
             raise ValueError("a historical lot term needs positive size and increasing boundaries")
 
         sources.append(
-            HistoricalLotTerm(provider, environment, instrument_id, start, end, row.lot_size, row.source_id),
+            HistoricalLotTerm(
+                provider,
+                environment,
+                instrument_id,
+                start,
+                end,
+                row.lot_size,
+                row.source_id,
+                instrument_namespace,
+                instrument_aliases,
+            ),
         )
 
-    sources.sort(key=lambda row: (row.instrument_id, row.start, row.end, row.lot_size, row.source_id))
-    unique: dict[tuple[str, datetime, datetime, int], LotPeriod] = {}
+    sources.sort(
+        key=lambda row: (
+            row.instrument_namespace or "",
+            row.instrument_id,
+            row.instrument_aliases,
+            row.start,
+            row.end,
+            row.lot_size,
+            row.source_id,
+        ),
+    )
+    unique: dict[
+        tuple[str, str | None, tuple[tuple[str, str], ...], datetime, datetime, int],
+        LotPeriod,
+    ] = {}
 
     for row in sources:
-        key = row.instrument_id, row.start, row.end, row.lot_size
-        unique.setdefault(key, LotPeriod(row.instrument_id, row.start, row.end, row.lot_size))
+        canonical_id = (
+            row.instrument_id
+            if row.instrument_namespace is None
+            else f"{row.instrument_namespace}:{row.instrument_id}"
+        )
+        key = (
+            canonical_id,
+            row.instrument_namespace,
+            row.instrument_aliases,
+            row.start,
+            row.end,
+            row.lot_size,
+        )
+        unique.setdefault(
+            key,
+            LotPeriod(
+                canonical_id,
+                row.start,
+                row.end,
+                row.lot_size,
+                row.instrument_namespace,
+                row.instrument_aliases,
+            ),
+        )
 
-    periods = tuple(sorted(unique.values(), key=lambda row: (row.instrument_id, row.start, row.end, row.lot_size)))
+    periods = tuple(
+        sorted(
+            unique.values(),
+            key=lambda row: (
+                row.instrument_namespace or "",
+                row.instrument_id,
+                row.instrument_aliases,
+                row.start,
+                row.end,
+                row.lot_size,
+            ),
+        ),
+    )
 
-    for previous, current in pairwise(periods):
-        if previous.instrument_id == current.instrument_id and current.start < previous.end:
-            raise UnresolvedHistory("overlapping historical lot terms")
+    identities: dict[tuple[str, str | None], list[LotPeriod]] = {}
+
+    for period in periods:
+        identities.setdefault((period.instrument_id, period.instrument_namespace), []).append(period)
+
+    for identity_periods in identities.values():
+        ordered = sorted(identity_periods, key=lambda row: (row.start, row.end, row.instrument_aliases))
+
+        for previous, current in pairwise(ordered):
+            if current.start < previous.end:
+                raise UnresolvedHistory("overlapping historical lot terms")
 
     return LotHistory(provider, environment, tuple(sources), periods)

@@ -69,6 +69,8 @@ def _Posting(
 
 
 def _Fee(order: str, instrument: str, source: str, amount: str, *, at: datetime) -> ScopedPosting:
+    """Create one namespaced fee observation for the execution order."""
+
     return ScopedPosting(
         ACCOUNT,
         Posting(
@@ -76,11 +78,12 @@ def _Fee(order: str, instrument: str, source: str, amount: str, *, at: datetime)
             order,
             f"fee-{order}",
             source,
-            instrument,
+            f"instrument_uid:{instrument}",
             at,
             PostingKind.FEE,
             "RUB",
             Decimal(amount),
+            instrument_namespace="instrument_uid",
         ),
     )
 
@@ -115,7 +118,7 @@ def test_NamespacedInstrumentAndAliasesSurvivePostingEvidence():
     )
 
     assert original.posting.instrument_namespace == "instrument_uid"
-    assert original.posting.instrument_id == "shared"
+    assert original.posting.instrument_id == "instrument_uid:shared"
     assert original.posting.instrument_aliases == (("figi", "BBG000SHARED"), ("ticker", "DEMO"))
     PostingsForAccount(ACCOUNT, (original, reordered))
 
@@ -275,6 +278,7 @@ def test_TGKNChangeUsesDatedTermsAndLeavesGapUnknown():
                 changed_at - timedelta(days=1),
                 1_000_000,
                 "old-catalogue",
+                instrument_namespace="instrument_uid",
             ),
             HistoricalLotTerm(
                 "t-invest",
@@ -284,6 +288,7 @@ def test_TGKNChangeUsesDatedTermsAndLeavesGapUnknown():
                 changed_at + timedelta(days=1),
                 10,
                 "new-catalogue",
+                instrument_namespace="instrument_uid",
             ),
         ),
     )
@@ -317,6 +322,7 @@ def test_LotEvidenceDeduplicatesExactTermsButRejectsPartialOverlap():
 
     first = HistoricalLotTerm(
         "t-invest", Environment.LIVE, "uid", AT, AT + timedelta(days=1), 10, "catalogue-a",
+        instrument_namespace="instrument_uid",
     )
     duplicate = replace(first, source_id="catalogue-b")
     history = BuildLotHistory("t-invest", Environment.LIVE, (duplicate, first))
@@ -331,12 +337,71 @@ def test_LotEvidenceDeduplicatesExactTermsButRejectsPartialOverlap():
             (first, replace(first, start=AT + timedelta(hours=1), source_id="overlap")),
         )
 
+    with pytest.raises(UnresolvedHistory, match="overlapping"):
+        BuildLotHistory(
+            "t-invest",
+            Environment.LIVE,
+            (first, replace(first, instrument_aliases=(("ticker", "OTHER"),), source_id="alias-conflict")),
+        )
+
     with pytest.raises(UnresolvedHistory, match="scope"):
         BuildLotHistory(
             "t-invest",
             Environment.LIVE,
             (replace(first, environment=Environment.SANDBOX),),
         )
+
+
+def test_HistoricalLotTermsDoNotCrossNativeInstrumentNamespaces():
+    """The same raw value in two namespaces must never share dated lot terms."""
+
+    uid_fill = replace(
+        _Fill("unused", "uid-order", "uid-trade", "20", "-20"),
+        instrument=_Instrument("shared", aliases=(NativeIdentifier("ticker", "UID"),)),
+    )
+    figi_fill = replace(
+        _Fill("unused", "figi-order", "figi-trade", "30", "-30"),
+        instrument=_Instrument("shared", namespace="figi", aliases=(NativeIdentifier("ticker", "FIGI"),)),
+    )
+    prefix_fill = _Fill("instrument_uid:shared", "prefix-order", "prefix-trade", "25", "-25")
+    history = BuildLotHistory(
+        "t-invest",
+        Environment.LIVE,
+        (
+            HistoricalLotTerm(
+                "t-invest", Environment.LIVE, "shared", AT - timedelta(days=1), AT + timedelta(days=1),
+                10, "uid-catalogue", "instrument_uid", (("ticker", "UID"),),
+            ),
+            HistoricalLotTerm(
+                "t-invest", Environment.LIVE, "shared", AT - timedelta(days=1), AT + timedelta(days=1),
+                15, "figi-catalogue", "figi", (("ticker", "FIGI"),),
+            ),
+            HistoricalLotTerm(
+                "t-invest", Environment.LIVE, "shared", AT - timedelta(days=1), AT + timedelta(days=1),
+                1, "legacy-raw-catalogue",
+            ),
+            HistoricalLotTerm(
+                "t-invest", Environment.LIVE, "instrument_uid:shared",
+                AT - timedelta(days=1), AT + timedelta(days=1), 5, "prefix-looking-raw-id",
+                "instrument_uid",
+            ),
+        ),
+    )
+    ledger = ReconcileLedger(
+        ACCOUNT.account_id,
+        PostingsForAccount(
+            ACCOUNT,
+            (
+                _Posting(figi_fill, "figi-operation"),
+                _Posting(prefix_fill, "prefix-operation"),
+                _Posting(uid_fill, "uid-operation"),
+            ),
+        ),
+        lot_history=history.periods,
+    )
+
+    lots = {row.posting.instrument_id: row.Lots for row in ledger.movements}
+    assert lots == {"figi:shared": 2, "instrument_uid:instrument_uid:shared": 5, "instrument_uid:shared": 2}
 
 
 def test_SixFillControlReconcilesCleanAccruedFeesAndEffectiveLots():
@@ -376,6 +441,7 @@ def test_SixFillControlReconcilesCleanAccruedFeesAndEffectiveLots():
                 AT + timedelta(days=1),
                 lot_size,
                 f"term-source-{index}",
+                instrument_namespace="instrument_uid",
             ),
         )
 
