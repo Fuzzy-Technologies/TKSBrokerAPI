@@ -276,6 +276,7 @@ def ReconcileTInvestOperations(
         unmatched = set(index)
         details: dict[tuple[PostingKind, str], _Trades] = {}
         allocations: dict[tuple[str, str], _Allocation] = {}
+        operation_prices: dict[tuple[str, frozenset[str]], Money] = {}
         execution_prices: dict[tuple[str, str], tuple[frozenset[str], Counter[Money | None]]] = {}
 
         with localcontext(Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])):
@@ -293,6 +294,14 @@ def ReconcileTInvestOperations(
                 matches = index[key]
                 trades = _CheckOperation(item, matches)
                 order = matches[0].order_key
+
+                if kind is not PostingKind.FEE and "price" in item:
+                    # An operation price describes the whole group. A subset can have a different price.
+                    group = order, frozenset(row.event_key for row in matches)
+                    price = DecodeMoney(_Record(item["price"], account_id))
+
+                    if operation_prices.setdefault(group, price) != price:
+                        raise UnresolvedHistory("conflicting operation price for the same executions")
 
                 if kind is PostingKind.FEE and (parent := _Text(item, "parentOperationId")):
                     for side in (PostingKind.BUY, PostingKind.SELL):

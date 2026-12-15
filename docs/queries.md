@@ -145,6 +145,13 @@ A replay can narrow the candidate executions for a repeated trade number.
 The remaining candidates must still allow distinct executions for the trades
 reported together. The order date does not establish execution time. Trade
 times that lose sub-microsecond precision are rejected.
+
+When two purchases or sales cover exactly the same order and set of fills,
+the adapter compares any supplied operation prices at wire precision, including
+the currency. A conflict requires checking the source records. A regrouped
+subset can have a different price. The adapter never computes an average from
+trade prices or uses a quote to replace a posted payment.
+
 Bonds require explicit `accrued_in_payment` and independently verified accrued
 interest totals. Provide `lot_history` only for documented effective intervals.
 Only a separate posted broker fee can confirm zero or a charge. If the fee

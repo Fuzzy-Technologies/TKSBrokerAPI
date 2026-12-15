@@ -362,3 +362,48 @@ def test_EvidenceMustCoverExactlyTheSelectedWindow():
     with pytest.raises(UnresolvedHistory):
         unknown = replace(FILL, accrued_interest=Decimal(0), accrued_in_payment=None)
         ReconcileTInvestOperations("demo", _Page(_Buy(accruedInt=_Money(0))), evidence=[unknown])
+
+
+@pytest.mark.parametrize("operation_id", ["first", "revision"])
+@pytest.mark.parametrize("price", [_Money(10, 1), dict(_Money(10), currency="usd")])
+def test_OperationPriceConflictCannotHideBehindAnEqualPayment(operation_id, price):
+    """The same independently identified fills cannot carry two reported operation prices."""
+
+    evidence = [FILL, replace(FILL, operation_id=operation_id)]
+    first = _Buy(price=_Money(10))
+    replay = _Buy(id=operation_id, price=price)
+
+    for original, revised in ((first, replay), (replay, first)):
+        with pytest.raises(UnresolvedHistory, match="operation price"):
+            ReconcileTInvestOperations("demo", _Page(original, revised), evidence=evidence)
+
+
+@pytest.mark.parametrize("price", [
+    None, dict(_Money(10), nano=True), dict(_Money(10), accountId="other"), dict(_Money(10), error={}),
+])
+def test_RejectMalformedOperationPrice(price):
+    """A supplied execution price must be an unambiguous money value for this account."""
+
+    with pytest.raises(UnresolvedHistory):
+        ReconcileTInvestOperations("demo", _Page(_Buy(price=price)), evidence=[FILL])
+
+
+def test_OperationPriceIsScopedToTheOrderAndItsExactFillSet():
+    """Regrouping changes the reported operation price without changing the booked payments."""
+
+    later = replace(FILL, event_key="other", occurred_at=CHANGE, payment=Decimal(-121))
+    separate = replace(FILL, order_key="second", operation_id="another", payment=Decimal(-91))
+    trade = {"num": "A", "date": FILL.occurred_at.isoformat(), "quantity": "10", "price": _Money(10)}
+    pair = _Buy(
+        price=_Money(11), payment=_Money(-222), quantityDone="20", accruedInt=_Money(2),
+        tradesInfo={"trades": [trade, dict(trade, num="B", date=CHANGE.isoformat(), price=_Money(12))]},
+    )
+    single = _Buy(id="single", price=_Money(10), tradesInfo={"trades": [trade]})
+    other = _Buy(id="another", price=_Money(9), payment=_Money(-91))
+    evidence = [FILL, later, replace(FILL, operation_id="single"), separate]
+    replay = dict(pair, price=dict(_Money(11), currency="RUB"))
+    unpriced = dict(pair)
+    del unpriced["price"]
+    ledger = ReconcileTInvestOperations("demo", _Page(pair, single, unpriced, other, replay), evidence=evidence)
+    total, = ledger.totals
+    assert (total.clean, total.accrued, total.amount) == (-310, -3, -313), "Prices rewrote signed consideration"
