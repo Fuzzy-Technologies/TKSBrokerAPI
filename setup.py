@@ -48,6 +48,26 @@ def _ValidateDocumentation(description: str, urls: dict[str, str]) -> str:
     return revision
 
 
+def _CheckoutRevision() -> str | None:
+    """Return HEAD only when ROOT itself, rather than a parent directory, is a Git checkout."""
+
+    top = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+
+    if top.returncode or Path(top.stdout.strip()).resolve() != ROOT:
+        return None
+
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+
+    if result.returncode or not re.fullmatch(r"[a-f0-9]{40}", result.stdout.strip()):
+        raise ValueError("Git returned an invalid source revision")
+
+    return result.stdout.strip()
+
+
 def _GitRevision() -> str:
     """Resolve and verify the source commit without accepting a moving branch or a dirty tree."""
 
@@ -56,13 +76,7 @@ def _GitRevision() -> str:
     if supplied is not None and not re.fullmatch(r"[a-f0-9]{40}", supplied):
         raise ValueError(f"{REVISION_VARIABLE} must be a full lowercase Git SHA")
 
-    result = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False,
-    )
-    current = result.stdout.strip() if result.returncode == 0 else None
-
-    if current is not None and not re.fullmatch(r"[a-f0-9]{40}", current):
-        raise ValueError("Git returned an invalid source revision")
+    current = _CheckoutRevision()
 
     if supplied is not None and current is not None and supplied != current:
         raise ValueError(f"{REVISION_VARIABLE} does not match the checked-out commit")
@@ -75,10 +89,14 @@ def _GitRevision() -> str:
     if revision is None:
         raise ValueError(f"A Git checkout or explicit {REVISION_VARIABLE} is required")
 
-    if current is not None and subprocess.run(
-        ["git", "diff", "--quiet", "HEAD", "--"], cwd=ROOT, check=False,
-    ).returncode:
-        raise ValueError("Tracked source changes must be committed before building package metadata")
+    if current is not None:
+        status = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+
+        if status.returncode or status.stdout:
+            raise ValueError("Source changes must be committed before building package metadata")
 
     return revision
 
@@ -89,6 +107,9 @@ def BuildDocumentation() -> tuple[str, dict[str, str]]:
     metadata = ROOT / "PKG-INFO"
 
     if metadata.exists():
+        if _CheckoutRevision() is not None:
+            raise ValueError("Root PKG-INFO is accepted only from a source archive without its own Git checkout")
+
         raw = metadata.read_bytes()
         parts = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
 

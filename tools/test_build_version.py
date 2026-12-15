@@ -223,6 +223,38 @@ def test_RejectTrackedChangesAfterRevisionSelection(checkout, monkeypatch):
         checkout()
 
 
+def test_RejectUntrackedSourceAfterRevisionSelection(checkout, monkeypatch):
+    """An untracked package module cannot enter a wheel under a clean commit identity."""
+
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", "user.name", "Documentation Test"], check=True)
+    subprocess.run(["git", "config", "user.email", "docs@example.invalid"], check=True)
+    subprocess.run(["git", "add", "setup.py", "PACKAGE_README.md", "tksbrokerapi/_version.py"], check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+    revision = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, check=True, text=True).stdout.strip()
+    monkeypatch.setenv("TKS_SOURCE_REVISION", revision)
+    Path("tksbrokerapi/untracked.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must be committed"):
+        checkout()
+
+
+def test_RejectSourceArchiveMetadataInsideCheckout(checkout, monkeypatch):
+    """An untracked root PKG-INFO cannot bypass checkout identity and dirty-tree checks."""
+
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", "user.name", "Documentation Test"], check=True)
+    subprocess.run(["git", "config", "user.email", "docs@example.invalid"], check=True)
+    subprocess.run(["git", "add", "setup.py", "PACKAGE_README.md", "tksbrokerapi/_version.py"], check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+    revision = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, check=True, text=True).stdout.strip()
+    monkeypatch.setenv("TKS_SOURCE_REVISION", revision)
+    Path("PKG-INFO").write_text(ArchiveMetadata("2.0.dev281", "b" * 40), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="only from a source archive"):
+        checkout()
+
+
 @pytest.mark.parametrize("damage", ["moving", "mixed", "duplicate"])
 def test_RejectAmbiguousArchiveDocumentation(checkout, damage):
     """An sdist cannot replace or mix the immutable metadata selected by its source build."""
