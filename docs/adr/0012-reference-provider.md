@@ -46,8 +46,8 @@ or provider availability have been verified.
 - Extend the [common tests](../../tests/test_connector_contract.py) with
   fixture-specific expectations for route, class and units. Keep local discovery,
   zero dispatch for unavailable operations, single cleanup and post-close rejection.
-  Require sanitized [portfolio-v1](../provider-scorecard.md) evidence with
-  `missing_required=[]` and every [row](../../tests/contracts/scorecard.py),
+  Require sanitized [portfolio-v1](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/2e99459b7cc526497d847a07bdf33c352a2851d4/docs/provider-scorecard.md) evidence with
+  `missing_required=[]` and every [row](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/2e99459b7cc526497d847a07bdf33c352a2851d4/tests/contracts/scorecard.py),
   including `costs`. Only `portfolio` can qualify. Mark `execution`, `extensions`
   and `sandbox` management `unsupported` by design. Mark other gaps `not_implemented`.
 
