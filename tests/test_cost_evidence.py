@@ -17,6 +17,7 @@ from tksbrokerapi.cost_evidence import (
     PREVIEW_ORDER_COST,
     READ_COST_EVIDENCE,
     CommissionEvidence,
+    CommissionHistory,
     CommissionPage,
     DecodeTInvestOrderPreview,
     Evidence,
@@ -206,6 +207,34 @@ def test_ReplacementCycleFailsClosed() -> None:
 
     with pytest.raises(ValueError, match="cycle"):
         ReplayCommissionHistory(_ACCOUNT, (CommissionPage(None, None, False, (first, second)),))
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        (
+            (
+                _Fee("first", 1, "0.30", FeeFinality.POSTED, replaces="second"),
+                _Fee("second", 2, "0.31", FeeFinality.POSTED, replaces="first"),
+            ),
+            "cycle",
+        ),
+        (
+            (
+                _Fee("first", 1, "0.30", FeeFinality.POSTED),
+                _Fee("second", 1, "0.31", FeeFinality.POSTED),
+            ),
+            "one order revision",
+        ),
+    ],
+)
+def test_DirectHistoryRejectsMalformedGraph(
+    rows: tuple[CommissionEvidence, ...], message: str
+) -> None:
+    """Do not let direct construction bypass replay graph invariants."""
+
+    with pytest.raises(ValueError, match=message):
+        CommissionHistory(_ACCOUNT, rows, ())
 
 
 @pytest.mark.parametrize(

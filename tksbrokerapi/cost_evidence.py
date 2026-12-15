@@ -300,6 +300,35 @@ class CommissionPage:
             raise ValueError("history page cursor contradicts its completion flag")
 
 
+def _ValidateCommissionRows(rows: tuple[CommissionEvidence, ...]) -> None:
+    """Reject ambiguous revisions and malformed replacement graphs."""
+
+    by_event = {row.event_key: row for row in rows}
+    by_revision: set[tuple[str, int]] = set()
+    for row in rows:
+        revision_key = row.order_key, row.revision
+        if revision_key in by_revision:
+            raise ValueError("two commission events claim one order revision")
+        by_revision.add(revision_key)
+
+    for row in rows:
+        path: set[str] = set()
+        current = row
+        while current.replaces is not None:
+            if current.event_key in path:
+                raise ValueError("commission replacement graph contains a cycle")
+            path.add(current.event_key)
+            replaced = by_event.get(current.replaces)
+            if replaced is None:
+                raise ValueError("replacement refers to an unknown event")
+            current = replaced
+
+        if row.replaces is not None:
+            replaced = by_event[row.replaces]
+            if replaced.order_key != row.order_key or replaced.revision >= row.revision:
+                raise ValueError("replacement must advance the same logical order")
+
+
 @dataclass(frozen=True, slots=True)
 class CommissionHistory:
     """Complete replay result with exact overlaps retained as duplicate evidence."""
@@ -320,6 +349,7 @@ class CommissionHistory:
         identities = [row.event_key for row in self.rows]
         if len(identities) != len(set(identities)):
             raise ValueError("commission history event identities must be unique")
+        _ValidateCommissionRows(self.rows)
         order_currencies: dict[str, set[str]] = {}
         for row in self.rows:
             if row.amount is not None:
