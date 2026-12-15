@@ -39,6 +39,7 @@ class CashReceipt:
     currency: str
     income: Decimal = Decimal(0)
     returned_principal: Decimal = Decimal(0)
+    instrument_namespace: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +93,7 @@ class AcquisitionBook:
     quantum: Decimal
     slices: tuple[BasisSlice, ...]
     as_of: datetime | None
+    instrument_namespace: str | None = None
 
     @property
     def totals(self) -> BasisTotals:
@@ -110,6 +112,7 @@ class BasisAllocation:
     method: BasisMethod
     selected: tuple[BasisSlice, ...]
     remaining: AcquisitionBook
+    instrument_namespace: str | None = None
 
     @property
     def totals(self) -> BasisTotals:
@@ -414,12 +417,22 @@ def _Totals(slices: tuple[BasisSlice, ...]) -> BasisTotals:
     )
 
 
-def _CheckReceipt(receipt: CashReceipt, ledger: Ledger, instrument_id: str, currency: str) -> CashReceipt:
+def _CheckReceipt(
+    receipt: CashReceipt,
+    ledger: Ledger,
+    instrument_id: str,
+    instrument_namespace: str | None,
+    currency: str,
+) -> CashReceipt:
     """Validate and normalize receipt evidence against the ledger scope."""
 
     if not isinstance(receipt, CashReceipt) or receipt.account_id != ledger.account_id:
         raise UnresolvedBasis("receipt does not belong to this account")
-    if receipt.instrument_id != instrument_id or receipt.currency != currency:
+    if (
+        receipt.instrument_id != instrument_id
+        or receipt.instrument_namespace != instrument_namespace
+        or receipt.currency != currency
+    ):
         raise UnresolvedBasis("receipt instrument or currency does not match the basis")
     if (
         not isinstance(receipt.event_key, str) or not receipt.event_key.strip()
@@ -432,6 +445,15 @@ def _CheckReceipt(receipt: CashReceipt, ledger: Ledger, instrument_id: str, curr
     ) < 0:
         raise ValueError("receipt components must be nonnegative finite decimals")
     return replace(receipt, occurred_at=_UTC(receipt.occurred_at), source_ids=tuple(sorted(set(receipt.source_ids))))
+
+
+def _PostingNamespace(movement: Movement) -> str | None:
+    """Read an optional native namespace without depending on a later ledger schema."""
+
+    value = getattr(movement.posting, "instrument_namespace", None)
+    if value is not None and (not isinstance(value, str) or not value.strip()):
+        raise UnresolvedBasis("posting instrument namespace is invalid")
+    return value
 
 
 def _AttachReceipt(
@@ -480,6 +502,7 @@ def BuildAcquisitionBook(
     as_of: datetime | None = None,
     expected_units: int | None = None,
     history_complete: bool = True,
+    instrument_namespace: str | None = None,
 ) -> AcquisitionBook:
     """Replay confirmed buys, sells and receipts into current acquisition layers.
 
@@ -493,13 +516,31 @@ def BuildAcquisitionBook(
         raise TypeError("expected a reconciled ledger")
     if not isinstance(instrument_id, str) or not instrument_id.strip() or not _Currency(currency):
         raise ValueError("instrument identity and normalized currency are required")
+    if instrument_namespace is not None and (
+        not isinstance(instrument_namespace, str) or not instrument_namespace.strip()
+    ):
+        raise ValueError("instrument namespace must be a nonempty string")
     if not isinstance(method, BasisMethod):
         raise TypeError("expected a basis method")
     _CheckQuantum(quantum)
     if not history_complete:
         raise UnresolvedBasis("cost-basis history is explicitly incomplete")
     boundary = _UTC(as_of) if as_of is not None else None
-    normalized_receipts = tuple(_CheckReceipt(row, ledger, instrument_id, currency) for row in receipts)
+    candidates = tuple(
+        row for row in ledger.movements
+        if row.posting.instrument_id == instrument_id and (boundary is None or row.posting.occurred_at <= boundary)
+    )
+    namespaces = {_PostingNamespace(row) for row in candidates}
+    if instrument_namespace is None:
+        if len(namespaces) > 1:
+            raise UnresolvedBasis("instrument identity is ambiguous across native namespaces")
+        resolved_namespace = next(iter(namespaces), None)
+    else:
+        resolved_namespace = instrument_namespace
+
+    normalized_receipts = tuple(
+        _CheckReceipt(row, ledger, instrument_id, resolved_namespace, currency) for row in receipts
+    )
     identities: dict[str, CashReceipt] = {}
     for row in normalized_receipts:
         previous = identities.get(row.event_key)
@@ -508,8 +549,7 @@ def BuildAcquisitionBook(
         identities[row.event_key] = row
 
     movements = tuple(
-        row for row in ledger.movements
-        if row.posting.instrument_id == instrument_id and (boundary is None or row.posting.occurred_at <= boundary)
+        row for row in candidates if _PostingNamespace(row) == resolved_namespace
     )
     if any(
         row.posting.kind is not PostingKind.FEE and row.posting.currency != currency
@@ -573,6 +613,7 @@ def BuildAcquisitionBook(
         raise UnresolvedBasis(f"custody reports {expected_units} units but history supports {actual}")
     return AcquisitionBook(
         ledger.account_id, instrument_id, currency, method, quantum, slices, boundary,
+        resolved_namespace,
     )
 
 
@@ -584,7 +625,7 @@ def AllocateCostBasis(book: AcquisitionBook, units: int) -> BasisAllocation:
     selected, remaining = _AllocateSlices(book.slices, units, book.method, book.quantum)
     return BasisAllocation(
         book.account_id, book.instrument_id, book.currency, book.method, selected,
-        replace(book, slices=remaining),
+        replace(book, slices=remaining), book.instrument_namespace,
     )
 
 
@@ -611,9 +652,11 @@ def ConvertCostBasis(
     if (
         not isinstance(allocation.method, BasisMethod)
         or (
-            allocation.account_id, allocation.instrument_id, allocation.currency, allocation.method
+            allocation.account_id, allocation.instrument_id, allocation.instrument_namespace,
+            allocation.currency, allocation.method
         ) != (
             allocation.remaining.account_id, allocation.remaining.instrument_id,
+            allocation.remaining.instrument_namespace,
             allocation.remaining.currency, allocation.remaining.method,
         )
     ):
