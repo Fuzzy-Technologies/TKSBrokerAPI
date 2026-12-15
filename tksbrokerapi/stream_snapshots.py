@@ -21,8 +21,19 @@ from enum import Enum, StrEnum
 from threading import RLock
 from typing import cast
 
-from tksbrokerapi.connectors.contract import AccountRef, InstrumentRef
-from tksbrokerapi.connectors.streams import StreamClosed, Subscription, Topic
+from tksbrokerapi.connectors.contract import (
+    AccountRef,
+    Environment,
+    InstrumentKind,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
+    PortfolioSnapshot,
+)
+from tksbrokerapi.connectors.streams import Channel, StreamClosed, Subscription, Topic
+from tksbrokerapi.depth import BookLevel, BookTerms, OrderBook
+from tksbrokerapi.domain.money import Money, Quotation
+from tksbrokerapi.domain.records import InstrumentTerms
 
 
 class ObservationKind(StrEnum):
@@ -60,6 +71,52 @@ def _Utc(value: datetime, field: str) -> datetime:
         raise ValueError(f"{field} must be a UTC datetime")
 
     return value
+
+
+def _OwnedAccount(value: object) -> None:
+    """Reject subclasses whose uninspected state could escape immutable evidence checks."""
+
+    if (
+        type(value) is not AccountRef or type(value.provider) is not str
+        or type(value.environment) is not Environment or type(value.account_id) is not str
+    ):
+        raise TypeError("expected an exact owned account reference")
+
+
+def _OwnedIdentifier(value: object) -> None:
+    """Require the exact immutable native identifier and scalar leaves."""
+
+    if (
+        type(value) is not NativeIdentifier or type(value.namespace) is not str
+        or type(value.value) is not str
+    ):
+        raise TypeError("expected an exact owned native identifier")
+
+
+def _OwnedInstrument(value: object) -> None:
+    """Require an exact provider reference with exact immutable identifiers."""
+
+    if type(value) is not InstrumentRef or type(value.provider) is not str or type(value.aliases) is not tuple:
+        raise TypeError("expected an exact owned instrument reference")
+
+    _OwnedIdentifier(value.primary)
+
+    for alias in value.aliases:
+        _OwnedIdentifier(alias)
+
+
+def _OwnedQuotation(value: object) -> None:
+    """Require exact quotation ownership down to its scalar leaves."""
+
+    if type(value) is not Quotation or type(value.value) is not Decimal or type(value.unit) is not str:
+        raise TypeError("expected an exact owned quotation")
+
+
+def _OwnedMoney(value: object) -> None:
+    """Require exact money ownership down to its scalar leaves."""
+
+    if type(value) is not Money or type(value.amount) is not Decimal or type(value.currency) is not str:
+        raise TypeError("expected exact owned money")
 
 
 def _CheckImmutable(value: object) -> None:
@@ -495,21 +552,21 @@ class InventoryBalance:
     def __post_init__(self) -> None:
         """Keep missing values distinct and reject invalid confirmed balances."""
 
-        if not isinstance(self.account, AccountRef) or not isinstance(self.instrument, InstrumentRef):
-            raise TypeError("inventory requires an account and instrument")
+        _OwnedAccount(self.account)
+        _OwnedInstrument(self.instrument)
 
         if self.instrument.provider != self.account.provider:
             raise ValueError("inventory instrument belongs to another provider")
 
         for value in (self.held, self.reserved):
             if value is not None and (
-                not isinstance(value, Decimal) or not value.is_finite() or value < 0
+                type(value) is not Decimal or not value.is_finite() or value < 0
             ):
                 raise ValueError("inventory units must be exact nonnegative decimals")
 
         for revision in (self.holding_revision, self.reservation_revision):
             if revision is not None and (
-                not isinstance(revision, str) or not revision or revision != revision.strip()
+                type(revision) is not str or not revision or revision != revision.strip()
             ):
                 raise ValueError("inventory revisions must be present when supplied")
 
@@ -531,3 +588,252 @@ class InventoryBalance:
 
         except DecimalException:
             return None
+
+
+class InventoryField(StrEnum):
+    """Identify the independently reported half of an inventory balance."""
+
+    HELD = "held"
+    RESERVED = "reserved"
+
+
+@dataclass(frozen=True, slots=True)
+class InventorySnapshot:
+    """One immutable account inventory, keyed by exact provider identities."""
+
+    account: AccountRef
+    balances: tuple[InventoryBalance, ...]
+
+    def __post_init__(self) -> None:
+        """Reject foreign, duplicate or mutable baseline rows."""
+
+        _OwnedAccount(self.account)
+
+        if type(self.balances) is not tuple:
+            raise TypeError("inventory snapshots require an account and immutable balances")
+
+        identities: set[InstrumentRef] = set()
+
+        for balance in self.balances:
+            if type(balance) is not InventoryBalance or balance.account != self.account:
+                raise ValueError("inventory baseline crosses account boundaries")
+
+            _OwnedInstrument(balance.instrument)
+
+            if balance.instrument in identities:
+                raise ValueError("inventory baseline contains a duplicate instrument")
+
+            identities.add(balance.instrument)
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryUpdate:
+    """One confirmed held or reserved value, including explicit missing evidence."""
+
+    account: AccountRef
+    instrument: InstrumentRef
+    field: InventoryField
+    units: Decimal | None
+    revision: str | None
+
+    def __post_init__(self) -> None:
+        """Preserve zero and missing while rejecting ambiguous quantities and scope."""
+
+        _OwnedAccount(self.account)
+        _OwnedInstrument(self.instrument)
+
+        if self.instrument.provider != self.account.provider:
+            raise ValueError("inventory update belongs to another provider")
+
+        if type(self.field) is not InventoryField:
+            raise TypeError("inventory updates require a held or reserved field")
+
+        if self.units is not None and (
+            type(self.units) is not Decimal or not self.units.is_finite() or self.units < 0
+        ):
+            raise ValueError("inventory update units must be exact nonnegative decimals")
+
+        if self.revision is not None and (
+            type(self.revision) is not str or not self.revision or self.revision != self.revision.strip()
+        ):
+            raise ValueError("inventory update revision must be present when supplied")
+
+
+def ApplyInventoryUpdate(state: InventorySnapshot, update: InventoryUpdate) -> InventorySnapshot:
+    """Replay one scoped field without manufacturing its independently reported peer."""
+
+    if type(state) is not InventorySnapshot or type(update) is not InventoryUpdate:
+        raise TypeError("expected an inventory snapshot and update")
+
+    if update.account != state.account:
+        raise ValueError("inventory update crosses account boundaries")
+
+    balances = list(state.balances)
+
+    for index, balance in enumerate(balances):
+        if balance.instrument != update.instrument:
+            continue
+
+        if update.field is InventoryField.HELD:
+            balances[index] = replace(balance, held=update.units, holding_revision=update.revision)
+
+        else:
+            balances[index] = replace(balance, reserved=update.units, reservation_revision=update.revision)
+
+        return InventorySnapshot(state.account, tuple(balances))
+
+    balances.append(InventoryBalance(
+        state.account, update.instrument,
+        update.units if update.field is InventoryField.HELD else None,
+        update.units if update.field is InventoryField.RESERVED else None,
+        update.revision if update.field is InventoryField.HELD else None,
+        update.revision if update.field is InventoryField.RESERVED else None,
+    ))
+
+    return InventorySnapshot(state.account, tuple(balances))
+
+
+def _ScopedTopic(topic: Topic, channel: Channel, account: AccountRef) -> None:
+    """Require the exact account and event family before constructing evidence."""
+
+    _OwnedAccount(account)
+
+    if type(topic) is not Topic:
+        raise TypeError("normalized events require an exact owned topic")
+
+    _OwnedAccount(topic.account)
+
+    if topic.instrument is not None:
+        _OwnedIdentifier(topic.instrument)
+
+    if (
+        type(topic.channel) is not Channel
+        or (topic.depth is not None and type(topic.depth) is not int)
+        or (topic.interval is not None and type(topic.interval) is not timedelta)
+        or topic.channel is not channel or topic.account != account
+    ):
+        raise ValueError("normalized event does not match its stream topic")
+
+
+def NormalizeOrderBook(
+    session_id: str, topic: Topic, book: OrderBook, sequence: int | None,
+) -> StreamObservation[OrderBook]:
+    """Bind an already-normalized complete book to its exact stream selector."""
+
+    if type(book) is not OrderBook:
+        raise TypeError("expected a normalized order book")
+
+    _OwnedAccount(book.account)
+
+    if type(book.terms) is not BookTerms or type(book.terms.listing) is not InstrumentTerms:
+        raise TypeError("order book requires exact owned terms")
+
+    listing = book.terms.listing
+    _OwnedInstrument(listing.instrument)
+
+    if (
+        type(book.rows) is not tuple or type(book.depth) is not int
+        or type(book.source) is not str or type(book.terms.currency) is not str
+        or type(book.terms.kind) is not InstrumentKind
+        or (book.revision is not None and type(book.revision) is not str)
+        or type(book.extensions) is not tuple
+        or any(
+            type(item) is not tuple or len(item) != 2 or any(type(part) is not str for part in item)
+            for item in book.extensions
+        )
+        or type(listing.symbol) is not str
+        or any(value is not None and type(value) is not str for value in (listing.board, listing.venue))
+        or type(listing.lot_size) is not int
+        or any(
+            type(level) is not BookLevel or type(level.side) is not str or type(level.lots) is not int
+            for level in book.rows
+        )
+    ):
+        raise TypeError("order book contains non-owned mutable or subclassed values")
+
+    if listing.tick is not None:
+        _OwnedQuotation(listing.tick)
+
+    if book.terms.nominal is not None:
+        _OwnedMoney(book.terms.nominal)
+
+    for level in book.rows:
+        _OwnedQuotation(level.price)
+
+    _ScopedTopic(topic, Channel.ORDER_BOOK, book.account)
+    instrument = listing.instrument
+
+    if topic.instrument not in (instrument.primary, *instrument.aliases) or topic.depth != book.depth:
+        raise ValueError("order book identity or depth differs from its topic")
+
+    return StreamObservation(
+        session_id, topic, ObservationKind.BASELINE, book, book.observed_at,
+        sequence, book.quoted_at, True,
+    )
+
+
+def NormalizePortfolio(
+    session_id: str, topic: Topic, snapshot: PortfolioSnapshot, sequence: int | None,
+) -> StreamObservation[PortfolioSnapshot]:
+    """Bind one complete holdings baseline without treating missing rows as zero."""
+
+    if type(snapshot) is not PortfolioSnapshot:
+        raise TypeError("expected a normalized portfolio snapshot")
+
+    _OwnedAccount(snapshot.account)
+
+    if type(snapshot.positions) is not tuple:
+        raise TypeError("portfolio baseline requires an immutable position tuple")
+
+    _ScopedTopic(topic, Channel.PORTFOLIO, snapshot.account)
+
+    for position in snapshot.positions:
+        if (
+            type(position) is not PortfolioPosition or type(position.kind) is not InstrumentKind
+            or type(position.quantity) is not Decimal
+            or (position.lots is not None and type(position.lots) is not Decimal)
+            or (position.source_kind is not None and type(position.source_kind) is not str)
+            or (position.source_id is not None and type(position.source_id) is not str)
+        ):
+            raise TypeError("portfolio baseline requires owned immutable position values")
+
+        _OwnedInstrument(position.instrument)
+
+    return StreamObservation(
+        session_id, topic, ObservationKind.BASELINE, snapshot, snapshot.observed_at,
+        sequence, None, True,
+    )
+
+
+def NormalizeInventoryBaseline(
+    session_id: str, topic: Topic, snapshot: InventorySnapshot,
+    received_at: datetime, sequence: int | None, source_at: datetime | None = None,
+) -> StreamObservation[InventorySnapshot]:
+    """Bind a complete positions baseline, preserving missing fields and revisions."""
+
+    if type(snapshot) is not InventorySnapshot:
+        raise TypeError("expected a normalized inventory snapshot")
+
+    _ScopedTopic(topic, Channel.POSITIONS, snapshot.account)
+
+    return StreamObservation(
+        session_id, topic, ObservationKind.BASELINE, snapshot, received_at,
+        sequence, source_at, True,
+    )
+
+
+def NormalizeInventoryUpdate(
+    session_id: str, topic: Topic, update: InventoryUpdate,
+    received_at: datetime, sequence: int, source_at: datetime | None = None,
+) -> StreamObservation[InventoryUpdate]:
+    """Bind one ordered held/reserved delta to its account positions topic."""
+
+    if type(update) is not InventoryUpdate:
+        raise TypeError("expected a normalized inventory update")
+
+    _ScopedTopic(topic, Channel.POSITIONS, update.account)
+
+    return StreamObservation(
+        session_id, topic, ObservationKind.DELTA, update, received_at,
+        sequence, source_at, True,
+    )

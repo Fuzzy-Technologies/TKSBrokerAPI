@@ -12,8 +12,11 @@ import pytest
 from tksbrokerapi.connectors.contract import (
     AccountRef,
     Environment,
+    InstrumentKind,
     InstrumentRef,
     NativeIdentifier,
+    PortfolioPosition,
+    PortfolioSnapshot,
     SessionConfig,
 )
 from tksbrokerapi.connectors.streams import (
@@ -24,8 +27,19 @@ from tksbrokerapi.connectors.streams import (
     StreamClosed,
     Topic,
 )
+from tksbrokerapi.depth import BookLevel, BookTerms, OrderBook
+from tksbrokerapi.domain.money import Quotation
+from tksbrokerapi.domain.records import InstrumentTerms
 from tksbrokerapi.stream_snapshots import (
+    ApplyInventoryUpdate,
     InventoryBalance,
+    InventoryField,
+    InventorySnapshot,
+    InventoryUpdate,
+    NormalizeInventoryBaseline,
+    NormalizeInventoryUpdate,
+    NormalizeOrderBook,
+    NormalizePortfolio,
     ObservationKind,
     ReconciledSnapshot,
     SnapshotReconciler,
@@ -39,7 +53,10 @@ ACCOUNT = AccountRef("memory", Environment.SANDBOX, "one")
 OTHER = AccountRef("memory", Environment.SANDBOX, "two")
 INSTRUMENT = NativeIdentifier("instrument_uid", "A")
 BOOK = Topic(ACCOUNT, Channel.ORDER_BOOK, INSTRUMENT, depth=10)
+PORTFOLIO = Topic(ACCOUNT, Channel.PORTFOLIO)
+POSITIONS = Topic(ACCOUNT, Channel.POSITIONS)
 OTHER_BOOK = Topic(OTHER, Channel.ORDER_BOOK, INSTRUMENT, depth=10)
+REFERENCE = InstrumentRef("memory", INSTRUMENT)
 START = datetime(2026, 1, 1, tzinfo=UTC)
 
 
@@ -566,3 +583,185 @@ def test_RejectInvalidInventoryContracts(build) -> None:
 
     with pytest.raises((TypeError, ValueError)):
         build()
+
+
+def test_NormalizeExistingOrderBookAndPortfolioContracts() -> None:
+    """Preserve exact identities, units, source time, receipt time and sequence."""
+
+    terms = BookTerms(
+        InstrumentTerms(REFERENCE, "A", "BOARD", "VENUE", 10, Quotation("0.01", "RUB")),
+        InstrumentKind.SHARE, "RUB",
+    )
+    book = OrderBook(
+        account=ACCOUNT, source="fixture", observed_at=START + timedelta(seconds=2),
+        rows=(BookLevel("bid", Quotation("100.000000001", "RUB"), 3),),
+        revision="book-r1", terms=terms, depth=10, quoted_at=START + timedelta(seconds=1),
+    )
+    normalized_book = NormalizeOrderBook("session-a", BOOK, book, 7)
+    holding = PortfolioPosition(REFERENCE, InstrumentKind.SHARE, Decimal(0))
+    portfolio = PortfolioSnapshot(ACCOUNT, START + timedelta(seconds=3), (holding,))
+    normalized_portfolio = NormalizePortfolio("session-a", PORTFOLIO, portfolio, 8)
+
+    assert normalized_book.value is book and normalized_book.sequence == 7
+    assert normalized_book.received_at == book.observed_at and normalized_book.source_at == book.quoted_at
+    assert normalized_book.value.rows[0].price == Quotation("100.000000001", "RUB")
+    assert normalized_portfolio.value is portfolio and normalized_portfolio.sequence == 8
+    assert normalized_portfolio.source_at is None, "A receipt timestamp was invented as a source timestamp"
+    assert normalized_portfolio.received_at == portfolio.observed_at
+    assert normalized_portfolio.value.positions[0].quantity == Decimal(0)
+
+
+def test_InventoryReplayPreservesMissingZeroAndRevisionUnknown() -> None:
+    """Expose availability only after both exact fields report one revision."""
+
+    initial = InventorySnapshot(ACCOUNT, ())
+    held = InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.HELD, Decimal(0), "r1")
+    reserved = InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.RESERVED, None, "r1")
+    state = ApplyInventoryUpdate(initial, held)
+    missing = ApplyInventoryUpdate(state, reserved)
+    confirmed = ApplyInventoryUpdate(
+        missing, InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.RESERVED, Decimal(0), "r1"),
+    )
+    mixed = ApplyInventoryUpdate(
+        confirmed, InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.HELD, Decimal(2), "r2"),
+    )
+
+    assert state.balances[0].held == Decimal(0) and state.balances[0].reserved is None
+    assert missing.balances[0].Available is None, "Missing reservation was treated as confirmed zero"
+    assert confirmed.balances[0].Available == Decimal(0), "Confirmed zero was treated as missing"
+    assert mixed.balances[0].held == Decimal(2) and mixed.balances[0].Available is None
+
+
+def test_NormalizedInventoryReplaysOnlyInExactSessionAndSequence() -> None:
+    """Ignore an old session and make a skipped inventory revision unusable."""
+
+    baseline = InventorySnapshot(
+        ACCOUNT, (InventoryBalance(ACCOUNT, REFERENCE, Decimal(5), Decimal(1), "r1", "r1"),),
+    )
+    reconciler = SnapshotReconciler("session-a", POSITIONS, ApplyInventoryUpdate)
+    current = reconciler.Observe(NormalizeInventoryBaseline(
+        "session-a", POSITIONS, baseline, START + timedelta(seconds=1), 10, START,
+    ))
+    old_session = reconciler.Observe(NormalizeInventoryUpdate(
+        "session-old", POSITIONS,
+        InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.RESERVED, Decimal(2), "r2"),
+        START + timedelta(seconds=2), 11, START + timedelta(seconds=2),
+    ))
+    mismatch = reconciler.Observe(NormalizeInventoryUpdate(
+        "session-a", POSITIONS,
+        InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.RESERVED, Decimal(2), "r2"),
+        START + timedelta(seconds=3), 11, START + timedelta(seconds=3),
+    ))
+    gap = reconciler.Observe(NormalizeInventoryUpdate(
+        "session-a", POSITIONS,
+        InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.HELD, Decimal(6), "r3"),
+        START + timedelta(seconds=4), 13, START + timedelta(seconds=4),
+    ))
+
+    assert current.Usable and old_session is current
+    assert mismatch.Usable and mismatch.value is not None
+    assert mismatch.value.balances[0].Available is None, "Mixed revisions manufactured availability"
+    assert gap.status is SnapshotStatus.STALE and gap.reason is StaleReason.SEQUENCE_GAP
+
+
+def test_EventNormalizersRejectForeignMalformedOrForgedValues() -> None:
+    """Fail closed before a wrong scope or owned-type subclass reaches replay."""
+
+    foreign_reference = InstrumentRef("memory", NativeIdentifier("instrument_uid", "B"))
+    foreign = InventoryUpdate(OTHER, foreign_reference, InventoryField.HELD, Decimal(1), "r1")
+
+    with pytest.raises(ValueError, match="topic"):
+        NormalizeInventoryUpdate("session-a", POSITIONS, foreign, START, 1)
+
+    with pytest.raises(ValueError, match="duplicate"):
+        row = InventoryBalance(ACCOUNT, REFERENCE, Decimal(1), Decimal(0), "r1", "r1")
+        InventorySnapshot(ACCOUNT, (row, row))
+
+    with pytest.raises(ValueError, match="nonnegative"):
+        InventoryUpdate(ACCOUNT, REFERENCE, InventoryField.HELD, Decimal("NaN"), "r1")
+
+    class ForgedUpdate(InventoryUpdate):
+        """Mimic a normalized update without owning its exact contract type."""
+
+    forged = ForgedUpdate(ACCOUNT, REFERENCE, InventoryField.HELD, Decimal(1), "r1")
+
+    with pytest.raises(TypeError, match="snapshot and update"):
+        ApplyInventoryUpdate(InventorySnapshot(ACCOUNT, ()), forged)
+
+
+def test_EventNormalizersRejectNestedOwnedTypeSubclasses() -> None:
+    """Reject mutable subclass state hidden inside an exact frozen event shell."""
+
+    class ForgedAccount(AccountRef):
+        """Add uninspected state to an otherwise equal account reference."""
+
+    class ForgedIdentifier(NativeIdentifier):
+        """Add uninspected state to a provider identity."""
+
+    class ForgedInstrument(InstrumentRef):
+        """Add uninspected state to an instrument reference."""
+
+    class ForgedTerms(BookTerms):
+        """Add uninspected state to normalized book terms."""
+
+    class ForgedLevel(BookLevel):
+        """Add uninspected state to a visible depth level."""
+
+    forged_account = ForgedAccount("memory", Environment.SANDBOX, "one")
+    forged_portfolio = PortfolioSnapshot(forged_account, START, ())
+    forged_portfolio_topic = Topic(forged_account, Channel.PORTFOLIO)
+
+    with pytest.raises(TypeError, match="owned account"):
+        NormalizePortfolio("session-a", forged_portfolio_topic, forged_portfolio, 1)
+
+    exact_terms = BookTerms(
+        InstrumentTerms(REFERENCE, "A", "BOARD", "VENUE", 10, Quotation("0.01", "RUB")),
+        InstrumentKind.SHARE, "RUB",
+    )
+    forged_level_book = OrderBook(
+        account=ACCOUNT, source="fixture", observed_at=START,
+        rows=(ForgedLevel("bid", Quotation(1, "RUB"), 1),),
+        terms=exact_terms, depth=10, quoted_at=START,
+    )
+
+    with pytest.raises(TypeError, match="subclassed"):
+        NormalizeOrderBook("session-a", BOOK, forged_level_book, 1)
+
+    forged_terms_book = OrderBook(
+        account=ACCOUNT, source="fixture", observed_at=START,
+        rows=(BookLevel("bid", Quotation(1, "RUB"), 1),),
+        terms=ForgedTerms(exact_terms.listing, InstrumentKind.SHARE, "RUB"),
+        depth=10, quoted_at=START,
+    )
+
+    with pytest.raises(TypeError, match="owned terms"):
+        NormalizeOrderBook("session-a", BOOK, forged_terms_book, 1)
+
+    forged_native = ForgedIdentifier("instrument_uid", "A")
+    forged_native_ref = InstrumentRef("memory", forged_native)
+    forged_native_terms = BookTerms(
+        InstrumentTerms(forged_native_ref, "A", "BOARD", "VENUE", 10, Quotation("0.01", "RUB")),
+        InstrumentKind.SHARE, "RUB",
+    )
+    forged_native_book = OrderBook(
+        account=ACCOUNT, source="fixture", observed_at=START,
+        rows=(BookLevel("bid", Quotation(1, "RUB"), 1),),
+        terms=forged_native_terms, depth=10, quoted_at=START,
+    )
+
+    with pytest.raises(TypeError, match="native identifier"):
+        NormalizeOrderBook("session-a", BOOK, forged_native_book, 1)
+
+    forged_ref = ForgedInstrument("memory", INSTRUMENT)
+    forged_ref_terms = BookTerms(
+        InstrumentTerms(forged_ref, "A", "BOARD", "VENUE", 10, Quotation("0.01", "RUB")),
+        InstrumentKind.SHARE, "RUB",
+    )
+    forged_ref_book = OrderBook(
+        account=ACCOUNT, source="fixture", observed_at=START,
+        rows=(BookLevel("bid", Quotation(1, "RUB"), 1),),
+        terms=forged_ref_terms, depth=10, quoted_at=START,
+    )
+
+    with pytest.raises(TypeError, match="instrument reference"):
+        NormalizeOrderBook("session-a", BOOK, forged_ref_book, 1)

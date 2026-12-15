@@ -55,3 +55,29 @@ while a snapshot without a baseline remains missing and unusable.
 `InventoryBalance.Available` subtracts reservations only when held and reserved
 units are exact, nonnegative and carry the same revision. Missing or mixed
 revisions return `None`; a confirmed zero remains `Decimal(0)`.
+
+## Typed event boundary
+
+The provider-neutral normalizers accept only contracts already owned by the
+2.x domain layer. `NormalizeOrderBook` binds a complete `OrderBook` to the
+exact account, native instrument selector and depth, preserving its quotation
+units, exchange time, receipt time and optional sequence. `NormalizePortfolio`
+binds a complete `PortfolioSnapshot` and preserves its `observed_at` receipt;
+it leaves source time absent because that contract does not report one. Neither
+function parses a provider payload or performs I/O.
+
+Positions use an `InventorySnapshot` baseline and ordered `InventoryUpdate`
+deltas. Held and reserved units are separate fields. `ApplyInventoryUpdate`
+changes only the reported field, so a confirmed `Decimal(0)` is not confused
+with `None`, and different holding/reservation revisions make `Available`
+unknown. Use it as the reducer of a `SnapshotReconciler`; the reconciler then
+rejects sequence gaps and ignores events from an old session. A complete new
+baseline is still required after continuity is lost.
+
+Quote-only, candle and order-update stream normalizers remain deliberately
+absent. The connector contract currently has an exact `Quotation` value and an
+`OrderUpdate`, but no stream topic that identifies either event family; it has
+no immutable typed candle value at all. Guessing those mappings would lose
+instrument/interval identity or silently attach an order to a portfolio topic.
+Provider adapters must first publish those typed topic contracts. Raw JSON
+bytes are never accepted as a substitute.
