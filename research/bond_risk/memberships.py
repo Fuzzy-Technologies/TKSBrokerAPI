@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
+from typing import cast
 
 from fuzzyroutines.membership import SShoulder
 from fuzzyroutines.presets import CreateUniversalFuzzyScale, UniversalFuzzyScalePolicy
@@ -130,7 +131,7 @@ def Compare(
     else:
         piecewise = 0.5 + 0.5 * (position - midpoint) / (1 - midpoint)
 
-    return Comparison(value, position, _SMOOTH(position), piecewise)
+    return Comparison(value, position, cast(float, _SMOOTH(position)), piecewise)
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,8 +165,8 @@ def Classify(coordinate: float) -> Classification:
         coordinate,
         round(100 * coordinate),
         result.selectedTerms[0].name,
-        tuple((item.term.name, item.grade) for item in result.memberships),
-        result.confidence,
+        tuple((item.term.name, cast(float, item.grade)) for item in result.memberships),
+        cast(float, result.confidence),
     )
 
 
