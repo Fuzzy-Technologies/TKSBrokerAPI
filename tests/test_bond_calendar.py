@@ -1,6 +1,6 @@
 """Verify portfolio units, distinct cash evidence and the wire representation of a bond calendar."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
@@ -440,3 +440,126 @@ def test_ForgedCanonicalContainerScalarsAreRejected() -> None:
 
     with pytest.raises(ValueError, match="canonical obligation currency"):
         QueryBondCalendar(_CURRENT, [forged_event])
+
+
+def test_NoncanonicalIdentityTextCannotBecomeAuthoritativeZero() -> None:
+    """Reject surrounding whitespace instead of treating a real holding as absent."""
+
+    for primary in (
+        NativeIdentifier("uid", "one "),
+        NativeIdentifier(" uid", "one"),
+    ):
+        malformed = replace(_COUPON)
+        object.__setattr__(malformed, "instrument", InstrumentRef("memory", primary))
+
+        with pytest.raises(ValueError, match="canonical native identifier text"):
+            QueryBondCalendar(_CURRENT, [malformed], record_snapshots=[_RECORD])
+
+    for alias in (
+        NativeIdentifier("figi", "figi "),
+        NativeIdentifier(" figi", "figi"),
+    ):
+        malformed = replace(_COUPON)
+        object.__setattr__(malformed, "instrument", InstrumentRef("memory", _BOND.primary, (alias,)))
+
+        with pytest.raises(ValueError, match="canonical native identifier text"):
+            QueryBondCalendar(_CURRENT, [malformed], record_snapshots=[_RECORD])
+
+    malformed_provider = replace(_COUPON)
+    object.__setattr__(malformed_provider, "instrument", InstrumentRef("memory ", _BOND.primary))
+
+    with pytest.raises(ValueError, match="canonical instrument provider text"):
+        QueryBondCalendar(_CURRENT, [malformed_provider])
+
+    malformed_account = replace(_CURRENT, account=replace(_ACCOUNT, account_id=" private-account-id"))
+
+    with pytest.raises(ValueError, match="canonical account identity text"):
+        QueryBondCalendar(malformed_account, [_COUPON])
+
+    provider = "memory "
+    account = replace(_ACCOUNT, provider=provider)
+    instrument = replace(_BOND, provider=provider)
+    position = replace(_POSITION, instrument=instrument)
+    malformed_scope = replace(_CURRENT, account=account, positions=(position,))
+
+    with pytest.raises(ValueError, match="canonical account identity text"):
+        QueryBondCalendar(malformed_scope, [])
+
+
+@pytest.mark.parametrize("field", ["event_id", "issuer_status"])
+def test_NoncanonicalObligationLabelsAreRejected(field: str) -> None:
+    """Keep whitespace from creating a second event or status identity."""
+
+    with pytest.raises(ValueError, match="calendar label"):
+        replace(_COUPON, **{field: getattr(_COUPON, field) + " "})
+
+
+def test_NoncanonicalPostingLabelIsRejected() -> None:
+    """Do not let whitespace bypass posting replay deduplication."""
+
+    with pytest.raises(ValueError, match="calendar label"):
+        replace(_CREDIT, posting_id=_CREDIT.posting_id + " ")
+
+
+def test_GeneratorSideEffectsCannotChangeValidatedFinancialEvidence() -> None:
+    """Aggregate detached canonical values after caller-controlled iterables resume."""
+
+    event_cash = Money(10, "RUB")
+    event_identity = NativeIdentifier("uid", "one")
+    event = replace(_COUPON, instrument=InstrumentRef("memory", event_identity), amount=event_cash)
+
+    def Obligations() -> Iterable[BondObligation]:
+        yield event
+        object.__setattr__(event_cash, "amount", 0)
+        object.__setattr__(event_identity, "value", "other")
+
+    event_view = QueryBondCalendar(_CURRENT, Obligations(), record_snapshots=[_RECORD])
+    event_row, = _Rows(event_view)
+    assert event_row["instrument_id"] == "one" and event_row["Payments"] == 50
+    assert event_row["gross_entitlement"] == 20 and event_view.data["totals"]["RUB"]["Payments"] == 50
+    assert type(event_cash.amount) is int and event_identity.value == "other", "the generator did not resume"
+
+    credit_cash = Money("10.50", "RUB")
+    credit_identity = NativeIdentifier("uid", "one")
+    credit = replace(_CREDIT, instrument=InstrumentRef("memory", credit_identity), amount=credit_cash)
+
+    def Credits() -> Iterable[BondCredit]:
+        yield credit
+        object.__setattr__(credit_cash, "amount", 0)
+        object.__setattr__(credit_identity, "value", "other")
+
+    credit_view = QueryBondCalendar(_CURRENT, [_COUPON], credits=Credits())
+    credit_row, = _Rows(credit_view)
+    assert credit_row["credited"] == Decimal("10.50") and credit_row["posting_ids"] == ("post-1",)
+    assert credit_row["credits"][0]["amount"] == Decimal("10.50")
+    assert type(credit_cash.amount) is int and credit_identity.value == "other", "the generator did not resume"
+
+    record_account = replace(_ACCOUNT)
+    record_identity = NativeIdentifier("uid", "one")
+    record_position = replace(
+        _POSITION, instrument=InstrumentRef("memory", record_identity), quantity=Decimal(2),
+    )
+    record = replace(_RECORD, account=record_account, positions=(record_position,))
+
+    def Records() -> Iterable[PortfolioSnapshot]:
+        yield record
+        object.__setattr__(record_position, "quantity", 0)
+        object.__setattr__(record_identity, "value", "other")
+        object.__setattr__(record_account, "provider", "other")
+
+    record_view = QueryBondCalendar(_CURRENT, [_COUPON], record_snapshots=Records())
+    record_row, = _Rows(record_view)
+    assert record_row["record_volume"] == 2 and record_row["gross_entitlement"] == 20
+    assert type(record_position.quantity) is int and record_account.provider == "other", "generator did not resume"
+
+    current_account = replace(_ACCOUNT)
+    current = replace(_CURRENT, account=current_account)
+
+    def EmptyCredits() -> Iterable[BondCredit]:
+        object.__setattr__(current_account, "provider", "other")
+        yield from ()
+
+    current_view = QueryBondCalendar(current, [_COUPON], credits=EmptyCredits())
+    current_row, = _Rows(current_view)
+    assert current_view.data["provider"] == "memory" and current_row["Volume"] == 5
+    assert current_account.provider == "other", "the empty generator did not run"

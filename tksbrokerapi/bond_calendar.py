@@ -24,7 +24,7 @@ Only posted cash supports a credit, even after an issuer reports a cured default
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow
 from typing import Literal
 
@@ -70,11 +70,20 @@ def _CheckInstrument(value: InstrumentRef) -> None:
     ):
         raise TypeError("expected a normalized instrument reference")
 
+    if not value.provider or value.provider != value.provider.strip():
+        raise ValueError("expected canonical instrument provider text")
+
     InstrumentRef.__post_init__(value)
 
     for alias in (value.primary, *value.aliases):
         if type(alias.namespace) is not str or type(alias.value) is not str:
             raise TypeError("expected canonical native identifier text")
+
+        if (
+            not alias.namespace or alias.namespace != alias.namespace.strip()
+            or not alias.value or alias.value != alias.value.strip()
+        ):
+            raise ValueError("expected canonical native identifier text")
 
         NativeIdentifier.__post_init__(alias)
 
@@ -87,6 +96,12 @@ def _CheckAccount(value: AccountRef) -> None:
         or type(value.environment) is not Environment or type(value.account_id) is not str
     ):
         raise TypeError("expected a normalized account reference")
+
+    if (
+        not value.provider or value.provider != value.provider.strip()
+        or not value.account_id or value.account_id != value.account_id.strip()
+    ):
+        raise ValueError("expected canonical account identity text")
 
     AccountRef.__post_init__(value)
 
@@ -145,6 +160,69 @@ def _CheckCurrency(value: str) -> None:
 
     if canonical != value:
         raise ValueError("expected a canonical obligation currency")
+
+
+def _CopyIdentifier(value: NativeIdentifier) -> NativeIdentifier:
+    """Detach a validated native identity from caller-owned frozen shells."""
+
+    if type(value) is not NativeIdentifier:
+        raise TypeError("expected a canonical native identifier")
+
+    if type(value.namespace) is not str or type(value.value) is not str:
+        raise TypeError("expected canonical native identifier text")
+
+    if (
+        not value.namespace or value.namespace != value.namespace.strip()
+        or not value.value or value.value != value.value.strip()
+    ):
+        raise ValueError("expected canonical native identifier text")
+
+    NativeIdentifier.__post_init__(value)
+
+    return NativeIdentifier(value.namespace, value.value)
+
+
+def _CopyInstrument(value: InstrumentRef) -> InstrumentRef:
+    """Detach a validated provider identity and all aliases."""
+
+    _CheckInstrument(value)
+
+    return InstrumentRef(
+        value.provider,
+        _CopyIdentifier(value.primary),
+        tuple(_CopyIdentifier(alias) for alias in value.aliases),
+    )
+
+
+def _CopyAccount(value: AccountRef) -> AccountRef:
+    """Detach a validated account scope from later iterable side effects."""
+
+    _CheckAccount(value)
+
+    return AccountRef(value.provider, value.environment, value.account_id)
+
+
+def _CopyMoney(value: Money) -> Money:
+    """Detach exact cash after rejecting forged scalar equality."""
+
+    _CheckMoney(value)
+
+    return Money(value.amount, value.currency)
+
+
+def _CopySnapshot(value: PortfolioSnapshot) -> PortfolioSnapshot:
+    """Detach a complete observation before another caller iterable can run."""
+
+    _CheckSnapshot(value)
+    positions = tuple(
+        PortfolioPosition(
+            _CopyInstrument(position.instrument), position.kind, position.quantity, position.lots,
+            position.source_kind, position.source_id,
+        )
+        for position in value.positions
+    )
+
+    return PortfolioSnapshot(_CopyAccount(value.account), value.observed_at.astimezone(UTC), positions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +311,36 @@ class BondCredit:
             raise ValueError("invalid credit scope or posting date")
 
 
+def _CopyObligation(value: BondObligation) -> BondObligation:
+    """Detach validated schedule evidence before the input iterable resumes."""
+
+    if type(value) is not BondObligation:
+        raise ValueError("obligation belongs to another provider")
+
+    _CheckCurrency(value.currency)
+    BondObligation.__post_init__(value)
+
+    return BondObligation(
+        _CopyInstrument(value.instrument), value.event_id, value.payment_date, value.kind, value.currency,
+        _CopyMoney(value.amount) if value.amount is not None else None, value.record_date, value.issuer_status,
+        date_disputed=value.date_disputed,
+    )
+
+
+def _CopyCredit(value: BondCredit) -> BondCredit:
+    """Detach a validated posting before replay comparison and aggregation."""
+
+    if type(value) is not BondCredit:
+        raise ValueError("credit belongs to another account, provider or environment")
+
+    BondCredit.__post_init__(value)
+
+    return BondCredit(
+        _CopyAccount(value.account), _CopyInstrument(value.instrument), value.event_id, value.posting_id,
+        value.credited_on, _CopyMoney(value.amount),
+    )
+
+
 def _Units(snapshot: PortfolioSnapshot, selected: set[NativeIdentifier]) -> _Holdings:
     """Index complete holdings by primary identity. An absent listing has zero units."""
 
@@ -263,7 +371,7 @@ def _Records(
     records: dict[date, tuple[datetime, _Holdings]] = {}
 
     for snapshot in snapshots:
-        _CheckSnapshot(snapshot)
+        snapshot = _CopySnapshot(snapshot)
 
         if (
             snapshot.account != portfolio.account
@@ -294,10 +402,7 @@ def _Credits(
     groups: dict[_Key, list[BondCredit]] = defaultdict(list)
 
     for credit in credits:
-        if type(credit) is not BondCredit:
-            raise ValueError("credit belongs to another account, provider or environment")
-
-        BondCredit.__post_init__(credit)
+        credit = _CopyCredit(credit)
 
         if credit.account != portfolio.account:
             raise ValueError("credit belongs to another account, provider or environment")
@@ -350,7 +455,7 @@ def QueryBondCalendar(
     All calculation and rendering inputs are local. No file or broker is accessed.
     """
 
-    _CheckSnapshot(portfolio)
+    portfolio = _CopySnapshot(portfolio)
 
     if any(isinstance(source, (Mapping, str, bytes)) for source in (obligations, record_snapshots, credits)):
         raise TypeError("expected iterables of normalized observations")
@@ -358,11 +463,7 @@ def QueryBondCalendar(
     events: dict[_Key, BondObligation] = {}
 
     for event in obligations:
-        if type(event) is not BondObligation:
-            raise ValueError("obligation belongs to another provider")
-
-        _CheckCurrency(event.currency)
-        BondObligation.__post_init__(event)
+        event = _CopyObligation(event)
 
         if event.instrument.provider != portfolio.account.provider:
             raise ValueError("obligation belongs to another provider")
