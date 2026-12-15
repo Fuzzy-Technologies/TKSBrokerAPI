@@ -2,12 +2,18 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any, cast
 
 import pytest
 
-from tksbrokerapi.break_even import BreakEvenReason, BreakEvenStatus
+from tksbrokerapi.break_even import (
+    BreakEvenReason,
+    BreakEvenStatus,
+    DatedExitStatus,
+    EstimateBreakEvenDays,
+    EstimateExitAt,
+)
 from tksbrokerapi.connectors.contract import AccountRef, Environment, InstrumentKind
 from tksbrokerapi.cost_evidence import Evidence, EvidenceScope, EvidenceStatus
 from tksbrokerapi.domain.money import Money, OrderCharges, Quotation
@@ -118,6 +124,10 @@ def test_UnavailableFundEndpointPreservesModelReason() -> None:
     assert result.reasons == (BreakEvenReason.UNAVAILABLE_POINT,)
     assert result.point_reason == FundReason.MISSING_RATE.value
     assert result.evidence == ("valuation-evidence", "endpoint-1")
+    dated = EstimateExitAt(result.scenario, 1)
+
+    assert dated.units == BASIS.units and dated.scenario.basis is BASIS
+    assert dated.net_result is dated.net_proceeds is None, "A missing return was treated as zero"
 
 
 def test_IncompleteFundExitPreservesKnownComponents() -> None:
@@ -235,3 +245,74 @@ def test_InvalidAdapterCallAndCalendarValues() -> None:
 
     with pytest.raises(ValueError, match="precede"):
         FundExitWindow(AT.date(), (AT - DAY).date())
+
+
+def test_FundDateUsesExactAllocatedCashIncludingPrincipalAndForecastPayout() -> None:
+    """Preserve historical income, returned capital and projected distributions once per holding."""
+
+    basis = replace(
+        BASIS, units=2, clean_cost=Money("339.18", "RUB"),
+        receipts=(ExitReceipt(AT, "posted", Money("0.01", "RUB"), Money("0.12", "RUB")),),
+    )
+    path = FundPrice(Quotation("169.58", "RUB"), distribution=Money("0.02", "RUB"))
+    point = replace(_Point(1, path), income=FundIncome.CASH)
+    projection = _Projection((point,), basis=basis)
+    plan = _Plan(projection, windows=_Windows(1), horizon=1)
+
+    with localcontext() as context:
+        context.prec = 2
+        scenario = AdaptFundBreakEven(plan)
+        result = EstimateExitAt(scenario, 1)
+        crossing = EstimateFundBreakEvenDays(plan)
+
+    assert result.point is not None and result.point.exit_result is projection.results[0].exit
+    assert result.units == 2 and result.gross_proceeds == result.net_proceeds == Money("339.16", "RUB")
+    assert result.acquisition_outlay == Money("339.18", "RUB")
+    assert result.point.income == Money("0.05", "RUB") and result.point.forecast_income == Money("0.04", "RUB")
+    assert result.net_result == crossing.net_result == Money("0.15", "RUB"), "Principal or payout miscounted"
+
+
+def test_FundDateWithUnknownSaleFeePreservesGrossOnly() -> None:
+    """A missing commission cannot become free execution or hide a supplied price."""
+
+    point = _Point(0, FundPrice(Quotation("169.60", "RUB")))
+    projection = EstimateFundPath(FundScenario(scope=SCOPE, basis=BASIS, points=(point,)))
+    scenario = AdaptFundBreakEven(_Plan(projection, windows=_Windows(0), horizon=0))
+    result = EstimateExitAt(scenario, 0)
+
+    assert result.status is DatedExitStatus.INSUFFICIENT_DATA and result.net_result is result.net_proceeds is None
+    assert result.gross_proceeds == Money("169.60", "RUB") and result.acquisition_outlay == BASIS.clean_cost
+    assert result.point and result.point.reason == FundReason.INCOMPLETE_EXIT.value
+
+
+def test_FundDateKeepsPricedAllocationAndRejectsCrossPositionEvidence() -> None:
+    """Retain a planned entry charge from the priced basis and prevent a changed unit count."""
+
+    basis = replace(BASIS, at=AT, charges=OrderCharges())
+    point = _Point(0, FundPrice(Quotation("170", "RUB")))
+    fee = SaleFee("planned entry", Money("0.12", "RUB"))
+    projection = EstimateFundPath(FundScenario(
+        scope=SCOPE, basis=basis, points=(point,), entry_fees=(fee,), sale_fees=(FREE,),
+    ))
+    scenario = AdaptFundBreakEven(_Plan(projection, windows=_Windows(0), horizon=0))
+
+    assert scenario.basis is not None and scenario.basis.charges.estimated_fee == fee.minimum
+    assert EstimateExitAt(scenario, 0).acquisition_outlay == Money("169.71", "RUB")
+
+    for units in (0, True, 2):
+        with pytest.raises(ValueError):
+            replace(scenario, basis=replace(scenario.basis, units=units))
+
+
+def test_FundDateAllowsReconciledNegativeSaleProceeds() -> None:
+    """A minimum charge may exceed sale cash on an explicitly priced position."""
+
+    point = _Point(1, FundPrice(Quotation(1, "RUB")))
+    projection = EstimateFundPath(FundScenario(
+        scope=SCOPE, basis=BASIS, points=(point,), sale_fees=(SaleFee("minimum", Money(2, "RUB")),),
+    ))
+    scenario = AdaptFundBreakEven(_Plan(projection, windows=_Windows(1), horizon=1))
+    result = EstimateExitAt(scenario, 1)
+
+    assert result.net_proceeds == Money(-1, "RUB") and result.net_result == Money("-170.59", "RUB")
+    assert EstimateBreakEvenDays(scenario).status is BreakEvenStatus.NO_CROSSING

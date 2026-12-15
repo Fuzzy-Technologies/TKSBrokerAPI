@@ -1,8 +1,8 @@
 """Offline controls for the chronological break-even search."""
 
 from dataclasses import replace
-from datetime import date, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any, cast
 
 import pytest
@@ -13,10 +13,19 @@ from tksbrokerapi.break_even import (
     BreakEvenReason,
     BreakEvenScenario,
     BreakEvenStatus,
+    DatedExitStatus,
     EstimateBreakEvenDays,
+    EstimateExitAt,
+    EstimateExitHorizons,
 )
 from tksbrokerapi.connectors.contract import InstrumentKind
-from tksbrokerapi.domain.money import Money
+from tksbrokerapi.domain.money import Money, OrderCharges, Quotation
+from tksbrokerapi.exit_profit import (
+    EstimateExitProfit,
+    ExitBasis,
+    ExitReceipt,
+    ExitSale,
+)
 
 AS_OF = date(2026, 12, 15)
 CENT = Decimal("0.01")
@@ -389,3 +398,183 @@ def test_InvalidCall() -> None:
 
     with pytest.raises(TypeError, match="scenario"):
         EstimateBreakEvenDays(cast(Any, {}))
+
+
+@pytest.mark.parametrize("kind", [InstrumentKind.BOND, InstrumentKind.FUND])
+@pytest.mark.parametrize("first", [100, 101])
+def test_ExactDatesAreIndependentOfFirstCrossing(kind: InstrumentKind, first: int) -> None:
+    """Preserve losses after positive or flat crossings and duplicate requested horizons."""
+
+    points = tuple(Point(day, cash, 100) for day, cash in enumerate((90, first, 80, 110)))
+    scenario = Scenario(points, kind=kind)
+    crossing = EstimateBreakEvenDays(scenario)
+    requests = (0, points[1].exit_date, 2, 3, 1)
+    results = EstimateExitHorizons(scenario, requests)
+
+    assert tuple(row.net_result for row in results) == tuple(
+        Cash(amount) for amount in (-10, first - 100, -20, 10, first - 100)
+    ), "First crossing was used to predict later profitability"
+    assert results == tuple(EstimateExitAt(scenario, value) for value in requests), "Batch reordered dates"
+    assert crossing.elapsed_calendar_days == 1 and crossing.net_result == results[1].net_result
+    assert results[2].status is DatedExitStatus.AVAILABLE and not results[2].reasons
+    assert results[2].scenario is scenario and results[2].point is points[2]
+    assert results[2].requested_date == results[2].exit_date == points[2].exit_date
+    assert results[2].settlement_date == points[2].settlement_date
+    assert results[2].units is None and results[2].gross_proceeds is None, "Invented a detailed sale"
+
+
+def test_DateQuerySkipsGapsWithoutRollingOrChangingTheCrossingProof() -> None:
+    """Isolate a missing point from a closed date, the terminal limit and a later profit."""
+
+    dates = tuple(AS_OF + timedelta(days=day) for day in (0, 1, 3))
+    scenario = Scenario((Point(0, 90, 100), Point(3, 110, 100)), dates=dates)
+    missing, closed, known, late, early = EstimateExitHorizons(scenario, (1, 2, 3, 4, AS_OF - timedelta(days=1)))
+
+    assert missing.status is DatedExitStatus.INSUFFICIENT_DATA and missing.exit_date == dates[1]
+    assert missing.reasons == (BreakEvenReason.MISSING_EXIT_POINT,) and missing.settlement_date is None
+    assert closed.reasons == (BreakEvenReason.INELIGIBLE_EXIT,) and closed.exit_date is None
+    assert early.reasons == late.reasons == (BreakEvenReason.OUTSIDE_HORIZON,)
+    assert all(row.net_result is None for row in (missing, closed, late, early)), "Invented an unobserved profit"
+    assert known.net_result == Cash(10) and EstimateBreakEvenDays(scenario).blocked_date == dates[1]
+    profitable = replace(scenario, points=(Point(0, 100, 100),))
+
+    assert EstimateExitAt(profitable, 3).net_result is None, "A later gap was filled from the crossing"
+    assert EstimateBreakEvenDays(profitable).elapsed_calendar_days == 0, "A later gap erased day zero"
+
+
+def test_DatedEvidenceUsesSearchDiagnosticsAndExactArithmetic() -> None:
+    """Share authoritative, incomplete and unavailable component semantics across both operations."""
+
+    unavailable = Point(0, 100, 100, status=BreakEvenPointStatus.UNAVAILABLE, reason="price stale")
+    incomplete = Point(1, None, 100, net_result=999)
+    exact = Point(2, "100.001", 100)
+    net = Point(3, 100, 10, net_result=0)
+    scenario = Scenario((unavailable, incomplete, exact, net))
+
+    with localcontext() as context:
+        context.prec = 2
+        stale, missing, known, authoritative = EstimateExitHorizons(scenario, (0, 1, 2, 3))
+
+    assert stale.point is unavailable and stale.reasons == (BreakEvenReason.UNAVAILABLE_POINT,)
+    assert missing.reasons == (BreakEvenReason.MISSING_PROCEEDS,) and missing.net_result is None
+    assert known.net_result == Cash("0.001"), "Ambient decimal precision changed the sign"
+    assert authoritative.net_result is net.net_result, "Charges deducted twice"
+    unsupported = EstimateExitAt(replace(scenario, kind=InstrumentKind.UNKNOWN), 2)
+
+    assert unsupported.status is DatedExitStatus.UNSUPPORTED and unsupported.net_result is None
+
+
+@pytest.mark.parametrize("value", [True, False, 0.0, "0", None, datetime(2026, 12, 15)])
+def test_InvalidHorizonType(value: Any) -> None:
+    """Never interpret a timestamp, boolean or rounded day as a calendar horizon."""
+
+    with pytest.raises(TypeError):
+        EstimateExitAt(Scenario(()), value)
+
+
+def test_InvalidHorizonBoundaries() -> None:
+    """Reject ambiguous containers, negative offsets and unrepresentable dates."""
+
+    with pytest.raises(TypeError):
+        EstimateExitAt(cast(Any, {}), 0)
+
+    with pytest.raises(TypeError):
+        EstimateExitHorizons(Scenario(()), cast(Any, [0]))
+
+    for value in (-1, 10 ** 40):
+        with pytest.raises(ValueError):
+            EstimateExitAt(Scenario(()), value)
+
+
+def test_BondDateRetainsAccrualAndPrincipalSeparateFromIncome() -> None:
+    """Bind #373 clean sale, accrued interest, allocated charges and one amortization to an exact exit."""
+
+    at = datetime(2026, 12, 15, tzinfo=UTC)
+    basis = ExitBasis(
+        "bond-1", InstrumentKind.BOND, 1, at - timedelta(days=2), "purchase", Cash(980),
+        OrderCharges(posted_fee=Cash(2), accrued_interest=Cash(3)),
+        receipts=(ExitReceipt(at - timedelta(days=1), "posted", Cash(10), Cash(300)),),
+    )
+    sale = ExitSale(
+        "bond-1", 1, at, "supplied", Quotation(98, "percent"),
+        OrderCharges(estimated_fee=Cash(1), accrued_interest=Cash(4)), nominal=Cash(700),
+    )
+    exit_result = EstimateExitProfit(basis, sale)
+    point = replace(Point(0, 689, 985, 10), exit_result=exit_result)
+    scenario = Scenario((point,))
+    result = EstimateExitAt(scenario, AS_OF)
+
+    assert result.units == 1 and result.gross_proceeds == Cash(690), "Accrual missing from gross consideration"
+    assert result.net_proceeds == Cash(689) and result.acquisition_outlay == Cash(985)
+    assert result.point is point and point.income == Cash(10), "Amortization reported as income"
+    assert result.net_result == EstimateBreakEvenDays(scenario).net_result == Cash(14), "Principal omitted or doubled"
+
+    for change in (
+        {"proceeds": Cash(690)}, {"income": Cash(310)}, {"costs": Cash(980)}, {"net_result": Cash(314)},
+        {"exit_result": replace(exit_result, sale_fee=Cash(0))},
+        {"exit_date": AS_OF - timedelta(days=1)},
+    ):
+        with pytest.raises(ValueError):
+            replace(point, **cast(Any, change))
+
+    with pytest.raises(ValueError):
+        replace(scenario, instrument_id="different-bond")
+
+    with pytest.raises(ValueError):
+        replace(scenario, kind=InstrumentKind.FUND)
+
+
+def test_ForecastCapitalAndNegativeSaleCashAreDistinct() -> None:
+    """Honor a larger fee than the residual sale and keep projected capital separate from coupons."""
+
+    at = datetime(2026, 12, 15, tzinfo=UTC)
+    basis = ExitBasis(
+        "bond-1", InstrumentKind.BOND, 1, at, "entry", Cash(100),
+        OrderCharges(posted_fee=Cash(0), accrued_interest=Cash(0)), receipts=(),
+    )
+    sale = ExitSale(
+        "bond-1", 1, at, "quoted", Quotation(100, "percent"),
+        OrderCharges(estimated_fee=Cash(2), accrued_interest=Cash(0)), nominal=Cash(1),
+    )
+    point = BreakEvenPoint(
+        AS_OF, AS_OF, Cash(-1), Cash(100), Cash(3), ("projected",),
+        exit_result=EstimateExitProfit(basis, sale), forecast_income=Cash(3), forecast_principal=Cash(99),
+    )
+    scenario = Scenario((point,))
+    result = EstimateExitAt(scenario, 0)
+
+    assert result.gross_proceeds == Cash(1) and result.net_proceeds == Cash(-1)
+    assert result.net_result == EstimateBreakEvenDays(scenario).net_result == Cash(1), "Projected cash miscounted"
+
+    with pytest.raises(ValueError, match="currency"):
+        replace(point, forecast_principal=Money(99, "USD"))
+
+    with pytest.raises(ValueError, match="nonnegative"):
+        replace(point, forecast_income=Cash(-1))
+
+    with pytest.raises(ValueError, match="complete"):
+        replace(point, income=None, net_result=Cash(1))
+
+    with pytest.raises(ValueError, match="complete"):
+        replace(point, net_result=Cash(100))
+
+    later = AS_OF + timedelta(days=1)
+    changed = EstimateExitProfit(replace(basis, source="other slice"), replace(sale, at=at + timedelta(days=1)))
+    next_point = replace(point, exit_date=later, settlement_date=later, exit_result=changed)
+
+    with pytest.raises(ValueError, match="acquisition slice"):
+        Scenario((point, next_point))
+
+
+def test_PartialPayoutWithoutSaleCannotEstablishProfit() -> None:
+    """Retain a known projected payout when the quote is missing without pricing the exit."""
+
+    missing = Point(0, None, None, None, status=BreakEvenPointStatus.UNAVAILABLE, reason="price missing")
+    point = replace(missing, forecast_income=Cash(3))
+    result = EstimateExitAt(Scenario((point,)), 0)
+
+    assert result.point is point and result.point.forecast_income == Cash(3)
+    assert result.net_result is result.net_proceeds is None, "A partial future payout replaced missing sale cash"
+
+    with pytest.raises(ValueError, match="allocated exit"):
+        replace(Point(0, 100, 100), forecast_income=Cash(1))

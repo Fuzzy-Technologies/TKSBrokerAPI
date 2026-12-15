@@ -8,6 +8,7 @@ reads a provider.
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Context, Inexact, InvalidOperation, Overflow, localcontext
 
 from tksbrokerapi.break_even import (
     BreakEvenPoint,
@@ -86,53 +87,8 @@ def _Evidence(plan: FundBreakEvenPlan, result: FundResult) -> tuple[str, ...]:
     return (plan.projection.scenario.scope.source, result.point.source)
 
 
-def _AvailablePoint(
-    plan: FundBreakEvenPlan, result: FundResult, window: FundExitWindow,
-) -> BreakEvenPoint:
-    """Retain the fund model's exact cash components and authoritative net result."""
-
-    exit_result = result.exit
-    performance = result.holding
-
-    if exit_result is None or performance is None:
-        raise ValueError("an available fund endpoint requires complete exit economics")
-
-    proceeds = exit_result.net_proceeds
-    costs = exit_result.acquisition_outlay
-    historical = exit_result.income
-    forecast = result.forecast_payout
-
-    if any(value is None for value in (proceeds, costs, historical, forecast)):
-        raise ValueError("an available fund endpoint requires proceeds, costs and income")
-
-    assert proceeds is not None and costs is not None and historical is not None and forecast is not None
-    currency = costs.currency
-
-    if any(value.currency != currency for value in (proceeds, historical, forecast)):
-        raise ValueError("fund endpoint components require one currency")
-
-    income = Money(historical.amount + forecast.amount, currency)
-    net = Money(performance.profit_loss, currency)
-
-    if proceeds.amount + income.amount - costs.amount != net.amount:
-        raise ValueError("fund endpoint components disagree with its authoritative net result")
-
-    return BreakEvenPoint(
-        window.exit_date,
-        window.settlement_date,
-        proceeds,
-        costs,
-        income,
-        _Evidence(plan, result),
-        net_result=net,
-    )
-
-
 def _Point(plan: FundBreakEvenPlan, result: FundResult, window: FundExitWindow) -> BreakEvenPoint:
-    """Convert one endpoint without turning unavailable evidence into a loss."""
-
-    if result.reason is None:
-        return _AvailablePoint(plan, result, window)
+    """Bind the allocated sale and forecast without discarding partial evidence."""
 
     exit_result = result.exit
     proceeds = exit_result.net_proceeds if exit_result is not None else None
@@ -142,10 +98,18 @@ def _Point(plan: FundBreakEvenPlan, result: FundResult, window: FundExitWindow) 
     income = None
 
     if historical is not None and forecast is not None:
-        if historical.currency != forecast.currency:
-            raise ValueError("fund endpoint income components require one currency")
+        with localcontext(Context(prec=80, traps=[Inexact, InvalidOperation, Overflow])):
+            income = Money(historical.amount + forecast.amount, historical.currency)
 
-        income = Money(historical.amount + forecast.amount, historical.currency)
+    status = BreakEvenPointStatus.UNAVAILABLE
+    net = None
+
+    if result.reason is None:
+        if result.holding is None or proceeds is None or costs is None or income is None:
+            raise ValueError("an available fund endpoint requires complete economics")
+
+        status = BreakEvenPointStatus.AVAILABLE
+        net = Money(result.holding.profit_loss, costs.currency)
 
     return BreakEvenPoint(
         window.exit_date,
@@ -154,8 +118,11 @@ def _Point(plan: FundBreakEvenPlan, result: FundResult, window: FundExitWindow) 
         costs,
         income,
         _Evidence(plan, result),
-        status=BreakEvenPointStatus.UNAVAILABLE,
-        reason=result.reason.value,
+        status=status,
+        reason=result.reason.value if result.reason is not None else None,
+        exit_result=exit_result,
+        forecast_income=forecast,
+        net_result=net,
     )
 
 
@@ -215,6 +182,7 @@ def AdaptFundBreakEven(plan: FundBreakEvenPlan) -> BreakEvenScenario:
         tuple(window.exit_date for window in plan.eligible_exits),
         tuple(points),
         plan.limitations,
+        basis=next((result.exit.basis for result in projection.results if result.exit is not None), basis),
     )
 
 
