@@ -145,7 +145,8 @@ class FundResult:
 
     Gross value and expense drag are unknown for already adjusted paths.
     The shared exit includes historical receipts only. Holding performance
-    also includes the scenario's separate cash payout, if any.
+    also includes the scenario's separate cash payout, if any. An explicit
+    quote and a separate payout remain independent when either is missing.
     """
 
     point: FundPoint
@@ -174,10 +175,10 @@ class FundProjection:
 
 @dataclass(frozen=True, slots=True)
 class _Cash:
-    """One net sale quote or exact depth total and per-unit forecast cash components."""
+    """Keep the sale and the per-unit forecast cash components independently available."""
 
-    price: Quotation | Money
-    payout: Decimal = Decimal(0)
+    price: Quotation | Money | None
+    payout: Decimal | None = Decimal(0)
     drag: Decimal | None = None
 
 
@@ -214,6 +215,9 @@ def _Entry(scenario: FundScenario) -> ExitBasis | None:
 
     if basis.at.utcoffset() is None or basis.at.astimezone(UTC) > when:
         raise ValueError("fund acquisition must be known by valuation")
+
+    if type(basis.units) is not int or basis.units <= 0:
+        raise ValueError("fund cash components require a positive number of units")
 
     if basis.receipts is not None and (
         not isinstance(basis.receipts, tuple) or any(
@@ -319,7 +323,7 @@ def _RateCash(path: FundRate, scope: EvidenceScope, point: FundPoint, currency: 
     return _Cash(Quotation(price, currency), payout, drag)
 
 
-def _PriceCash(path: FundPrice, point: FundPoint, currency: str) -> _Cash | FundReason:
+def _PriceCash(path: FundPrice, point: FundPoint, currency: str) -> _Cash:
     """Deduct an explicit cumulative expense once and never recreate reinvested cash."""
 
     for leg in (path.expense, path.distribution):
@@ -329,29 +333,29 @@ def _PriceCash(path: FundPrice, point: FundPoint, currency: str) -> _Cash | Fund
     if point.income is FundIncome.REINVESTED and path.distribution is not None:
         raise ValueError("reinvested income cannot also be a cash payout")
 
-    if point.income is FundIncome.CASH and path.distribution is None:
-        return FundReason.MISSING_DISTRIBUTION
+    payout = Decimal(0) if point.income is FundIncome.REINVESTED else None
+
+    if path.distribution is not None:
+        payout = path.distribution.amount
+
+    gross = point.expenses is FundExpenses.GROSS
+    drag = path.expense.amount if gross and path.expense is not None else None
 
     if path.quote is None:
-        return FundReason.MISSING_QUOTE
+        return _Cash(None, payout, drag)
 
-    if not isinstance(path.quote, Quotation) or path.quote.unit != currency:
-        raise ValueError("expected a terminal sell quote in the fund currency")
+    if not isinstance(path.quote, Quotation) or path.quote.unit != currency or path.quote.value <= 0:
+        raise ValueError("expected a positive terminal sell quote in the fund currency")
 
-    price = path.quote.value
-    drag = None
+    if gross and drag is None:
+        return _Cash(None, payout)
 
-    if point.expenses is FundExpenses.GROSS:
-        if path.expense is None:
-            return FundReason.MISSING_EXPENSE
-
-        drag = path.expense.amount
-        price -= drag
+    price = path.quote.value if drag is None else path.quote.value - drag
 
     if price <= 0:
         raise ValueError("terminal fund price must be positive after expenses")
 
-    return _Cash(Quotation(price, currency), path.distribution.amount if path.distribution else Decimal(0), drag)
+    return _Cash(Quotation(price, currency), payout, drag)
 
 
 def _DepthCash(depth: DepthEstimate, scope: EvidenceScope, point: FundPoint, basis: ExitBasis) -> _Cash | FundReason:
@@ -416,10 +420,30 @@ def _Result(scenario: FundScenario, basis: ExitBasis | None, point: FundPoint) -
         raise TypeError("expected a fund rate, explicit price or depth estimate")
 
     if isinstance(cash, FundReason):
-        return FundResult(point, cash)
+        known_zero = Money(0, currency) if point.income is FundIncome.REINVESTED else None
+
+        return FundResult(point, cash, forecast_payout=known_zero)
 
     if point.at == scenario.scope.observed_at and cash.payout:
         raise ValueError("payouts through valuation belong only to historical receipts")
+
+    payout = Money(cash.payout * basis.units, currency) if cash.payout is not None else None
+    drag = Money(cash.drag * basis.units, currency) if cash.drag is not None else None
+
+    if cash.price is None:
+        gross = None
+        missing = FundReason.MISSING_QUOTE
+
+        if isinstance(path, FundPrice) and path.quote is not None:
+            missing = FundReason.MISSING_EXPENSE
+
+            if payout is not None:
+                gross = Money(path.quote.value * basis.units + payout.amount, currency)
+
+        return FundResult(
+            point, FundReason.MISSING_DISTRIBUTION if payout is None else missing,
+            gross_value=gross, expense_drag=drag, forecast_payout=payout,
+        )
 
     day = point.at.date()
     override = scenario.sale_override
@@ -438,8 +462,10 @@ def _Result(scenario: FundScenario, basis: ExitBasis | None, point: FundPoint) -
         tick=tick, fee_schedule=schedule or _Active(scenario.sale_fees, day),
     )
     exit_result = EstimateExitProfit(basis, sale)
-    payout = Money(cash.payout * basis.units, currency)
-    drag = Money(cash.drag * basis.units, currency) if cash.drag is not None else None
+
+    if payout is None:
+        return FundResult(point, FundReason.MISSING_DISTRIBUTION, exit_result, expense_drag=drag)
+
     net = Money(exit_result.clean_sale.amount + payout.amount, currency) if exit_result.clean_sale else None
     gross = Money(net.amount + drag.amount, currency) if net and drag else None
     holding = None

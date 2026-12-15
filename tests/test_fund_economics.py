@@ -139,6 +139,95 @@ def test_ExplicitPricesKeepForecastAndHistoricalCashSeparate() -> None:
     assert value.holding == _One(net, basis=basis).holding, "Net quote was adjusted again"
 
 
+def test_MissingQuoteKeepsKnownDistributionAndExpense() -> None:
+    """Keep independent cash legs without inventing a sale or a profitable date."""
+
+    point = replace(POINT, path=FundPrice(None, _Rub("0.40"), _Rub("0.25")), income=FundIncome.CASH)
+    result = _One(point)
+    assert result.reason is FundReason.MISSING_QUOTE and result.exit is None, "A gap cannot price a sale"
+    assert result.forecast_payout == _Rub("0.75"), "Lost a confirmed cash payout during a price gap"
+    assert result.expense_drag == _Rub("1.20"), "Lost an independent expense on three units"
+    assert result.net_value is result.gross_value is None and result.holding is None, "A gap became a holding value"
+    adjusted = _One(replace(point, expenses=FundExpenses.INCLUDED))
+    assert adjusted.expense_drag is None, "Published net data cannot establish the expense drag"
+    assert adjusted.forecast_payout == _Rub("0.75"), "A missing adjusted quote erased the payout"
+
+
+def test_MissingCashDistributionKeepsThePricedExitOnly() -> None:
+    """Preserve #373 sale economics when only the separate forecast payout is unknown."""
+
+    point = replace(POINT, path=FundPrice(_Quote("101.40"), _Rub("0.40")), income=FundIncome.CASH)
+    result = _One(point, sale_fees=(SaleFee("sell", _Rub(1)),))
+    assert result.reason is FundReason.MISSING_DISTRIBUTION, "Missing distribution became a zero"
+    assert result.exit and result.exit.acquisition_outlay == _Rub(300), "Lost the known entry cost"
+    assert result.exit.net_proceeds == _Rub(302), "Loss of payout evidence changed the priced sale"
+    assert result.exit == EstimateExitProfit(BASIS, result.exit.sale), "Shared exit calculation diverged"
+    assert result.expense_drag == _Rub("1.20"), "Known expense was erased"
+    assert result.forecast_payout is result.net_value is None and result.holding is None, "Invented a holding result"
+    assert result.recovered is None, "A sale alone cannot confirm recovery with missing cash evidence"
+
+
+def test_MissingExpenseKeepsOnlySupportedGrossValues() -> None:
+    """Include the known payout in gross value while leaving the expense-adjusted price unknown."""
+
+    point = replace(POINT, path=FundPrice(_Quote(101), distribution=_Rub("0.25")), income=FundIncome.CASH)
+    result = _One(point)
+    assert result.reason is FundReason.MISSING_EXPENSE and result.exit is None, "An unknown expense became zero"
+    assert result.gross_value == _Rub("303.75") and result.forecast_payout == _Rub("0.75"), "Lost gross evidence"
+    assert result.expense_drag is result.net_value is None, "A missing expense produced a net value"
+    unknown = _One(replace(point, path=FundPrice(_Quote(101))))
+    assert unknown.gross_value is unknown.forecast_payout is None, "Assumed an unconfirmed payout"
+
+
+def test_RateGapDoesNotImplyACashDistribution() -> None:
+    """Only reinvestment establishes the absence of separate cash across an uncovered interval."""
+
+    gap = replace(POINT, path=replace(RATE, annual_rate=None))
+    reinvested = _One(gap)
+    paid = _One(replace(gap, income=FundIncome.CASH))
+    assert reinvested.reason is paid.reason is FundReason.MISSING_RATE, "A rate interval was extrapolated"
+    assert reinvested.forecast_payout == ZERO and paid.forecast_payout is None, "Confused zero and unknown payout"
+    assert reinvested.holding is paid.holding is None, "Missing rate became a holding result"
+
+
+@pytest.mark.parametrize("units", [True, 0, -1])
+def test_InvalidSizeCannotScaleCashDuringQuoteGap(units: int) -> None:
+    """Validate quantity even if the missing sale price precludes a full exit."""
+
+    point = replace(POINT, path=FundPrice(None, ZERO, _Rub(1)), income=FundIncome.CASH)
+
+    with pytest.raises(ValueError, match="units"):
+        _One(point, basis=replace(BASIS, units=units))
+
+
+def test_DatedGrossAndNetPricesStayEquivalentAcrossGapsAndTariffChanges() -> None:
+    """A later fee change can reverse a gain without altering earlier results or posted charges."""
+
+    basis = replace(BASIS, charges=OrderCharges(posted_fee=_Rub(1)))
+    points = tuple(
+        replace(POINT, at=AT + day * DAY, path=FundPrice(_Quote("101.40") if day != 2 else None, _Rub("0.40")))
+        for day in (1, 2, 3)
+    )
+    net = tuple(
+        replace(point, expenses=FundExpenses.INCLUDED, path=FundPrice(_Quote(101) if day != 2 else None))
+        for day, point in enumerate(points, start=1)
+    )
+    scenario = replace(SCENARIO, basis=basis, points=points)
+    future = SaleFee("new tariff", _Rub(3), start=points[-1].at.date())
+    changed = replace(scenario, sale_override=future)
+    results = EstimateFundPath(changed).results
+    assert results[:2] == EstimateFundPath(scenario).results[:2], "A future charge repriced an earlier endpoint"
+    assert [row.recovered for row in results] == [True, None, False], "A later loss or gap was hidden"
+    adjusted = EstimateFundPath(replace(changed, points=net)).results
+
+    for gross_row, net_row, expected in zip(results, adjusted, (2, None, -1), strict=True):
+        assert gross_row.holding == net_row.holding and gross_row.exit == net_row.exit, "Gross and net paths diverged"
+
+        if expected is not None:
+            assert net_row.exit and net_row.exit.acquisition_fee == _Rub(1), "Posted fee changed"
+            assert net_row.holding and net_row.holding.profit_loss == expected, "Wrong cumulative holding P&L"
+
+
 def test_TmonLossAndRecoveryFromValuation() -> None:
     """Keep the one-kopeck loss across zero-yield endpoints without predicting its recovery."""
 
@@ -334,6 +423,8 @@ def test_RejectInexactAssumptions(changes: dict[str, Any]) -> None:
 @pytest.mark.parametrize("point", [
     replace(POINT, path=FundPrice(_Quote(101), _Rub(1), _Rub(2))),
     replace(POINT, at=AT, path=FundPrice(_Quote(101), ZERO, _Rub(2)), income=FundIncome.CASH),
+    replace(POINT, at=AT, path=FundPrice(None, ZERO, _Rub(2)), income=FundIncome.CASH),
+    replace(POINT, path=FundPrice(Quotation(101, "USD"), ZERO), income=FundIncome.CASH),
     replace(POINT, path=FundPrice(_Quote(101), Money(1, "USD"))),
     replace(POINT, path=FundPrice(Quotation(101, "USD"), ZERO)),
     replace(POINT, path=FundPrice(_Quote(101), _Rub(101))),
