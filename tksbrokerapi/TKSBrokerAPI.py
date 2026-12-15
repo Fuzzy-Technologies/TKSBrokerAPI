@@ -5628,22 +5628,22 @@ class TinkoffBrokerServer:
 
         # --- Prepare simple text table with only accounts data in human-readable format:
         if show or onlyFiles:
+            id_width = 12
+
+            if self.server == TKS_SANDBOX_REST_URL:
+                for account_id in accounts:
+                    id_width = max(id_width, len(str(account_id)))
+
             info = [
                 "# User accounts\n\n",
                 "* **Actual date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "| Account ID   | Type                      | Status                    | Name                           |\n",
-                "|--------------|---------------------------|---------------------------|--------------------------------|\n",
+                f"| {'Account ID':<{id_width}} | Type                      | Status                    | Name                           |\n",
+                f"|{'-' * (id_width + 2)}|---------------------------|---------------------------|--------------------------------|\n",
             ]
 
-            for account in view["stat"].keys():
-                info.extend([
-                    "| {:<12} | {:<25} | {:<25} | {:<30} |\n".format(
-                        account,
-                        view["stat"][account]["type"],
-                        view["stat"][account]["status"],
-                        view["stat"][account]["name"],
-                    )
-                ])
+            for account_id, fields in accounts.items():
+                name = " ".join(str(fields["name"]).splitlines()).replace("|", r"\|")
+                info.append(f"| {account_id:<{id_width}} | {fields['type']:<25} | {fields['status']:<25} | {name:<30} |\n")
 
             infoText = "".join(info)
 
