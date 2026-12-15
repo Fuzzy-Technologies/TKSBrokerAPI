@@ -9,6 +9,7 @@ https://developer.tbank.ru/invest/services/quotes/marketdata
 import re
 from collections.abc import Mapping
 from datetime import datetime
+from typing import Literal
 
 from tksbrokerapi.connectors.contract import SessionConfig
 from tksbrokerapi.connectors.order_book import BookRequest
@@ -38,6 +39,10 @@ def _ExchangeTime(raw: str, observed_at: datetime) -> datetime:
         raise ValueError("invalid T-Invest orderbookTs")
 
     stamp = _Timestamp(raw)
+
+    if stamp is None:
+        raise ValueError("missing T-Invest orderbookTs")
+
     remainder = (match.group(1) or "")[6:]
 
     if stamp == observed_at and int(remainder or "0"):
@@ -135,7 +140,9 @@ def DecodeOrderBook(
     quoted_at = _ExchangeTime(raw, observed_at) if raw else None
     levels = []
 
-    for key, side in (("bids", "bid"), ("asks", "ask")):
+    ladders: tuple[tuple[str, Literal["bid", "ask"]], ...] = (("bids", "bid"), ("asks", "ask"))
+
+    for key, side in ladders:
         ladder = row.get(key)
 
         if not isinstance(ladder, list) or len(ladder) > request.depth:

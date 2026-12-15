@@ -391,7 +391,10 @@ def _Price(
         spread = cash_ask - cash_bid
         impact = spread * units / 2
         scaled_width = 100 * spread
-        gross = sum(price * row.lots * terms.lot_size for price, row in zip(cash_prices, consumed, strict=True))
+        gross = sum(
+            (price * row.lots * terms.lot_size for price, row in zip(cash_prices, consumed, strict=True)),
+            Decimal(0),
+        )
         slippage = cash_bid * units - gross if estimate.side == "sell" else gross - cash_ask * units
 
     # Allow every terminating average. The number of factors of two in an
