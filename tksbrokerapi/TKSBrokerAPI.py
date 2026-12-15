@@ -4461,8 +4461,10 @@ class TinkoffBrokerServer:
         if type(original_time_in_force) is not str or original_time_in_force != "TIME_IN_FORCE_DAY":
             raise UnsupportedTInvestReplacement("Only T-Invest DAY limit orders can be safely reposted")
 
-        if not self.accountId:
-            raise ValueError("Account ID required")
+        account_id = self.accountId
+
+        if type(account_id) is not str or not account_id or account_id.strip() != account_id:
+            raise ValueError("A canonical account ID is required")
 
         _ValidateRequestId(original_request_id)
         _ValidateRequestId(replacement_request_id)
@@ -4486,7 +4488,7 @@ class TinkoffBrokerServer:
             return response
 
         adapter = TInvestOrderReplacement(
-            str(self.accountId),
+            account_id,
             Post,
             sandbox=self.server == TKS_SANDBOX_REST_URL,
         )

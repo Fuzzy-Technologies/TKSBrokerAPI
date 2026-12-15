@@ -167,8 +167,11 @@ def _State(
     if not isinstance(payload, Mapping) or "code" in payload or "error" in payload:
         raise ValueError("T-Invest returned no usable order state")
 
+    response_account = payload.get("accountId") if "accountId" in payload else account_id
+
     if (
-        ("accountId" in payload and payload["accountId"] != account_id)
+        type(response_account) is not str
+        or response_account != account_id
         or payload.get("orderId") != request.original_order_id
         or payload.get("orderRequestId") != request.original_request_id
     ):
@@ -291,7 +294,7 @@ class TInvestOrderReplacement:
     ) -> None:
         """Bind an account-scoped POST seam without performing any I/O."""
 
-        if not isinstance(account_id, str) or not account_id.strip():
+        if type(account_id) is not str or not account_id or account_id.strip() != account_id:
             raise ValueError("T-Invest replacement requires an account ID")
 
         if not callable(post):
@@ -365,6 +368,7 @@ class TInvestOrderReplacement:
                 payload = self._post(self._routes["cancel"], {
                     "accountId": self._account_id,
                     "orderId": order_id,
+                    "orderIdType": _ORDER_ID_TYPE,
                 })
 
             except Exception:  # noqa: BLE001 - a terminal state can resolve a lost cancellation reply.
@@ -380,6 +384,9 @@ class TInvestOrderReplacement:
 
             if reconciled_template != preflight_template:
                 raise ValueError("T-Invest order definition changed during cancellation")
+
+            if state.filled_lots < preflight_state.filled_lots:
+                raise ValueError("T-Invest cumulative fills decreased during cancellation")
 
             return state
 

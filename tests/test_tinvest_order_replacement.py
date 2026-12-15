@@ -9,6 +9,7 @@ import pytest
 
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.connectors.tinvest.order_replacement import (
+    TInvestOrderReplacement,
     UnsupportedTInvestReplacement,
     _OrderTemplate,
     _Receipt,
@@ -108,6 +109,30 @@ class _ForgedTimeInForce(StrEnum):
     DAY = DAY
 
 
+class _ForgedAccount(str):
+    pass
+
+
+@pytest.mark.parametrize("account", [None, 123, "", " fixture-account", "fixture-account ", _ForgedAccount(ACCOUNT)])
+def test_AccountScopeMustBeCanonicalBeforeTransport(account: object) -> None:
+    """Never coerce or trim the account that scopes cancellation and reposting."""
+
+    client, calls = Client()
+    client.accountId = account
+
+    with pytest.raises(ValueError, match="canonical account ID"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert calls == []
+
+    post = Mock()
+
+    with pytest.raises(ValueError, match="account ID"):
+        TInvestOrderReplacement(account, post, sandbox=False)  # type: ignore[arg-type]
+
+    post.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "time_in_force",
     [None, "", "TIME_IN_FORCE_UNSPECIFIED", "TIME_IN_FORCE_FILL_OR_KILL", _ForgedTimeInForce.DAY],
@@ -154,7 +179,11 @@ def test_ActiveAndLatePartialFillPostOnlyTerminalRemainder(
         "orderIdType": "ORDER_ID_TYPE_EXCHANGE",
         "priceType": "PRICE_TYPE_CURRENCY",
     }
-    assert calls[1][1] == {"accountId": ACCOUNT, "orderId": OLD_ORDER}
+    assert calls[1][1] == {
+        "accountId": ACCOUNT,
+        "orderId": OLD_ORDER,
+        "orderIdType": "ORDER_ID_TYPE_EXCHANGE",
+    }
     assert calls[3][1] == {
         "accountId": ACCOUNT,
         "instrumentId": "instrument-uid",
@@ -183,6 +212,26 @@ def test_ChangedOriginalQuantityBlocksRepost() -> None:
     result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
 
     assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement_lots == 0
+    assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState"]
+
+
+@pytest.mark.parametrize("terminal", [
+    State("EXECUTION_REPORT_STATUS_CANCELLED", 2),
+    State("EXECUTION_REPORT_STATUS_REJECTED", 0),
+])
+def test_TerminalFillsCannotDecreaseAfterPreflight(terminal: dict[str, object]) -> None:
+    """Never repost lots that an earlier exact state had already confirmed as filled."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 3),
+        {"time": TIME},
+        terminal,
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert (result.filled_lots, result.replacement_lots, result.replacement) == (0, 0, None)
     assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState"]
 
 
@@ -225,10 +274,11 @@ def test_PriceUnitsMustFitSignedInt64InStateAndAcknowledgement() -> None:
         _Receipt(receipt, request, template, 5)
 
 
-def test_OrderStateAccountIsOptionalButMustMatchWhenPresent() -> None:
+@pytest.mark.parametrize("account", ["foreign", _ForgedAccount(ACCOUNT)])
+def test_OrderStateAccountIsOptionalButMustMatchWhenPresent(account: str) -> None:
     """The response schema omits accountId; reject only a conflicting future extension."""
 
-    client, calls = Client({**State("EXECUTION_REPORT_STATUS_NEW", 0), "accountId": "foreign"})
+    client, calls = Client({**State("EXECUTION_REPORT_STATUS_NEW", 0), "accountId": account})
 
     result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
 
