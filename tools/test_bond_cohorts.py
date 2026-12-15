@@ -94,6 +94,7 @@ def test_ArchiveAndUnknownVintage() -> None:
     "2022-01-03T15:00:00,000000001+03:00",
     "2022-01-03T07:00:00.1234567-05:00",
     "2022-01-03T12:00:00-00:00:00.000000001",
+    "2022-01-03T15:00:00+030000.000000001",
 ])
 def test_RejectTruncatedClocks(stamp: str) -> None:
     """Never move a later disclosure onto the valuation boundary by dropping fractional digits."""
@@ -112,10 +113,35 @@ def test_ExactFractionalClocks() -> None:
     assert Instant("2022-01-03T12:00:00+00:00:00.000001000") == cutoff - timedelta(microseconds=1)
 
 
+@pytest.mark.parametrize(("stamp", "adjustment"), [
+    ("2022-01-03T15:00:00+03", timedelta()),
+    ("2022-01-03 15:00:00+0300", timedelta()),
+    ("2022-01-03T15:00:00+030000.000001000", -timedelta(microseconds=1)),
+    ("2022-01-03T07:00:00-05", timedelta()),
+    ("2022-01-03 07:00:00-0500", timedelta()),
+    ("2022-01-03T07:00:00-050000.000001000", timedelta(microseconds=1)),
+])
+def test_ReducedAndBasicOffsets(stamp: str, adjustment: timedelta) -> None:
+    """Keep every previously supported ISO offset spelling runtime-independent."""
+
+    assert Instant(stamp) == Instant("2022-01-03T12:00Z") + adjustment
+
+
+@pytest.mark.parametrize("stamp", ["2022-01-03Z", "2022-01-03+03:00"])
+def test_DateOnlyCannotInventMidnight(stamp: str) -> None:
+    """Require a local clock before applying a separately parsed UTC offset."""
+
+    with pytest.raises(ValueError, match="time component"):
+        Instant(stamp)
+
+
 @pytest.mark.parametrize("stamp", [
     "2022-01-03T12:00:00+24:00",
     "2022-01-03T12:00:00+00:60",
     "2022-01-03T12:00:00-00:00:60",
+    "2022-01-03T12:00:00+24",
+    "2022-01-03T12:00:00+0060",
+    "2022-01-03T12:00:00-000060",
 ])
 def test_InvalidOffsets(stamp: str) -> None:
     """Reject clocks outside the ISO offset range on every supported runtime."""

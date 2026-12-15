@@ -21,8 +21,11 @@ FIELDS = {"clean_price_pct", "agency_rating", "broker_risk", "payment_status"}
 EVENTS = {"late", "cured", "default", "paid", "account_receipt", "drawdown", "liquidity_crisis", "delisted", "no_market"}
 FOLLOW_UP = {"complete", "matured", "censored"}
 _ISO_OFFSET = re.compile(
-    r"(?P<clock>.+?)(?P<zone>Z|(?P<sign>[+-])(?P<hours>[0-9]{2}):(?P<minutes>[0-9]{2})"
-    r"(?::(?P<seconds>[0-9]{2})(?:[.,](?P<fraction>[0-9]+))?)?)$"
+    r"(?P<clock>.+[T ].+?)(?P<zone>Z|(?P<sign>[+-])(?:"
+    r"(?P<extended_hours>[0-9]{2}):(?P<extended_minutes>[0-9]{2})"
+    r"(?::(?P<extended_seconds>[0-9]{2})(?:[.,](?P<extended_fraction>[0-9]+))?)?"
+    r"|(?P<basic_hours>[0-9]{2})(?:(?P<basic_minutes>[0-9]{2})"
+    r"(?:(?P<basic_seconds>[0-9]{2})(?:[.,](?P<basic_fraction>[0-9]+))?)?)?))$"
 )
 
 
@@ -34,6 +37,9 @@ def Instant(value: str) -> datetime:
     # the same dated evidence has the same cutoff on every supported runtime.
     if re.search(r"[.,][0-9]{6}0*[1-9]", value):
         raise ValueError("Timestamp must be exact at microsecond precision")
+
+    if "T" not in value and " " not in value:
+        raise ValueError(f"Missing time component in {value!r}")
 
     matched = _ISO_OFFSET.fullmatch(value)
 
@@ -48,10 +54,10 @@ def Instant(value: str) -> datetime:
     if matched["zone"] == "Z":
         return parsed.replace(tzinfo=UTC)
 
-    hours = int(matched["hours"])
-    minutes = int(matched["minutes"])
-    seconds = int(matched["seconds"] or 0)
-    fraction = (matched["fraction"] or "")[:6].ljust(6, "0")
+    hours = int(matched["extended_hours"] or matched["basic_hours"])
+    minutes = int(matched["extended_minutes"] or matched["basic_minutes"] or 0)
+    seconds = int(matched["extended_seconds"] or matched["basic_seconds"] or 0)
+    fraction = (matched["extended_fraction"] or matched["basic_fraction"] or "")[:6].ljust(6, "0")
 
     if hours > 23 or minutes > 59 or seconds > 59:
         raise ValueError(f"Invalid UTC offset in {value!r}")
