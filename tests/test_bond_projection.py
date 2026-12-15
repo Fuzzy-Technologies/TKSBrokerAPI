@@ -355,3 +355,30 @@ def test_ContradictoryOrAmbiguousTerms(changes):
 
     with pytest.raises((TypeError, ValueError)):
         _Project(replace(_FIXED, **changes))
+
+
+@pytest.mark.parametrize("changes", [
+    {"amount": Money(0, "RUB")}, {"record_date": _RECORD}, {"reset_date": _BUY}, {"date_disputed": 1},
+])
+def test_DisputedDateCannotCarryTerms(changes: dict[str, object]) -> None:
+    """Keep ambiguous dates diagnostic even if a caller supplies a known zero."""
+
+    marker = BondPayment(_PARTIAL, None, "coupon", date_disputed=True)
+
+    with pytest.raises((TypeError, ValueError), match="disput"):
+        _Project(replace(_FIXED, payments=(replace(marker, **changes),)))
+
+
+def test_DisputedDatesOnlyAffectDependentCashAndPrices() -> None:
+    """A past coupon expires, while a past repayment can still change today's principal."""
+
+    coupon = BondPayment(_PARTIAL, None, "coupon", date_disputed=True)
+    capital = BondPayment(_PARTIAL, None, "principal", date_disputed=True)
+    schedule = replace(_FIXED, payments=(coupon, capital, _LAST, _REDEMPTION))
+    early = _Project(schedule, horizon=_FRIDAY)
+    held = _Project(schedule, valuation=_PARTIAL)
+
+    assert early.status == "scheduled" and not early.gaps, "Events outside the horizon blocked valuation"
+    assert held.gaps == ((_PARTIAL, "conflicting_principal_date"),), "The old coupon affected future income"
+    assert held.marks[-2].outstanding is None, "Disputed amortization left a known balance"
+    assert [leg.amount.amount for leg in held.cash_flows] == [21, 700], "Known legs vanished after a dispute"

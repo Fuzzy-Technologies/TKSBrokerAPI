@@ -25,7 +25,7 @@ Neither a due date nor a projected payment establishes a personal receipt.
 ('scheduled', Money(amount=Decimal('0'), currency='RUB'))
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Context, Inexact, InvalidOperation, Overflow
 from typing import Literal
@@ -37,13 +37,17 @@ type PaymentKind = Literal["coupon", "principal"]
 
 @dataclass(frozen=True, slots=True)
 class BondPayment:
-    """One contractual date. A zero coupon is known. A missing amount remains unresolved."""
+    """One contractual leg or an unresolved candidate date for a revised payment.
+
+    A zero coupon is known. Disputed dates establish neither cash nor entitlement.
+    """
 
     payment_date: date
     amount: Money | None
     kind: PaymentKind
     record_date: date | None = None
     reset_date: date | None = None
+    date_disputed: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -166,6 +170,12 @@ def _ValidatePayment(item: BondPayment, schedule: BondSchedule) -> None:
         raise TypeError("expected a coupon or principal payment")
 
     _Dates(item.payment_date)
+
+    if type(item.date_disputed) is not bool:
+        raise TypeError("expected a boolean payment date dispute flag")
+
+    if item.date_disputed and any(value is not None for value in (item.amount, item.record_date, item.reset_date)):
+        raise ValueError("a disputed payment date cannot establish cash, entitlement or a reset")
 
     if (
         not schedule.opening_date < item.payment_date <= schedule.covered_through
@@ -318,6 +328,12 @@ def _Payments(
 
         if day > last:
             break
+
+        if item.date_disputed:
+            if item.kind == "principal" or day > start:
+                gaps.append((day, f"conflicting_{item.kind}_date"))
+
+            continue
 
         if item.kind == "principal" and item.amount is None:
             reason = "missing_principal_history" if day <= valuation else "missing_repayment"

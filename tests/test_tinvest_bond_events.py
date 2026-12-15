@@ -344,6 +344,51 @@ def test_PartialAndErrorRepliesFailClosed(route, payload, read):
     assert len(transport.calls) == 1
 
 
+@pytest.mark.parametrize(("route", "row", "amount", "read"), [
+    ("GetBondCoupons", _Coupon("2027-03-01", "30"), "payOneBond", ReadBondCoupons),
+    ("GetBondEvents", _Event("EVENT_TYPE_MTY", "CM", "2027-06-01", "1000"), "payOneBond", ReadBondEvents),
+    ("GetAccruedInterests", _Accrued("2026-12-15", "1.50"), "value", ReadAccruedInterests),
+])
+@pytest.mark.parametrize("level", ["response", "row", "amount"])
+def test_RequireCompleteBondEvidence(
+    route: str, row: dict[str, object], amount: str,
+    read: Callable[[ConnectorSession, BondEvidenceWindow], object], level: str,
+) -> None:
+    """Reject partial, contradictory and mistyped flags before admitting any payment."""
+
+    field = "accruedInterests" if route == "GetAccruedInterests" else "events"
+    complete = {"partial": False, "isPartial": False, "isConsistent": True}
+
+    def Payload(flags: Mapping[str, object]) -> dict[str, object]:
+        """Set flags at exactly one layer of a valid response."""
+
+        if level == "response":
+            return {field: [row], **flags}
+
+        if level == "row":
+            return {field: [{**row, **flags}]}
+
+        value = row[amount]
+        assert isinstance(value, dict), "The amount fixture must be a REST mapping"
+
+        return {field: [{**row, amount: {**value, **flags}}]}
+
+    transport = RecordingTransport({route: Payload(complete)})
+    _, connector = _Open(transport)
+
+    with connector:
+        assert read(connector, _Window()), "An explicitly complete response was discarded"
+
+        for flag, expected in complete.items():
+            for invalid in (not expected, int(expected), str(expected).lower(), None):
+                transport.responses[route] = Payload({flag: invalid})
+
+                with pytest.raises(ValueError, match="incomplete"):
+                    read(connector, _Window())
+
+    assert len(transport.calls) == 13 and transport.closed == 1, "Invalid evidence caused hidden retries or leaks"
+
+
 def test_ProviderFailurePropagatesWithoutTryingAnotherRead():
     """A failed selected read is not retried through another evidence endpoint."""
 
@@ -1001,4 +1046,114 @@ def test_EvidenceCollectionsMustBeImmutableTypedTuples():
             coupons=[],  # type: ignore[arg-type]
             events=(),
             accrued_interests=(),
+        )
+
+
+@pytest.mark.parametrize("source", ["coupons", "events", "both", "shifted_hours"])
+@pytest.mark.parametrize("reversed_rows", [False, True])
+def test_RescheduledCouponCannotBecomeTwoIncomeLegs(source: str, reversed_rows: bool) -> None:
+    """Retain competing dates for one coupon and keep the independent redemption."""
+
+    first = _Coupon("2027-03-01", "30")
+    event = _Event("EVENT_TYPE_CPN", "C", "2027-03-01", "30", number=12)
+    shifted = "2027-03-02T00:00:00Z"
+
+    if source == "shifted_hours":
+        event["couponStartDate"] = "2026-12-01T01:00:00Z"
+        event["couponEndDate"] = "2027-03-01T23:59:59Z"
+
+    coupons = [] if source == "events" else [first]
+    events = [] if source == "coupons" else [{**event, "payDate": shifted}]
+
+    if source == "coupons":
+        coupons.append({**first, "couponDate": shifted, "couponEndDate": shifted})
+
+    elif source == "events":
+        events.append({**event, "couponEndDate": shifted})
+
+    events.append(_Event("EVENT_TYPE_MTY", "CM", "2027-06-01", "1000"))
+    decoded = DecodeBondCoupons({"events": coupons}, instrument_id=_ID)
+    issued = DecodeBondEvents({"events": events}, instrument_id=_ID)
+    evidence = ReconcileBondSchedule(
+        instrument_id=_ID, nominal=_PAR, opening_date=_OPEN, observed_on=_OBSERVED,
+        maturity=_END, covered_through=_END, coupons=decoded[::-1] if reversed_rows else decoded,
+        events=issued[::-1] if reversed_rows else issued, accrued_interests=(),
+    )
+    plan = ProjectBondCashFlows(evidence.schedule, valuation=_OBSERVED, settlement=_OBSERVED, horizon=_END)
+
+    assert not evidence.complete and plan.status == "incomplete", "A moved coupon looked conclusive"
+    assert len(evidence.coupons) + len(evidence.events) == 3, "The original or amended schedule was lost"
+    assert evidence.events == (issued[::-1] if reversed_rows else issued), "Issuer instants were normalized away"
+    assert [(row.payment_date, row.kind, row.reason) for row in evidence.conflicts] == [
+        (_CUT, "coupon", "conflicting_payment_date"),
+        (date(2027, 3, 2), "coupon", "conflicting_payment_date"),
+    ], "Conflicts did not identify both possible dates"
+    assert [(leg.kind, leg.amount) for leg in plan.cash_flows] == [
+        ("principal", _PAR),
+    ], "A disputed coupon date created income or suppressed a known redemption"
+    assert plan.gaps == (
+        (_CUT, "conflicting_coupon_date"), (date(2027, 3, 2), "conflicting_coupon_date"),
+    ), "Both competing coupon dates must remain visible"
+
+
+def test_RescheduledAmortizationWithholdsUncertainMarksOnly() -> None:
+    """Keep the known coupon while withholding a disputed capital reduction and its marks."""
+
+    original = _Event("EVENT_TYPE_MTY", "CA", "2027-03-01", "300")
+    shifted = {**original, "payDate": "2027-03-02T00:00:00Z"}
+    final = _Event("EVENT_TYPE_MTY", "CM", "2027-06-01", "700", number=2)
+    rows = [original, shifted, final, _Event("EVENT_TYPE_CPN", "C", "2027-03-01", "30")]
+    evidence = ReconcileBondSchedule(
+        instrument_id=_ID, nominal=_PAR, opening_date=_OPEN, observed_on=_OBSERVED,
+        maturity=_END, covered_through=_END, coupons=(),
+        events=DecodeBondEvents({"events": rows}, instrument_id=_ID), accrued_interests=(),
+    )
+    plan = ProjectBondCashFlows(
+        evidence.schedule, valuation=_OBSERVED, settlement=_OBSERVED, horizon=_END, quote=Quotation(98, "percent"),
+    )
+
+    assert not evidence.complete and plan.status == "incomplete", "The same amortization was applied twice"
+    assert [(leg.kind, leg.amount.amount) for leg in plan.cash_flows] == [
+        ("coupon", 30), ("principal", 700),
+    ], "A disputed repayment affected unrelated cash"
+    assert plan.marks[0].clean_price == Money(980, "RUB"), "A revision altered the pre-event balance"
+    assert all(mark.clean_price is None for mark in plan.marks[1:]), "An uncertain nominal was priced"
+    assert plan.gaps[0] == (_CUT, "conflicting_principal_date"), "The first affected day was lost"
+
+
+@pytest.mark.parametrize(("start", "end"), [
+    ("2027-03-01T00:00:00Z", "2027-06-01T00:00:00Z"),
+    ("2026-12-01T00:00:00Z", "2027-06-01T00:00:00Z"),
+    ("2026-12-02T00:00:00Z", "2027-03-01T00:00:00Z"),
+    (None, None),
+])
+def test_IndependentCouponAndEventNumbersCanCoincide(start: str | None, end: str | None) -> None:
+    """An event for another accrual period may reuse the coupon catalogue number."""
+
+    later = _Event("EVENT_TYPE_CPN", "C", "2027-06-01", "30")
+    later["couponStartDate"] = start
+    later["couponEndDate"] = end
+    redemption = _Event("EVENT_TYPE_MTY", "CM", "2027-06-01", "1000")
+    evidence = ReconcileBondSchedule(
+        instrument_id=_ID, nominal=_PAR, opening_date=_OPEN, observed_on=_OBSERVED,
+        maturity=_END, covered_through=_END,
+        coupons=DecodeBondCoupons({"events": [_Coupon("2027-03-01", "30")]}, instrument_id=_ID),
+        events=DecodeBondEvents({"events": [later, redemption]}, instrument_id=_ID), accrued_interests=(),
+    )
+    plan = ProjectBondCashFlows(evidence.schedule, valuation=_OBSERVED, settlement=_OBSERVED, horizon=_END)
+
+    assert evidence.complete and plan.status == "scheduled", "Independent number spaces collided"
+    assert [leg.amount.amount for leg in plan.cash_flows] == [30, 30, 1000], "A distinct obligation was suppressed"
+
+
+def test_CouponPeriodIdentityRequiresUTCDates() -> None:
+    """A manually supplied local timestamp must not be interpreted as a UTC date."""
+
+    coupon = DecodeBondCoupons({"events": [_Coupon("2027-03-01", "30")]}, instrument_id=_ID)[0]
+
+    with pytest.raises(ValueError, match="UTC"):
+        ReconcileBondSchedule(
+            instrument_id=_ID, nominal=_PAR, opening_date=_OPEN, observed_on=_OBSERVED,
+            maturity=_END, covered_through=_END,
+            coupons=(replace(coupon, period_start=datetime(2026, 12, 1)),), events=(), accrued_interests=(),
         )

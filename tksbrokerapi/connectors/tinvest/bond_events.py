@@ -20,7 +20,7 @@ from decimal import Decimal
 from itertools import pairwise
 from typing import Final, Protocol
 
-from tksbrokerapi.bond_cashflows import BondPayment, BondSchedule
+from tksbrokerapi.bond_cashflows import BondPayment, BondSchedule, PaymentKind
 from tksbrokerapi.connectors.contract import (
     Capability,
     ConnectorSession,
@@ -32,6 +32,7 @@ from tksbrokerapi.connectors.tinvest.portfolio import _ValidateEndpoint
 from tksbrokerapi.domain.money import Money
 
 type Row = Mapping[str, object]
+type _ObligationKey = tuple[str, int] | tuple[date, date]
 
 _NANOS = 1_000_000_000
 _PRINCIPAL_OPERATIONS = frozenset({"CA", "OA", "CM", "OM"})
@@ -291,6 +292,23 @@ def _Timestamp(row: Row, field: str, *, required: bool = False) -> datetime | No
     raise ValueError(f"T-Invest {field} requires an exact UTC timestamp at microsecond precision or coarser")
 
 
+def _RequireComplete(payload: Row) -> None:
+    """Reject explicit errors, partial data and mistyped completion flags at every layer."""
+
+    if "code" in payload or "error" in payload:
+        raise RuntimeError("T-Invest returned an error response")
+
+    if (
+        payload.get("hasNext", False) is not False
+        or payload.get("partial", False) is not False
+        or payload.get("isPartial", False) is not False
+        or payload.get("isConsistent", True) is not True
+        or payload.get("nextPageToken", "") != ""
+        or payload.get("nextCursor", "") != ""
+    ):
+        raise ValueError("T-Invest bond evidence response is incomplete")
+
+
 def _Decimal(row: Row, field: str, *, required: bool = False) -> Decimal | None:
     """Decode a REST Quotation into exact billionths."""
 
@@ -302,6 +320,7 @@ def _Decimal(row: Row, field: str, *, required: bool = False) -> Decimal | None:
     if not isinstance(payload, Mapping):
         raise TypeError(f"invalid T-Invest {field}")
 
+    _RequireComplete(payload)
     units = payload.get("units")
     nano = payload.get("nano")
 
@@ -351,20 +370,17 @@ def _Rows(payload: object, field: str) -> list[Row]:
     if not isinstance(payload, Mapping):
         raise TypeError("T-Invest response must be an object")
 
-    if "code" in payload or "error" in payload:
-        raise RuntimeError("T-Invest returned an error response")
-
-    if (
-        payload.get("hasNext", False) is not False
-        or payload.get("nextPageToken", "") != ""
-        or payload.get("nextCursor", "") != ""
-    ):
-        raise ValueError("T-Invest bond evidence response is incomplete")
-
+    _RequireComplete(payload)
     rows = payload.get(field)
 
-    if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
+    if not isinstance(rows, list):
         raise TypeError(f"T-Invest response must include a {field} list")
+
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise TypeError(f"T-Invest response must include a {field} list")
+
+        _RequireComplete(row)
 
     return rows
 
@@ -574,8 +590,10 @@ def ReconcileBondSchedule(
     returned a valid empty response. Calls, puts, conversions and unfamiliar
     events stay in ``events`` for an explicit downstream scenario. Only MTY
     operation codes documented as amortization or redemption create principal
-    legs. Conflicts make ``complete`` false and leave the first contractual
-    observation in the diagnostic schedule; callers must not value it as final.
+    legs. A repeated number within a source or a shared coupon period can
+    identify competing payment dates. Preserve all revisions in the evidence,
+    and withhold the disputed payments. Other conflicts retain the first
+    diagnostic observation. Never value incomplete evidence as final.
     """
 
     if not isinstance(nominal, Money) or nominal.amount <= 0:
@@ -618,12 +636,35 @@ def ReconcileBondSchedule(
         if value is None
     )
     conflicts = []
-    selected: dict[tuple[date, str], BondPayment] = {}
+    selected: dict[tuple[date, PaymentKind], BondPayment] = {}
+    due_dates: dict[_ObligationKey, date] = {}
+    disputed: set[tuple[date, PaymentKind]] = set()
 
-    def Add(payment: BondPayment, origin: str) -> None:
+    def Add(
+        payment: BondPayment, origin: str, number: int,
+        start: datetime | None = None, end: datetime | None = None,
+    ) -> None:
         """Keep one economic leg per date/kind while exposing revisions."""
 
         key = payment.payment_date, payment.kind
+        # A shared pair of UTC calendar dates raises a possible duplicate
+        # across independent number spaces. Retain the exact source instants.
+        identities: list[_ObligationKey] = [(origin, number)]
+
+        if start is not None and end is not None:
+            if start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0):
+                raise ValueError("coupon period bounds must be aware UTC timestamps")
+
+            if start.date() < end.date():
+                identities.append((start.date(), end.date()))
+
+        for identity in identities:
+            first = due_dates.setdefault(identity, payment.payment_date)
+
+            if first != payment.payment_date:
+                disputed.add((first, payment.kind))
+                disputed.add(key)
+
         previous = selected.get(key)
 
         if previous is None:
@@ -654,6 +695,9 @@ def ReconcileBondSchedule(
                 record_date=coupon.record_at.date() if coupon.record_at else None,
             ),
             "coupon_revision",
+            coupon.coupon_number,
+            coupon.period_start,
+            coupon.period_end,
         )
 
     for event in available_events:
@@ -682,6 +726,9 @@ def ReconcileBondSchedule(
                     ),
                 ),
                 "coupon_event",
+                event.event_number,
+                event.coupon_start,
+                event.coupon_end,
             )
 
         elif (
@@ -711,6 +758,7 @@ def ReconcileBondSchedule(
                     record_date=event.record_at.date() if event.record_at else None,
                 ),
                 "principal_event",
+                event.event_number,
             )
 
     seen_accruals: dict[datetime, TInvestAccruedInterestEvidence] = {}
@@ -749,6 +797,10 @@ def ReconcileBondSchedule(
             or (payment.kind == "principal" and not payment.amount.amount)
         ):
             raise ValueError("provider payment has incompatible money evidence")
+
+    for day, kind in sorted(disputed):
+        conflicts.append(BondEvidenceConflict(day, kind, "conflicting_payment_date"))
+        selected[day, kind] = BondPayment(day, None, kind, date_disputed=True)
 
     source = f"t-invest/{instrument_id}/bond-evidence-v1"
     schedule = BondSchedule(
