@@ -323,6 +323,33 @@ def test_ExplicitDeadlinesBindTheFillOnlyGate(stale):
     send.assert_not_called()
 
 
+@pytest.mark.parametrize("first_due", ["positions", "settlement", "collateral"])
+def test_BatchPausesWhenAnyReconciledSourceExpires(first_due):
+    """Report expired evidence before the next write and allow an explicit read-only refresh."""
+
+    deadline = _NOW + timedelta(seconds=1)
+    positions = Mock(return_value=replace(_CURRENT, valid_until=deadline) if first_due == "positions" else _CURRENT)
+    settled = Mock(return_value=replace(_POSTED, valid_until=deadline) if first_due == "settlement" else _POSTED)
+    margin = Mock(return_value=replace(_MARGIN, valid_until=deadline) if first_due == "collateral" else _MARGIN)
+    reader = TInvestPositionsReader(
+        _ACCOUNT, "RUB", lambda: _LEDGER, positions, settlement=settled, collateral=margin,
+    )
+    gate = BuyingPowerGate(_ACCOUNT, reader, require_funding=True, futures=True, attempts=1)
+    gate.Invalidate(account=_ACCOUNT, executions=(("fill-A", 1),))
+    send = Mock()
+    now = Mock(return_value=deadline - timedelta(microseconds=1))
+    batch = ExecutionBatch(send, now, gate=gate)
+    assert gate.Refresh() and not batch.Paused, "Fresh evidence did not release the batch"
+    now.return_value = deadline
+    assert batch.Paused, "An expired source left the account ready until the next submission"
+    assert not gate.Current and not gate.Halted, "Expiry must allow a fresh read without permanent recovery"
+    positions.assert_called_once()
+    positions.return_value, settled.return_value, margin.return_value = _CURRENT, _POSTED, _MARGIN
+    assert gate.Refresh() and not batch.Paused, "Refreshed evidence did not recover the expired snapshot"
+    assert positions.call_count == 2, "Checking the batch polled positions or reused an expired read"
+    send.assert_not_called()
+
+
 def test_FirstPurchaseAndRejectionRequireNewEvidence():
     """Revision zero is a valid starting point only with an independently checked opening balance."""
 

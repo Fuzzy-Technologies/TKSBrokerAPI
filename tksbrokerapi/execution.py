@@ -165,7 +165,7 @@ class Receipt:
 
 @dataclass(frozen=True, slots=True)
 class FeeObservation:
-    """A monotonically versioned fee observation for a broker order in this session."""
+    """A versioned fee for one broker order. An empty currency marks unusable evidence."""
 
     order_id: str
     revision: int
@@ -176,7 +176,11 @@ class FeeObservation:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionResult:
-    """Keep both request identities, confirmed quantities and outstanding uncertainty."""
+    """Keep both request identities, confirmed quantities and outstanding uncertainty.
+
+    A late observation sets fee_revision_floor for the next timely read. It
+    provides no usable fee amount or posting evidence.
+    """
 
     order: OrderIntent
     entry: Receipt | None
@@ -186,6 +190,7 @@ class ExecutionResult:
     stop_receipt: Receipt | None
     fee_status: FeeStatus = FeeStatus.PENDING
     fee: FeeObservation | None = None
+    fee_revision_floor: int | None = None
 
     @property
     def FilledLots(self) -> int:
@@ -229,9 +234,9 @@ class ExecutionBatch:
 
     @property
     def Paused(self) -> bool:
-        """Report unresolved execution, protection or post-fill buying power."""
+        """Report unresolved execution or protection and retire expired buying power without I/O."""
 
-        return self._paused or (self._gate is not None and (self._gate.Halted or not self._gate.Current))
+        return self._paused or (self._gate is not None and not self._gate.CheckReadiness(self._now))
 
     def _SubmitOnce(self, order: OrderIntent) -> Receipt | None:
         """Treat a lost or inconsistent acknowledgement as unresolved, without retrying."""
@@ -444,8 +449,9 @@ def ReconcileFee(
     started = clock()
     latest = result.fee
     revision = latest.revision if latest is not None else entry.revision
+    floor = result.fee_revision_floor
 
-    if type(revision) is not int or revision < 0:
+    if type(revision) is not int or revision < 0 or (floor is not None and (type(floor) is not int or floor < 0)):
         return replace(result, fee_status=FeeStatus.UNRESOLVED)
 
     # Accumulating 0.1-second waits can leave a spurious fraction of a polling slot.
@@ -466,29 +472,43 @@ def ReconcileFee(
 
         remaining = timeout - (clock() - started)
 
-        if remaining <= 0:
-            break
-
         if (
             isinstance(observation, FeeObservation)
             and observation.order_id == entry.order_id
             and type(observation.revision) is int
             and observation.revision > revision
-            and isinstance(observation.currency, str)
-            and len(observation.currency) == 3
-            and observation.currency.isascii()
-            and observation.currency.isalpha()
-            and observation.currency.isupper()
-            and (entry.fee_currency is None or observation.currency == entry.fee_currency)
+            and (floor is None or observation.revision >= floor)
         ):
-            # A newer missing fee still invalidates older readings across polling sessions.
-            amount = observation.amount
-            valid = isinstance(amount, Decimal) and amount.is_finite() and amount >= 0
-            latest = observation if valid else replace(observation, amount=None, posted=False)
+            if remaining <= 0:
+                # Discard both the late payload and older fees. This exact revision
+                # can still be established by a fresh read within a later budget.
+                return replace(
+                    result, fee_status=FeeStatus.UNRESOLVED, fee=None, fee_revision_floor=observation.revision,
+                )
+
+            # Revision belongs to the order. A newer currency conflict also retires stale charges.
             revision = observation.revision
+            floor = None
+            currency = observation.currency
+            known_currency = (
+                isinstance(currency, str) and len(currency) == 3 and currency.isascii()
+                and currency.isalpha() and currency.isupper()
+            )
+            amount = observation.amount
+            valid = (
+                known_currency and (entry.fee_currency is None or currency == entry.fee_currency)
+                and isinstance(amount, Decimal) and amount.is_finite() and amount >= 0
+                and type(observation.posted) is bool
+            )
+            latest = observation if valid else replace(
+                observation, currency=currency if known_currency else "", amount=None, posted=False,
+            )
 
             if valid and observation.posted is True:
-                return replace(result, fee_status=FeeStatus.CONFIRMED, fee=observation)
+                return replace(result, fee_status=FeeStatus.CONFIRMED, fee=observation, fee_revision_floor=None)
+
+        if remaining <= 0:
+            break
 
         before_wait = clock()
         remaining = timeout - (before_wait - started)
@@ -501,4 +521,4 @@ def ReconcileFee(
         if clock() <= before_wait:
             break
 
-    return replace(result, fee_status=FeeStatus.UNRESOLVED, fee=latest)
+    return replace(result, fee_status=FeeStatus.UNRESOLVED, fee=latest, fee_revision_floor=floor)

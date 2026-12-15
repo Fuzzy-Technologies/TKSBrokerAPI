@@ -269,6 +269,7 @@ def test_FeeTimeoutAndLatePostingPreserveTheFill(reported, posted):
     FeeObservation("other", 6, "RUB", Decimal(2), True),
     FeeObservation("exchange", 4, "RUB", Decimal(2), True),
     FeeObservation("exchange", 6, "USD", Decimal(2), True),
+    FeeObservation("exchange", 6, "RUB", Decimal(2), 1),
     FeeObservation("exchange", 6, "RUB", Decimal("NaN"), True),
     FeeObservation("exchange", 6, "RUB", Decimal(-1), True),
 ])
@@ -355,6 +356,67 @@ def test_LateResponseAfterDeadlineCannotConfirmFee():
     assert pending.fee_status is FeeStatus.UNRESOLVED, "A late response escaped the reconciliation deadline"
 
 
+@pytest.mark.parametrize("late", [
+    FeeObservation("exchange", 9, "RUB", Decimal(5), True),
+    FeeObservation("exchange", 9, "USD", Decimal(5), True),
+    FeeObservation("exchange", 9, "RUB", Decimal(5), 1),
+])
+@pytest.mark.parametrize(("overrun", "confirmed_revision"), [(0, 9), (1, 10)])
+def test_LateFeeRetiresStaleAmountsWithoutConsumingTheRevision(late, overrun, confirmed_revision):
+    """Keep only the revision from a late order observation and permit a timely reread."""
+
+    clock = Clock()
+    send = Mock(return_value=FILL)
+    result = ExecutionBatch(send, clock.Now).Execute(ORDER, TERMS)
+    interim = FeeObservation("exchange", 7, "RUB", Decimal(1), False)
+    stale = FeeObservation("exchange", 8, "RUB", Decimal(2), True)
+    confirmed = FeeObservation("exchange", confirmed_revision, "RUB", Decimal(0), True)
+    observations = iter((interim, late, stale, confirmed))
+
+    def Read(order_id, remaining):
+        """Return the second observation at or after the budget boundary."""
+
+        row = next(observations)
+
+        if row is late:
+            clock.Wait(remaining + overrun)
+
+        return row
+
+    result = ReconcileFee(result, Read, timeout=2, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert result.fee_status is FeeStatus.UNRESOLVED and result.fee is None, "A late amount remained usable"
+    result = ReconcileFee(result, Read, timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert result.fee_status is FeeStatus.UNRESOLVED and result.fee is None, "An older charge was restored"
+    result = ReconcileFee(result, Read, timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert result.fee_status is FeeStatus.CONFIRMED and result.fee == confirmed, "A fresh confirmation was lost"
+    assert result.entry is FILL, "The reconciliation changed the original fill"
+    send.assert_called_once_with(ORDER)
+
+
+@pytest.mark.parametrize("late", [
+    FeeObservation("unrelated", 100, "RUB", Decimal(2), True),
+    FeeObservation("exchange", 100.0, "RUB", Decimal(2), True),
+    FeeObservation("exchange", 4, "RUB", Decimal(2), True),
+])
+def test_LateForeignOrInvalidRevisionCannotBlockPosting(late):
+    """Only newer integer revisions of this order can affect a resumed read."""
+
+    clock = Clock()
+    result = ExecutionBatch(Mock(return_value=FILL), clock.Now).Execute(ORDER, TERMS)
+
+    def Delayed(order_id, remaining):
+        """Return an unrelated or invalid update as the budget expires."""
+
+        clock.Wait(remaining)
+
+        return late
+
+    pending = ReconcileFee(result, Delayed, timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
+    posted = FeeObservation("exchange", 6, "RUB", Decimal(1), True)
+    final = ReconcileFee(pending, Mock(return_value=posted), timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert final.fee_status is FeeStatus.CONFIRMED and final.fee == posted, "Unrelated revision blocked a charge"
+
+
 @pytest.mark.parametrize(("timeout", "interval"), [(-1, 1), (float("inf"), 1), (10, 0), (10, float("nan"))])
 def test_InvalidFeeBudgetPreventsReads(timeout, interval):
     """Do not start a reconciliation loop with an unbounded or non-progressing budget."""
@@ -382,6 +444,33 @@ def test_MissingLatestFeePreventsOlderConfirmationAfterResume():
         result = ReconcileFee(result, reader, timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
 
     assert result.fee_status is FeeStatus.UNRESOLVED and result.fee.revision == 9, "Stale read confirmed an obsolete fee"
+
+
+@pytest.mark.parametrize("currency", ["USD", "rub", None])
+def test_CurrencyConflictPreventsOlderFeeConfirmation(currency):
+    """The latest revision for this order invalidates prior charges even when currency is disputed."""
+
+    clock = Clock()
+    submit = Mock(return_value=FILL)
+    result = ExecutionBatch(submit, clock.Now).Execute(ORDER, TERMS)
+    posted = FeeObservation("exchange", 10, "RUB", Decimal(0), True)
+    reader = Mock(side_effect=[
+        FeeObservation("exchange", 9, currency, Decimal(1), True),
+        replace(posted, revision=8, amount=Decimal(2)),
+        replace(posted, revision=9, amount=Decimal(3)),
+        replace(posted, order_id="unrelated", revision=100),
+        posted,
+    ])
+
+    for _ in range(2):
+        result = ReconcileFee(result, reader, timeout=1, interval=1, clock=clock.Read, wait=clock.Wait)
+
+    assert result.fee_status is FeeStatus.UNRESOLVED, "A stale fee settled after a newer currency conflict"
+    assert result.fee.amount is None and not result.fee.posted, "A contradictory charge remained usable"
+    result = ReconcileFee(result, reader, timeout=3, interval=1, clock=clock.Read, wait=clock.Wait)
+    assert result.fee_status is FeeStatus.CONFIRMED and result.fee == posted, "A newer confirmed zero was lost"
+    assert result.entry is FILL and result.FilledLots == 3, "The fee conflict changed the fill"
+    submit.assert_called_once_with(ORDER)
 
 
 def test_FrozenClockAndNoFillDoNotPollForever():
@@ -779,6 +868,45 @@ def test_ClockCanDeliverFillAtReadCompletion():
         assert not gate.Refresh(), "A read must lose authority when a fill reaches the account"
 
     assert gate.Generation == 2 and not gate.Current, "A fill could not invalidate a pending read"
+
+
+@pytest.mark.parametrize("clock_read", [NOW.replace(tzinfo=None), TimeoutError("clock unavailable")])
+def test_UnknownTimeRetiresOnlyExpiringEvidence(clock_read):
+    """Keep legacy checks clock-free but fail closed when a deadline cannot be verified."""
+
+    dated = replace(Snapshot(2), valid_until=LATER)
+    read = Mock(side_effect=[Snapshot(1), dated, dated])
+    gate = BuyingPowerGate("sandbox/account", read)
+    now = Mock(side_effect=[clock_read, NOW])
+    batch = ExecutionBatch(Mock(), now, gate=gate)
+    gate.Invalidate()
+    assert gate.Refresh() and not batch.Paused, "A legacy observation required an extra clock read"
+    now.assert_not_called()
+    gate.Invalidate()
+    assert gate.Refresh() and batch.Paused, "Unverifiable evidence showed the account as ready"
+    assert not gate.Current and not gate.Halted, "An uncertain time must permit a later recheck"
+    assert gate.Refresh() and not batch.Paused, "A later observation could not restore readiness"
+
+
+def test_StatusRechecksTheRevisionAfterReadingTheClock():
+    """A concurrent fill during the expiry check must suspend the entire account."""
+
+    row = replace(Snapshot(1), valid_until=LATER)
+    gate = BuyingPowerGate("sandbox/account", Mock(return_value=row))
+    gate.Invalidate()
+    assert gate.Refresh(), "The initial observation was not reconciled"
+
+    def Now():
+        """Flush one notification while reading the observation clock."""
+
+        worker.submit(gate.Invalidate).result(timeout=2)
+
+        return NOW
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        assert ExecutionBatch(Mock(), Now, gate=gate).Paused, "A fill was lost during the expiry check"
+
+    assert gate.Generation == 2 and not gate.Current, "The new revision reused prior observation coverage"
 
 
 def test_FailedReaderDoesNotConsumeAnUnsentOrder():

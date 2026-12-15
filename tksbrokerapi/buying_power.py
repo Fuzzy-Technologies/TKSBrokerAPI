@@ -197,6 +197,38 @@ class BuyingPowerGate:
         with self._lock:
             return self._halted or self._writing
 
+    def CheckReadiness(self, now: Callable[[], datetime]) -> bool:
+        """Retire expired account coverage without polling or authorizing a purchase.
+
+        Check the batch clock only when the cached observation has a deadline.
+        A new fill, reservation or dispatch during that check takes precedence.
+        """
+
+        with self._lock:
+            if self._halted or self._writing or self._covered != self._revision:
+                return False
+
+            row = self._positions
+
+            if row is None or row.valid_until is None:
+                return True
+
+        # Neither the injected clock nor timezone callbacks may run under the account lock.
+        try:
+            current = _Current(row.valid_until, now())
+
+        except (OSError, OverflowError, RuntimeError, TypeError, ValueError):
+            current = False
+
+        with self._lock:
+            if row is not self._positions or self._covered != self._revision:
+                return False
+
+            if not current:
+                self._covered = -1
+
+            return current and not self._halted and not self._writing
+
     def Invalidate(
         self, *, account: str | None = None, executions: tuple[tuple[str, int], ...] | None = None,
         filled_lots: int = 1, order_id: str | None = None, fee_currency: str | None = None,

@@ -95,7 +95,17 @@ separate collateral excluding any cash counted above. Strict sessions reject a
 sale with a protective buy before entry.
 
 After dispatch finishes, check the fill and protection separately. A pending
-or unresolved fee can be checked with `ReconcileFee`. Update the journal and
-settlement evidence, then call `gate.Refresh()`. A refresh alone cannot approve
-a purchase. If `gate.Halted` remains true, reconcile the original request, fills
-and active stops manually before opening a fresh session. Never replay the order.
+or unresolved fee can be checked with `ReconcileFee`. A newer observation for
+the same order retires older amounts even when its currency is disputed. Wait
+for a later consistent posting to confirm a charge or an explicit zero.
+An observation received at or after the deadline can only set the minimum
+revision for a subsequent read. To confirm the fee, read that revision or a
+newer one within a fresh time budget.
+
+Update the journal and settlement evidence, then call `gate.Refresh()`.
+`gate.Current` reports revision coverage. Checking `batch.Paused` also expires
+that coverage at the earliest deadline for positions, settlement or collateral,
+without reading the broker. Refresh the evidence before continuing. A refresh
+alone cannot approve a purchase. If `gate.Halted` remains true, reconcile the
+original request, fills and active stops manually before opening a fresh session.
+Never replay the order.
