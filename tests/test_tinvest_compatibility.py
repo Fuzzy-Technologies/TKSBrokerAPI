@@ -93,6 +93,9 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/portfolio.py").is_file():
         expected.add("SandboxService/GetSandboxPortfolio")
 
+    if (package / "connectors/tinvest/bonds.py").is_file():
+        expected.update({"InstrumentsService/BondBy", "InstrumentsService/GetAssetBy"})
+
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
 
 
