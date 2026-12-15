@@ -197,6 +197,12 @@ def test_AverageBasisPreservesPooledSourcesAndWithholdsCrossDateFx() -> None:
         allocation.selected[0], acquisition_dates=(allocation.selected[0].occurred_at.date(),),
     ),))
     assert ConvertCostBasis(forged, "USD", rates).unavailable_reason == "average_basis_fx_unsupported"
+    contradictory = replace(allocation, method=BasisMethod.FIFO)
+    assert ConvertCostBasis(contradictory, "USD", rates).unavailable_reason == "incoherent_allocation"
+    contradictory_remainder = replace(allocation, remaining=replace(
+        allocation.remaining, method=BasisMethod.FIFO,
+    ))
+    assert ConvertCostBasis(contradictory_remainder, "USD", rates).unavailable_reason == "incoherent_allocation"
 
     same_day = AllocateCostBasis(BuildAcquisitionBook(
         FixtureLedger(), "bond", "RUB", method=BasisMethod.AVERAGE,

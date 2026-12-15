@@ -565,6 +565,33 @@ def ConvertCostBasis(
 
     if not isinstance(allocation, BasisAllocation) or not _Currency(target_currency):
         raise ValueError("expected a basis allocation and normalized target currency")
+    if (
+        not isinstance(allocation.remaining, AcquisitionBook) or not isinstance(allocation.selected, tuple)
+        or not allocation.selected or not all(isinstance(row, BasisSlice) for row in allocation.selected)
+        or not isinstance(allocation.remaining.slices, tuple)
+        or not all(isinstance(row, BasisSlice) for row in allocation.remaining.slices)
+    ):
+        return BasisConversion(allocation, target_currency, None, (), "incoherent_allocation")
+    if (
+        not isinstance(allocation.method, BasisMethod)
+        or (
+            allocation.account_id, allocation.instrument_id, allocation.currency, allocation.method
+        ) != (
+            allocation.remaining.account_id, allocation.remaining.instrument_id,
+            allocation.remaining.currency, allocation.remaining.method,
+        )
+    ):
+        return BasisConversion(allocation, target_currency, None, (), "incoherent_allocation")
+    all_slices = (*allocation.selected, *allocation.remaining.slices)
+    keys = {row.acquisition_key for row in all_slices}
+    if (
+        any(not isinstance(key, str) or not key for key in keys)
+        or allocation.method is BasisMethod.FIFO and any(key.startswith("average:") for key in keys)
+        or allocation.method is BasisMethod.AVERAGE and (
+            len(keys) != 1 or not next(iter(keys)).startswith("average:")
+        )
+    ):
+        return BasisConversion(allocation, target_currency, None, (), "incoherent_allocation")
     if any(
         not isinstance(row.acquisition_dates, tuple) or not row.acquisition_dates
         or any(type(value) is not date for value in row.acquisition_dates)
