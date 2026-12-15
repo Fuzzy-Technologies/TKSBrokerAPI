@@ -7,6 +7,7 @@ depth, agency opinion, app stars or instrument suitability are inferred.
 import json
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from typing import Protocol, cast
 
 from tksbrokerapi.connectors.bonds import LIST_BONDS, READ_BOND, READ_BOND_ASSET, BondCatalogue, BondSnapshot
 from tksbrokerapi.connectors.contract import ConnectorSession, InstrumentRef, SessionConfig
@@ -33,7 +34,15 @@ _RISK = {
     2: BrokerRisk.MODERATE, "RISK_LEVEL_MODERATE": BrokerRisk.MODERATE,
     3: BrokerRisk.HIGH, "RISK_LEVEL_HIGH": BrokerRisk.HIGH,
 }
-_REFERENCE = BindTInvest().reference
+
+
+class _ReferenceBinding(Protocol):
+    """Describe the shared mapper surface used by the bond decoder."""
+
+    reference: Callable[[tuple[tuple[str, str], ...]], InstrumentRef]
+
+
+_REFERENCE = cast(Callable[[], _ReferenceBinding], BindTInvest)().reference
 # Only supported messages reserve code/error and pagination keys. Unknown
 # extensions may use those names for unrelated concepts such as a country code.
 _MESSAGES = frozenset({
@@ -83,7 +92,7 @@ def _Code(row: Row, key: str) -> str | int | None:
     if value is not None and type(value) not in (str, int):
         raise TypeError(f"expected a symbol or integer for {key}")
 
-    return value
+    return cast(str | int | None, value)
 
 
 def _Currency(row: Row, key: str) -> str | None:
