@@ -185,13 +185,26 @@ def test_AverageBasisPreservesPooledSourcesAndWithholdsCrossDateFx() -> None:
     }
     converted = ConvertCostBasis(allocation, "USD", rates)
     assert converted.totals is None and not converted.missing
-    assert converted.unavailable_reason == "average_basis_spans_acquisition_dates"
+    assert converted.unavailable_reason == "average_basis_fx_unsupported"
     assert ConvertCostBasis(allocation, "RUB", {}).totals == allocation.totals
 
     for dates in ((), (later.date(),), (AT.date(), AT.date())):
         malformed = replace(allocation, selected=(replace(allocation.selected[0], acquisition_dates=dates),))
         rejected = ConvertCostBasis(malformed, "USD", rates)
         assert rejected.totals is None and rejected.unavailable_reason == "invalid_acquisition_dates"
+
+    forged = replace(allocation, selected=(replace(
+        allocation.selected[0], acquisition_dates=(allocation.selected[0].occurred_at.date(),),
+    ),))
+    assert ConvertCostBasis(forged, "USD", rates).unavailable_reason == "average_basis_fx_unsupported"
+
+    same_day = AllocateCostBasis(BuildAcquisitionBook(
+        FixtureLedger(), "bond", "RUB", method=BasisMethod.AVERAGE,
+    ), 3)
+    same_day_fx = ConvertCostBasis(same_day, "USD", {
+        ("RUB", "USD", AT.date()): FxRateEvidence("RUB", "USD", AT.date(), "same-day", Decimal(".01")),
+    })
+    assert same_day_fx.totals is None and same_day_fx.unavailable_reason == "average_basis_fx_unsupported"
 
 
 def test_ConversionUsesAcquisitionAndReceiptDatesOrWithholdsResult() -> None:
@@ -217,6 +230,13 @@ def test_ConversionUsesAcquisitionAndReceiptDatesOrWithholdsResult() -> None:
     assert missing.totals is None and len(missing.missing) == 2
     assert missing.unavailable_reason == "missing_rates"
     assert missing.allocation == allocation and missing.allocation.totals.clean_cost == 100
+
+    extra_fifo_date = replace(
+        allocation, selected=(replace(
+            allocation.selected[0], acquisition_dates=(AT.date(), receipt_at.date()),
+        ),),
+    )
+    assert ConvertCostBasis(extra_fifo_date, "USD", rates).unavailable_reason == "invalid_acquisition_dates"
 
 
 @pytest.mark.parametrize(

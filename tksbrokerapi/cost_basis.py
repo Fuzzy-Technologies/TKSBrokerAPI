@@ -570,15 +570,15 @@ def ConvertCostBasis(
         or any(type(value) is not date for value in row.acquisition_dates)
         or len(set(row.acquisition_dates)) != len(row.acquisition_dates)
         or row.occurred_at.date() not in row.acquisition_dates
+        or allocation.method is BasisMethod.FIFO and row.acquisition_dates != (row.occurred_at.date(),)
         for row in allocation.selected
     ):
         return BasisConversion(allocation, target_currency, None, (), "invalid_acquisition_dates")
     if (
         allocation.method is BasisMethod.AVERAGE and allocation.currency != target_currency
-        and len({value for row in allocation.selected for value in row.acquisition_dates}) > 1
     ):
         return BasisConversion(
-            allocation, target_currency, None, (), "average_basis_spans_acquisition_dates",
+            allocation, target_currency, None, (), "average_basis_fx_unsupported",
         )
     missing: set[tuple[str, str, date]] = set()
 
