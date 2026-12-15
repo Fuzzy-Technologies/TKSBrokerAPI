@@ -1,0 +1,48 @@
+# Reconcile stream snapshots
+
+The reconciliation layer consumes normalized, immutable values from one
+session topic. Values are limited to immutable scalars or enum leaves,
+recursively checked tuples or frozensets, and frozen dataclasses whose fields
+satisfy the same contract. Mutable built-ins and unknown wrappers are rejected.
+It does not open a stream, retry a connection, translate provider payloads or
+bridge transport overflow automatically. Callers must normalize observations
+and invalidate the exact topic when its transport closes after data loss. Use a
+complete baseline before applying ordered deltas.
+
+```pycon
+>>> from datetime import UTC, datetime, timedelta
+>>> from tksbrokerapi.connectors.contract import AccountRef, Environment, NativeIdentifier
+>>> from tksbrokerapi.connectors.streams import Channel, Topic
+>>> from tksbrokerapi.stream_snapshots import ObservationKind, SnapshotReconciler, StreamObservation
+>>> account = AccountRef("memory", Environment.SANDBOX, "demo")
+>>> topic = Topic(account, Channel.ORDER_BOOK, NativeIdentifier("uid", "A"), depth=10)
+>>> start = datetime(2026, 1, 1, tzinfo=UTC)
+>>> engine = SnapshotReconciler("session-1", topic, lambda rows, delta: (*rows, delta))
+>>> def Event(sequence, value, kind=ObservationKind.DELTA, *, consistent=True):
+...     """Create one scoped synthetic observation."""
+...
+...     seen = start + timedelta(seconds=sequence)
+...     return StreamObservation("session-1", topic, kind, value, seen, sequence, seen, consistent)
+>>> engine.Observe(Event(10, (10,), ObservationKind.BASELINE)).Usable
+True
+>>> engine.Observe(Event(11, 11)).value
+(10, 11)
+>>> engine.Observe(Event(13, 13)).status
+<SnapshotStatus.STALE: 'stale'>
+>>> engine.Snapshot().value
+(10, 11)
+>>> engine.Observe(Event(13, (10, 11, 13), ObservationKind.BASELINE)).Usable
+True
+
+```
+
+An identical duplicate (ignoring only its later receipt time) or an older event
+changes nothing. A conflicting same-sequence event, gap, overflow, inconsistent
+book, failed reducer or retired session keeps the last trustworthy value visible
+but stale; `Usable` remains false. Only a complete, consistent baseline can
+restore continuity. A heartbeat describes connection health and must not be
+submitted as market evidence.
+
+`InventoryBalance.Available` subtracts reservations only when held and reserved
+units are exact, nonnegative and carry the same revision. Missing or mixed
+revisions return `None`; a confirmed zero remains `Decimal(0)`.
