@@ -532,6 +532,60 @@ def test_EventAndPositionIdentityOwnersCannotConflict() -> None:
         QueryBondCalendar(replace(_CURRENT, positions=(conflicting_position,)), [_COUPON, other_event])
 
 
+def test_PositionAndRecordAliasesCannotChangeOwner() -> None:
+    """Reject an alias shared by selected holdings even when no event publishes that alias."""
+
+    other = NativeIdentifier("uid", "two")
+    shared = NativeIdentifier("figi", "shared")
+    other_event = replace(
+        _COUPON,
+        instrument=InstrumentRef("memory", other),
+        event_id="c2",
+    )
+    first = replace(
+        _POSITION,
+        instrument=InstrumentRef("memory", _BOND.primary, (shared,)),
+    )
+    second = replace(
+        _POSITION,
+        instrument=InstrumentRef("memory", other, (shared,)),
+    )
+
+    with pytest.raises(ValueError, match="not normalized"):
+        QueryBondCalendar(replace(_CURRENT, positions=(first, second)), [_COUPON, other_event])
+
+    record = replace(_RECORD, positions=(replace(second, quantity=Decimal(2)),))
+
+    with pytest.raises(ValueError, match="not normalized"):
+        QueryBondCalendar(replace(_CURRENT, positions=(first,)), [_COUPON, other_event], record_snapshots=[record])
+
+
+def test_CreditAliasesCannotChangeOwner() -> None:
+    """Reject posted cash whose aliases claim another selected event primary."""
+
+    other = NativeIdentifier("uid", "two")
+    other_event = replace(
+        _COUPON,
+        instrument=InstrumentRef("memory", other),
+        event_id="c2",
+    )
+    conflicting = replace(
+        _CREDIT,
+        instrument=InstrumentRef("memory", _BOND.primary, (other,)),
+    )
+
+    with pytest.raises(ValueError, match="credit identity is not normalized"):
+        QueryBondCalendar(_CURRENT, [_COUPON, other_event], credits=[conflicting])
+
+    alias = NativeIdentifier("figi", "same-bond")
+    consistent = replace(
+        _CREDIT,
+        instrument=InstrumentRef("memory", _BOND.primary, (alias,)),
+    )
+    row, = _Rows(QueryBondCalendar(_CURRENT, [_COUPON], credits=[consistent]))
+    assert row["credited"] == Decimal("10.50") and row["posting_ids"] == ("post-1",)
+
+
 def test_SameOwnerAliasesRemainValid() -> None:
     """Allow aliases repeated by events and holdings when their canonical primary is identical."""
 

@@ -360,6 +360,26 @@ def _IdentityOwners(events: dict[_Key, BondObligation]) -> _Owners:
     return owners
 
 
+def _SelectedOwner(instrument: InstrumentRef, owners: _Owners, message: str) -> NativeIdentifier | None:
+    """Claim all identities of an exact-primary selected instrument for one owner."""
+
+    key = instrument.primary
+    identities = (key, *instrument.aliases)
+    claimed = tuple(owners[identity] for identity in identities if identity in owners)
+
+    if not claimed:
+        return None
+
+    if key not in owners or owners[key] != key or any(owner != key for owner in claimed):
+        raise ValueError(message)
+
+    for identity in identities:
+        if owners.setdefault(identity, key) != key:
+            raise ValueError(message)
+
+    return key
+
+
 def _Units(snapshot: PortfolioSnapshot, owners: _Owners) -> _Holdings:
     """Index complete holdings by primary identity. An absent listing has zero units."""
 
@@ -367,18 +387,13 @@ def _Units(snapshot: PortfolioSnapshot, owners: _Owners) -> _Holdings:
     units: _Holdings = {}
 
     for position in snapshot.positions:
-        key = position.instrument.primary
-        claimed = tuple(
-            owners[identity]
-            for identity in (key, *position.instrument.aliases)
-            if identity in owners
+        key = _SelectedOwner(
+            position.instrument, owners,
+            "bond position identity is not normalized to its event primary",
         )
 
-        if not claimed:
+        if key is None:
             continue
-
-        if key not in owners or owners[key] != key or any(owner != key for owner in claimed):
-            raise ValueError("bond position identity is not normalized to its event primary")
 
         if key in units or position.kind is not InstrumentKind.BOND or position.quantity < 0:
             raise ValueError("expected one nonnegative bond position per selected listing")
@@ -421,7 +436,8 @@ def _Records(
 
 
 def _Credits(
-    portfolio: PortfolioSnapshot, events: dict[_Key, BondObligation], credits: Iterable[BondCredit],
+    portfolio: PortfolioSnapshot, events: dict[_Key, BondObligation], owners: _Owners,
+    credits: Iterable[BondCredit],
 ) -> dict[_Key, list[BondCredit]]:
     """Deduplicate by account posting before aggregating, never by amount or ticker."""
 
@@ -443,6 +459,12 @@ def _Credits(
             or event.record_date is not None and credit.credited_on < event.record_date
         ):
             raise ValueError("credit does not match an observed event, currency or date")
+
+        if _SelectedOwner(
+            credit.instrument, owners,
+            "credit identity is not normalized to its event primary",
+        ) is None:
+            raise ValueError("credit identity is not normalized to its event primary")
 
         if credit.posting_id in seen:
             if credit != seen[credit.posting_id]:
@@ -504,7 +526,7 @@ def QueryBondCalendar(
     owners = _IdentityOwners(events)
     current = _Units(portfolio, owners)
     records = _Records(portfolio, owners, current, record_snapshots)
-    posted = _Credits(portfolio, events, credits)
+    posted = _Credits(portfolio, events, owners, credits)
     exact = Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])
     rows = []
     totals: dict[str, _Amounts] = {}
