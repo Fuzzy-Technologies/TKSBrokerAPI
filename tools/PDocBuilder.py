@@ -12,6 +12,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from shutil import copyfile, copytree
 from tempfile import TemporaryDirectory
+from types import ModuleType
 from urllib.parse import unquote, urlsplit
 
 if __package__:
@@ -25,6 +26,25 @@ DOCS = ROOT / "docs"
 OUTPUT = ROOT / ".artifacts" / "api-reference"
 
 
+def _GenericClasses(scope: ModuleType | type) -> Iterator[type]:
+    """Find declared generic classes, including nested classes but excluding imports and aliases."""
+
+    if isinstance(scope, ModuleType):
+        module, prefix = scope.__name__, ""
+
+    else:
+        module, prefix = scope.__module__, scope.__qualname__ + "."
+
+    for name, owner in vars(scope).items():
+        if not isinstance(owner, type) or owner.__module__ != module or owner.__qualname__ != prefix + name:
+            continue
+
+        if owner.__type_params__:
+            yield owner
+
+        yield from _GenericClasses(owner)
+
+
 def _BindTypeParameters(stack: ExitStack, *owners: type) -> None:
     """Expose class-scoped type parameters to pdoc's string annotation resolver only while rendering."""
 
@@ -32,7 +52,7 @@ def _BindTypeParameters(stack: ExitStack, *owners: type) -> None:
         for parameter in owner.__type_params__:
             name = parameter.__name__
 
-            if hasattr(owner, name):
+            if name in vars(owner):
                 raise ValueError(f"Cannot shadow {owner.__qualname__}.{name} in the API reference")
 
             setattr(owner, name, parameter)
@@ -60,16 +80,15 @@ def Main() -> None:
         reference = log_dir / "docs"
 
         try:
-            from tksbrokerapi.client import BrokerClient
-            from tksbrokerapi.connectors.tinvest.mapping import InstrumentCatalogue
-            from tksbrokerapi.domain.market import MarketReads
+            specs = (PACKAGE, r"!tksbrokerapi\._version$")
 
             # pdoc 16 evaluates annotations from __init__ and forward references in the class dictionary.
-            _BindTypeParameters(stack, BrokerClient, InstrumentCatalogue, MarketReads)
+            for name in pdoc.extract.walk_specs(specs):
+                _BindTypeParameters(stack, *_GenericClasses(pdoc.extract.load_module(name)))
 
             for language, destination in (("en", reference), ("ru", reference / "ru")):
                 pdoc.render.env.globals["reference_language"] = language
-                pdoc.pdoc(PACKAGE, r"!tksbrokerapi\._version$", output_directory=destination)
+                pdoc.pdoc(*specs, output_directory=destination)
                 _NormalizePages(destination, language, log_dir)
 
             _CopyGuides(reference)

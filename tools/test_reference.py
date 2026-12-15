@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -57,6 +58,37 @@ def test_ClassScopedAnnotations() -> None:
         builder._BindTypeParameters(stack, First)
 
     assert not hasattr(First, "Row") and not hasattr(Second, "Row"), "Temporary type names survived rendering"
+
+
+class _Source:
+    """An inherited name must survive temporary bindings."""
+
+    Value = object()
+
+
+class _Group:
+    """A documented namespace with a nested generic."""
+
+    class History[Value, Delta](_Source):
+        """A newly documented generic with an instance-only annotation."""
+
+        def __init__(self) -> None:
+            """Store both class-local parameters in a private attribute."""
+
+            self._pending: tuple[Value, Delta] | None = None
+
+    Alias = History
+
+
+def test_DiscoverPrivateInitializerAnnotations() -> None:
+    """Expose the declaring class's parameters even for fields found only in __init__."""
+
+    with ExitStack() as stack:
+        builder._BindTypeParameters(stack, *builder._GenericClasses(sys.modules[__name__]))
+        names = vars(_Group.History)
+        assert (names["Value"], names["Delta"]) == _Group.History.__type_params__, "Missing initializer type names"
+
+    assert _Group.History.Value is _Source.Value and not hasattr(_Group.History, "Delta"), "Stale type parameters"
 
 
 def test_NestedModuleLinks(tmp_path: Path) -> None:
