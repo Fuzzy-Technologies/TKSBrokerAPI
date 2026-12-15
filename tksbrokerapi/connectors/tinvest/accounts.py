@@ -28,10 +28,29 @@ _ACCESS = {
     "ACCOUNT_ACCESS_LEVEL_READ_ONLY": AccountAccess.READ_ONLY,
     "ACCOUNT_ACCESS_LEVEL_NO_ACCESS": AccountAccess.NONE,
 }
-_UNSET_CLOSE = re.compile(r"1970-01-01T00:00:00(?:\.0{1,9})?(?:Z|\+00:00)")
+_UTC_STAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,9}))?(?:Z|\+00:00)"
+)
+_UNSET_CLOSE = (datetime(1970, 1, 1, tzinfo=UTC), 0)
 
 
-def _Entry(row: object, environment: Environment) -> DirectoryEntry:
+def _Instant(stamp: str | None) -> tuple[datetime, int] | None:
+    """Keep the sub-microsecond remainder when comparing protobuf timestamps."""
+
+    if stamp is None:
+        return None
+
+    match = _UTC_STAMP.fullmatch(stamp)
+
+    if match is None:
+        raise ValueError("invalid UTC account timestamp")
+
+    fraction = (match.group(1) or "").ljust(9, "0")
+
+    return datetime.fromisoformat(stamp), int(fraction[6:])
+
+
+def _Entry(row: object, environment: Environment, observed_at: datetime) -> DirectoryEntry:
     """Keep inactive and inaccessible accounts, rejecting ambiguous observations."""
 
     if not isinstance(row, Mapping) or not _FIELDS.issuperset(row):
@@ -47,15 +66,17 @@ def _Entry(row: object, environment: Environment) -> DirectoryEntry:
     if not account_id or account_id != account_id.strip() or status not in _STATUS or access is None:
         raise ValueError("unknown T-Invest account identity, status or access")
 
-    # Check the literal epoch sentinel before timestamp parsing can truncate nanoseconds.
-    closed = row.get("closedDate")
+    opened = _Instant(row.get("openedDate"))
+    closed = _Instant(row.get("closedDate"))
+    observed = (observed_at, 0)
 
-    if status != "ACCOUNT_STATUS_CLOSED" and closed is not None and not _UNSET_CLOSE.fullmatch(closed):
+    if opened is not None and opened > observed and status != "ACCOUNT_STATUS_NEW":
+        raise ValueError("future T-Invest account opening")
+
+    if closed is not None and closed != _UNSET_CLOSE and (
+        status != "ACCOUNT_STATUS_CLOSED" or closed > observed or (opened is not None and closed < opened)
+    ):
         raise ValueError("conflicting T-Invest account closure")
-
-    for stamp in (row.get("openedDate"), closed):
-        if stamp is not None and datetime.fromisoformat(stamp).tzinfo is not UTC:
-            raise ValueError("expected UTC account metadata")
 
     account = AccountRef(_PROVIDER, environment, account_id)
 
@@ -77,7 +98,7 @@ def DecodeAccounts(payload: object, *, environment: Environment, observed_at: da
         raise ValueError("unverified T-Invest account directory")
 
     try:
-        entries = tuple(_Entry(row, environment) for row in payload["accounts"])
+        entries = tuple(_Entry(row, environment, observed_at) for row in payload["accounts"])
 
     except ValueError:
         # A timestamp parser can include the provider's raw field in its exception.

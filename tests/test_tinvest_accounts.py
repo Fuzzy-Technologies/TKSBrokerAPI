@@ -106,7 +106,8 @@ def test_MissingEvidence(field: str) -> None:
     {"name": []}, {"name": "private\nname"}, {"type": {}},
     {"status": "ACCOUNT_STATUS_UNSPECIFIED"}, {"status": "ACCOUNT_STATUS_ALL"}, {"status": "FUTURE_STATUS"},
     {"accessLevel": None}, {"accessLevel": "ACCOUNT_ACCESS_LEVEL_UNSPECIFIED"}, {"accessLevel": "FUTURE_ACCESS"},
-    {"openedDate": "private sample"}, {"openedDate": "2025-01-01"}, {"closedDate": "2026-03-01T10:00:00Z"},
+    {"openedDate": "private sample"}, {"openedDate": "2025-01-01"}, {"openedDate": "2025-02-29T00:00:00Z"},
+    {"closedDate": "2026-03-01T10:00:00Z"},
     {"closedDate": "1970-01-01T00:00:00.000000001Z"}, {"error": "private sample"}, {"code": 0},
     {"accountId": "foreign"}, {"access_level": "ACCOUNT_ACCESS_LEVEL_NO_ACCESS"},
 ])
@@ -118,6 +119,35 @@ def test_InvalidNeighbour(changes: dict[str, object]) -> None:
 
     assert str(failure.value) == "unverified T-Invest account entry", "A malformed row leaked into diagnostics"
     assert failure.value.__context__ is None and failure.value.__cause__ is None, "A parser retained private fields"
+
+
+@pytest.mark.parametrize("row", [
+    dict(READ, openedDate="2026-01-01X12:00:00Z"),
+    dict(READ, openedDate="2026-01-01T12:00:00.1234567890Z"),
+    dict(READ, openedDate="2030-01-01T12:00:00Z"),
+    dict(READ, openedDate="2026-12-15T10:00:00.000000001Z"),
+    dict(CLOSED, closedDate="2026-12-15T10:00:00.000000001Z"),
+    dict(CLOSED, openedDate="2026-10-10T12:00:00Z", closedDate="2026-09-10T12:00:00Z"),
+    dict(CLOSED, closedDate="2025-01-02T03:04:05.123456788Z"),
+])
+def test_InconsistentAccountTimes(row: dict[str, str]) -> None:
+    """Malformed dates and impossible lifetimes invalidate the entire snapshot."""
+
+    with pytest.raises(ValueError, match="unverified T-Invest account entry"):
+        DecodeAccounts({"accounts": [FULL, row]}, environment=SANDBOX, observed_at=OBSERVED)
+
+
+def test_NanosecondLifetime() -> None:
+    """Accept an exact observation boundary and a valid one-nanosecond lifetime."""
+
+    rows = [
+        dict(READ, openedDate="2026-12-15T10:00:00.0Z"),
+        dict(CLOSED, closedDate="2025-01-02T03:04:05.123456790Z"),
+    ]
+    directory = DecodeAccounts({"accounts": rows}, environment=SANDBOX, observed_at=OBSERVED)
+    selected = ResolveAccount(directory, provider="t-invest", environment=SANDBOX)
+
+    assert selected.account == AccountRef("t-invest", SANDBOX, "test-001"), "A valid account boundary was rejected"
 
 
 @pytest.mark.parametrize(("environment", "observed"), [
