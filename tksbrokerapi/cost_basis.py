@@ -520,6 +520,8 @@ def BuildAcquisitionBook(
         not isinstance(instrument_namespace, str) or not instrument_namespace.strip()
     ):
         raise ValueError("instrument namespace must be a nonempty string")
+    if instrument_namespace is not None and not instrument_id.startswith(f"{instrument_namespace}:"):
+        raise ValueError("instrument identity must retain its native namespace")
     if not isinstance(method, BasisMethod):
         raise TypeError("expected a basis method")
     _CheckQuantum(quantum)
