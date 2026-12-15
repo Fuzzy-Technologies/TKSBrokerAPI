@@ -1,8 +1,10 @@
 """Replay T-Invest protobuf JSON without account access, network or credentials."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from queue import Empty
+from threading import Barrier
 
 import pytest
 
@@ -77,7 +79,7 @@ def _BookResult(uid, depth, status="SUCCESS"):
     """Build one result in the upstream response array."""
 
     return {
-        "instrumentUid": uid, "depth": depth,
+        "instrumentUid": uid, "depth": depth, "orderBookType": "ORDERBOOK_TYPE_ALL",
         "subscriptionAction": "SUBSCRIPTION_ACTION_SUBSCRIBE",
         "subscriptionStatus": f"SUBSCRIPTION_STATUS_{status}",
     }
@@ -119,13 +121,19 @@ def test_MixedMarketResponseAndCorrectedRetry() -> None:
         retry = session.Invoke(SUBSCRIBE, Listen(Topic(ACCOUNT, Channel.ORDER_BOOK, UID_B, depth=20)))
         wire.Market(_Results(_BookResult("B", 20)))
         assert retry.Active and len(wire.starts) == 3, "Correcting B restarted a different subscription"
-        wire.Market({"orderbook": {"instrumentUid": "B", "depth": 20, "isConsistent": True, "asks": []}})
+        wire.Market({"orderbook": {
+            "instrumentUid": "B", "depth": 20, "orderBookType": "ORDERBOOK_TYPE_ALL",
+            "isConsistent": True, "asks": [],
+        }})
         assert json.loads(retry.Read(0))["asks"] == [], "Corrected B event was lost"
 
         with pytest.raises(Empty):
             first.Read(0)
 
-        wire.Market({"orderbook": {"instrumentUid": "A", "depth": 10, "isConsistent": True, "bids": []}})
+        wire.Market({"orderbook": {
+            "instrumentUid": "A", "depth": 10, "orderBookType": "ORDERBOOK_TYPE_ALL",
+            "isConsistent": True, "bids": [],
+        }})
         assert json.loads(first.Read(0))["bids"] == [], "A stopped on B's rejection"
         first.Close()
         request = wire.releases[-1][1]["subscribeOrderBookRequest"]
@@ -172,7 +180,11 @@ def test_CandleIntervalsAndDisconnect() -> None:
         other = session.Invoke(SUBSCRIBE, Listen(CANDLE))
         early, late = "SUBSCRIPTION_INTERVAL_ONE_MINUTE", "SUBSCRIPTION_INTERVAL_FIVE_MINUTES"
         wire.Market({"subscribeCandlesResponse": {"candlesSubscriptions": [
-            {"instrumentUid": "A", "interval": value, "subscriptionStatus": "SUBSCRIPTION_STATUS_SUCCESS"}
+            {
+                "instrumentUid": "A", "interval": value,
+                "subscriptionAction": "SUBSCRIPTION_ACTION_SUBSCRIBE",
+                "subscriptionStatus": "SUBSCRIPTION_STATUS_SUCCESS",
+            }
             for value in (early, late)
         ]}})
         old, lost = wire.pending[0]
@@ -217,7 +229,10 @@ def test_UnsupportedTopicDoesNotStartTransport(topic) -> None:
     _Results(),
     {"subscribeOrderBookResponse": {}},
     {"subscribeOrderBookResponse": {"orderBookSubscriptions": [None]}},
-    {"orderbook": {"instrumentUid": "A", "depth": 10, "isConsistent": True, "asks": [{"accountId": "foreign"}]}},
+    {"orderbook": {
+        "instrumentUid": "A", "depth": 10, "orderBookType": "ORDERBOOK_TYPE_ALL",
+        "isConsistent": True, "asks": [{"accountId": "foreign"}],
+    }},
     {"orderbook": {"instrumentUid": "A", "depth": 10}, "error": "private"},
     {"error": "private"},
 ])
@@ -283,6 +298,87 @@ def test_IgnoreHeartbeatAndUnsubscribeAcknowledgement() -> None:
         assert handle.Active, "A foreign book type displaced a valid subscription"
 
 
+def test_SubscribeAcknowledgementRequiresExplicitAction() -> None:
+    """Do not infer a subscription action from an omitted protobuf enum."""
+
+    wire = Recording()
+
+    with OpenTInvestStreams(CONFIG, lambda _: wire) as session:
+        handle = session.Invoke(SUBSCRIBE, Listen(BOOK))
+        row = _BookResult("A", 10)
+        del row["subscriptionAction"]
+        wire.Market(_Results(row))
+        assert not handle.Active and handle.Failure is None, "Missing action activated the listener"
+        wire.Market(_Results(_BookResult("A", 10)))
+        assert handle.Active, "A corrected explicit acknowledgement was not accepted"
+
+
+def test_OrderBookAcknowledgementRequiresExplicitType() -> None:
+    """Do not infer the requested book type from an omitted selector."""
+
+    wire = Recording()
+
+    with OpenTInvestStreams(CONFIG, lambda _: wire) as session:
+        handle = session.Invoke(SUBSCRIBE, Listen(BOOK))
+        row = _BookResult("A", 10)
+        del row["orderBookType"]
+        wire.Market(_Results(row))
+        assert not handle.Active and handle.Failure is None, "Missing book type activated the listener"
+        wire.Market(_Results(_BookResult("A", 10)))
+        assert handle.Active, "A corrected exact book selector was not accepted"
+
+
+def test_RefusalAfterAcceptancePreservesUnsubscribe() -> None:
+    """Retain remote cleanup when contradictory evidence follows success."""
+
+    wire = Recording()
+
+    with OpenTInvestStreams(CONFIG, lambda _: wire) as session:
+        handle = session.Invoke(SUBSCRIBE, Listen(BOOK))
+        wire.Market(_Results(_BookResult("A", 10)))
+        assert handle.Active, "Initial success was not accepted"
+        wire.Market(_Results(_BookResult("A", 10, "DEPTH_IS_INVALID")))
+        assert handle.Failure == "SUBSCRIPTION_STATUS_DEPTH_IS_INVALID"
+        request = wire.releases[0][1]["subscribeOrderBookRequest"]
+        assert request["subscriptionAction"] == "SUBSCRIPTION_ACTION_UNSUBSCRIBE"
+
+
+def test_ConcurrentCloseAndAcceptedRefusalReleaseOnce() -> None:
+    """Preserve one unsubscribe when local closes race a later refusal."""
+
+    wire = Recording()
+
+    with OpenTInvestStreams(CONFIG, lambda _: wire) as session:
+        handles = [session.Invoke(SUBSCRIBE, Listen(BOOK)) for _ in range(12)]
+        receive, _ = wire.pending[0]
+        wire.Market(_Results(_BookResult("A", 10)))
+        barrier = Barrier(len(handles) + 1)
+
+        def Close(handle) -> None:
+            """Detach one view at the same boundary as the contradictory reply."""
+
+            barrier.wait()
+            handle.Close()
+
+        def Refuse() -> None:
+            """Deliver a refusal after the registration was already accepted."""
+
+            barrier.wait()
+            receive(_Results(_BookResult("A", 10, "DEPTH_IS_INVALID")))
+
+        with ThreadPoolExecutor(max_workers=len(handles) + 1) as pool:
+            pending = [pool.submit(Close, handle) for handle in handles]
+            pending.append(pool.submit(Refuse))
+
+            for future in pending:
+                future.result(2)
+
+        assert len(wire.releases) == 1, "Concurrent terminal paths duplicated the release"
+        request = wire.releases[0][1]["subscribeOrderBookRequest"]
+        assert request["subscriptionAction"] == "SUBSCRIPTION_ACTION_UNSUBSCRIBE"
+        assert all(not handle.Active for handle in handles), "A listener survived the terminal race"
+
+
 def test_InvalidBindingAndTransportProfile() -> None:
     """Validate the provider first and close an unusable transport exactly once."""
 
@@ -343,5 +439,7 @@ def test_IncompleteBookInvalidatesOnlyItsRegistration(extra) -> None:
         handle = session.Invoke(SUBSCRIBE, Listen(BOOK))
         deeper = session.Invoke(SUBSCRIBE, Listen(Topic(ACCOUNT, Channel.ORDER_BOOK, UID_A, depth=20)))
         wire.Market(_Results(_BookResult("A", 10), _BookResult("A", 20)))
-        wire.Market({"orderbook": {"instrumentUid": "A", "depth": 10, **extra}})
+        wire.Market({"orderbook": {
+            "instrumentUid": "A", "depth": 10, "orderBookType": "ORDERBOOK_TYPE_ALL", **extra,
+        }})
         assert deeper.Active and handle.Failure == "invalid_stream_response", "Incomplete book crossed scopes"

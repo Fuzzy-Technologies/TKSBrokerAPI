@@ -7,6 +7,7 @@ requests and selects response rows. Payload bytes remain private replay evidence
 import json
 from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
+from threading import Lock
 from typing import Protocol
 
 from tksbrokerapi.connectors.contract import (
@@ -126,6 +127,8 @@ def _Start(config: SessionConfig, transport: TInvestStreamTransport, feed: Feed)
 
     topic = feed.topic
     account_id = config.account.account_id
+    accepted = False
+    receive_lock = Lock()
     release_request: Message | None = None
     request: Message
 
@@ -176,13 +179,13 @@ def _Start(config: SessionConfig, transport: TInvestStreamTransport, feed: Feed)
 
         return (
             type(row.get("depth")) is int and row["depth"] == topic.depth
-            and row.get("orderBookType", "ORDERBOOK_TYPE_ALL") == "ORDERBOOK_TYPE_ALL"
+            and row.get("orderBookType") == "ORDERBOOK_TYPE_ALL"
         )
 
-    def Receive(message: Message) -> None:
+    def Process(message: Message) -> None:
         """Handle a single protobuf oneof. Never propagate an untrusted provider error."""
 
-        nonlocal release_request
+        nonlocal accepted, release_request
 
         try:
             if len(message) != 1 or "error" in message or "code" in message:
@@ -199,7 +202,8 @@ def _Start(config: SessionConfig, transport: TInvestStreamTransport, feed: Feed)
 
                 _Scope({key: value for key, value in result.items() if key != items_key}, config)
                 matching = [
-                    row for row in items if Matches(row) and row.get("subscriptionAction", _SUBSCRIBE) == _SUBSCRIBE
+                    row for row in items
+                    if Matches(row) and (topic.instrument is None or row.get("subscriptionAction") == _SUBSCRIBE)
                 ]
 
                 if not matching and topic.instrument is not None:
@@ -210,11 +214,15 @@ def _Start(config: SessionConfig, transport: TInvestStreamTransport, feed: Feed)
                 status = row.get("subscriptionStatus")
 
                 if status == success:
+                    accepted = True
                     feed.Accept()
 
                 elif isinstance(status, str) and status in _REFUSALS and status.startswith(success.removesuffix("SUCCESS")):
-                    # A rejected item has no remote subscription to unsubscribe.
-                    release_request = None
+                    # A first refusal has no remote subscription. Contradictory
+                    # evidence after acceptance still requires an unsubscribe.
+                    if not accepted:
+                        release_request = None
+
                     feed.Fail(status)
 
                 else:
@@ -238,6 +246,12 @@ def _Start(config: SessionConfig, transport: TInvestStreamTransport, feed: Feed)
 
         except (TypeError, ValueError, RecursionError):
             feed.Fail("invalid_stream_response")
+
+    def Receive(message: Message) -> None:
+        """Serialize stateful callbacks for this exact registration."""
+
+        with receive_lock:
+            Process(message)
 
     release = transport.Start(method, request, Receive, lambda: feed.Fail("disconnected"))
 
