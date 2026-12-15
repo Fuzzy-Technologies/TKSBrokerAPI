@@ -5984,15 +5984,24 @@ def HistoryAutoUpdater(
     :param waitNext: Technical pause (in seconds) between two crontab checks, default is `1` second.
     :param kwargs: All additional keyword arguments are passed to the `History()` method of the `TinkoffBrokerServer()` class, include token and accountId.
     """
+    effective_start = dateStart if dateStart is not None else "-3"
+    effective_interval = kwargs.get("interval", "hour")
+    _ValidateUpdaterRequest(
+        tickers=tickersList,
+        crontab=crontabExpr,
+        date_start=effective_start,
+        date_end=kwargs.get("end"),
+        interval=effective_interval,
+        csv_sep=kwargs.get("csvSep"),
+        wait_after_iteration=waitAfterIteration,
+        wait_next=waitNext,
+    )
+
     if isinstance(tickersList, str):
         tickersList = [tickersList]
 
-    kwargs["start"] = dateStart if dateStart is not None else "-3"
-    kwargs.setdefault("interval", "hour")
-    _HistoryDates(kwargs["start"], kwargs.get("end"), kwargs["interval"])
-
-    if not tickersList or any(not isinstance(item, str) or not item.strip() for item in tickersList):
-        raise ValueError("history auto-update requires an instrument")
+    kwargs["start"] = effective_start
+    kwargs["interval"] = effective_interval
 
     try:
         kwargs["show"] = False  # Silent mode for the `History()` method
@@ -6229,36 +6238,61 @@ def _ValidateCrontab(expression: str) -> None:
                 raise ValueError("Invalid --crontab. Use ascending numeric ranges.")
 
 
+def _ValidateUpdaterRequest(
+        *, tickers: object, date_start: object, date_end: object, interval: object, crontab: object,
+        csv_sep: object, wait_after_iteration: object, wait_next: object,
+) -> None:
+    """Validate every updater input before filesystem, scheduler or client side effects."""
+
+    if crontab is not None:
+        _ValidateCrontab(crontab)
+
+    selected = (tickers,) if isinstance(tickers, str) else tickers
+
+    if not isinstance(selected, (list, tuple)) or not selected or any(
+        not isinstance(ticker, str) or not ticker.strip() for ticker in selected
+    ):
+        raise ValueError("Supply at least one ticker after --history-auto-updater.")
+
+    try:
+        _HistoryDates(date_start, date_end, interval)
+
+    except InvalidDateRange:
+        raise
+
+    except (ValueError, OverflowError):
+        raise InvalidDateRange("invalid updater history") from None
+
+    if csv_sep is not None and (not isinstance(csv_sep, str) or len(csv_sep) != 1):
+        raise ValueError("Invalid --csv-sep. Supply a single character.")
+
+    for option, delay in (("--wait-next", wait_next), ("--wait-after-iteration", wait_after_iteration)):
+        if delay is not None and (type(delay) not in (int, float) or not 0 <= delay < float("inf")):
+            raise ValueError(f"Invalid {option}. Supply a non-negative number of seconds.")
+
+
 def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
     """Validate the updater before client setup and preserve omitted Python defaults."""
-
-    if args.crontab is not None:
-        _ValidateCrontab(args.crontab)
 
     selected = args.history_auto_updater
 
     if selected is None:
         return {}
 
-    tickers = (selected,) if isinstance(selected, str) else selected
-
-    if not isinstance(tickers, (list, tuple)) or not tickers or any(
-        not isinstance(ticker, str) or not ticker.strip() for ticker in tickers
-    ):
-        raise ValueError("Supply at least one ticker after --history-auto-updater.")
-
     try:
-        _HistoryDates(args.date_start, None, "hour" if args.interval is None else args.interval)
+        _ValidateUpdaterRequest(
+            tickers=selected,
+            crontab=args.crontab,
+            date_start=args.date_start,
+            date_end=None,
+            interval="hour" if args.interval is None else args.interval,
+            csv_sep=args.csv_sep,
+            wait_after_iteration=args.wait_after_iteration,
+            wait_next=args.wait_next,
+        )
 
-    except (ValueError, OverflowError):
+    except InvalidDateRange:
         raise ValueError("Invalid updater history. Check --interval and --date-start.") from None
-
-    if args.csv_sep is not None and (not isinstance(args.csv_sep, str) or len(args.csv_sep) != 1):
-        raise ValueError("Invalid --csv-sep. Supply a single character.")
-
-    for option, delay in (("--wait-next", args.wait_next), ("--wait-after-iteration", args.wait_after_iteration)):
-        if delay is not None and (type(delay) not in (int, float) or not 0 <= delay < float("inf")):
-            raise ValueError(f"Invalid {option}. Supply a non-negative number of seconds.")
 
     options = {
         "crontabExpr": args.crontab, "waitAfterIteration": args.wait_after_iteration, "waitNext": args.wait_next,

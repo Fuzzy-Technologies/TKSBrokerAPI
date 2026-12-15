@@ -111,6 +111,61 @@ def test_UpdaterKeywordDefaultsReachTheScheduler(monkeypatch: pytest.MonkeyPatch
     wait.assert_called_once_with(1)
 
 
+@pytest.mark.parametrize("options", [
+    {"tickersList": []},
+    {"tickersList": ["DEMO", " "]},
+    {"tickersList": ["DEMO"], "crontabExpr": "private-input"},
+    {"tickersList": ["DEMO"], "dateStart": "2025-02-29"},
+    {"tickersList": ["DEMO"], "interval": "invalid"},
+    {"tickersList": ["DEMO"], "csvSep": "||"},
+    {"tickersList": ["DEMO"], "waitAfterIteration": -1},
+    {"tickersList": ["DEMO"], "waitNext": float("nan")},
+])
+def test_InvalidDirectUpdaterStopsBeforeClient(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, options: dict,
+) -> None:
+    """Apply the same preflight to the documented direct Python entry point."""
+
+    constructor, clock, wait = Mock(), Mock(), Mock()
+    output = tmp_path / "history"
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    monkeypatch.setattr(broker.pycron, "is_now", clock)
+    monkeypatch.setattr(broker, "sleep", wait)
+
+    with pytest.raises(ValueError):
+        broker.HistoryAutoUpdater(outputDir=output, **options)
+
+    constructor.assert_not_called()
+    clock.assert_not_called()
+    wait.assert_not_called()
+    assert not output.exists(), "Invalid direct input created the output directory"
+
+
+def test_ValidDirectUpdaterCanBeInterrupted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep the public Python updater callable with validated non-default options."""
+
+    constructor = Mock()
+    clock = Mock(return_value=False)
+    wait = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    monkeypatch.setattr(broker.pycron, "is_now", clock)
+    monkeypatch.setattr(broker, "sleep", wait)
+    broker.HistoryAutoUpdater(
+        tickersList=["DEMO", "OTHER"],
+        dateStart="2024-02-29",
+        outputDir=tmp_path / "history",
+        crontabExpr="0,30 8-18/2 1-28 */2 mon-fri",
+        waitAfterIteration=0,
+        waitNext=0,
+        interval="5min",
+        csvSep=";",
+    )
+
+    constructor.assert_not_called()
+    clock.assert_called_once_with("0,30 8-18/2 1-28 */2 mon-fri")
+    wait.assert_called_once_with(0)
+
+
 def test_UpdaterOutputFailureCannotSucceed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog) -> None:
     """A regular file cannot act as the output directory, even on a valid schedule."""
 
