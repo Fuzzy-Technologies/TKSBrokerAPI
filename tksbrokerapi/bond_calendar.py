@@ -115,6 +115,9 @@ def _CheckSnapshot(value: PortfolioSnapshot) -> None:
     ):
         raise TypeError("expected a complete account portfolio")
 
+    if value.observed_at.tzinfo is not UTC:
+        raise ValueError("portfolio observation time must use datetime.UTC")
+
     _CheckAccount(value.account)
 
     if type(value.positions) is not tuple:
@@ -222,7 +225,7 @@ def _CopySnapshot(value: PortfolioSnapshot) -> PortfolioSnapshot:
         for position in value.positions
     )
 
-    return PortfolioSnapshot(_CopyAccount(value.account), value.observed_at.astimezone(UTC), positions)
+    return PortfolioSnapshot(_CopyAccount(value.account), value.observed_at, positions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,8 +445,9 @@ def QueryBondCalendar(
     """Return all requested obligations, including those absent from current holdings.
 
     Supply a complete current portfolio and complete snapshots explicitly captured
-    at each applicable record cutoff, using one instant per UTC date and one
-    account. Identical event, posting and snapshot replays count once. Normalize
+    at each applicable record cutoff, using the exact ``datetime.UTC`` timezone,
+    one instant per UTC date and one account. Identical event, posting and snapshot
+    replays count once. Normalize
     all listings to the same primary namespace and value before calling. Alias or
     ticker matching is never attempted. Negative quantities and conflicting rows
     are unsupported. A missing record snapshot is different from an empty one.

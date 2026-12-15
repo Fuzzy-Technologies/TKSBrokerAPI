@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal, Inexact, localcontext
 from enum import StrEnum
 from typing import Literal, cast
@@ -563,3 +563,103 @@ def test_GeneratorSideEffectsCannotChangeValidatedFinancialEvidence() -> None:
     current_row, = _Rows(current_view)
     assert current_view.data["provider"] == "memory" and current_row["Volume"] == 5
     assert current_account.provider == "other", "the empty generator did not run"
+
+
+def test_StatefulTimezoneCannotShiftTheValidatedCalendarDate() -> None:
+    """Reject a timezone before repeated offset reads can move the UTC day."""
+
+    class ShiftingUTC(tzinfo):
+        callbacks = 0
+
+        def utcoffset(self, value: datetime | None) -> timedelta:
+            self.callbacks += 1
+
+            return timedelta(0) if self.callbacks == 1 else timedelta(hours=1)
+
+        def dst(self, value: datetime | None) -> timedelta:
+            return timedelta(0)
+
+    shifting = ShiftingUTC()
+    portfolio = replace(_CURRENT)
+    object.__setattr__(portfolio, "observed_at", datetime(2026, 12, 15, 0, 30, tzinfo=shifting))
+
+    with pytest.raises(ValueError, match="datetime.UTC"):
+        QueryBondCalendar(portfolio, [_COUPON])
+
+    assert shifting.callbacks == 0, "validation invoked caller-controlled timezone code"
+
+
+def test_TimezoneCallbackCannotExtendTheCreditBoundary() -> None:
+    """Do not let timestamp validation admit a posting after the caller's as-of date."""
+
+    class BoundaryMutator(tzinfo):
+        target: PortfolioSnapshot | None = None
+        callbacks = 0
+
+        def utcoffset(self, value: datetime | None) -> timedelta:
+            self.callbacks += 1
+            assert self.target is not None
+            object.__setattr__(self.target, "observed_at", datetime(2030, 1, 2, tzinfo=UTC))
+
+            return timedelta(0)
+
+        def dst(self, value: datetime | None) -> timedelta:
+            return timedelta(0)
+
+    mutator = BoundaryMutator()
+    portfolio = replace(_CURRENT)
+    object.__setattr__(portfolio, "observed_at", datetime(2026, 12, 15, tzinfo=mutator))
+    mutator.target = portfolio
+    future = replace(_CREDIT, posting_id="future", credited_on=date(2029, 12, 31))
+
+    with pytest.raises(ValueError, match="datetime.UTC"):
+        QueryBondCalendar(portfolio, [_COUPON], credits=[future])
+
+    assert mutator.callbacks == 0 and portfolio.observed_at.year == 2026
+
+
+def test_TimezoneCallbackCannotChangeScopeOrCreateAuthoritativeZero() -> None:
+    """Reject callback-bearing time before it can mutate validated account and holdings."""
+
+    class EvidenceMutator(tzinfo):
+        callbacks = 0
+
+        def __init__(self, account: AccountRef, position: PortfolioPosition) -> None:
+            self.account = account
+            self.position = position
+
+        def utcoffset(self, value: datetime | None) -> timedelta:
+            self.callbacks += 1
+            object.__setattr__(self.account, "environment", Environment.LIVE)
+            object.__setattr__(self.position, "quantity", Decimal(0))
+
+            return timedelta(0)
+
+        def dst(self, value: datetime | None) -> timedelta:
+            return timedelta(0)
+
+    account = replace(_ACCOUNT)
+    position = replace(_POSITION)
+    mutator = EvidenceMutator(account, position)
+    portfolio = replace(_CURRENT, account=account, positions=(position,))
+    object.__setattr__(portfolio, "observed_at", datetime(2026, 12, 15, tzinfo=mutator))
+
+    with pytest.raises(ValueError, match="datetime.UTC"):
+        QueryBondCalendar(portfolio, [_COUPON])
+
+    assert mutator.callbacks == 0
+    assert account.environment is Environment.SANDBOX and position.quantity == 5
+
+
+def test_NonUtcTimezoneIsRejectedBeforeSnapshotValidation() -> None:
+    """Require the canonical UTC singleton, not merely an aware timestamp."""
+
+    portfolio = replace(_CURRENT)
+    object.__setattr__(
+        portfolio,
+        "observed_at",
+        datetime(2026, 12, 15, 13, tzinfo=timezone(timedelta(hours=1))),
+    )
+
+    with pytest.raises(ValueError, match="datetime.UTC"):
+        QueryBondCalendar(portfolio, [_COUPON])
