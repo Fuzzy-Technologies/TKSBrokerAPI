@@ -20,6 +20,7 @@ From the checkout, run on Python 3.14 or 3.15 with the offline test dependencies
 ```bash
 python -B -m research.bond_risk.forward --manifest
 python -B -m research.bond_risk.forward
+python -B -m research.bond_risk.compare windows.json linux.json
 python -B -m pytest -q --disable-socket research/bond_risk/test_validation.py
 ```
 
@@ -32,6 +33,13 @@ coefficients, predictions, critical states and per-method issue support.
 It accesses only training labels. The second prints development decision
 tables with SHA-256 digests of the individual sorted-key JSON manifests.
 Record code and dependency revisions alongside the manifests.
+
+The optional third command compares two retained manifest files after parsing
+while preserving the SHA-256 digest of each exact byte stream. It stops on
+structure, type, non-finite number or nonnumeric value drift. Finite binary64
+differences retain both decimal values, both `float.hex()` values and their ULP
+distance at the exact JSON path. This is a provenance diagnostic only. It does
+not round results, define an acceptance tolerance or approve a production model.
 
 | Validation | Training issue-dates after purge | Purged | Labeled incidents / labels | Shared simple controls | Shared with PR #412 |
 | ---------- | -------------------------------: | -----: | -------------------------: | ---------------------: | ------------------: |
