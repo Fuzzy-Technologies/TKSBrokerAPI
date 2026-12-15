@@ -58,7 +58,8 @@ POSITION = FuturesPosition(
 )
 FIRST = FuturesPeriod(
     instrument_id=INSTRUMENT, source="clearing", start=START, end=BOUNDARY,
-    price=Points(102), tick=Points("0.5"), tick_value=Rub(10), posted=(MarginPosting("vm1", Rub(80)),),
+    price=Points(102), tick=Points("0.5"), tick_value=Rub(10),
+    posted=(MarginPosting(INSTRUMENT, BOUNDARY, "vm1", Rub(80)),),
 )
 SECOND = replace(FIRST, source="current", start=BOUNDARY, end=END, price=Points(103), posted=())
 PERIODS = (FIRST, SECOND)
@@ -69,7 +70,7 @@ def test_SignedSettlementAndTypedExit(side: FuturesSide) -> None:
     """Reconcile the 120 / 80 / 40 control and keep the broker mark out of returns."""
 
     position = replace(POSITION, side=side)
-    periods = (replace(FIRST, posted=(MarginPosting("vm1", Rub(side * 80)),)), SECOND)
+    periods = (replace(FIRST, posted=(MarginPosting(INSTRUMENT, BOUNDARY, "vm1", Rub(side * 80)),)), SECOND)
     mark = BrokerMark(INSTRUMENT, 2, END, "provider", Rub(9999))
 
     with localcontext(prec=1):
@@ -92,7 +93,7 @@ def test_SignedSettlementAndTypedExit(side: FuturesSide) -> None:
 def test_ChangingTickAndPartialExit() -> None:
     """Apply new tick economics to the next interval and no earlier exposure."""
 
-    first = replace(FIRST, price=Points(101), posted=(MarginPosting("vm1", Rub(20)),))
+    first = replace(FIRST, price=Points(101), posted=(MarginPosting(INSTRUMENT, BOUNDARY, "vm1", Rub(20)),))
     changed = replace(SECOND, tick=Points("0.25"), tick_value=Rub(5))
     one = replace(POSITION, contracts=1)
     result = EstimateFuturesSettlement(one, (first, changed), return_basis=BASIS)
@@ -115,7 +116,8 @@ def test_ChargesAndCurrencyAtEachBoundary() -> None:
         FuturesFee(INSTRUMENT, END, "exit order", OrderCharges(estimated_fee=Money(2, "USD")), final_fx),
     )
     position = replace(POSITION, currency="usd", fees=fees)
-    first = replace(FIRST, tick_value=Money(10, "USD"), posted=(MarginPosting("vm1", Money(80, "USD")),), fx=first_fx)
+    credit = MarginPosting(INSTRUMENT, BOUNDARY, "vm1", Money(80, "USD"))
+    first = replace(FIRST, tick_value=Money(10, "USD"), posted=(credit,), fx=first_fx)
     second = replace(SECOND, tick_value=Money(10, "USD"), fx=final_fx)
     result = EstimateFuturesSettlement(position, (first, second), return_basis=basis, report_currency="rub")
     assert result.net_change == Money(37, "USD"), "Two independent charges must be deducted once"
@@ -143,7 +145,7 @@ def test_ExpiryAndEarlyClosure() -> None:
     expiring = replace(POSITION, expiry=END)
     incomplete = EstimateFuturesSettlement(expiring, PERIODS, return_basis=BASIS)
     assert incomplete.reasons == (SettlementReason.MISSING_TERMINAL,), "A mark cannot replace terminal settlement"
-    terminal = replace(SECOND, terminal=True, posted=(MarginPosting("vm2", Rub(40)),))
+    terminal = replace(SECOND, terminal=True, posted=(MarginPosting(INSTRUMENT, END, "vm2", Rub(40)),))
     final = EstimateFuturesSettlement(expiring, (FIRST, terminal), return_basis=BASIS)
     assert final.closed_change == Rub(120) and final.open_change == Rub(0), "Expiry must close all remaining contracts"
     assert final.net_change == Rub(0), "Terminal posting was counted twice"
@@ -166,7 +168,8 @@ def test_ExpiryAndEarlyClosure() -> None:
     (POSITION, (FIRST, replace(SECOND, tick_value=None)), SettlementReason.MISSING_TICK_VALUE),
     (POSITION, (FIRST, replace(SECOND, price=Quotation(103, "RUB"))), SettlementReason.QUOTE_UNIT),
     (POSITION, (FIRST, replace(SECOND, tick_value=Money(10, "USD"))), SettlementReason.CURRENCY),
-    (POSITION, (replace(FIRST, posted=(MarginPosting("vm1", Money(80, "USD")),)), SECOND), SettlementReason.CURRENCY),
+    (POSITION, (replace(FIRST, posted=(MarginPosting(INSTRUMENT, BOUNDARY, "vm1", Money(80, "USD")),)), SECOND),
+     SettlementReason.CURRENCY),
     (replace(POSITION, fees=(replace(FEE, charges=OrderCharges(posted_fee=Money(1, "USD"))),)),
      PERIODS, SettlementReason.CURRENCY),
 ])
@@ -233,12 +236,24 @@ def test_RejectInvalidPosition(change: dict[str, Any]) -> None:
     {"terminal": True}, {"start": END}, {"instrument_id": "another"}, {"closed": 3}, {"closed": True},
     {"price": Points("102.25")}, {"tick": Points(0)}, {"tick_value": Rub(-1)}, {"posted": []},
     {"posted": (FEE,)}, {"posted": FIRST.posted}, {"fx": FxRate("USD", "RUB", 90)},
+    {"posted": (MarginPosting(INSTRUMENT, END, "vm1", Rub(40)),)},
 ])
 def test_RejectInvalidPeriod(change: dict[str, Any]) -> None:
     """Reject off-grid movements, wrong scope, repeated postings and unsupported reversals."""
 
     with pytest.raises((TypeError, ValueError)):
         EstimateFuturesSettlement(POSITION, (FIRST, replace(SECOND, **change)), return_basis=BASIS)
+
+
+@pytest.mark.parametrize("instrument", ["", "other"])
+def test_RejectAggregateOrForeignPosting(instrument: str) -> None:
+    """An account total can have its own operation ID alongside a valid instrument event."""
+
+    credit = MarginPosting(INSTRUMENT, BOUNDARY, "vm1", Rub(80))
+    additional = MarginPosting(instrument, BOUNDARY, "separate-id", Rub(80))
+
+    with pytest.raises(ValueError, match="selected instrument"):
+        EstimateFuturesSettlement(POSITION, (replace(FIRST, posted=(credit, additional)), SECOND), return_basis=BASIS)
 
 
 def test_RejectInvalidEvidence() -> None:
@@ -268,6 +283,6 @@ def test_RepeatedWallHourIsAnActualInterval() -> None:
     start = datetime(2026, 10, 25, 1, 30, tzinfo=ZoneInfo("Europe/London"))
     end = start.replace(fold=1)
     position = replace(POSITION, opened_at=start, as_of=end, fees=(replace(FEE, at=start),))
-    period = replace(FIRST, start=start, end=end)
+    period = replace(FIRST, start=start, end=end, posted=(MarginPosting(INSTRUMENT, end, "vm", Rub(80)),))
     result = EstimateFuturesSettlement(position, (period,), return_basis=replace(BASIS, at=start))
     assert result.gross_price_change == Rub(80) and result.net_change == Rub(0), "Repeated local hour was dropped"

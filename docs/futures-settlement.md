@@ -35,7 +35,7 @@ The provider confirmed the entry fee was zero, superseding an estimate of 3.
 >>> first = FuturesPeriod(
 ...     instrument_id="F", source="clearing", start=start, end=clearing,
 ...     price=Quotation(102, "points"), tick=Quotation("0.5", "points"),
-...     tick_value=Money(10, "RUB"), posted=(MarginPosting("vm1", Money(80, "RUB")),),
+...     tick_value=Money(10, "RUB"), posted=(MarginPosting("F", clearing, "vm1", Money(80, "RUB")),),
 ... )
 >>> last = replace(first, start=clearing, end=end, source="mark", price=Quotation(103, "points"), posted=())
 >>> result = EstimateFuturesSettlement(position, (first, last), return_basis=basis)
@@ -63,7 +63,11 @@ initial margin nor a comparison `BrokerMark` enters the gain.
 ## Establish coverage
 
 - Bind one provider, account, environment and contract before calling.
-  Supply a unique source ID for every cash leg, including a confirmed zero.
+  Supply a unique stable source ID for each economic cash leg, including
+  a confirmed zero. The [T-Invest operations stream](https://developer.tbank.ru/invest/services/operations/operations_stream)
+  can emit both instrument-level variation margin and a separate account
+  total. Use only postings attributable to this contract. Exclude the
+  aggregate and resolve repeated order fee revisions before valuation.
   A fee row carries both estimates and final evidence for one order. Supply
   all attributable fees, including any expected exit fee. No fee rows means
   unknown cost. An empty `posted` tuple confirms no posting at that boundary.

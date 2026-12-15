@@ -80,8 +80,10 @@ class FuturesPosition:
 
 @dataclass(frozen=True, slots=True)
 class MarginPosting:
-    """Signed variation margin credited or debited at the containing settlement boundary."""
+    """Signed instrument-level variation margin effective at one settlement boundary."""
 
+    instrument_id: str
+    at: datetime
     source: str
     amount: Money
 
@@ -255,6 +257,9 @@ def _Validate(
                     raise TypeError("expected posted variation margin")
 
                 _Identity(leg.source)
+
+                if leg.instrument_id != position.instrument_id or _Time(leg.at) != _Time(item.end):
+                    raise ValueError("variation posting requires the selected instrument and settlement date")
 
                 if leg.source in seen:
                     raise ValueError("duplicate futures cash leg")
