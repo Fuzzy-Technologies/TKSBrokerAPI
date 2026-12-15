@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
-SCHEMA = "bond-disclosure-acquisition-v1"
+SCHEMA = "bond-disclosure-acquisition-v2"
 MOSCOW = ZoneInfo("Europe/Moscow")
 LABELS = {"technical_default", "default", "fulfilled"}
 IDENTIFIERS = {"inn", "ogrn", "issuer_code"}
@@ -63,9 +63,13 @@ class DisclosureCapture:
     issuer_identifiers: tuple[tuple[str, str], ...]
     isin: str
     issue_registration_number: str
+    obligation_id: str
     event_date: date
     published_at: datetime
     published_timezone: str
+    first_available_at: datetime | None
+    first_availability_proof: str | None
+    availability_gap: str | None
     acquired_at: datetime
     http_status: int
     content_type: str
@@ -96,6 +100,7 @@ class DisclosureCapture:
             ("reporting_entity", self.reporting_entity),
             ("economic_issuer", self.economic_issuer),
             ("issue_registration_number", self.issue_registration_number),
+            ("obligation_id", self.obligation_id),
             ("parser_version", self.parser_version),
             ("access_note", self.access_note),
         ):
@@ -136,6 +141,25 @@ class DisclosureCapture:
 
         if self.acquired_at.utcoffset() != timedelta() or acquired < published:
             raise ValueError("acquired_at must be UTC and not precede publication")
+
+        if self.first_available_at is None:
+            if self.first_availability_proof is not None:
+                raise ValueError("first_availability_proof requires a first_available_at instant")
+
+            _Text(self.availability_gap, "availability_gap")
+        else:
+            available = _Instant(self.first_available_at, "first_available_at")
+
+            if self.first_available_at.utcoffset() != timedelta():
+                raise ValueError("first_available_at must be UTC")
+
+            if available < published or available > acquired:
+                raise ValueError("first_available_at must be between publication and acquisition")
+
+            _Text(self.first_availability_proof, "first_availability_proof")
+
+            if self.availability_gap is not None:
+                raise ValueError("availability_gap belongs only to unproven historical availability")
 
         if type(self.http_status) is not int or self.http_status != 200:
             raise ValueError("only a successful exact disclosure response can enter the manifest")
@@ -179,6 +203,10 @@ def _Record(capture: DisclosureCapture) -> dict[str, object]:
     DisclosureCapture.__post_init__(capture)
     published = capture.published_at.astimezone(MOSCOW)
     acquired = capture.acquired_at.astimezone(UTC)
+    available = (
+        capture.first_available_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        if capture.first_available_at is not None else None
+    )
 
     return {
         "access_note": capture.access_note,
@@ -188,12 +216,16 @@ def _Record(capture: DisclosureCapture) -> dict[str, object]:
         "economic_issuer": capture.economic_issuer,
         "event_date": capture.event_date.isoformat(),
         "event_id": capture.event_id,
+        "first_available_at": available,
+        "first_availability_proof": capture.first_availability_proof,
+        "availability_gap": capture.availability_gap,
         "http_status": capture.http_status,
         "isin": capture.isin,
         "issue_registration_number": capture.issue_registration_number,
         "issuer_identifiers": dict(sorted(capture.issuer_identifiers)),
         "label": capture.label,
         "message_code": capture.message_code,
+        "obligation_id": capture.obligation_id,
         "parser_version": capture.parser_version,
         "payment_category": capture.payment_category,
         "completion_percent": capture.completion_percent,
@@ -238,15 +270,16 @@ def BuildManifest(captures: tuple[DisclosureCapture, ...]) -> bytes:
 
         corrected.add(capture.supersedes_url)
 
-        same_scope = (
+        same_obligation = (
             capture.economic_issuer == predecessor.economic_issuer
             and capture.isin == predecessor.isin
             and capture.issue_registration_number == predecessor.issue_registration_number
+            and capture.obligation_id == predecessor.obligation_id
             and dict(capture.issuer_identifiers) == dict(predecessor.issuer_identifiers)
         )
 
-        if not same_scope:
-            raise ValueError("a correction and predecessor require one economic issue scope")
+        if not same_obligation:
+            raise ValueError("a correction and predecessor require one economic obligation scope")
 
         if capture.published_at.astimezone(UTC) <= predecessor.published_at.astimezone(UTC):
             raise ValueError("a correction must be published after its predecessor")
@@ -264,7 +297,7 @@ def ManifestDigest(captures: tuple[DisclosureCapture, ...]) -> str:
 
 
 def VisibleAt(captures: tuple[DisclosureCapture, ...], observed_at: datetime) -> tuple[DisclosureCapture, ...]:
-    """Expose immutable source records only after their first publication clock."""
+    """Expose records only after publication and proven first availability."""
 
     cutoff = _Instant(observed_at, "observed_at")
     BuildManifest(captures)
@@ -272,4 +305,6 @@ def VisibleAt(captures: tuple[DisclosureCapture, ...], observed_at: datetime) ->
     return tuple(
         capture for capture in sorted(captures, key=lambda item: (item.published_at, item.event_id))
         if capture.published_at.astimezone(UTC) <= cutoff
+        and capture.first_available_at is not None
+        and capture.first_available_at.astimezone(UTC) <= cutoff
     )

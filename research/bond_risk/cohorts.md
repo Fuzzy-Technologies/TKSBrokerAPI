@@ -43,10 +43,14 @@ The two [OFZ controls](fixtures/ofz.json) preserve the [contributed observations
 The research-only [manifest builder](acquisition.py) accepts externally retained
 response bytes and emits only attributed metadata plus their SHA-256 digests. It
 requires the stable event URL and ID, reporting and economic entities, issue
-identity, economic date, Moscow publication clock, UTC acquisition clock,
-transport evidence, parser version, factual label and source terms. Canonical
-output is independent of acquisition order. A correction is a new record linked
-to its predecessor; it never replaces the earlier vintage.
+and obligation identity, economic date, Moscow publication clock, proven first
+availability or an explicit availability gap, UTC acquisition clock, transport
+evidence, parser version, factual label and source terms. Canonical output is
+independent of acquisition order. A correction is a new record linked to its
+predecessor and the same stable obligation; it never replaces the earlier
+vintage. Historical visibility requires both publication and proven first
+availability at the cutoff. An unknown availability timestamp remains recorded
+as a gap and is never eligible for an as-of snapshot.
 
 The offline tests use synthetic response bytes and the two pilot publication
 clocks documented in [#389](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/389).

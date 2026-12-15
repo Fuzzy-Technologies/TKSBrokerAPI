@@ -33,9 +33,13 @@ def Capture(
         issuer_identifiers=(("inn", "0000000000"), ("issuer_code", "synthetic-issuer")),
         isin="RU000A0JX8E6",
         issue_registration_number="4B02-07-16005-R",
+        obligation_id=f"synthetic-obligation:{event_id}",
         event_date=event_date,
         published_at=published_at,
         published_timezone="Europe/Moscow",
+        first_available_at=published_at.astimezone(UTC),
+        first_availability_proof="Synthetic fixture declares publication and availability together.",
+        availability_gap=None,
         acquired_at=acquired_at,
         http_status=200,
         content_type="text/html; charset=utf-8",
@@ -88,16 +92,19 @@ def test_DeterministicLinkHashManifest() -> None:
     assert ManifestDigest(captures) == ManifestDigest(tuple(reversed(captures)))
 
     document = json.loads(first)
-    assert document["schema"] == "bond-disclosure-acquisition-v1"
+    assert document["schema"] == "bond-disclosure-acquisition-v2"
     assert [row["message_code"] for row in document["records"]] == ["3247682", "3252249"]
     assert document["records"][1]["event_date"] == "2022-02-03"
     assert document["records"][1]["published_at"] == "2022-02-04T08:00:00+03:00"
+    assert document["records"][1]["first_available_at"] == "2022-02-04T05:00:00Z"
+    assert document["records"][1]["availability_gap"] is None
+    assert document["records"][1]["obligation_id"] == "synthetic-obligation:default-pilot"
     assert all(row["redistribution"] == "link-hash-only" for row in document["records"])
     assert all(capture.body not in first for capture in captures), "source bytes entered the manifest"
 
 
 def test_PublicationClockControlsVisibility() -> None:
-    """Never make an event visible from its economic date or grace-period boundary alone."""
+    """Require both publication and proven availability at the historical cutoff."""
 
     captures = Captures()
 
@@ -109,6 +116,47 @@ def test_PublicationClockControlsVisibility() -> None:
     assert labels(datetime(2022, 1, 20, 14, 59, tzinfo=UTC)) == ("technical_default",)
     assert labels(datetime(2022, 2, 3, 21, 0, tzinfo=UTC)) == ("technical_default",)
     assert labels(datetime(2022, 2, 4, 5, 0, tzinfo=UTC)) == ("technical_default", "default")
+
+
+def test_FirstAvailabilityPreventsArchiveBackfill() -> None:
+    """Exclude a late archive capture unless evidence proves it was available at the cutoff."""
+
+    technical = replace(
+        Captures()[0],
+        first_available_at=datetime(2022, 1, 21, 12, tzinfo=UTC),
+        first_availability_proof="Synthetic archive index timestamp.",
+    )
+    unknown = replace(
+        technical,
+        first_available_at=None,
+        first_availability_proof=None,
+        availability_gap="No historical availability evidence for this synthetic capture.",
+    )
+
+    before = datetime(2022, 1, 21, 11, 59, 59, tzinfo=UTC)
+    at_first_availability = datetime(2022, 1, 21, 12, tzinfo=UTC)
+
+    assert VisibleAt((technical,), before) == ()
+    assert VisibleAt((technical,), at_first_availability) == (technical,)
+    assert VisibleAt((unknown,), datetime(2026, 12, 15, 15, tzinfo=UTC)) == ()
+
+
+def test_RejectAmbiguousAvailabilityEvidence() -> None:
+    """Fail closed when historical availability has neither one proof nor one explicit gap."""
+
+    technical = Captures()[0]
+
+    with pytest.raises(ValueError, match="availability_gap"):
+        replace(technical, first_available_at=None, first_availability_proof=None, availability_gap=None)
+
+    with pytest.raises(ValueError, match="requires a first_available_at"):
+        replace(technical, first_available_at=None, availability_gap="Unknown")
+
+    with pytest.raises(ValueError, match="between publication and acquisition"):
+        replace(technical, first_available_at=datetime(2022, 1, 20, 14, 58, tzinfo=UTC))
+
+    with pytest.raises(ValueError, match="availability_gap belongs only"):
+        replace(technical, availability_gap="Conflicting gap")
 
 
 InvalidChange = Callable[[DisclosureCapture], DisclosureCapture]
@@ -161,6 +209,8 @@ def test_CorrectionRequiresDistinctPublicLink() -> None:
         event_id="technical-correction",
         message_code="3247683",
         published_at=datetime(2022, 1, 20, 18, 30, tzinfo=MSK),
+        first_available_at=datetime(2022, 1, 20, 15, 30, tzinfo=UTC),
+        first_availability_proof="Synthetic correction publication index timestamp.",
         body=b"<synthetic-correction>",
         supersedes_url=technical.source_url,
     )
@@ -174,8 +224,11 @@ def test_CorrectionRequiresDistinctPublicLink() -> None:
     with pytest.raises(ValueError, match="included predecessor"):
         BuildManifest((correction,))
 
-    with pytest.raises(ValueError, match="economic issue scope"):
+    with pytest.raises(ValueError, match="economic obligation scope"):
         BuildManifest((technical, replace(correction, economic_issuer="another-family")))
+
+    with pytest.raises(ValueError, match="economic obligation scope"):
+        BuildManifest((technical, replace(correction, obligation_id="another-obligation")))
 
     with pytest.raises(ValueError, match="published after"):
         BuildManifest((technical, replace(
@@ -188,6 +241,7 @@ def test_CorrectionRequiresDistinctPublicLink() -> None:
         event_id="another-correction",
         message_code="3247684",
         published_at=datetime(2022, 1, 20, 19, 0, tzinfo=MSK),
+        first_available_at=datetime(2022, 1, 20, 16, 0, tzinfo=UTC),
         body=b"<another-synthetic-correction>",
     )
 
