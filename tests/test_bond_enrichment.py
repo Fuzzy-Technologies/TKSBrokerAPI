@@ -445,6 +445,42 @@ def test_OrderBookCannotSwitchAliases(bond_api, aliases):
     assert row["next_coupon_amount"] == Decimal("40.64"), "Rejection of a quote erased independent evidence"
 
 
+@pytest.mark.parametrize("source, marker, reason", [
+    ("GetOrderBook", {"hasNext": True}, "missing_quote"),
+    ("GetOrderBook", {"nextCursor": "more"}, "missing_quote"),
+    ("GetOrderBook", {"isConsistent": False}, "missing_quote"),
+    ("GetOrderBook", {"partial": True}, "missing_quote"),
+    ("GetOrderBook", {"lastPriceTs": "invalid"}, "missing_quote"),
+    ("GetOrderBook", {"orderbookTs": "2026-12-14T24:00:00Z"}, "missing_quote"),
+    ("GetBondCoupons", {"isPartial": True}, "incomplete_coupon_schedule"),
+    ("listing", {"maturityDate": "2027-02-02T24:00:00Z"}, "unknown_maturity"),
+    ("listing", {"maturityDate": "2027-02-03X00:00:00Z"}, "unknown_maturity"),
+    ("listing", {"maturityDate": "2027-02-03T00:00:00.1234567890Z"}, "unknown_maturity"),
+])
+def test_IncompleteEvidenceCannotYield(bond_api, source, marker, reason):
+    """Keep independent observations without pricing partial pages or malformed redemption dates."""
+
+    broker, responses = bond_api
+    responses[_SHORT][source].update(marker)
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+
+    assert row["yield_to_maturity_pct"] is None and row["yield_to_maturity_pct_reason"] == reason, (
+        "A partial observation or malformed maturity supplied a usable YTM"
+    )
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available", "Sibling bond was lost"
+
+    if source == "GetOrderBook":
+        assert row["clean_price"] is None and row["next_coupon_amount"] == Decimal("40.64"), "Wrong price scope"
+
+    elif source == "GetBondCoupons":
+        assert row["clean_price"] == Decimal("992.20") and row["calendar"], "Independent observations were lost"
+        assert row["sumCoupons"] is None and row["sumLastCoupons"] is None, "A partial page supplied full totals"
+
+    else:
+        assert row["days_to_maturity"] is None, "Malformed maturity became a valid date"
+
+
 @pytest.mark.parametrize("defect", ["conflicting_uid", "cash_as_quote", "invalid_maturity", "missing_principal"])
 def test_UnusableEvidenceIsIsolatedToOneBond(bond_api, defect):
     """Reject inconsistent broker data without aborting another listing in the batch."""

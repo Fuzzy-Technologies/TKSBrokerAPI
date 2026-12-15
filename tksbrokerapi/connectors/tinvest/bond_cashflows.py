@@ -13,7 +13,11 @@ from tksbrokerapi.domain.money import Money
 from tksbrokerapi.TKSEnums import TKS_COUPON_TYPES, TKS_DATE_TIME_FORMAT
 
 _FIXED_TYPES = ("COUPON_TYPE_CONSTANT", "COUPON_TYPE_FIX")
-_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:[0-5]\d)", re.ASCII)
+# Reject 24:00 before fromisoformat can move an observation to the following day.
+_STAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?"
+    r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", re.ASCII,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,10 +64,23 @@ class _Event:
         }
 
 
-def _Record(value: object) -> Row:
+def _CompleteMessage(row: Row) -> bool:
+    """Reject explicit continuation, partial or inconsistent evidence before valuation."""
+
+    return (
+        row.get("hasNext", False) is False and row.get("partial", False) is False
+        and row.get("isPartial", False) is False and row.get("isConsistent", True) is True
+        and row.get("nextPageToken", "") == "" and row.get("nextCursor", "") == ""
+    )
+
+
+def _Record(value: object, *, envelope: bool = False) -> Row:
     """Do not treat an error envelope as a coupon or amount."""
 
-    if not isinstance(value, Mapping) or "error" in value or "code" in value:
+    if (
+        not isinstance(value, Mapping) or "error" in value or "code" in value
+        or (not envelope and not _CompleteMessage(value))
+    ):
         raise ValueError("invalid coupon evidence")
 
     return value
@@ -123,7 +140,7 @@ def DecodeCouponSchedule(
         return CouponSchedule(None, "missing_coupon_schedule", [])
 
     try:
-        page = _Record(payload)
+        page = _Record(payload, envelope=True)
         rows = page.get("events")
 
         if rows is None or rows == []:
@@ -145,6 +162,9 @@ def DecodeCouponSchedule(
 
     calendar = [event.CalendarRow() for event in events]
 
+    if not _CompleteMessage(page):
+        return CouponSchedule(None, "incomplete_coupon_schedule", calendar)
+
     if maturity is None:
         return CouponSchedule(None, "missing_maturity", calendar)
 
@@ -154,9 +174,7 @@ def DecodeCouponSchedule(
     future = [event for event in events if event.payment.date() > settlement]
 
     if (
-        page.get("hasNext", False) is not False
-        or any(page.get(key, "") != "" for key in ("nextPageToken", "nextCursor"))
-        or not future or future[0].start.date() > settlement or future[-1].payment.date() != maturity
+        not future or future[0].start.date() > settlement or future[-1].payment.date() != maturity
         or any(
             current.number != previous.number + 1 or current.start.date() != previous.end.date()
             for previous, current in pairwise(future)

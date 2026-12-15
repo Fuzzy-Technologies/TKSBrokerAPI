@@ -124,7 +124,10 @@ def test_UnusableFutureCashFlows(events, reason):
     assert len(result.calendar) == len(events), "Valid reported events disappeared"
 
 
-@pytest.mark.parametrize("marker", [{"hasNext": True}, {"nextPageToken": "more"}, {"nextCursor": "continue"}])
+@pytest.mark.parametrize("marker", [
+    {"hasNext": True}, {"nextPageToken": "more"}, {"nextCursor": "continue"},
+    {"partial": True}, {"isPartial": True}, {"isConsistent": False}, {"hasNext": 0},
+])
 def test_PartialEnvelope(marker):
     """A page marker invalidates even a plausible pair of coupons."""
 
@@ -145,10 +148,11 @@ def test_ConflictingIdentity(extra):
 @pytest.mark.parametrize("change", [
     {"figi": "BBG002PD3452"}, {"couponNumber": True}, {"couponPeriod": 0}, {"couponPeriod": 2 ** 31},
     {"couponDate": "2027-04-07"}, {"couponStartDate": "2026-10-07T00:00:00"},
+    {"couponDate": "2027-04-06T24:00:00Z"}, {"couponEndDate": "2027-04-06T24:00:00.000000001Z"},
     {"couponEndDate": "2026-10-07T00:00:00Z"}, {"fixDate": "2027-04-08T00:00:00Z"},
     {"payOneBond": {"currency": "rub", "units": "-1", "nano": 0}},
     {"payOneBond": {"currency": "rub", "units": "29", "nano": True}},
-    {"error": "failed"},
+    {"error": "failed"}, {"isPartial": True}, {"payOneBond": dict(_FIRST["payOneBond"], partial=True)},
 ])
 def test_InvalidOrForeignEvidence(change):
     """Never place malformed or unrelated data into either projection."""

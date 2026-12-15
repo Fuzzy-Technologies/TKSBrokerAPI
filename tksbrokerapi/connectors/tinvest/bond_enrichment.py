@@ -6,8 +6,12 @@ from decimal import Context, Decimal, localcontext
 from typing import Any, TypeGuard
 
 from tksbrokerapi.bond_pricing import PriceBond
-from tksbrokerapi.connectors.tinvest.bond_cashflows import DecodeCouponSchedule
-from tksbrokerapi.connectors.tinvest.mapping import _Count, _Timestamp, _Uid
+from tksbrokerapi.connectors.tinvest.bond_cashflows import (
+    DecodeCouponSchedule,
+    _CompleteMessage,
+    _Instant,
+)
+from tksbrokerapi.connectors.tinvest.mapping import _Count, _Uid
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Money, Quotation
 from tksbrokerapi.TKSEnums import TKS_REAL_EXCHANGES, TKS_TRADING_STATUSES
@@ -75,7 +79,7 @@ def MatchesBond(instrument: RawBond, evidence: RawBond) -> bool:
 def _ValidMessage(value: object) -> TypeGuard[RawBond]:
     """Never strip an error marker and export the remaining data as successful evidence."""
 
-    return isinstance(value, dict) and "code" not in value and "error" not in value
+    return isinstance(value, dict) and "code" not in value and "error" not in value and _CompleteMessage(value)
 
 
 def BondTradingFlags(instrument: RawBond, status: object) -> dict[str, bool | None]:
@@ -86,11 +90,7 @@ def BondTradingFlags(instrument: RawBond, status: object) -> dict[str, bool | No
     if isinstance(status, dict) and not MatchesBond(instrument, status):
         raise ValueError("trading status returned a different listing")
 
-    if (
-        not isinstance(status, dict) or not _ValidMessage(status)
-        or status.get("hasNext", False) is not False
-        or status.get("nextCursor", "") != "" or status.get("nextPageToken", "") != ""
-    ):
+    if not _ValidMessage(status):
         status = {}
 
     return {
@@ -161,16 +161,29 @@ def _Quote(row: RawBond, key: str, unit: str) -> Quotation | None:
         return None
 
 
+def _ValidBookTime(book: RawBond, field: str) -> bool:
+    """Keep optional timestamps optional, but never silently normalize malformed evidence."""
+
+    try:
+        if field in book:
+            _Instant(book, field)
+
+    except (ValueError, OverflowError):
+        return False
+
+    return True
+
+
 def _PriceFields(row: RawBond, instrument: RawBond, book: RawBond, nominal: Money | None) -> Quotation | None:
     """Keep the original percentage and money columns separate from the exact valuation."""
 
-    if not _ValidMessage(book) or not MatchesBond(instrument, book):
+    if not _ValidMessage(book) or not MatchesBond(instrument, book) or not _ValidBookTime(book, "orderbookTs"):
         book = {}
 
     prices = {}
 
     for name in ("limitUp", "limitDown", "lastPrice", "closePrice"):
-        quote = _Quote(book, name, "percent")
+        quote = _Quote(book, name, "percent") if _ValidBookTime(book, name + "Ts") else None
         if quote is not None and quote.value <= 0:
             quote = None
 
@@ -192,7 +205,8 @@ def _CouponTotals(row: RawBond, settlement: date, nominal: Money | None, accrued
     """Report only comparable cash. Deprecated ratios are opt-in and exclude principal."""
 
     currency = nominal.currency if nominal else None
-    calendar = row["calendar"]
+    # A partial page can supply calendar rows, but never totals for a whole issue.
+    calendar = [] if row["schedule_reason"] == "incomplete_coupon_schedule" else row["calendar"]
     comparable = bool(calendar and currency) and all(
         item["payOneBond"] is not None and item["payCurrency"].upper() == currency for item in calendar
     )
@@ -270,7 +284,7 @@ def EnrichBond(
     row["assume_entitled"] = assume_entitled
 
     try:
-        stamp = _Timestamp(instrument.get("maturityDate") or None)
+        stamp = _Instant(instrument, "maturityDate")
 
     except (ValueError, TypeError, OverflowError):
         stamp = None
