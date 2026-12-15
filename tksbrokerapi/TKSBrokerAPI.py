@@ -1030,6 +1030,9 @@ class TinkoffBrokerServer:
 
         request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
 
+        if url in READ_URLS and getattr(self, "_cli_account_read", False) is True:
+            request_options["auth"] = _KeepAccountBearer
+
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
@@ -5111,6 +5114,7 @@ class TinkoffBrokerServer:
 
         reader = _copy(self)
         del reader.accountId
+        reader._cli_account_read = True
         reader.retry = 0
         reader.moreDebug = False
 
@@ -5884,6 +5888,12 @@ class TinkoffBrokerServer:
         return view
 
 
+def _KeepAccountBearer(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    """Supply explicit Requests auth so .netrc cannot replace the CLI account token."""
+
+    return request
+
+
 def _AccountDetails(item: dict[str, str]) -> dict[str, str]:
     """Translate a listed account or the verified CLI row into report fields."""
 
@@ -5891,12 +5901,16 @@ def _AccountDetails(item: dict[str, str]) -> dict[str, str]:
     opened = item.get("openedDate")
     closed = item.get("closedDate")
 
+    # Check before isoparse drops sub-microsecond precision.
+    if closed and re.fullmatch(r"1970-01-01T00:00:00(?:\.0{1,9})?(?:Z|\+00:00)", closed):
+        closed = None
+
     return {
         "type": TKS_ACCOUNT_TYPES.get(kind, kind),
         "name": item["name"] if item.get("name") is not None else "—",
         "status": TKS_ACCOUNT_STATUSES.get(item["status"], item["status"]),
         "opened": isoparse(opened).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if opened else "—",
-        "closed": isoparse(closed).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if closed and closed != "1970-01-01T00:00:00Z" else "—",
+        "closed": isoparse(closed).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if closed else "—",
         "access": TKS_ACCESS_LEVELS.get(item["accessLevel"], item["accessLevel"]),
     }
 
@@ -6096,6 +6110,18 @@ class Args:
         return None
 
 
+class _AccountSelector(Action):
+    """Reject repeated IDs without echoing either value in the error."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        """Require one unambiguous account selector before constructing the client."""
+
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error("Specify --account-id only once.")
+
+        setattr(namespace, self.dest, values)
+
+
 class _OrderArguments(Action):
     """Preserve the original argument list and reject repeated trading options."""
 
@@ -6211,7 +6237,7 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
     parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox for all requests (requires a Sandbox token).")
     parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://developer.tbank.ru/invest/intro/intro/token")
-    parser.add_argument("--account-id", type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
+    parser.add_argument("--account-id", action=_AccountSelector, type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
 
     parser.add_argument("--ticker", "-t", type=str, help="Option: instrument's ticker, e.g. `IBM`, `YNDX`, `GOOGL` etc. Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR`.")
     parser.add_argument("--figi", "-f", type=str, help="Option: instrument's FIGI, e.g. `BBG006L8G4H1` (for `YNDX`).")
@@ -6442,6 +6468,7 @@ def _BindReadAccount(trader: TinkoffBrokerServer, args: Args | Namespace) -> dic
         raise AccountSelectionError(selection)
 
     trader.accountId = selection.account.account_id
+    trader._cli_account_read = True
 
     if selection.notice:
         print(selection.notice, file=sys.stderr)
@@ -6837,6 +6864,8 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader._UserInfo(show=True, only_files=False, selected=selected)
 
             elif args.account:
+                trader._cli_account_read = True
+
                 if args.output is not None:
                     trader.userAccountsFile = args.output
 

@@ -92,6 +92,53 @@ def test_OneAccessibleAccount(
     assert "Auto-selected" not in stdout.getvalue(), "notice contaminated the report"
 
 
+@pytest.mark.parametrize("command", ["--limits", "--accounts"])
+def test_KeepTokenAcrossReads(
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], command: str,
+) -> None:
+    """Ambient HTTP credentials must never replace the token that defines the directory."""
+
+    lookup = Mock(return_value=("ambient", "private"))
+    replies = [_Reply(_SINGLE), _Reply({"money": [], "blocked": [], "blockedGuarantee": []})]
+    send = Mock(side_effect=replies)
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lookup)
+    monkeypatch.setattr(requests.Session, "send", send)
+
+    assert _Run(monkeypatch, streams, command, "--sandbox", "--token", "explicit-fixture") == 0
+    expected = 1 if command == "--accounts" else 2
+    headers = [call.args[0].headers["Authorization"] for call in send.call_args_list]
+    assert headers == ["Bearer explicit-fixture"] * expected, "The selected token changed between requests"
+    lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("second", ["private-one", "private-two"])
+def test_RejectRepeatedSelector(
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], second: str,
+) -> None:
+    """An explicit selector must never be silently replaced before validation."""
+
+    client = Mock()
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", client)
+    args = ("--overview", "--account-id", "private-one", f"--account-id={second}")
+
+    assert _Run(monkeypatch, streams, *args) == 2, "Repeated account selector reached the dispatcher"
+    client.assert_not_called()
+    assert "--account-id" in streams[1].getvalue() and "private-" not in streams[1].getvalue(), "Unsafe parser error"
+
+
+@pytest.mark.parametrize(("closed", "expected"), [
+    ("1970-01-01T00:00:00.0Z", "—"), ("1970-01-01T00:00:00.000000000+00:00", "—"),
+    ("1970-01-01T00:00:00.000000001Z", "1970-01-01 00:00:00"),
+    ("2026-03-01T00:00:00Z", "2026-03-01 00:00:00"),
+])
+def test_ReportedClosureMatchesDiscovery(closed: str, expected: str) -> None:
+    """Only the exact epoch sentinel denotes an absent close, including fractional zeros."""
+
+    details = broker._AccountDetails(dict(_READ if expected == "—" else _CLOSED, closedDate=closed))
+
+    assert details["closed"] == expected, "The report lost a closure or presented an unset date as real"
+
+
 @pytest.mark.parametrize(("configured", "explicit", "expected"), [
     (None, None, "native-101"), ("native-202", None, "native-202"), ("native-202", "native-101", "native-101"),
 ])
