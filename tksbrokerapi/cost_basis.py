@@ -141,14 +141,20 @@ class BasisConversion:
 
 
 def _Amount(value: object) -> bool:
+    """Return whether ``value`` is a finite decimal amount."""
+
     return isinstance(value, Decimal) and value.is_finite()
 
 
 def _ExactContext() -> Context:
+    """Create the high-precision decimal context used for exact evidence math."""
+
     return Context(prec=80, traps=[Inexact, InvalidOperation, Overflow])
 
 
 def _Sum(values: Iterable[Decimal]) -> Decimal:
+    """Sum decimal evidence under the module's exact arithmetic context."""
+
     context = _ExactContext()
     result = Decimal(0)
     for value in values:
@@ -157,21 +163,29 @@ def _Sum(values: Iterable[Decimal]) -> Decimal:
 
 
 def _Currency(value: str) -> bool:
+    """Return whether ``value`` is a normalized three-letter currency code."""
+
     return isinstance(value, str) and len(value) == 3 and value.isascii() and value.isalpha() and value.isupper()
 
 
 def _UTC(value: datetime) -> datetime:
+    """Normalize an offset-aware timestamp to UTC or reject ambiguous time."""
+
     if not isinstance(value, datetime) or value.utcoffset() is None:
         raise UnresolvedBasis("basis timestamps must include an offset")
     return value.astimezone(UTC)
 
 
 def _CheckQuantum(value: Decimal) -> None:
+    """Require a positive decimal power of ten as the currency quantum."""
+
     if not _Amount(value) or value <= 0 or value.normalize().as_tuple().digits != (1,):
         raise ValueError("currency quantum must be a positive decimal power of ten")
 
 
 def _MinorUnits(value: Decimal, quantum: Decimal) -> int:
+    """Convert a nonnegative amount to exact integer minor units."""
+
     if not _Amount(value) or value < 0:
         raise ValueError("basis components must be finite and nonnegative")
     integral = _ExactContext().divide(value, quantum)
@@ -196,6 +210,8 @@ def _Apportion(value: Decimal, weights: tuple[int, ...], quantum: Decimal) -> tu
 
 
 def _Take(value: Decimal, units: int, total_units: int, quantum: Decimal) -> tuple[Decimal, Decimal]:
+    """Split an amount between selected and remaining instrument units."""
+
     selected, remaining = _Apportion(value, (units, total_units - units), quantum)
     return selected, remaining
 
@@ -203,6 +219,8 @@ def _Take(value: Decimal, units: int, total_units: int, quantum: Decimal) -> tup
 def _SplitReceipt(
     receipt: AllocatedReceipt, units: int, total_units: int, quantum: Decimal,
 ) -> tuple[AllocatedReceipt, AllocatedReceipt]:
+    """Split one allocated receipt between selected and remaining units."""
+
     income, other_income = _Take(receipt.income, units, total_units, quantum)
     principal, other_principal = _Take(receipt.returned_principal, units, total_units, quantum)
     return replace(receipt, income=income, returned_principal=principal), replace(
@@ -211,6 +229,8 @@ def _SplitReceipt(
 
 
 def _SplitSlice(row: BasisSlice, units: int, quantum: Decimal) -> tuple[BasisSlice, BasisSlice | None]:
+    """Take exact units from one basis slice and preserve any remainder."""
+
     if type(units) is not int or not 0 < units <= row.units:
         raise ValueError("slice selection requires available positive units")
     if units == row.units:
@@ -235,6 +255,8 @@ def _SplitSlice(row: BasisSlice, units: int, quantum: Decimal) -> tuple[BasisSli
 
 
 def _UnitSelection(slices: tuple[BasisSlice, ...], units: int, method: BasisMethod) -> tuple[int, ...]:
+    """Choose unit counts from each slice according to the basis method."""
+
     if method is BasisMethod.FIFO:
         left, selected = units, []
         for row in slices:
@@ -261,6 +283,8 @@ def _UnitSelection(slices: tuple[BasisSlice, ...], units: int, method: BasisMeth
 def _AllocateSlices(
     slices: tuple[BasisSlice, ...], units: int, method: BasisMethod, quantum: Decimal,
 ) -> tuple[tuple[BasisSlice, ...], tuple[BasisSlice, ...]]:
+    """Allocate selected units and return immutable selected and remaining slices."""
+
     available = sum(row.units for row in slices)
     if type(units) is not int or units <= 0:
         raise ValueError("exit units must be a positive integer")
@@ -298,6 +322,8 @@ def _ReceiptComponent(
     remaining_eligible: tuple[int, ...],
     quantum: Decimal,
 ) -> tuple[tuple[Decimal, ...], tuple[Decimal, ...]]:
+    """Distribute one receipt component across selected and remaining layers."""
+
     total = _Sum(getattr(item, name) for item in evidence if item is not None)
     chosen, left = _Take(total, chosen_total, eligible_total, quantum) if chosen_total else (Decimal(0), total)
     return _Distribute(chosen, selected_eligible, quantum), _Distribute(left, remaining_eligible, quantum)
@@ -311,6 +337,8 @@ def _AllocateAverage(
     remaining_counts = tuple(row.units - count for row, count in zip(slices, counts, strict=True))
 
     def components(name: str) -> tuple[tuple[Decimal, ...], tuple[Decimal, ...]]:
+        """Pool and redistribute one native-cost component by selected units."""
+
         total = _Sum(getattr(row, name) for row in slices)
         selected_total, remaining_total = _Take(total, units, available, quantum)
         return _Distribute(selected_total, counts, quantum), _Distribute(remaining_total, remaining_counts, quantum)
@@ -376,6 +404,8 @@ def _AllocateAverage(
 
 
 def _Totals(slices: tuple[BasisSlice, ...]) -> BasisTotals:
+    """Sum native basis and receipt components for a slice collection."""
+
     receipts = tuple(receipt for row in slices for receipt in row.receipts)
     return BasisTotals(
         sum(row.units for row in slices), _Sum(row.clean_cost for row in slices),
@@ -385,6 +415,8 @@ def _Totals(slices: tuple[BasisSlice, ...]) -> BasisTotals:
 
 
 def _CheckReceipt(receipt: CashReceipt, ledger: Ledger, instrument_id: str, currency: str) -> CashReceipt:
+    """Validate and normalize receipt evidence against the ledger scope."""
+
     if not isinstance(receipt, CashReceipt) or receipt.account_id != ledger.account_id:
         raise UnresolvedBasis("receipt does not belong to this account")
     if receipt.instrument_id != instrument_id or receipt.currency != currency:
@@ -405,6 +437,8 @@ def _CheckReceipt(receipt: CashReceipt, ledger: Ledger, instrument_id: str, curr
 def _AttachReceipt(
     slices: tuple[BasisSlice, ...], receipt: CashReceipt, quantum: Decimal,
 ) -> tuple[BasisSlice, ...]:
+    """Attach one receipt to held slices using exact unit apportionment."""
+
     if not slices:
         raise UnresolvedBasis("a receipt has no attributable held units")
     weights = tuple(row.units for row in slices)
@@ -422,6 +456,8 @@ def _AttachReceipt(
 def _BuySlice(
     movement: Movement, fee: Decimal, fee_source_ids: tuple[str, ...], quantum: Decimal,
 ) -> BasisSlice:
+    """Build one validated acquisition slice from a reconciled buy movement."""
+
     row = BasisSlice(
         movement.posting.event_key, movement.posting.occurred_at, movement.source_ids,
         movement.posting.units, movement.clean.copy_abs(), fee, fee_source_ids,
@@ -610,6 +646,8 @@ def ConvertCostBasis(
     missing: set[tuple[str, str, date]] = set()
 
     def rate(at: datetime) -> Decimal | None:
+        """Resolve one direct dated FX rate and record unavailable evidence."""
+
         if allocation.currency == target_currency:
             return Decimal(1)
         key = (allocation.currency, target_currency, at.date())
