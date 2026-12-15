@@ -61,6 +61,8 @@ class Posting:
     units: int = 0
     accrued_interest: Decimal = Decimal(0)
     accrued_in_payment: bool | None = None
+    instrument_namespace: str | None = None
+    instrument_aliases: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,6 +274,31 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
     _CheckIdentity(posting.instrument_id, "instrument")
     _CheckIdentity(posting.operation_id, "source")
     _CheckCurrency(posting.currency)
+
+    if type(posting.instrument_aliases) is not tuple:
+        raise UnresolvedHistory("instrument aliases must be immutable")
+
+    if posting.instrument_namespace is None:
+        if posting.instrument_aliases:
+            raise UnresolvedHistory("instrument aliases require a primary namespace")
+
+    else:
+        _CheckIdentity(posting.instrument_namespace, "instrument namespace")
+
+        namespaces = {posting.instrument_namespace}
+
+        for alias in posting.instrument_aliases:
+            if not isinstance(alias, tuple) or len(alias) != 2:
+                raise UnresolvedHistory("invalid instrument alias")
+
+            namespace, value = alias
+            _CheckIdentity(namespace, "instrument alias namespace")
+            _CheckIdentity(value, "instrument alias")
+
+            if namespace in namespaces:
+                raise UnresolvedHistory("instrument identifier namespaces must be unique")
+
+            namespaces.add(namespace)
 
     if not isinstance(posting.kind, PostingKind) or not _Amount(posting.payment):
         raise ValueError("a posted movement requires a kind and a finite signed payment")
