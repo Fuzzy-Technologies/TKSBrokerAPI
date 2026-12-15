@@ -4,6 +4,8 @@ The adapter owns I/O. It claims one attempt, requests a full baseline and
 reports the reconciler's decision. No arbitrary broker action can be replayed.
 """
 
+from __future__ import annotations
+
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
