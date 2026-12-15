@@ -46,7 +46,10 @@ def _Controls(result: Mapping[str, object]) -> dict[str, DecisionResult]:
     if not isinstance(controls, Mapping):
         raise TypeError("Missing comparison controls")
 
-    if any(not isinstance(name, str) or not isinstance(value, DecisionResult) for name, value in controls.items()):
+    if (
+        any(not isinstance(name, str) or not isinstance(value, DecisionResult) for name, value in controls.items())
+        or any(name not in controls for name in _EXTRA)
+    ):
         raise TypeError("Invalid comparison controls")
 
     return dict(controls)

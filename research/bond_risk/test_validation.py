@@ -242,6 +242,28 @@ def test_MalformedCandidateContractRejected(result):
         Freeze(_INPUTS, 2020, _TRAIN, compare=Mock(return_value=result))
 
 
+def test_IncompleteCandidateControlsFailBeforeReadingValues():
+    """Validate every required control name before consuming one candidate value."""
+
+    class Candidate:
+        reads = 0
+
+        @property
+        def comparable(self):
+            """Record an observable value read without making it fail independently."""
+
+            Candidate.reads += 1
+
+            return 0.5
+
+    result = {"controls": {"hierarchy": Candidate()}}
+
+    with pytest.raises(TypeError, match="comparison controls"):
+        Freeze(_INPUTS, 2020, _TRAIN, compare=Mock(return_value=result))
+
+    assert Candidate.reads == 0, "An incomplete callback was partially consumed"
+
+
 def test_DiscriminationGroupsTies():
     """Hand-check a positive, a tied pair and a negative in descending score order."""
 
