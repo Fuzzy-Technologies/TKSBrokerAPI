@@ -3,7 +3,12 @@
 import os
 import re
 import subprocess
+import sys
+import tarfile
+import zipfile
 from collections.abc import Callable
+from email.message import Message
+from email.parser import BytesParser
 from importlib.metadata import PackageNotFoundError, metadata
 from pathlib import Path
 
@@ -90,6 +95,84 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
     return revision
 
 
+def _ArchiveMetadata(path: Path) -> tuple[Message, str]:
+    """Read the single core-metadata record from a wheel or source archive."""
+
+    if path.suffix == ".whl":
+        with zipfile.ZipFile(path) as archive:
+            names = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+
+            if len(names) != 1:
+                raise ValueError(f"Expected one METADATA record in {path.name}")
+
+            content = archive.read(names[0])
+
+    elif path.name.endswith(".tar.gz"):
+        with tarfile.open(path, "r:gz") as archive:
+            members = [member for member in archive.getmembers() if member.name.count("/") == 1
+                       and member.name.endswith("/PKG-INFO") and member.isfile()]
+
+            if len(members) != 1:
+                raise ValueError(f"Expected one root PKG-INFO record in {path.name}")
+
+            stream = archive.extractfile(members[0])
+
+            if stream is None:
+                raise ValueError(f"Cannot read PKG-INFO from {path.name}")
+
+            content = stream.read()
+
+    else:
+        raise ValueError(f"Unsupported distribution archive: {path.name}")
+
+    parts = re.split(br"\r?\n\r?\n", content, maxsplit=1)
+
+    if len(parts) != 2:
+        raise ValueError(f"Package metadata has no description in {path.name}")
+
+    try:
+        description = parts[1].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"Package description is not UTF-8 in {path.name}") from error
+
+    return BytesParser().parsebytes(parts[0] + b"\n\n", headersonly=True), description
+
+
+def CheckArchives(paths: list[Path], expected_revision: str) -> tuple[str, str]:
+    """Require wheel and sdist metadata to identify the selected source commit identically."""
+
+    if not re.fullmatch(r"[a-f0-9]{40}", expected_revision) or len(paths) != 2:
+        raise ValueError("Expected one full source revision and exactly two distribution archives")
+
+    records = []
+
+    for path in paths:
+        fields, description = _ArchiveMetadata(path)
+        urls = fields.get_all("Project-URL", [])
+        homepage, = [value.removeprefix("Homepage, ") for value in urls if value.startswith("Homepage, ")]
+
+        if (
+            fields.get("Name", "").casefold() != "tksbrokerapi" or not fields.get("Version")
+            or fields.get("Description-Content-Type") != "text/markdown"
+        ):
+            raise ValueError(f"Incomplete package metadata in {path.name}")
+
+        revision = CheckLinks(
+            homepage, description,
+            lambda selected, name: (ROOT / name).read_bytes() if selected == expected_revision else b"",
+        )
+
+        if revision != expected_revision:
+            raise ValueError(f"{path.name} does not identify the selected source revision")
+
+        records.append((fields["Version"], description, tuple(urls)))
+
+    if records[0] != records[1]:
+        raise ValueError("Wheel and source archive documentation metadata differ")
+
+    return records[0][0], expected_revision
+
+
 def Main() -> None:
     """Use installed distribution metadata without importing the client or contacting the broker."""
 
@@ -109,4 +192,16 @@ def Main() -> None:
 
 
 if __name__ == "__main__":
-    Main()
+    if len(sys.argv) > 1:
+        if len(sys.argv) != 5 or sys.argv[1] != "--archives":
+            raise SystemExit("Usage: CheckPackageDocs.py --archives REVISION WHEEL SDIST")
+
+        try:
+            version, revision = CheckArchives([Path(name) for name in sys.argv[3:]], sys.argv[2])
+        except (ValueError, KeyError, OSError) as error:
+            raise SystemExit(str(error)) from None
+
+        print(f"Verified both {version} distributions at documentation revision {revision}")
+
+    else:
+        Main()

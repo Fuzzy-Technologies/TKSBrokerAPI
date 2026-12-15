@@ -69,8 +69,10 @@ jobs:
       - name: Build once and validate metadata
         run: |
           test ! -e dist
-          python -m build --sdist --wheel
+          source_revision=$(git rev-parse HEAD)
+          TKS_SOURCE_REVISION="$source_revision" python -m build --sdist --wheel
           python -m twine check dist/*
+          python -I tools/CheckPackageDocs.py --archives "$source_revision" dist/*
       - name: Identify both distributions and the checked-out revision
         id: metadata
         shell: bash

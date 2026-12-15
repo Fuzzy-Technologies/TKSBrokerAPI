@@ -3,6 +3,7 @@
 import re
 import runpy
 import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -11,16 +12,35 @@ from types import SimpleNamespace
 import CheckPackageDocs as docs
 import pytest
 
+REVISION = "a" * 40
+
+
+def ArchiveMetadata(version: str, revision: str = REVISION) -> str:
+    """Create the package fields that a source archive must preserve verbatim."""
+
+    source = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI"
+    card = (Path(__file__).resolve().parents[1] / "PACKAGE_README.md").read_text(encoding="utf-8")
+
+    return (
+        f"Name: tksbrokerapi\nVersion: {version}\nDescription-Content-Type: text/markdown\n"
+        f"Project-URL: Homepage, {source}/blob/{revision}/README.md\n"
+        f"Project-URL: Source, {source}\nProject-URL: Releases, {source}/releases\n\n"
+        + card.replace("@SOURCE_REVISION@", revision)
+    )
+
 
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     """Run the actual packaging hook in a clean source tree with a recording backend."""
 
     shutil.copyfile(Path(__file__).resolve().parents[1] / "setup.py", tmp_path / "setup.py")
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "PACKAGE_README.md", tmp_path / "PACKAGE_README.md")
     (tmp_path / "tksbrokerapi").mkdir()
     (tmp_path / "tksbrokerapi" / "_version.py").write_text('__version__ = "2.0"', encoding="utf-8")
     monkeypatch.delenv("GITHUB_REF", raising=False)
     monkeypatch.delenv("GITHUB_RUN_NUMBER", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setenv("TKS_SOURCE_REVISION", REVISION)
     monkeypatch.chdir(tmp_path)
     recorded = {}
     monkeypatch.setitem(sys.modules, "setuptools", SimpleNamespace(setup=recorded.update))
@@ -33,6 +53,8 @@ def checkout(tmp_path, monkeypatch):
         assert Path(".version").read_text().strip() == version, "Container and package versions diverged"
 
         return version
+
+    Build.recorded = recorded
 
     return Build
 
@@ -51,7 +73,7 @@ def test_SourceArchivePreservesBuildNumber(checkout, monkeypatch, ref, expected)
     monkeypatch.setenv("GITHUB_REF", ref)
     monkeypatch.setenv("GITHUB_RUN_NUMBER", "81")
     assert checkout() == expected, "The CI version suffix or offset changed"
-    Path("PKG-INFO").write_text(f"Name: tksbrokerapi\nVersion: {expected}\n", encoding="utf-8")
+    Path("PKG-INFO").write_text(ArchiveMetadata(expected), encoding="utf-8")
     monkeypatch.setenv("GITHUB_RUN_NUMBER", "100")
     assert checkout() == expected, "A later job changed the version in the source archive"
     monkeypatch.delenv("GITHUB_REF")
@@ -75,7 +97,7 @@ def test_RejectExecutableVersionSource(checkout):
 def test_RejectInconsistentArchiveVersions(checkout, version):
     """Detect an accidental mixture of two releases or ambiguous archive metadata."""
 
-    Path("PKG-INFO").write_text(f"Name: tksbrokerapi\nVersion: {version}\n", encoding="utf-8")
+    Path("PKG-INFO").write_text(ArchiveMetadata(version), encoding="utf-8")
 
     with pytest.raises(ValueError):
         checkout()
@@ -85,8 +107,11 @@ def test_DevelopmentProjectLinks() -> None:
     """Check links in the proposed source tree even in shallow CI checkouts."""
 
     project = tomllib.loads((docs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    homepage = f"https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/{REVISION}/README.md"
+    assert {"readme", "urls"} <= set(project["dynamic"]), "Static metadata cannot bind the eventual squash commit"
     docs.CheckLinks(
-        project["urls"]["Homepage"], project["readme"]["text"], lambda _, path: (docs.ROOT / path).read_bytes(),
+        homepage, card, lambda _, path: (docs.ROOT / path).read_bytes(),
     )
 
 
@@ -98,8 +123,7 @@ def test_DevelopmentProjectLinks() -> None:
 def test_PinnedGuideRequiresAnActiveLink(path: str, replacement: bytes) -> None:
     """Reject missing targets, examples, comments and images masquerading as navigation links."""
 
-    project = tomllib.loads((docs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    homepage = project["urls"]["Homepage"]
+    homepage = f"https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/{REVISION}/README.md"
 
     def Read(revision: str, name: str) -> bytes:
         """Serve the old migration link only from the revision advertised by the installed package."""
@@ -116,4 +140,105 @@ def test_PinnedGuideRequiresAnActiveLink(path: str, replacement: bytes) -> None:
         return content
 
     with pytest.raises(ValueError, match=path + " -> "):
-        docs.CheckLinks(homepage, project["readme"]["text"], Read)
+        card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace(
+            "@SOURCE_REVISION@", REVISION,
+        )
+        docs.CheckLinks(homepage, card, Read)
+
+
+def test_BuildRendersOneSelectedRevision(checkout):
+    """Bind every package-owned link to the same explicit source commit."""
+
+    checkout()
+    recorded = checkout.recorded
+    card = recorded["long_description"]
+    urls = recorded["project_urls"]
+
+    assert "@SOURCE_REVISION@" not in card, "The distribution retained the source placeholder"
+    assert set(re.findall(r"/[a-f0-9]{40}/", card)) == {f"/{REVISION}/"}, "Package links diverged"
+    assert urls["Homepage"].endswith(f"/{REVISION}/README.md"), "Homepage did not use the build revision"
+
+
+def test_SourceArchivePreservesDocumentationRevision(checkout, monkeypatch):
+    """A wheel rebuilt without Git must retain the sdist's reviewed documentation pin."""
+
+    archive_revision = "b" * 40
+    Path("PKG-INFO").write_text(ArchiveMetadata("2.0.dev281", archive_revision), encoding="utf-8")
+    monkeypatch.setenv("TKS_SOURCE_REVISION", "c" * 40)
+    checkout()
+
+    assert archive_revision in checkout.recorded["long_description"], "The sdist documentation pin changed"
+    assert checkout.recorded["project_urls"]["Homepage"].endswith(
+        f"/{archive_revision}/README.md",
+    ), "The sdist homepage changed"
+
+
+@pytest.mark.parametrize("revision", ["", "abc", "A" * 40, "g" * 40, "a" * 41])
+def test_RejectInvalidSourceRevision(checkout, monkeypatch, revision):
+    """Do not build mutable or abbreviated documentation links."""
+
+    monkeypatch.setenv("TKS_SOURCE_REVISION", revision)
+
+    with pytest.raises(ValueError, match="full lowercase Git SHA"):
+        checkout()
+
+
+def test_CIBuildRequiresExplicitSourceRevision(checkout, monkeypatch):
+    """CI cannot silently infer provenance when its selected checkout is part of the release gate."""
+
+    monkeypatch.delenv("TKS_SOURCE_REVISION")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    with pytest.raises(ValueError, match="CI builds must set"):
+        checkout()
+
+
+def test_RejectRevisionThatDiffersFromCheckout(checkout, monkeypatch):
+    """An explicit revision cannot describe another commit when a Git checkout is available."""
+
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", "user.name", "Documentation Test"], check=True)
+    subprocess.run(["git", "config", "user.email", "docs@example.invalid"], check=True)
+    subprocess.run(["git", "add", "setup.py", "PACKAGE_README.md", "tksbrokerapi/_version.py"], check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+    monkeypatch.setenv("TKS_SOURCE_REVISION", REVISION)
+
+    with pytest.raises(ValueError, match="does not match"):
+        checkout()
+
+
+def test_RejectTrackedChangesAfterRevisionSelection(checkout, monkeypatch):
+    """Do not advertise committed guides while packaging different tracked contents."""
+
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", "user.name", "Documentation Test"], check=True)
+    subprocess.run(["git", "config", "user.email", "docs@example.invalid"], check=True)
+    subprocess.run(["git", "add", "setup.py", "PACKAGE_README.md", "tksbrokerapi/_version.py"], check=True)
+    subprocess.run(["git", "commit", "-qm", "fixture"], check=True)
+    revision = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, check=True, text=True).stdout.strip()
+    monkeypatch.setenv("TKS_SOURCE_REVISION", revision)
+    Path("PACKAGE_README.md").write_text("changed", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must be committed"):
+        checkout()
+
+
+@pytest.mark.parametrize("damage", ["moving", "mixed", "duplicate"])
+def test_RejectAmbiguousArchiveDocumentation(checkout, damage):
+    """An sdist cannot replace or mix the immutable metadata selected by its source build."""
+
+    metadata = ArchiveMetadata("2.0.dev281")
+
+    if damage == "moving":
+        metadata = metadata.replace(f"blob/{REVISION}", "blob/develop", 1)
+    elif damage == "mixed":
+        metadata = metadata.replace(REVISION, "b" * 40, 1)
+    else:
+        metadata = metadata.replace(
+            "Project-URL: Homepage, ", "Project-URL: Homepage, https://example.invalid\nProject-URL: Homepage, ",
+        )
+
+    Path("PKG-INFO").write_text(metadata, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="[Pp]ackage URLs|project URLs|documentation links"):
+        checkout()
