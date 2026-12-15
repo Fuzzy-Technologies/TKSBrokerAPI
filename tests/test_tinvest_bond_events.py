@@ -1,8 +1,8 @@
 """Offline T-Invest bond evidence decoding and cash-flow reconciliation."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal
 
 import pytest
@@ -369,6 +369,96 @@ def test_DispatchedEvidenceOutsideWindowFailsClosed():
 
     with connector, pytest.raises(ValueError, match="outside the requested scope"):
         ReadBondCoupons(connector, _Window())
+
+
+@pytest.mark.parametrize(("route", "field", "row", "read"), [
+    ("GetBondCoupons", "couponDate", _Coupon("2027-06-01", "30"), ReadBondCoupons),
+    ("GetBondEvents", "eventDate", _Event("EVENT_TYPE_CPN", "C", "2027-06-01", "30"), ReadBondEvents),
+    ("GetAccruedInterests", "date", _Accrued("2027-06-01", "1.50"), ReadAccruedInterests),
+])
+def test_OneNanosecondBeyondWindowRejected(
+    route: str, field: str, row: Mapping[str, object], read: Callable[[ConnectorSession, BondEvidenceWindow], object],
+) -> None:
+    """A row just beyond the inclusive endpoint must never round into the window."""
+
+    collection = "accruedInterests" if route == "GetAccruedInterests" else "events"
+    outside = {**row, field: "2027-06-01T00:00:00.000000001Z"}
+    transport = RecordingTransport({route: {collection: [outside]}})
+    _, connector = _Open(transport)
+
+    with connector, pytest.raises(ValueError, match=field):
+        read(connector, _Window())
+
+    assert len(transport.calls) == transport.closed == 1, "Invalid precision must not cause a retry or leak"
+
+
+class _RepeatedHour(tzinfo):
+    """Model the two offsets of a repeated hour without a system timezone database."""
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        """Only the second occurrence is at UTC offset zero."""
+
+        return timedelta(0) if dt is not None and dt.fold else timedelta(hours=1)
+
+
+def test_AdjacentWindowsShareOneZeroOffsetInstant() -> None:
+    """The same wire boundary must merge across equivalent UTC representations."""
+
+    left, right = _AdjacentWindows()
+    repeated = left.end_at.replace(tzinfo=_RepeatedHour(), fold=1)
+    alternatives = (
+        (replace(left, end_at=repeated), right),
+        (left, replace(right, start_at=repeated)),
+    )
+
+    for first, second in alternatives:
+        assert first.Body()["to"] == second.Body()["from"], "the shared request boundary moved"
+        assert MergeBondEventWindows((first, second), ((), ())) == (), "equivalent UTC endpoints split replay"
+
+    with pytest.raises(ValueError, match="UTC"):
+        replace(right, start_at=repeated.replace(fold=0))
+
+
+@pytest.mark.parametrize("stamp", [
+    "2027-03-01T12:00:00.1234561Z",
+    "2027-03-01T12:00:00.12345601+00:00",
+    "2027-03-01T12:00:00.123456001Z",
+    "2027-03-01T12:00:00.1234560000Z",
+    "2027-03-01T12:00:00+01:00",
+    "2027-02-29T12:00:00Z",
+    "2027-03-01T24:00:00Z",
+    "2027-03-01T24:00:00.000000000+00:00",
+])
+def test_RejectLossyIssuerRevision(stamp: str) -> None:
+    """A finer payment revision must fail before it can collapse into the earlier report."""
+
+    event = _Event("EVENT_TYPE_CPN", "C", "2027-03-01", "30")
+    original = {**event, "realPayDate": "2027-03-01T12:00:00.123456Z"}
+    revision = {**event, "realPayDate": stamp}
+
+    with pytest.raises(ValueError, match="realPayDate"):
+        DecodeBondEvents({"events": [original, revision]}, instrument_id=_ID)
+
+
+def test_ExactPaddedBoundariesPreserveIssuerRevisions() -> None:
+    """Deduplicate equivalent UTC spellings and retain changes of one microsecond."""
+
+    event = _Event("EVENT_TYPE_CPN", "C", "2027-03-01", "30")
+    original = {**event, "realPayDate": "2027-03-01T12:00:00.123456Z"}
+    repeated = {
+        **event, "eventDate": "2027-03-01T00:00:00.000000000Z",
+        "realPayDate": "2027-03-01T12:00:00.1234560+00:00",
+    }
+    revised = {**event, "realPayDate": "2027-03-01T12:00:00.12345700Z"}
+    pages = tuple(
+        DecodeBondEvents({"events": rows}, instrument_id=_UID, accepted_ids=(_ID,))
+        for rows in ([original], [repeated, revised])
+    )
+    merged = MergeBondEventWindows(_AdjacentWindows(), pages)
+    assert tuple(row.actual_payment_at for row in merged) == (
+        datetime(2027, 3, 1, 12, 0, 0, 123456, tzinfo=UTC),
+        datetime(2027, 3, 1, 12, 0, 0, 123457, tzinfo=UTC),
+    ), "Replay must retain both distinct payment instants without duplicating the shared endpoint"
 
 
 def test_AdjacentClosedWindowsDeduplicateEqualBoundaryRowsAndSortReplay():

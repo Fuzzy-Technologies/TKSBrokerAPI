@@ -12,6 +12,7 @@ conversions, execution states and conflicts in the returned evidence rather
 than silently turning them into projected payments.
 """
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -40,7 +41,10 @@ _COUPONS_ROUTE = _PREFIX + "GetBondCoupons"
 _EVENTS_ROUTE = _PREFIX + "GetBondEvents"
 _ACCRUED_ROUTE = _PREFIX + "GetAccruedInterests"
 _WIRE_IDENTIFIERS = frozenset({"figi", "instrument_uid"})
-
+_UTC_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6}0{0,3})?(?:Z|[+-]00:00)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +83,10 @@ class BondEvidenceWindow:
         for value in (self.start_at, self.end_at):
             if not isinstance(value, datetime) or value.utcoffset() != timedelta(0):
                 raise ValueError("bond evidence window must use aware UTC timestamps")
+
+        # A zero-offset repeated hour can compare unequal to the same wire instant in UTC.
+        object.__setattr__(self, "start_at", self.start_at.astimezone(UTC))
+        object.__setattr__(self, "end_at", self.end_at.astimezone(UTC))
 
         if self.start_at >= self.end_at:
             raise ValueError("bond evidence window must have positive duration")
@@ -262,7 +270,7 @@ def _Count(row: Row, field: str, *, required: bool = False) -> int | None:
 
 
 def _Timestamp(row: Row, field: str, *, required: bool = False) -> datetime | None:
-    """Parse an explicit UTC provider instant without local-time truncation."""
+    """Keep only UTC instants exactly representable at microsecond precision."""
 
     value = row.get(field)
 
@@ -272,16 +280,15 @@ def _Timestamp(row: Row, field: str, *, required: bool = False) -> datetime | No
     if not isinstance(value, str):
         raise TypeError(f"invalid T-Invest {field}")
 
-    try:
-        stamp = datetime.fromisoformat(value)
+    # fromisoformat truncates fractional digits, which can move a row across a closed boundary.
+    if _UTC_TIMESTAMP.fullmatch(value):
+        try:
+            return datetime.fromisoformat(value).astimezone(UTC)
 
-    except ValueError as error:
-        raise ValueError(f"invalid T-Invest {field}") from error
+        except ValueError:
+            pass
 
-    if stamp.tzinfo is None or stamp.utcoffset() != UTC.utcoffset(stamp):
-        raise ValueError(f"T-Invest {field} must be UTC")
-
-    return stamp.astimezone(UTC)
+    raise ValueError(f"T-Invest {field} requires an exact UTC timestamp at microsecond precision or coarser")
 
 
 def _Decimal(row: Row, field: str, *, required: bool = False) -> Decimal | None:
