@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from threading import Event
 from unittest.mock import Mock, call
 
@@ -119,7 +119,9 @@ def test_ValidateProtectionBeforeEntry(change):
 @pytest.mark.parametrize(("reply", "protection", "covered"), [
     (Receipt("guard", "A", False), ProtectionStatus.REJECTED, 0),
     (TimeoutError("lost stop reply"), ProtectionStatus.UNKNOWN, 0),
+    (ValueError("invalid stop reply"), ProtectionStatus.UNKNOWN, 0),
     (Receipt("guard", "B", True, "wrong-instrument"), ProtectionStatus.UNKNOWN, 0),
+    (Receipt("guard", "A", True, " padded "), ProtectionStatus.UNKNOWN, 0),
     (Receipt("guard", "A", True, "working-stop"), ProtectionStatus.ACCEPTED, 1),
 ])
 def test_PartialFillStopsBatchBeforeNextInstrument(reply, protection, covered):
@@ -141,8 +143,11 @@ def test_PartialFillStopsBatchBeforeNextInstrument(reply, protection, covered):
 
 
 @pytest.mark.parametrize("reply", [
-    TimeoutError("lost reply"), None, replace(FILL, filled_lots=4), replace(FILL, filled_lots=True),
-    replace(FILL, request_id="other"), replace(FILL, order_id=""), replace(FILL, accepted=False),
+    TimeoutError("lost reply"), ValueError("invalid reply"), None,
+    InvalidOperation("invalid decimal amount"), OverflowError("invalid timestamp"),
+    replace(FILL, filled_lots=4), replace(FILL, filled_lots=True),
+    replace(FILL, request_id="other"), replace(FILL, order_id=""), replace(FILL, order_id=" padded "),
+    replace(FILL, accepted=False),
 ])
 def test_AmbiguousEntryPreventsProtectionAndReplay(reply):
     """Only a matching acknowledgement with a valid quantity can trigger protection."""
@@ -259,7 +264,7 @@ def test_FeeTimeoutAndLatePostingPreserveTheFill(reported, posted):
 
 @pytest.mark.parametrize("observation", [
     None,
-    TimeoutError("lost order-state response"),
+    TimeoutError("lost order-state response"), InvalidOperation("invalid amount"), OverflowError("invalid timestamp"),
     FeeObservation("exchange", 6, "RUB", None, True),
     FeeObservation("other", 6, "RUB", Decimal(2), True),
     FeeObservation("exchange", 4, "RUB", Decimal(2), True),
@@ -431,6 +436,53 @@ def Snapshot(generation: int) -> Positions:
     return Positions("sandbox/account", generation, Decimal(500), Decimal(30), reconciled=True)
 
 
+class LegacyGate(BuyingPowerGate):
+    """Simulate a fill-only adapter written before per-order funding was introduced."""
+
+    def Commit(self, side, keys):
+        """Delegate without accepting new keyword arguments."""
+
+        super().Commit(side, keys)
+
+    def Invalidate(self):
+        """Record one notification without receiving execution details."""
+
+        return super().Invalidate()
+
+
+@pytest.mark.parametrize("stop_fill", [0, 1])
+def test_LegacyOverridesPreserveProtectionAfterPartialFill(stop_fill):
+    """An old callback must never interrupt the protective dispatch after a confirmed entry."""
+
+    reader = Mock()
+    gate = LegacyGate("sandbox/account", reader)
+    send = Mock(side_effect=[replace(FILL, filled_lots=1), Receipt("guard", "A", True, "stop", stop_fill)])
+    result = ExecutionBatch(send, Clock().Now, gate=gate).Execute(ORDER, TERMS, protection=STOP)
+    assert send.call_args_list == [call(ORDER), call(replace(STOP, lots=1))]
+    assert result.fill is FillStatus.PARTIAL and result.ProtectedLots == 1 - stop_fill
+    assert gate.Generation == 1 + stop_fill and gate.Halted == bool(stop_fill)
+    reader.assert_not_called()
+
+
+def test_LegacyCommitHonorsExplicitDeadlinesWithoutConsumingTheRequest():
+    """Reject the expired read, then permit a new observation using the same two-argument hook."""
+
+    reader = Mock(side_effect=[replace(Snapshot(1), valid_until=deadline) for deadline in (NOW, LATER)])
+    gate = LegacyGate("sandbox/account", reader)
+    gate.Invalidate()
+    send = Mock(return_value=Receipt("entry", "A", False))
+    batch = ExecutionBatch(send, Clock().Now, gate=gate)
+
+    with pytest.raises(RuntimeError, match="expired"):
+        batch.Execute(ORDER, TERMS)
+
+    send.assert_not_called()
+    assert not gate.Current and not gate.Halted, "A stale read must be retriable without resubmitting an order"
+    assert batch.Execute(ORDER, TERMS).fill is FillStatus.REJECTED
+    assert reader.call_count == 2, "The expired balance was reused"
+    send.assert_called_once_with(ORDER)
+
+
 def test_BurstFillsAndLaggingPositions():
     """Measure GetPositions requests and time to reconciliation with a fake clock."""
 
@@ -458,7 +510,8 @@ def test_BurstFillsAndLaggingPositions():
     assert send.call_count == 2
 
 
-def test_LostProtectionHaltsAllBatchesEvenAfterRefresh():
+@pytest.mark.parametrize("decoder_error", [None, ValueError, TypeError, KeyError, IndexError, InvalidOperation, OverflowError])
+def test_LostProtectionHaltsAllBatchesEvenAfterRefresh(decoder_error):
     """A fresh balance cannot repair an unprotected fill or authorize an automatic close."""
 
     clock = Clock()
@@ -472,12 +525,18 @@ def test_LostProtectionHaltsAllBatchesEvenAfterRefresh():
 
         assert gate.Generation == 1 and not gate.Current
 
+        if decoder_error:
+            raise decoder_error("invalid stop reply")
+
         return Receipt("guard", "A", False)
 
     send = Mock(side_effect=Submit)
     first = ExecutionBatch(send, clock.Now, gate=gate)
     second = ExecutionBatch(send, clock.Now, gate=gate)
     result = first.Execute(ORDER, TERMS, protection=STOP)
+    expected = ProtectionStatus.UNKNOWN if decoder_error else ProtectionStatus.REJECTED
+    assert result.protection is expected, "An ambiguous reply was confused with an explicit rejection"
+    assert result.entry == replace(FILL, filled_lots=1), "Losing a stop reply erased the primary fill"
     assert (result.FilledLots, result.ProtectedLots, result.ExposedLots) == (1, 0, 1)
     assert gate.Refresh() and gate.Current
     assert first.Paused and second.Paused
@@ -739,3 +798,17 @@ def test_FailedReaderDoesNotConsumeAnUnsentOrder():
     assert gate.Refresh(), "A second valid read should reconcile the account"
     batch.Execute(ORDER, TERMS)
     send.assert_called_once_with(ORDER)
+
+
+def test_InterruptedProtectionPropagatesAndHaltsTheAccount():
+    """An interruption during dispatch must remain visible and forbid automatic continuation."""
+
+    gate = BuyingPowerGate("sandbox/account", Mock(return_value=Snapshot(1)))
+    send = Mock(side_effect=[FILL, KeyboardInterrupt()])
+    batch = ExecutionBatch(send, Clock().Now, gate=gate)
+
+    with pytest.raises(KeyboardInterrupt):
+        batch.Execute(ORDER, TERMS, protection=STOP)
+
+    assert gate.Refresh() and gate.Halted and batch.Paused, "Interrupted dispatch was reset by a fresh balance"
+    assert send.call_args_list == [call(ORDER), call(STOP)], "Interrupted protection caused another write"

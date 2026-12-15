@@ -12,6 +12,7 @@ No portfolio rebuilding, polling thread or live adapter is installed here.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from math import isfinite
 from threading import Event, Lock
@@ -29,6 +30,30 @@ class Positions:
     collateral: Decimal | None = None
     reconciled: bool = False
     revision: int | None = None  # Required after the first accepted stop in this session.
+    currency: str | None = None
+    valid_until: datetime | None = None
+    verified_ids: frozenset[str] | None = None  # Settled fills with individually confirmed fees.
+
+
+@dataclass(frozen=True, slots=True)
+class OrderFunding:
+    """Trusted, read-only requirements for one immutable purchase instruction.
+
+    Bind the original order by identity. The session must supply a conservative
+    total cash debit including fees, taxes and accrued interest as applicable,
+    plus separate incremental collateral for futures. Use major currency units.
+    An indicative price or unbounded market estimate is insufficient. The
+    gate trusts this conversion. Native quotes may be in points or percent,
+    so it cannot infer a cash debit by multiplying the limit by the lot size.
+    """
+
+    order: object
+    account: str
+    revision: int
+    currency: str
+    cash: Decimal
+    valid_until: datetime
+    collateral: Decimal | None = None
 
 
 class RateLimited(RuntimeError):
@@ -47,6 +72,49 @@ def _Amount(value: object) -> bool:
     return isinstance(value, Decimal) and value.is_finite() and value >= 0
 
 
+def _Currency(value: object) -> bool:
+    """Accept only normalized three-letter currency codes for a strict session."""
+
+    return isinstance(value, str) and len(value) == 3 and value.isascii() and value.isalpha() and value.isupper()
+
+
+def _Current(expiry: datetime | None, now: datetime | None) -> bool:
+    """Use absolute instants, including across daylight-saving transitions."""
+
+    return (
+        isinstance(now, datetime) and now.utcoffset() is not None
+        and isinstance(expiry, datetime) and expiry.utcoffset() is not None
+        and now.astimezone(UTC) < expiry.astimezone(UTC)
+    )
+
+
+def _ExecutionIds(executions: object, filled_lots: int) -> set[str] | None:
+    """Check individual execution identities and quantities against the aggregate fill."""
+
+    if type(executions) is not tuple or not executions or type(filled_lots) is not int:
+        return None
+
+    identities: set[str] = set()
+    total = 0
+
+    for row in executions:
+        if type(row) is not tuple or len(row) != 2:
+            return None
+
+        identity, lots = row
+
+        if (
+            type(identity) is not str or not identity or identity.strip() != identity or identity in identities
+            or type(lots) is not int or lots <= 0
+        ):
+            return None
+
+        total += lots
+        identities.add(identity)
+
+    return identities if total == filled_lots else None
+
+
 class BuyingPowerGate:
     """Share one account's invalidation, bounded reads and exclusive dispatch decision."""
 
@@ -54,13 +122,19 @@ class BuyingPowerGate:
         self, account: str, read: Callable[[str, int, float], Positions], *,
         futures: bool = False, timeout: float = 3, interval: float = 0.25, attempts: int = 4,
         clock: Callable[[], float] = monotonic, wait: Callable[[float], None] = sleep,
+        require_funding: bool = False,
     ) -> None:
-        """Bind one scoped positions reader that observes the remaining timeout."""
+        """Bind a scoped reader. Require funding for every buy, including the first, in strict sessions.
+
+        The default preserves the fill barrier for existing adapters. It does
+        not check affordability. Use require_funding=True with a reader that
+        certifies currency and expiry from independent settlement evidence.
+        """
 
         if not isinstance(account, str) or not account.strip() or account.strip() != account:
             raise ValueError("account scope must be explicit")
 
-        if type(futures) is not bool or type(attempts) is not int or attempts < 1:
+        if type(futures) is not bool or type(require_funding) is not bool or type(attempts) is not int or attempts < 1:
             raise ValueError("invalid collateral requirement or read budget")
 
         for value in (timeout, interval):
@@ -70,6 +144,9 @@ class BuyingPowerGate:
         self._account = account
         self._read = read
         self._futures = futures
+        self._require_funding = require_funding
+        self._positions: Positions | None = None
+        self._currency: str | None = None
         self._timeout = timeout
         self._interval = interval
         self._attempts = attempts
@@ -78,12 +155,20 @@ class BuyingPowerGate:
         self._lock = Lock()
         self._generation = 0
         self._revision = 0  # Fills and accepted stops can both change reservations.
-        self._covered = 0
+        self._covered = -1 if require_funding else 0
         self._reading: Event | None = None
         self._retry_at = 0.0
         self._writing = False
+        self._dispatch_time: datetime | None = None
         self._halted = False
         self._requests: set[str] = set()
+        self._executions: set[str] = set()
+
+    @property
+    def Account(self) -> str:
+        """Return the account scope bound to this provider session."""
+
+        return self._account
 
     @property
     def Generation(self) -> int:
@@ -93,8 +178,14 @@ class BuyingPowerGate:
             return self._generation
 
     @property
+    def RequiresFunding(self) -> bool:
+        """Return the immutable purchase policy shared by all batches in this session."""
+
+        return self._require_funding
+
+    @property
     def Current(self) -> bool:
-        """Report freshness independently of any protection failure."""
+        """Report revision coverage. Purchase requirements are checked separately at dispatch."""
 
         with self._lock:
             return self._covered == self._revision
@@ -106,12 +197,49 @@ class BuyingPowerGate:
         with self._lock:
             return self._halted or self._writing
 
-    def Invalidate(self) -> int:
-        """Record one full or partial fill, including events from other instruments."""
+    def Invalidate(
+        self, *, account: str | None = None, executions: tuple[tuple[str, int], ...] | None = None,
+        filled_lots: int = 1, order_id: str | None = None, fee_currency: str | None = None,
+    ) -> int:
+        """Record one fill notification, including all matches under a single receipt.
+
+        In strict mode supply the scoped account and unique (execution ID, lots)
+        pairs. Advance both counters once per match, under the same lock. An
+        accepted stop separately advances only the reservation revision.
+        Strict reconciliation covers one currency. An explicit charge in a
+        different currency cannot be folded into this account balance.
+        Missing or conflicting identities preserve the fill but halt writes.
+        Never replay an order to recover its IDs. Reconcile the original order
+        and outstanding stops externally before starting a new settled session.
+        Late fee evidence alone can be retried through Refresh in this session.
+        """
+
+        ids = _ExecutionIds(executions, filled_lots) if self._require_funding else None
 
         with self._lock:
-            self._generation += 1
-            self._revision += 1
+            count = 1
+
+            if self._require_funding:
+                if (
+                    account != self._account or ids is None
+                    or (order_id is not None and (type(order_id) is not str or order_id in ids))
+                    or not ids.isdisjoint(self._requests) or not ids.isdisjoint(self._executions)
+                ):
+                    self._halted = True
+
+                else:
+                    self._executions.update(ids)
+                    count = len(ids)
+
+                if fee_currency is not None:
+                    if not _Currency(fee_currency) or self._currency not in (None, fee_currency):
+                        self._halted = True
+
+                    else:
+                        self._currency = fee_currency
+
+            self._generation += count
+            self._revision += count
 
             return self._generation
 
@@ -125,6 +253,14 @@ class BuyingPowerGate:
             and (
                 (row.revision is None and generation == self._revision)
                 or (type(row.revision) is int and row.revision == self._revision)
+            )
+            and (
+                not self._require_funding or (
+                    type(row.verified_ids) is frozenset and len(row.verified_ids) == generation
+                    and row.verified_ids == self._executions
+                    and row.revision is not None and isinstance(row.valid_until, datetime)
+                    and _Currency(row.currency) and self._currency in (None, row.currency)
+                )
             )
             and row.reconciled is True and _Amount(row.available) and _Amount(row.blocked)
             and (_Amount(row.collateral) or (row.collateral is None and not self._futures))
@@ -170,7 +306,7 @@ class BuyingPowerGate:
 
                     return False
 
-                self._retry_at = self._clock() + delay
+                self._retry_at = self._clock() + max(delay, self._interval)
                 continue
 
             except (OSError, RuntimeError, ValueError):
@@ -181,6 +317,8 @@ class BuyingPowerGate:
 
             with self._lock:
                 if revision == self._revision and self._Matches(row, generation):
+                    self._positions = row
+                    self._currency = row.currency
                     self._covered = revision
 
                     return True
@@ -196,12 +334,11 @@ class BuyingPowerGate:
             if self._covered == self._revision:
                 return True
 
-            owner = self._reading is None
-
-            if owner:
-                self._reading = Event()
-
             event = self._reading
+            owner = event is None
+
+            if event is None:
+                self._reading = event = Event()
 
         if not owner:
             return event.wait(self._timeout) and self._clock() < deadline and self.Current
@@ -221,6 +358,11 @@ class BuyingPowerGate:
             if self._writing or self._halted or keys & self._requests:
                 raise RuntimeError("account paused or request already submitted")
 
+            if side == "buy" and self._require_funding:
+                # A rejected purchase need not advance the fill revision. Its
+                # snapshot must not automatically fund a different order.
+                self._covered = -1
+
         if side == "buy" and not self.Refresh():
             raise RuntimeError("buying power unresolved")
 
@@ -233,8 +375,69 @@ class BuyingPowerGate:
 
             self._writing = True
 
-    def Commit(self, side: str, keys: set[str]) -> None:
+    def _Affordable(
+        self, row: Positions | None, order: object, funding: OrderFunding | None, now: datetime | None,
+    ) -> bool:
+        """Compare exact cash and collateral independently at the final dispatch boundary."""
+
+        if (
+            row is None or order is None or not isinstance(funding, OrderFunding) or funding.order is not order
+            or funding.account != self._account or type(funding.revision) is not int
+            or funding.revision != row.revision or funding.currency != row.currency
+            or not _Current(funding.valid_until, now)
+            or row.available is None or not _Amount(funding.cash) or funding.cash > row.available
+        ):
+            return False
+
+        if self._futures:
+            return (
+                row.collateral is not None and funding.collateral is not None
+                and _Amount(funding.collateral) and 0 < funding.collateral <= row.collateral
+            )
+
+        return funding.collateral is None and funding.cash > 0
+
+    def CommitOrder(
+        self, side: str, keys: set[str], *, order: object, funding: OrderFunding | None, now: datetime,
+    ) -> None:
+        """Preserve the two-argument Commit hook for existing fill-only account adapters."""
+
+        if self._require_funding:
+            self.Commit(side, keys, order=order, funding=funding, now=now)
+
+            return
+
+        if funding is not None:
+            raise ValueError("order funding requires a purchase and a strict gate")
+
+        # Begin owns the exclusive dispatch until Finish. Bind the clock only
+        # for this call so old overrides can delegate even with expiring reads.
+        self._dispatch_time = now
+
+        try:
+            self.Commit(side, keys)
+
+        finally:
+            self._dispatch_time = None
+
+    def Commit(
+        self, side: str, keys: set[str], *, order: object = None,
+        funding: OrderFunding | None = None, now: datetime | None = None,
+    ) -> None:
         """Commit the request IDs only after both legs have passed time-sensitive checks."""
+
+        if now is None:
+            now = self._dispatch_time
+
+        strict = side == "buy" and self._require_funding
+        row = self._positions
+        # A timezone implementation can call user code. Validate outside the
+        # lock, then require the exact same observation at the commit point.
+        expired = (
+            side == "buy" and row is not None and row.valid_until is not None
+            and not _Current(row.valid_until, now)
+        )
+        affordable = strict and self._Affordable(row, order, funding, now)
 
         with self._lock:
             if not self._writing or self._halted or keys & self._requests:
@@ -242,6 +445,20 @@ class BuyingPowerGate:
 
             if side == "buy" and self._revision != self._covered:
                 raise RuntimeError("buying power changed during order validation")
+
+            if side == "buy" and (expired or row is not self._positions):
+                self._covered = -1
+
+                raise RuntimeError("buying power expired or unresolved")
+
+            if strict:
+                if not affordable:
+                    self._covered = -1
+
+                    raise RuntimeError("order funding unresolved or insufficient")
+
+            elif funding is not None:
+                raise ValueError("order funding requires a purchase and a strict gate")
 
             self._requests.update(keys)
 

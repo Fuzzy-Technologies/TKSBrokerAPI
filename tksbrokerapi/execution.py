@@ -9,14 +9,14 @@ Automatic liquidation and automatic recovery writes are excluded.
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from fractions import Fraction
 from math import ceil, isfinite
 from threading import Lock
 from time import monotonic, sleep
 
-from tksbrokerapi.buying_power import BuyingPowerGate
+from tksbrokerapi.buying_power import BuyingPowerGate, OrderFunding
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +142,13 @@ class FeeStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Receipt:
-    """Adapter acknowledgement. Commission amounts are positive costs in fee_currency."""
+    """Adapter acknowledgement. Commission amounts are positive costs in fee_currency.
+
+    Strict sessions require the account and each (execution ID, filled lots)
+    pair from the acknowledged order. The adapter scopes these IDs to the
+    session. Revision orders fee observations only, independently of the
+    account's execution count and reservation revision.
+    """
 
     request_id: str
     instrument_id: str
@@ -153,6 +159,8 @@ class Receipt:
     estimate: Decimal | None = None
     reported_fee: Decimal | None = None
     revision: int = 0
+    account: str | None = None
+    executions: tuple[tuple[str, int], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,18 +239,29 @@ class ExecutionBatch:
         try:
             receipt = self._submit(order)
 
-        except (OSError, RuntimeError):
+        except (InvalidOperation, LookupError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
+            # A decoder can reject the reply after dispatch. Keep any earlier fill visible.
             return None
 
         if (
             not isinstance(receipt, Receipt)
             or receipt.request_id != order.request_id
             or receipt.instrument_id != order.instrument_id
+            or (self._gate is not None and receipt.account is not None and receipt.account != self._gate.Account)
             or type(receipt.accepted) is not bool
             or type(receipt.filled_lots) is not int
             or not 0 <= receipt.filled_lots <= order.lots
+            or (
+                not receipt.filled_lots and receipt.executions is not None
+                and (type(receipt.executions) is not tuple or receipt.executions)
+            )
             or (not receipt.accepted and receipt.filled_lots)
-            or (receipt.accepted and (not isinstance(receipt.order_id, str) or not receipt.order_id.strip()))
+            or (
+                receipt.accepted and (
+                    not isinstance(receipt.order_id, str) or not receipt.order_id
+                    or receipt.order_id.strip() != receipt.order_id
+                )
+            )
         ):
             return None
 
@@ -250,11 +269,23 @@ class ExecutionBatch:
 
     def Execute(
         self, order: OrderIntent, terms: InstrumentTerms, *, protection: OrderIntent | None = None,
+        funding: OrderFunding | None = None,
     ) -> ExecutionResult:
-        """Validate both legs, submit once and protect only the confirmed fill."""
+        """Validate both legs, check any required purchase funding and protect only the confirmed fill.
+
+        A gate with require_funding=True requires a fresh OrderFunding bound
+        to the same order object for every primary buy. A failed check sends
+        nothing and leaves the request ID available for a later valid attempt.
+        Strict sessions reject a sale with a protective buy before entering.
+        Its post-fill quantity and funding revision are unknown at entry.
+        """
 
         now = self._now()
         ValidateOrder(order, terms, now)
+
+        if funding is not None and (self._gate is None or not self._gate.RequiresFunding or order.side != "buy"):
+            raise ValueError("order funding requires a purchase and a strict gate")
+
         keys = {order.request_id}
 
         if protection is not None:
@@ -267,6 +298,9 @@ class ExecutionBatch:
                 or protection.lots != order.lots
             ):
                 raise ValueError("invalid protective stop for this order")
+
+            if protection.side == "buy" and self._gate is not None and self._gate.RequiresFunding:
+                raise ValueError("a protective buy requires independent post-fill funding")
 
             keys.add(protection.request_id)
 
@@ -297,7 +331,7 @@ class ExecutionBatch:
             if protection is not None:
                 ValidateOrder(protection, terms, now)
 
-            self._gate.Commit(order.side, keys)
+            self._gate.CommitOrder(order.side, keys, order=order, funding=funding, now=now)
             halt = True
             self._requests.update(keys)
             result = self._Dispatch(order, terms, protection)
@@ -316,6 +350,21 @@ class ExecutionBatch:
 
             with self._lock:
                 self._paused = halt
+
+    def _RecordFill(self, receipt: Receipt) -> None:
+        """Keep legacy account callbacks intact even when the protective leg fills immediately."""
+
+        if self._gate is None:
+            return
+
+        if self._gate.RequiresFunding:
+            self._gate.Invalidate(
+                account=receipt.account, executions=receipt.executions, filled_lots=receipt.filled_lots,
+                order_id=receipt.order_id, fee_currency=receipt.fee_currency,
+            )
+
+        else:
+            self._gate.Invalidate()
 
     def _Dispatch(
         self, order: OrderIntent, terms: InstrumentTerms, protection: OrderIntent | None,
@@ -342,8 +391,7 @@ class ExecutionBatch:
         else:
             fill = FillStatus.FILLED if entry.filled_lots == order.lots else FillStatus.PARTIAL
 
-            if self._gate is not None:
-                self._gate.Invalidate()
+            self._RecordFill(entry)
 
             if protection is not None:
                 protection = replace(protection, lots=entry.filled_lots)
@@ -356,8 +404,8 @@ class ExecutionBatch:
 
                 stop_receipt = self._SubmitOnce(protection)
 
-                if stop_receipt is not None and stop_receipt.filled_lots and self._gate is not None:
-                    self._gate.Invalidate()
+                if stop_receipt is not None and stop_receipt.filled_lots:
+                    self._RecordFill(stop_receipt)
 
                 if stop_receipt is None or stop_receipt.filled_lots:
                     status = ProtectionStatus.UNKNOWN
@@ -413,7 +461,7 @@ def ReconcileFee(
         try:
             observation = read(entry.order_id, remaining)
 
-        except (OSError, RuntimeError, ValueError):
+        except (InvalidOperation, OSError, OverflowError, RuntimeError, ValueError):
             break
 
         remaining = timeout - (clock() - started)

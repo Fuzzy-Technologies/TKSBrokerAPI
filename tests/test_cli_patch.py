@@ -111,19 +111,29 @@ def test_MainPropagatesInterruptions(monkeypatch, error_type, options):
 
 
 def test_PartialFillAndRejectedProtection(sandbox_cli):
-    """Place protection only for the confirmed fill and still try SL if TP fails."""
+    """Report the partial fill and end the command immediately after a rejected take profit."""
 
     run, submitted, responses = sandbox_cli
     responses.extend([
         {"orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
         {"code": 3, "message": "declined"},
-        {"stopOrderId": "accepted-sl"},
     ])
-    assert run("--buy", "3", "105", "95") != 0
-    assert [request["quantity"] for _, request in submitted] == ["3", "1", "1"]
-    assert [request["stopOrderType"] for _, request in submitted[1:]] == [
-        "STOP_ORDER_TYPE_TAKE_PROFIT", "STOP_ORDER_TYPE_STOP_LOSS",
-    ]
+    assert run("--buy", "3", "105", "95") == 1, "The CLI hid incomplete protection"
+    assert [request["quantity"] for _, request in submitted] == ["3", "1"], "The CLI continued after a refusal"
+    assert submitted[-1][1]["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT", "The CLI changed stop order"
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, confirmed):
+    """Report one failed cancellation without retrying it or cancelling another order."""
+
+    run, submitted, responses = sandbox_cli
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", lambda self: [{"orderId": "a"}, {"orderId": "b"}])
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", lambda self: [])
+    success = {"time": "2026-01-05T12:00:00Z"}
+    responses.extend([success if confirmed else {}, success, success])
+    assert run("--close-orders", "a", "a", "b") == (0 if confirmed else 1), "Incorrect cancellation status"
+    assert [body["orderId"] for _, body in submitted] == (["a", "b"] if confirmed else ["a"]), "Unexpected cancel"
 
 
 def test_ExportCatalogWorkbook(sandbox_cli):

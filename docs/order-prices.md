@@ -35,3 +35,67 @@ order. Cross-currency bond conversion requires an explicit FX policy.
 A read can use different units. Bond `GetStopOrders` prices return in cash
 while `GetOrderState.stages[].price` is in points. Compare only after conversion
 to a common unit. The order builder leaves read-side interpretation to the caller.
+
+## Check both protective orders
+
+For confirmed fills, `Trade`, `Buy` and `Sell` submit take profit first when
+both stops are requested. A refusal or an uncertain result ends the sequence
+immediately. This includes an explicit invalid-argument refusal. The client
+does not send the remaining stop, repeat the entry or close the position.
+The CLI returns a nonzero exit code.
+
+A returned primary receipt describes the entry only. Check the actual position
+and active stops before continuing. The strategy or operator decides how to
+recover. With `ExecutionBatch`, inspect `ExposedLots` and `Paused`. A balance
+refresh alone cannot resolve missing protection.
+
+## Verify the account before continuing
+
+If a reply carries `accountId` or `brokerAccountId`, each supplied identifier
+must match the selected account. This applies to order and stop acknowledgements,
+order state lookups, active order lists and cancellations. Even one contradictory
+row or embedded error in an active list prevents cancellation. A continuation
+token or cursor also blocks cancellation, even when `hasNext` is false.
+A timestamp alone cannot authorize the next cancellation when the reply
+identifies another account.
+
+## Check buying power before each purchase
+
+The 2.x `ExecutionBatch` accepts a shared `BuyingPowerGate` per provider, environment
+and account. Enable `require_funding=True` to check even the first buy. This example
+records a synthetic two-lot fill without reading an account or sending an order.
+
+```pycon
+>>> from unittest.mock import Mock
+>>> from tksbrokerapi.buying_power import BuyingPowerGate
+>>> from tksbrokerapi.tinvest_buying_power import TInvestPositionsReader
+>>> account = "sandbox/example"
+>>> reader = TInvestPositionsReader(account, "RUB", journal=Mock(), read=Mock(), settlement=Mock())
+>>> gate = BuyingPowerGate(account, reader, require_funding=True)
+>>> gate.Invalidate(account=account, executions=(("a", 1), ("b", 1)), filled_lots=2)
+2
+>>> gate.Current, gate.Halted
+(False, False)
+
+```
+
+Replace the mocks with trusted sources. Supply each match once, either through
+`Receipt.executions` with `Receipt.account` or as an external notification above.
+Each match advances both counters. An accepted stop advances only the reservation
+revision. The journal and independent settlement statement must agree on every
+execution ID, signed net movement and posted fee in billionths. Record a confirmed
+zero explicitly. Leave an unallocated fee unresolved.
+
+Pass `funding=` to `ExecutionBatch.Execute` with an `OrderFunding` bound to the same
+order object, account, currency and revision. Include an expiry and the maximum
+cash debit in major units, including fees and accrued interest. The gate checks
+this amount against unblocked cash. It cannot derive the debit from a quotation
+or verify that the sources are independent. Futures require `futures=True` and
+separate collateral excluding any cash counted above. Strict sessions reject a
+sale with a protective buy before entry.
+
+After dispatch finishes, check the fill and protection separately. A pending
+or unresolved fee can be checked with `ReconcileFee`. Update the journal and
+settlement evidence, then call `gate.Refresh()`. A refresh alone cannot approve
+a purchase. If `gate.Halted` remains true, reconcile the original request, fills
+and active stops manually before opening a fresh session. Never replay the order.

@@ -145,6 +145,7 @@ from tksbrokerapi.transport_errors import (
     RateLimitHeaders,
     TransportError,
     TransportErrorKind,
+    _UniqueFields,
 )
 from tksbrokerapi._portfolio import (
     NANOS_PER_UNIT, RUBLE_FIGI, RUBLE_NAME, UNKNOWN_CURRENCY,
@@ -269,8 +270,72 @@ class UnresolvedOrder(RuntimeError):
     """The broker has not confirmed the outcome of an earlier order request."""
 
 
+def _OrderUnconfirmed(receipt: dict, id_field: str) -> bool:
+    """Identify missing or negative acknowledgements independently of earlier CLI failures."""
+
+    return (
+        not isinstance(receipt, dict) or "code" in receipt or "error" in receipt or id_field not in receipt
+        or receipt.get("executionReportStatus") in (
+            "EXECUTION_REPORT_STATUS_REJECTED", "EXECUTION_REPORT_STATUS_CANCELLED",
+        )
+    )
+
+
+def _StopDeclined(receipt: dict) -> bool:
+    """Recognize only an unambiguous INVALID_ARGUMENT refusal without any order evidence."""
+
+    return (
+        isinstance(receipt, dict) and receipt.keys() == {"code", "message"}
+        and type(receipt["code"]) is int and receipt["code"] == 3
+        and isinstance(receipt["message"], str) and bool(receipt["message"].strip())
+    )
+
+
+def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = False) -> bool:
+    """Check execution evidence against the submitted quantity or a read-only order state."""
+
+    status = receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW" if stop else None)
+    requested = receipt.get("lotsRequested", quantity)
+    # Only a full-fill acknowledgement with a known submission can omit the executed count.
+    default = quantity if status == "EXECUTION_REPORT_STATUS_FILL" else 0
+    executed = receipt.get("lotsExecuted", default)
+    counts = (executed, requested) if quantity is not None or "lotsRequested" in receipt else (executed,)
+
+    for count in counts:
+        if isinstance(count, str) and re.fullmatch(r"[0-9]{1,19}", count):
+            count = int(count)
+
+        if type(count) is not int or not 0 <= count < 2**63:
+            return False
+
+    if quantity is not None and str(requested) != quantity:
+        return False
+
+    total = int(requested) if requested is not None else None
+    filled = int(executed)
+
+    if total == 0 or (stop and status != "EXECUTION_REPORT_STATUS_NEW"):
+        return False
+
+    return (
+        (status in ("EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_REJECTED") and filled == 0)
+        or (status == "EXECUTION_REPORT_STATUS_FILL" and filled > 0 and total in (None, filled))
+        or (status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and total is not None and 0 < filled < total)
+        or (status == "EXECUTION_REPORT_STATUS_CANCELLED" and (total is None or filled < total))
+    )
+
+
+def _OrderRecordMatches(receipt: object, account_id: str) -> bool:
+    """Reject explicit errors and contradictory account IDs, including on individual list rows."""
+
+    return (
+        isinstance(receipt, dict) and "code" not in receipt and "error" not in receipt
+        and receipt.get("accountId", account_id) == account_id and receipt.get("brokerAccountId", account_id) == account_id
+    )
+
+
 def _CancellationConfirmed(receipt: dict) -> bool:
-    """Require a broker timestamp with a time zone and no contradictory error."""
+    """Check the timestamp after the caller has validated the account scope."""
 
     if not isinstance(receipt, dict) or "code" in receipt or "error" in receipt:
         return False
@@ -285,6 +350,27 @@ def _CancellationConfirmed(receipt: dict) -> bool:
 
     except ValueError:
         return False
+
+
+def _ActiveOrders(receipt: dict, field: str, identifier: str, account_id: str) -> list:
+    """Validate all rows before a close. An empty protobuf object can omit the repeated field."""
+
+    if (
+        not _OrderRecordMatches(receipt, account_id) or receipt.get("hasNext", False) is not False
+        or any(receipt.get(key, "") != "" for key in ("nextPageToken", "nextCursor"))
+        or (receipt and field not in receipt) or not isinstance(receipt.get(field, []), list)
+    ):
+        raise UnresolvedOrder("Incomplete active order list. Refresh reservations before closing.")
+
+    orders = receipt.get(field, [])
+
+    for order in orders:
+        key = order.get(identifier) if isinstance(order, dict) else None
+
+        if not isinstance(key, str) or not key or key.strip() != key or not _OrderRecordMatches(order, account_id):
+            raise UnresolvedOrder("Invalid active order identity. Refresh reservations before closing.")
+
+    return orders
 
 
 def _StopExpiry(value: str | None) -> str:
@@ -1095,7 +1181,23 @@ class TinkoffBrokerServer:
         elif 500 <= status < 600:
             uLogger.error("Broker returned HTTP %s.", status)
 
-        decoded = self._ParseJSON(rawData=response.text)
+        if rpc_method == "PostStopOrder" and status == 400:
+            # A malformed response cannot establish a definitive stop refusal.
+            try:
+                decoded = json.loads(response.content.decode("utf-8"), object_pairs_hook=_UniqueFields)
+
+            except (TypeError, ValueError, RecursionError):
+                decoded = None
+
+            if not isinstance(decoded, dict):
+                raise ClassifyHTTPError(status, operation=operation, rate_limit=rate_limit)
+
+        else:
+            decoded = self._ParseJSON(rawData=response.text)
+
+        # An interrupted or conflicting HTTP response leaves the stop outcome uncertain.
+        if rpc_method == "PostStopOrder" and _StopDeclined(decoded) and (interrupted or status != 400):
+            raise ClassifyHTTPError(status, operation=operation, rate_limit=rate_limit)
 
         if (not 200 <= status < 300 and rpc_method in ("PostOrder", "PostStopOrder")
                 and isinstance(decoded, dict) and ("orderId" in decoded or "stopOrderId" in decoded)):
@@ -2255,20 +2357,12 @@ class TinkoffBrokerServer:
         ordersURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrders"
         rawResponse = self.SendAPIRequest(ordersURL, reqType="POST")
 
-        if "code" in rawResponse:
-            raise RuntimeError("Could not retrieve pending orders: {}".format(rawResponse["code"]))
+        orders = _ActiveOrders(rawResponse, "orders", "orderId", self.accountId)
 
-        if rawResponse.get("orders"):
-            rawOrders = rawResponse["orders"]
-            if self.moreDebug:
-                uLogger.debug("[{}] records about pending limit orders received".format(len(rawOrders)))
+        if self.moreDebug:
+            uLogger.debug("[%s] active pending orders received.", len(orders))
 
-        else:
-            rawOrders = []
-            if self.moreDebug:
-                uLogger.debug("No pending limit orders returned.")
-
-        return rawOrders
+        return orders
 
     def RequestStopOrders(self) -> list:
         """
@@ -2291,20 +2385,12 @@ class TinkoffBrokerServer:
         stopOrdersURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/GetStopOrders"
         rawResponse = self.SendAPIRequest(stopOrdersURL, reqType="POST")
 
-        if "code" in rawResponse:
-            raise RuntimeError("Could not retrieve stop orders: {}".format(rawResponse["code"]))
+        orders = _ActiveOrders(rawResponse, "stopOrders", "stopOrderId", self.accountId)
 
-        if rawResponse.get("stopOrders"):
-            rawStopOrders = rawResponse["stopOrders"]
-            if self.moreDebug:
-                uLogger.debug("[{}] records about stop orders received".format(len(rawStopOrders)))
+        if self.moreDebug:
+            uLogger.debug("[%s] active stop orders received.", len(orders))
 
-        else:
-            rawStopOrders = []
-            if self.moreDebug:
-                uLogger.debug("No stop orders returned.")
-
-        return rawStopOrders
+        return orders
 
     # noinspection PyTypeChecker
     def Overview(self, show: bool = False, details: str = "full", onlyFiles=False) -> dict:
@@ -2407,7 +2493,8 @@ class TinkoffBrokerServer:
         if "code" in portfolioResponse:
             raise RuntimeError("Could not retrieve portfolio: {}".format(portfolioResponse["code"]))
 
-        if not portfolioResponse:
+        # A legacy error envelope with no positions produces an empty view, never a close request.
+        if not portfolioResponse or ("message" in portfolioResponse and not portfolioResponse.get("positions")):
             uLogger.warning("⚠️ Server returned an empty user portfolio. Please check the token and account ID.")
 
             return view
@@ -3851,12 +3938,7 @@ class TinkoffBrokerServer:
     def _OrderAccepted(self, receipt: dict, id_field: str, request: dict) -> bool:
         """Use only a matching acknowledgement as authority for a follow-up order."""
 
-        if (
-            not isinstance(receipt, dict) or "code" in receipt or "error" in receipt or id_field not in receipt
-            or receipt.get("executionReportStatus") in (
-                "EXECUTION_REPORT_STATUS_REJECTED", "EXECUTION_REPORT_STATUS_CANCELLED",
-            )
-        ):
+        if _OrderUnconfirmed(receipt, id_field):
             if self._strict_order_receipts:
                 self._order_submission_failed = True
 
@@ -3867,33 +3949,13 @@ class TinkoffBrokerServer:
         if (
             not isinstance(identifier, str) or not identifier.strip() or identifier != identifier.strip()
             or receipt.get("orderRequestId", request["orderId"]) != request["orderId"]
-            or receipt.get("accountId", request["accountId"]) != request["accountId"]
+            or not _OrderRecordMatches(receipt, request["accountId"])
             or receipt.get("figi", request["instrumentId"]) != request["instrumentId"]
             or receipt.get("direction", request["direction"]) != request["direction"]
         ):
             raise UnresolvedOrder("Order acknowledgement does not match the submission. Reconcile before continuing.")
 
-        if id_field == "stopOrderId":
-            return True
-
-        # A confirmed full fill may omit lotsExecuted in legacy responses.
-        status = receipt.get("executionReportStatus")
-        requested = request["quantity"]
-        executed = receipt.get("lotsExecuted", requested if status == "EXECUTION_REPORT_STATUS_FILL" else 0)
-
-        if (
-            str(receipt.get("lotsRequested", requested)) != requested
-            or not re.fullmatch(r"[0-9]{1,19}", str(executed))
-        ):
-            raise UnresolvedOrder("Invalid lot count. Reconcile before continuing.")
-
-        filled = int(executed)
-
-        if not (
-            (status == "EXECUTION_REPORT_STATUS_NEW" and filled == 0)
-            or (status == "EXECUTION_REPORT_STATUS_FILL" and filled == int(requested))
-            or (status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and 0 < filled < int(requested))
-        ):
+        if not _OrderLotsMatch(receipt, request["quantity"], stop=id_field == "stopOrderId"):
             raise UnresolvedOrder("Inconsistent execution status or lot count. Reconcile before continuing.")
 
         return True
@@ -3901,8 +3963,8 @@ class TinkoffBrokerServer:
     def ReconcileOrder(self, request_id: str) -> dict:
         """Read a market or limit order by its original request key, including after a restart.
 
-        Use the same account and environment as the original submission. A lookup miss
-        or ambiguous response raises UnresolvedOrder. Only repeat this read to check
+        Use the same account and environment as the original submission. A lookup miss,
+        ambiguous ID or inconsistent lot counts raise UnresolvedOrder. Only repeat this read to check
         again. A successful lookup returns the broker state, including its exchange ID,
         without placing any orders or inferring the final commission.
         """
@@ -3925,14 +3987,14 @@ class TinkoffBrokerServer:
         status = state.get("executionReportStatus")
 
         if (
-            "code" in state or "error" in state
+            not _OrderRecordMatches(state, payload["accountId"])
             or not isinstance(exchange_id, str)
-            or not exchange_id.strip()
+            or not exchange_id or exchange_id.strip() != exchange_id
             or not isinstance(status, str)
             or status not in TKS_ORDER_STATES
             or status == "EXECUTION_REPORT_STATUS_UNSPECIFIED"
             or state.get("orderRequestId", request_id) != request_id
-            or state.get("accountId", payload["accountId"]) != payload["accountId"]
+            or not _OrderLotsMatch(state)
         ):
             raise UnresolvedOrder("Order outcome unresolved. The broker did not confirm a matching order state.")
 
@@ -3944,7 +4006,9 @@ class TinkoffBrokerServer:
     ) -> dict:
         """
         Universal method to create market order and make deal at the current price for current `accountId`. Returns JSON data with response.
-        If `tp` or `sl` > 0, then in additional will open stop-orders with "TP" and "SL" flags for `stopType` parameter.
+        Stops cover only confirmed fills. If both are requested, take profit goes first.
+        A refused or unconfirmed stop ends this sequence. The caller decides how to recover.
+        The return value remains the primary order receipt. Reconcile protection before continuing.
 
         See also: `Order()` docstring. More simple methods than `Trade()` are `Buy()` and `Sell()`.
 
@@ -4041,8 +4105,19 @@ class TinkoffBrokerServer:
                     if filled > 0 and price > 0:
                         # The same ticker can identify a share and an ETF. Pin both stops to the fill.
                         self._ticker, self._figi = "", instrument["figi"]
-                        self.Order(operation="Sell" if operation == "Buy" else "Buy", orderType="Stop",
-                                   lots=filled, targetPrice=price, limitPrice=price, stopType=stop_type, expDate=expDate)
+                        stop_reply = self.Order(
+                            operation="Sell" if operation == "Buy" else "Buy", orderType="Stop",
+                            lots=filled, targetPrice=price, limitPrice=price, stopType=stop_type, expDate=expDate,
+                        )
+
+                        if _OrderUnconfirmed(stop_reply, "stopOrderId"):
+                            self._order_submission_failed = True
+                            uLogger.warning(
+                                f"{stop_type} protection is unconfirmed for [{filled}] filled lots. "
+                                "Reconcile the position and active stops before continuing."
+                            )
+
+                            break
 
         else:
             uLogger.warning(f"⚠️ Market order for ticker [{self._ticker}] lacks confirmation. Reconcile before further action.")
@@ -4052,7 +4127,7 @@ class TinkoffBrokerServer:
     def Buy(self, lots: int = 1, tp: float = 0., sl: float = 0., expDate: str = "Undefined") -> dict:
         """
         More simple method than `Trade()`. Create `Buy` market order and make deal at the current price. Returns JSON data with response.
-        If `tp` or `sl` > 0, then in additional will open stop-orders with "TP" and "SL" flags for `stopType` parameter.
+        A rejected or uncertain take profit ends the sequence before any requested stop loss.
 
         See also: `Order()` and `Trade()` docstrings.
 
@@ -4068,7 +4143,7 @@ class TinkoffBrokerServer:
     def Sell(self, lots: int = 1, tp: float = 0., sl: float = 0., expDate: str = "Undefined") -> dict:
         """
         More simple method than `Trade()`. Create `Sell` market order and make deal at the current price. Returns JSON data with response.
-        If `tp` or `sl` > 0, then in additional will open stop-orders with "TP" and "SL" flags for `stopType` parameter.
+        A rejected or uncertain take profit ends the sequence before any requested stop loss.
 
         See also: `Order()` and `Trade()` docstrings.
 
@@ -4081,9 +4156,15 @@ class TinkoffBrokerServer:
         """
         return self.Trade(operation="Sell", lots=lots, tp=tp, sl=sl, expDate=expDate)
 
+    def _HaltClose(self) -> None:
+        """Stop the enclosing close operation and keep its failure visible to the CLI."""
+
+        self._close_halted = True
+        self._order_submission_failed = True
+
     def CloseTrades(self, instruments: list[str], portfolio: dict = None) -> None:
         """
-        Close position of given instruments.
+        Close positions in order until a submitted close lacks a confirmed full fill.
 
         :param instruments: list of instruments defined by tickers or FIGIs that must be closed.
         :param portfolio: pre-received dictionary with open trades, returned by `Overview()` method.
@@ -4155,7 +4236,13 @@ class TinkoffBrokerServer:
 
                         # if direction is "Long" then we need sell, if direction is "Short" then we need buy:
                         self._ticker = ""  # Trade must resolve this exact portfolio FIGI.
-                        self.Trade(operation="Sell" if instrument["direction"] == "Long" else "Buy", lots=tradeLots)
+                        receipt = self.Trade(operation="Sell" if instrument["direction"] == "Long" else "Buy", lots=tradeLots)
+
+                        if _OrderUnconfirmed(receipt, "orderId") or receipt.get("executionReportStatus") != "EXECUTION_REPORT_STATUS_FILL":
+                            self._HaltClose()
+                            uLogger.warning("Position close incomplete. Reconcile fills and remaining lots before continuing.")
+
+                            return
 
                     else:
                         uLogger.warning(f"⚠️ No available not blocked lots to close position for ticker [{self._ticker}]. All lots may be reserved by pending orders. Try again later or cancel some orders manually.")
@@ -4414,7 +4501,7 @@ class TinkoffBrokerServer:
 
     def CloseOrders(self, orderIDs: list, allOrdersIDs: list = None, allStopOrdersIDs: list = None) -> None:
         """
-        Cancel order or list of orders by its `orderId` or `stopOrderId` for current `accountId`.
+        Cancel each distinct order ID once for the current account. Stop on an uncertain cancellation.
 
         :param orderIDs: list of integers with `orderId` or `stopOrderId`.
         :param allOrdersIDs: pre-received lists of all active pending limit orders.
@@ -4434,19 +4521,15 @@ class TinkoffBrokerServer:
                 rawStopOrders = self.RequestStopOrders()
                 allStopOrdersIDs = [item["stopOrderId"] for item in rawStopOrders]  # all stop orders ID
 
-            for orderID in orderIDs:
+            for orderID in dict.fromkeys(orderIDs):
                 idInPendingOrders = orderID in allOrdersIDs
                 idInStopOrders = orderID in allStopOrdersIDs
 
-                if not (idInPendingOrders or idInStopOrders):
-                    uLogger.warning(
-                        f"⚠️ Order not found by ID: [{orderID}]. "
-                        f"Perhaps it has already been cancelled? "
-                        f"Check the current status using the `--overview` key."
-                    )
-                    if self._strict_order_receipts:
-                        self._order_submission_failed = True
-                    continue
+                if idInPendingOrders == idInStopOrders:
+                    self._HaltClose()
+                    uLogger.warning("Order ID missing or ambiguous. Refresh active orders before continuing.")
+
+                    return
 
                 else:
                     if idInPendingOrders:
@@ -4458,19 +4541,20 @@ class TinkoffBrokerServer:
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
                         responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
 
-                        if _CancellationConfirmed(responseJSON):
+                        if _OrderRecordMatches(responseJSON, self.accountId) and _CancellationConfirmed(responseJSON):
                             if self.moreDebug:
                                 uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
 
                             uLogger.info(f"❎ Pending order with ID [{orderID}] was successfully cancelled.")
 
                         else:
-                            if self._strict_order_receipts:
-                                self._order_submission_failed = True
+                            self._HaltClose()
                             uLogger.warning(
                                 f"⚠️ Unknown issue occurred while cancelling pending order with ID [{orderID}]. "
                                 "Reconcile the order state before any further action."
                             )
+
+                            return
 
                     elif idInStopOrders:
                         if self.moreDebug:
@@ -4481,22 +4565,20 @@ class TinkoffBrokerServer:
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
                         responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
 
-                        if _CancellationConfirmed(responseJSON):
+                        if _OrderRecordMatches(responseJSON, self.accountId) and _CancellationConfirmed(responseJSON):
                             if self.moreDebug:
                                 uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
 
                             uLogger.info(f"❎ Stop order with ID [{orderID}] was successfully cancelled.")
 
                         else:
-                            if self._strict_order_receipts:
-                                self._order_submission_failed = True
+                            self._HaltClose()
                             uLogger.warning(
                                 f"⚠️ Unknown issue occurred while cancelling stop order with ID [{orderID}]. "
                                 "Reconcile the order state before any further action."
                             )
 
-                    else:
-                        continue
+                            return
 
     def CloseAllOrders(self) -> None:
         """
@@ -4530,30 +4612,26 @@ class TinkoffBrokerServer:
         Currency positions you must close manually using buy or sell operations, `CloseTrades()` or `CloseAllTrades()` methods.
         """
 
-        if len(args) == 0:
-            if self.moreDebug:
-                uLogger.debug("Closing all available (not blocked) opened trades and orders. Currency positions you must closes manually using buy or sell operations! Please wait...")
+        self._close_halted = False
+        selected = {name.lower() for name in args}
 
-            self.CloseAllOrders()  # close all pending and stop orders
+        if self.moreDebug:
+            uLogger.debug("Closing selected orders and available positions. Currency positions require manual closure.")
 
-            overview = self.Overview(show=False)
-            for iType in TKS_INSTRUMENTS:
-                if iType != "Currencies":
-                    self.CloseAllTrades(iType, overview)  # close all positions of instruments with same type without currencies
+        if not selected or "orders" in selected:
+            self.CloseAllOrders()
 
-        else:
-            if self.moreDebug:
-                uLogger.debug("Closing all available {}. Currency positions you must closes manually using buy or sell operations! Please wait...".format(list(args)))
+            if self._close_halted:
+                return
 
-            lowerArgs = [x.lower() for x in args]
+        overview = self.Overview(show=False)
 
-            if "orders" in lowerArgs:
-                self.CloseAllOrders()  # close all pending and stop orders
+        for category in TKS_INSTRUMENTS:
+            if category != "Currencies" and (not selected or category.lower() in selected):
+                self.CloseAllTrades(category, overview)
 
-            overview = self.Overview(show=False)
-            for iType in TKS_INSTRUMENTS:
-                if iType.lower() in lowerArgs and iType != "Currencies":
-                    self.CloseAllTrades(iType, overview)  # close all positions of instruments with same type without currencies
+                if self._close_halted:
+                    return
 
     def CloseAllByTicker(self, instrument: str) -> None:
         """
@@ -4592,6 +4670,7 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Variable `figi` must be defined to use this method!")
             raise Exception("FIGI required")
 
+        self._close_halted = False
         overview = self.Overview(show=False)  # get user portfolio with all open trades info
 
         self._ticker = ""
@@ -4606,11 +4685,17 @@ class TinkoffBrokerServer:
 
             self.CloseOrders(orderIDs=self.GetLimitOrderIDs(portfolio=overview), allOrdersIDs=limitAll, allStopOrdersIDs=stopAll)
 
+            if self._close_halted:
+                return
+
         if stopAll and self.IsInStopOrders(portfolio=overview):
             if self.moreDebug:
                 uLogger.debug("Closing all opened stop orders for the instrument with FIGI [{}]. Please wait...")
 
             self.CloseOrders(orderIDs=self.GetStopOrderIDs(portfolio=overview), allOrdersIDs=limitAll, allStopOrdersIDs=stopAll)
+
+            if self._close_halted:
+                return
 
         if limitAll or stopAll:
             overview = self.Overview(show=False)
