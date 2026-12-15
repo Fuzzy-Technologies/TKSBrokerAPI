@@ -173,7 +173,7 @@ def _BankTrustDirectory() -> TemporaryDirectory:
     return directory
 
 
-def _BondQuoteLabel(points, nominal) -> str:
+def _BondQuoteLabel(points, nominal, *, describe: bool = False) -> str:
     """Format one percentage and its matching clean cash amount per bond."""
 
     if points is None or pd.isna(points) or points <= 0:
@@ -185,7 +185,7 @@ def _BondQuoteLabel(points, nominal) -> str:
     if "." in text:
         text = text.rstrip("0").rstrip(".")
 
-    label = f"{text}%"
+    label = f"{text}% of nominal price" if describe else f"{text}%"
 
     if nominal is not None and nominal.amount > 0:
         cash = CleanBondValue(quote, nominal)
@@ -1493,10 +1493,19 @@ class TinkoffBrokerServer:
                 sell = book["sell"][0]["price"] if book.get("sell") else None
                 buy = book["buy"][0]["price"] if book.get("buy") else None
                 change = mark.get("changes")
+                close = mark.get("closePricePercent")
+                last = mark.get("lastPricePercent")
+
+                # A supplied display quote can fill an absent mark. It never feeds the YTM calculation.
+                if close is None:
+                    close = book.get("closePrice")
+
+                if last is None:
+                    last = book.get("lastPrice")
 
                 for label, display in (
-                    ("Previous close price of the instrument", _BondQuoteLabel(mark.get("closePricePercent"), nominal)),
-                    ("Last deal price of the instrument", _BondQuoteLabel(mark.get("lastPricePercent"), nominal)),
+                    ("Previous close price of the instrument", _BondQuoteLabel(close, nominal, describe=True)),
+                    ("Last deal price of the instrument", _BondQuoteLabel(last, nominal, describe=True)),
                     ("Changes between last deal price and last close", "N/A" if change is None else f"{change:.2f}%"),
                     ("Current limit price, min / max", " / ".join(
                         _BondQuoteLabel(mark.get(side), nominal) for side in ("limitDownPercent", "limitUpPercent")

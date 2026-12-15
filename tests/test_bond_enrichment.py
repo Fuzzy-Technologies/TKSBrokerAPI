@@ -228,6 +228,10 @@ def test_InstrumentReportDistinguishesRatesAndMissingTerms(bond_api):
     assert "Effective annual yield to maturity" in text and "14.3655%" in text, "Dated YTM did not reach the report"
     assert "Unavailable (unknown_contractual_rate)" in text, "Rounded coupons must not imply a contractual rate"
     assert "992.20 rub" in text, "A missing close must not erase the available last price"
+    instrument["currentPrice"].update(closePrice=90, lastPrice=100)
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "90% of nominal price (900.00 rub)" in text, "The supplied close was lost"
+    assert "99.22% of nominal price (992.20 rub)" in text, "A second mark displaced the YTM price"
     assert "40.64 rub" in text and "2027-02-03" in text, "The payment calendar was lost"
 
 
