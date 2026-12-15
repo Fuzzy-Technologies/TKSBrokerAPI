@@ -45,6 +45,7 @@ type _Key = tuple[NativeIdentifier, str]
 type _Amounts = dict[str, Decimal | None]
 type _Holdings = dict[NativeIdentifier, Decimal]
 type _Owners = dict[NativeIdentifier, NativeIdentifier]
+type _Claims = dict[NativeIdentifier, set[NativeIdentifier]]
 
 
 def _Label(value: str) -> None:
@@ -360,17 +361,26 @@ def _IdentityOwners(events: dict[_Key, BondObligation]) -> _Owners:
     return owners
 
 
-def _SelectedOwner(instrument: InstrumentRef, owners: _Owners, message: str) -> NativeIdentifier | None:
-    """Claim all identities of an exact-primary selected instrument for one owner."""
+def _SelectedOwner(
+    instrument: InstrumentRef, owners: _Owners, claims: _Claims, message: str,
+) -> NativeIdentifier | None:
+    """Record every identity claim and select only one unambiguous canonical owner."""
 
     key = instrument.primary
     identities = (key, *instrument.aliases)
+
+    for identity in identities:
+        claims.setdefault(identity, set()).add(key)
+
     claimed = tuple(owners[identity] for identity in identities if identity in owners)
 
     if not claimed:
         return None
 
-    if key not in owners or owners[key] != key or any(owner != key for owner in claimed):
+    if (
+        key not in owners or owners[key] != key or any(owner != key for owner in claimed)
+        or any(owner != key for identity in identities for owner in claims[identity])
+    ):
         raise ValueError(message)
 
     for identity in identities:
@@ -380,7 +390,7 @@ def _SelectedOwner(instrument: InstrumentRef, owners: _Owners, message: str) -> 
     return key
 
 
-def _Units(snapshot: PortfolioSnapshot, owners: _Owners) -> _Holdings:
+def _Units(snapshot: PortfolioSnapshot, owners: _Owners, claims: _Claims) -> _Holdings:
     """Index complete holdings by primary identity. An absent listing has zero units."""
 
     _CheckSnapshot(snapshot)
@@ -388,7 +398,7 @@ def _Units(snapshot: PortfolioSnapshot, owners: _Owners) -> _Holdings:
 
     for position in snapshot.positions:
         key = _SelectedOwner(
-            position.instrument, owners,
+            position.instrument, owners, claims,
             "bond position identity is not normalized to its event primary",
         )
 
@@ -405,7 +415,7 @@ def _Units(snapshot: PortfolioSnapshot, owners: _Owners) -> _Holdings:
 
 
 def _Records(
-    portfolio: PortfolioSnapshot, owners: _Owners, current: _Holdings,
+    portfolio: PortfolioSnapshot, owners: _Owners, claims: _Claims, current: _Holdings,
     snapshots: Iterable[PortfolioSnapshot],
 ) -> dict[date, tuple[datetime, _Holdings]]:
     """Accept a single unambiguous record observation per UTC date, including replays."""
@@ -422,7 +432,7 @@ def _Records(
             raise ValueError("record snapshot is outside the account or observation boundary")
 
         day = snapshot.observed_at.date()
-        units = _Units(snapshot, owners)
+        units = _Units(snapshot, owners, claims)
 
         if snapshot.observed_at == portfolio.observed_at and units != current:
             raise ValueError("conflicting holdings at the same observation time")
@@ -436,7 +446,7 @@ def _Records(
 
 
 def _Credits(
-    portfolio: PortfolioSnapshot, events: dict[_Key, BondObligation], owners: _Owners,
+    portfolio: PortfolioSnapshot, events: dict[_Key, BondObligation], owners: _Owners, claims: _Claims,
     credits: Iterable[BondCredit],
 ) -> dict[_Key, list[BondCredit]]:
     """Deduplicate by account posting before aggregating, never by amount or ticker."""
@@ -461,7 +471,7 @@ def _Credits(
             raise ValueError("credit does not match an observed event, currency or date")
 
         if _SelectedOwner(
-            credit.instrument, owners,
+            credit.instrument, owners, claims,
             "credit identity is not normalized to its event primary",
         ) is None:
             raise ValueError("credit identity is not normalized to its event primary")
@@ -524,9 +534,10 @@ def QueryBondCalendar(
             raise ValueError("conflicting revisions of the same bond event")
 
     owners = _IdentityOwners(events)
-    current = _Units(portfolio, owners)
-    records = _Records(portfolio, owners, current, record_snapshots)
-    posted = _Credits(portfolio, events, owners, credits)
+    claims: _Claims = {}
+    current = _Units(portfolio, owners, claims)
+    records = _Records(portfolio, owners, claims, current, record_snapshots)
+    posted = _Credits(portfolio, events, owners, claims, credits)
     exact = Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])
     rows = []
     totals: dict[str, _Amounts] = {}

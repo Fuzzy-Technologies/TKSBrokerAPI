@@ -560,6 +560,85 @@ def test_PositionAndRecordAliasesCannotChangeOwner() -> None:
         QueryBondCalendar(replace(_CURRENT, positions=(first,)), [_COUPON, other_event], record_snapshots=[record])
 
 
+def test_SelectedAliasCollisionsAreIndependentOfPositionOrder() -> None:
+    """Remember an earlier unrelated claim before a selected position publishes the same alias."""
+
+    shared = NativeIdentifier("figi", "shared-late")
+    unrelated = replace(
+        _POSITION,
+        instrument=InstrumentRef("memory", NativeIdentifier("uid", "unselected"), (shared,)),
+        quantity=Decimal(99),
+    )
+    selected = replace(
+        _POSITION,
+        instrument=InstrumentRef("memory", _BOND.primary, (shared,)),
+    )
+
+    for positions in ((unrelated, selected), (selected, unrelated)):
+        with pytest.raises(ValueError, match="not normalized"):
+            QueryBondCalendar(replace(_CURRENT, positions=positions), [_COUPON])
+
+
+def test_SelectedAliasCollisionsPersistAcrossSnapshotsAndCredits() -> None:
+    """Keep every position claim until records and posted cash finish validation."""
+
+    shared = NativeIdentifier("figi", "shared-across-evidence")
+    unrelated = replace(
+        _POSITION,
+        instrument=InstrumentRef("memory", NativeIdentifier("uid", "unselected"), (shared,)),
+        quantity=Decimal(99),
+    )
+    selected = replace(
+        _POSITION,
+        instrument=InstrumentRef("memory", _BOND.primary, (shared,)),
+    )
+    unrelated_current = replace(_CURRENT, positions=(unrelated,))
+    selected_record = replace(_RECORD, positions=(replace(selected, quantity=Decimal(2)),))
+
+    with pytest.raises(ValueError, match="not normalized"):
+        QueryBondCalendar(unrelated_current, [_COUPON], record_snapshots=[selected_record])
+
+    selected_current = replace(_CURRENT, positions=(selected,))
+    unrelated_record = replace(_RECORD, positions=(replace(unrelated, quantity=Decimal(2)),))
+
+    with pytest.raises(ValueError, match="not normalized"):
+        QueryBondCalendar(selected_current, [_COUPON], record_snapshots=[unrelated_record])
+
+    earlier_unrelated = replace(
+        unrelated_record,
+        observed_at=unrelated_record.observed_at - timedelta(days=1),
+    )
+
+    for records in ((earlier_unrelated, selected_record), (selected_record, earlier_unrelated)):
+        with pytest.raises(ValueError, match="not normalized"):
+            QueryBondCalendar(replace(_CURRENT, positions=()), [_COUPON], record_snapshots=records)
+
+    credit = replace(
+        _CREDIT,
+        instrument=InstrumentRef("memory", _BOND.primary, (shared,)),
+    )
+
+    with pytest.raises(ValueError, match="credit identity is not normalized"):
+        QueryBondCalendar(unrelated_current, [_COUPON], credits=[credit])
+
+
+def test_EntirelyUnrelatedAliasCollisionsRemainIgnored() -> None:
+    """Do not reject an alias graph with no connection to a selected event or position."""
+
+    shared = NativeIdentifier("figi", "unrelated-shared")
+    unrelated = tuple(
+        replace(
+            _POSITION,
+            instrument=InstrumentRef("memory", NativeIdentifier("uid", primary), (shared,)),
+            quantity=Decimal(quantity),
+        )
+        for primary, quantity in (("foreign-a", 7), ("foreign-b", 8))
+    )
+    row, = _Rows(QueryBondCalendar(replace(_CURRENT, positions=(*unrelated, _POSITION)), [_COUPON]))
+
+    assert row["Volume"] == 5 and row["Payments"] == 50
+
+
 def test_CreditAliasesCannotChangeOwner() -> None:
     """Reject posted cash whose aliases claim another selected event primary."""
 
