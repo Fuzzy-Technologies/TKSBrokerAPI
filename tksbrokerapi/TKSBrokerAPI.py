@@ -3616,9 +3616,8 @@ class TinkoffBrokerServer:
                     tempOld = None
                     lastTime = None
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.debug(f"⚠️ An issue occurred while loading file [{os.path.abspath(self.historyFile)}] — possibly due to incorrect format. It will be rewritten. Message: {e}")
+            except Exception:
+                uLogger.debug("Cannot read the existing history CSV. Check its format and permissions.")
 
         if dtStart >= dtEnd:
             raise InvalidDateRange("the resume point is outside the requested candle interval")
@@ -5918,34 +5917,77 @@ def _QueryRows(payload: dict | None, key: str) -> list[dict]:
     return payload[key]
 
 
-def _HistoryAutoUpdaterWrapper(task: dict) -> None:
-    """
-    Internal wrapper used in `HistoryAutoUpdater()` for parallel history loading of a single ticker.
+def _HistoryAutoUpdaterWrapper(task: dict) -> str:
+    """Return one bounded outcome. Only the scheduler owns the command log."""
 
-    :param task: Dictionary with keys:
-                 - 'ticker': ticker symbol.
-                 - 'kwargs': arguments passed to `TinkoffBrokerServer` class and `History()` method.
-    """
     try:
         ticker = task["ticker"]
-        kwargs = task["kwargs"]
-        token = kwargs.pop("token", "")
-        accountId = kwargs.pop("accountId", None)
-        useCache = kwargs.pop("useCache", True)
-        sandbox = kwargs.pop("sandbox", False)
-        outputDir = kwargs.pop("outputDir", None) or "./history"
-        filename = f"{ticker}_{kwargs['interval']}.csv"
+        options = task["kwargs"].copy()
+        token = options.pop("token", "")
+        account_id = options.pop("accountId", None)
+        use_cache = options.pop("useCache", True)
+        sandbox = options.pop("sandbox", False)
+        directory = Path(options.pop("outputDir", None) or "./history")
+        path = directory / f"{ticker}_{options['interval']}.csv"
+        client = TinkoffBrokerServer(token, account_id, use_cache, sandbox=sandbox)
+        client.ticker = ticker
+        client.historyFile = str(path)
+        previous = path.stat() if path.is_file() else None
+        history = client.History(**options)
 
-        # Init class for updating history with Tinkoff Broker:
-        historyUpdater = TinkoffBrokerServer(token, accountId, useCache, sandbox=sandbox)
+        if isinstance(history, pd.DataFrame) and history.empty:
+            return "empty"
 
-        historyUpdater.ticker = ticker
-        historyUpdater.historyFile = str(Path(outputDir) / filename)
-        historyUpdater.History(**kwargs)
+        current = path.stat()
 
-    except Exception as e:
-        uLogger.debug(tb.format_exc())
-        uLogger.error(f"❌ Error in history updater thread for [{task.get('ticker')}]: {e}")
+        if not current.st_size or not path.is_file():
+            return "failed"
+
+        # File-only adapters must provide evidence beyond an old CSV from an earlier run.
+        if history is None and previous is not None and (
+            current.st_mtime_ns, current.st_size, current.st_ino
+        ) == (previous.st_mtime_ns, previous.st_size, previous.st_ino):
+            return "failed"
+
+        return "updated"
+
+    except Exception:
+        # Provider and filesystem exceptions can contain private values, even in tracebacks.
+        return "failed"
+
+
+def _LogHistoryIteration(iteration: int, tickers: list[str], outcomes: list[str]) -> None:
+    """Route ordered per-symbol results and a single summary through the parent command."""
+
+    for index, (ticker, outcome) in enumerate(zip(tickers, outcomes, strict=True), start=1):
+        label = ticker if re.fullmatch(r"[\w.@:+-]{1,64}", ticker) else f"item {index}"
+
+        if outcome == "failed":
+            uLogger.error("Error in history updater thread for [%s]. Check the symbol, data source and output.", label)
+
+        elif outcome == "empty":
+            uLogger.warning("History for [%s] is empty. CSV unchanged.", label)
+
+        else:
+            uLogger.info("History for [%s] written to CSV.", label)
+
+    counts = Counter(outcomes)
+    total = len(outcomes)
+
+    if counts["failed"] == total:
+        log, status = uLogger.error, "failed"
+
+    elif counts["updated"] == total:
+        log, status = uLogger.info, "completed"
+
+    else:
+        log = uLogger.warning
+        status = "empty" if counts["empty"] == total else "partial"
+
+    log(
+        "History update iteration [%d] %s. updated=%d, empty=%d, failed=%d, total=%d",
+        iteration, status, counts["updated"], counts["empty"], counts["failed"], total,
+    )
 
 
 def HistoryAutoUpdater(
@@ -5959,7 +6001,7 @@ def HistoryAutoUpdater(
 ) -> None:
     """
     Periodically updates history for a list of tickers using cron expression and multithreading.
-    This method blocks execution in an infinite loop. Can be used for --auto-update mode.
+    The `--history-auto-updater` command runs this loop until interrupted.
 
     Required fields for history update must be passed via **kwargs and will be forwarded to self.History().
 
@@ -5973,6 +6015,9 @@ def HistoryAutoUpdater(
             show=True,
             csvSep=","
         )
+
+    Each cycle logs updated, empty and failed counts. An empty response leaves the CSV
+    untouched. A worker failure does not stop future cycles.
 
     :param tickersList: List of ticker symbols to update.
     :param dateStart: This is `start` parameter from `TinkoffBrokerServer.History()` method. Default is `-3`.
@@ -6020,12 +6065,12 @@ def HistoryAutoUpdater(
 
                 uLogger.debug(f"🕓 Cron matched. Iteration [{iteration}]: starting history update for all tickers...")
 
-                paramsCollection = [{"ticker": ticker, "kwargs": kwargs.copy()} for ticker in tickersList]
-                with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(tickersList))) as executor:
-                    executor.map(_HistoryAutoUpdaterWrapper, paramsCollection)
+                tasks = [{"ticker": ticker, "kwargs": kwargs} for ticker in tickersList]
 
-                uLogger.info(f"✅ History update iteration [{iteration}] completed. Technical sleep for {waitAfterIteration} seconds...")
+                with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(tasks))) as executor:
+                    outcomes = list(executor.map(_HistoryAutoUpdaterWrapper, tasks))
 
+                _LogHistoryIteration(iteration, tickersList, outcomes)
                 sleep(waitAfterIteration)  # Wait for the next working cycle
 
                 uLogger.info(f"⏳ Wait for the next iteration...")
@@ -6504,7 +6549,7 @@ def DebugWrapper(args: Args | Namespace) -> int:
             if exit_code != 0:
                 uLogger.error("TKSBrokerAPI command failed with exit code %s.", exit_code)
 
-            elif args.more:
+            elif args.more and args.history_auto_updater is None:
                 uLogger.debug("All operations were finished success (summary code is 0).")
 
             return exit_code
