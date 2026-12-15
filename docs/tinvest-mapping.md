@@ -69,6 +69,15 @@ It performs no network request. Pass the venue's known `ZoneInfo` to project eac
 date timestamp onto a calendar date. The default is UTC, as in `Schedule(exchange)`.
 Never derive the labeled day from a session opening or the host timezone.
 
+For a fresh read, bind `OpenTInvestTradingSchedules(config, transport_factory)`
+and pass an explicit `TradingScheduleRequest` to `ReadTradingSchedule(session,
+request)`. The request carries one exchange, two timezone-aware instants and the
+venue's calendar zone. The adapter normalizes the instants to UTC, sends exactly
+one `InstrumentsService/TradingSchedules` call and never tries another exchange
+or environment. A successful response without the requested exchange returns
+`days is None`. Transport errors, explicit provider errors and incomplete or
+malformed responses remain failures rather than unavailable schedules.
+
 | Observation | Result |
 | --- | --- |
 | Unavailable response (`None`) or missing venue | `calendar.days is None` |
