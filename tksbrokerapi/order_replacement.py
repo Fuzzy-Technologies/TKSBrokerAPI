@@ -49,6 +49,13 @@ class ReplacementOutcome(StrEnum):
     OVERFILLED = "overfilled"
 
 
+class NativeQuantitySemantics(StrEnum):
+    """State what one provider-native replacement quantity means atomically."""
+
+    DESIRED_TOTAL = "desired_total"
+    WORKING_REMAINDER = "working_remainder"
+
+
 @dataclass(frozen=True, slots=True)
 class ReplaceRequest:
     """Replace one order while retaining its old and new idempotency keys.
@@ -164,6 +171,57 @@ class ReplacementReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeReplacementEvidence:
+    """Evidence returned by one provider-native replacement attempt.
+
+    ``accounted_filled_lots`` is the original-order quantity that the provider
+    atomically accounted for when applying ``wire_lots``.  A read performed
+    before the mutation is not sufficient evidence because another fill can
+    arrive between the read and replacement.
+    """
+
+    request: ReplaceRequest
+    semantics: NativeQuantitySemantics
+    accounted_filled_lots: int
+    wire_lots: int
+    mutation_attempted: bool
+    replacement: ReplacementReceipt | None = None
+
+    def __post_init__(self) -> None:
+        """Reject guessed fills, ambiguous wire quantities and false replies."""
+
+        if not isinstance(self.request, ReplaceRequest):
+            raise TypeError("native replacement evidence requires a ReplaceRequest")
+
+        if not isinstance(self.semantics, NativeQuantitySemantics):
+            raise TypeError("native replacement quantity semantics must be explicit")
+
+        if type(self.accounted_filled_lots) is not int or not 0 <= self.accounted_filled_lots < 2**63:
+            raise ValueError("accounted native fills must be non-negative signed 64-bit lots")
+
+        if type(self.wire_lots) is not int or not 0 <= self.wire_lots < 2**63:
+            raise ValueError("native wire quantity must be non-negative signed 64-bit lots")
+
+        if type(self.mutation_attempted) is not bool:
+            raise TypeError("native mutation attempt must be explicit")
+
+        if self.replacement is not None and not isinstance(self.replacement, ReplacementReceipt):
+            raise TypeError("native acknowledgement must be a ReplacementReceipt")
+
+        remaining = max(0, self.request.target_lots - self.accounted_filled_lots)
+        expected = self.request.target_lots if self.semantics is NativeQuantitySemantics.DESIRED_TOTAL else remaining
+
+        if self.mutation_attempted:
+            if not remaining or self.wire_lots != expected:
+                raise ValueError("native wire quantity contradicts its atomic fill semantics")
+        elif self.wire_lots or self.replacement is not None or remaining:
+            raise ValueError("a skipped native mutation requires a satisfied or overfilled target")
+
+        if self.replacement is not None and self.replacement.request_id != self.request.replacement_request_id:
+            raise ValueError("native acknowledgement belongs to another request")
+
+
+@dataclass(frozen=True, slots=True)
 class ReplacementResult:
     """Preserve every observation needed to reconcile a partial replace later."""
 
@@ -175,6 +233,7 @@ class ReplacementResult:
     cancellation: CancellationReceipt | None = None
     original_state: OrderState | None = None
     replacement: ReplacementReceipt | None = None
+    native_evidence: NativeReplacementEvidence | None = None
 
     def __post_init__(self) -> None:
         """Reject contradictory result evidence at the public boundary."""
@@ -202,6 +261,9 @@ class ReplacementResult:
         if self.replacement is not None and not isinstance(self.replacement, ReplacementReceipt):
             raise TypeError("replacement acknowledgement must be a ReplacementReceipt")
 
+        if self.native_evidence is not None and not isinstance(self.native_evidence, NativeReplacementEvidence):
+            raise TypeError("native evidence must be NativeReplacementEvidence")
+
         if self.cancellation is not None and self.cancellation.order_id != self.request.original_order_id:
             raise ValueError("cancellation evidence belongs to another order")
 
@@ -227,13 +289,30 @@ class ReplacementResult:
         ):
             raise ValueError("native replacement cannot contain fallback evidence")
 
-        if self.support is ReplacementSupport.NATIVE and (
-            self.filled_lots or self.outcome is ReplacementOutcome.PARTIAL
+        if (
+            self.support is ReplacementSupport.NATIVE
+            and self.native_evidence is None
+            and not (
+                self.outcome is ReplacementOutcome.UNRESOLVED
+                and not self.filled_lots
+                and self.replacement_lots == self.request.target_lots
+                and self.replacement is None
+            )
         ):
-            raise ValueError("native replacement cannot claim unmodeled original fills")
+            raise ValueError("resolved native replacement requires atomic quantity evidence")
+
+        if self.support is ReplacementSupport.NATIVE and self.native_evidence is not None and (
+            self.native_evidence.request != self.request
+            or self.native_evidence.accounted_filled_lots != self.filled_lots
+            or self.native_evidence.replacement != self.replacement
+        ):
+            raise ValueError("native replacement result contradicts its atomic evidence")
 
         if self.support is ReplacementSupport.NATIVE and self.replacement_lots != self.RemainingLots:
             raise ValueError("native replacement must retain the complete requested target")
+
+        if self.support is ReplacementSupport.CANCEL_REPOST and self.native_evidence is not None:
+            raise ValueError("fallback replacement cannot contain native evidence")
 
         if self.support is ReplacementSupport.CANCEL_REPOST and self.outcome is not ReplacementOutcome.UNRESOLVED and (
             self.cancellation is None or self.original_state is None or not self.original_state.Terminal
@@ -280,7 +359,8 @@ class ReplacementResult:
             raise ValueError("replacement outcome contradicts its acknowledgement")
 
         if self.outcome in (ReplacementOutcome.COMPLETED, ReplacementOutcome.OVERFILLED) and (
-            self.original_state is None or not self.original_state.Terminal
+            self.support is ReplacementSupport.CANCEL_REPOST
+            and (self.original_state is None or not self.original_state.Terminal)
         ):
             raise ValueError("terminal replacement outcome requires terminal original-order evidence")
 
@@ -307,7 +387,7 @@ class ReplacementService:
         self,
         support: ReplacementSupport,
         *,
-        native: Callable[[ReplaceRequest], ReplacementReceipt] | None = None,
+        native: Callable[[ReplaceRequest], NativeReplacementEvidence] | None = None,
         cancel: Callable[[str], CancellationReceipt] | None = None,
         reconcile: Callable[[str], OrderState] | None = None,
         submit: Callable[[ReplaceRequest, int], ReplacementReceipt] | None = None,
@@ -347,23 +427,38 @@ class ReplacementService:
     def _Native(self, request: ReplaceRequest) -> ReplacementResult:
         """Invoke the provider's atomic operation once and retain both keys."""
 
-        native = cast(Callable[[ReplaceRequest], ReplacementReceipt], self._native)
+        native = cast(Callable[[ReplaceRequest], NativeReplacementEvidence], self._native)
 
         try:
-            receipt = native(request)
+            evidence = native(request)
 
         except Exception:  # noqa: BLE001 - every ordinary adapter failure is an unresolved mutation.
-            receipt = None
+            evidence = None
 
-        if not isinstance(receipt, ReplacementReceipt) or not self._ValidReceipt(receipt, request):
+        if not isinstance(evidence, NativeReplacementEvidence) or evidence.request != request:
             return ReplacementResult(
                 request, self._support, ReplacementOutcome.UNRESOLVED, 0, request.target_lots,
             )
 
-        outcome = ReplacementOutcome.ACCEPTED if receipt.accepted else ReplacementOutcome.REJECTED
+        filled = evidence.accounted_filled_lots
+        remaining = max(0, request.target_lots - filled)
+        receipt = evidence.replacement
+
+        if not evidence.mutation_attempted:
+            outcome = ReplacementOutcome.COMPLETED if filled == request.target_lots else ReplacementOutcome.OVERFILLED
+        elif not isinstance(receipt, ReplacementReceipt) or not self._ValidReceipt(receipt, request):
+            outcome = ReplacementOutcome.UNRESOLVED
+        elif not receipt.accepted:
+            outcome = ReplacementOutcome.REJECTED
+        elif filled:
+            outcome = ReplacementOutcome.PARTIAL
+        else:
+            outcome = ReplacementOutcome.ACCEPTED
 
         return ReplacementResult(
-            request, self._support, outcome, 0, request.target_lots, replacement=receipt,
+            request, self._support, outcome, filled, remaining,
+            replacement=receipt if outcome is not ReplacementOutcome.UNRESOLVED else None,
+            native_evidence=evidence,
         )
 
     def _Fallback(self, request: ReplaceRequest) -> ReplacementResult:

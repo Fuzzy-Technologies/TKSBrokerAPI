@@ -8,6 +8,8 @@ import pytest
 from tksbrokerapi.order_replacement import (
     CancellationOutcome,
     CancellationReceipt,
+    NativeQuantitySemantics,
+    NativeReplacementEvidence,
     OrderState,
     OrderStateStatus,
     ReplacementOutcome,
@@ -23,15 +25,29 @@ TERMINAL = OrderState("order-old", "request-old", OrderStateStatus.CANCELLED, 3)
 ACCEPTED = ReplacementReceipt("request-new", True, "order-new")
 
 
+def Native(
+    *, filled_lots: int = 0, semantics: NativeQuantitySemantics = NativeQuantitySemantics.DESIRED_TOTAL,
+    receipt: ReplacementReceipt | None = ACCEPTED, attempted: bool = True,
+) -> NativeReplacementEvidence:
+    """Build exact atomic provider evidence for the portable target."""
+
+    remaining = max(0, REQUEST.target_lots - filled_lots)
+    wire_lots = REQUEST.target_lots if semantics is NativeQuantitySemantics.DESIRED_TOTAL else remaining
+
+    return NativeReplacementEvidence(REQUEST, semantics, filled_lots, wire_lots if attempted else 0, attempted, receipt)
+
+
 def test_NativeReplacementPreservesBothIdempotencyKeys() -> None:
     """Use one atomic call and retain the superseded and replacement identities."""
 
-    native = Mock(return_value=ACCEPTED)
+    evidence = Native()
+    native = Mock(return_value=evidence)
     service = ReplacementService(ReplacementSupport.NATIVE, native=native)
     result = service.Replace(REQUEST)
 
     assert service.Support is ReplacementSupport.NATIVE
     assert result.outcome is ReplacementOutcome.ACCEPTED and result.replacement is ACCEPTED
+    assert result.native_evidence is evidence
     assert (result.request.original_request_id, result.request.replacement_request_id) == (
         "request-old", "request-new",
     )
@@ -42,7 +58,7 @@ def test_NativeReplacementPreservesBothIdempotencyKeys() -> None:
 @pytest.mark.parametrize("reply", [
     OSError("lost reply"),
     None,
-    ReplacementReceipt("foreign", True, "order-new"),
+    object(),
 ])
 def test_AmbiguousNativeReplacementIsNeverRetried(reply: object) -> None:
     """Expose a lost or mismatched native result without a second mutation."""
@@ -52,6 +68,58 @@ def test_AmbiguousNativeReplacementIsNeverRetried(reply: object) -> None:
 
     assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement is None
     native.assert_called_once_with(REQUEST)
+
+
+@pytest.mark.parametrize("semantics", list(NativeQuantitySemantics))
+def test_NativePartialReplacementRetainsAtomicFillsAndWireMeaning(semantics) -> None:
+    """Expose the effective remainder without guessing what provider quantity means."""
+
+    evidence = Native(filled_lots=3, semantics=semantics)
+    result = ReplacementService(ReplacementSupport.NATIVE, native=Mock(return_value=evidence)).Replace(REQUEST)
+
+    assert result.outcome is ReplacementOutcome.PARTIAL
+    assert (result.filled_lots, result.replacement_lots, result.RemainingLots) == (3, 2, 2)
+    assert evidence.wire_lots == (5 if semantics is NativeQuantitySemantics.DESIRED_TOTAL else 2)
+
+
+def test_NativeLostAcknowledgementPreservesOnlyAtomicFillEvidence() -> None:
+    """Keep accounted fills unresolved without inventing a trusted mutation reply."""
+
+    evidence = Native(filled_lots=3, semantics=NativeQuantitySemantics.WORKING_REMAINDER, receipt=None)
+    native = Mock(return_value=evidence)
+    result = ReplacementService(ReplacementSupport.NATIVE, native=native).Replace(REQUEST)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement is None
+    assert (result.filled_lots, result.replacement_lots) == (3, 2)
+    native.assert_called_once_with(REQUEST)
+
+
+@pytest.mark.parametrize(("filled_lots", "outcome"), [
+    (5, ReplacementOutcome.COMPLETED), (6, ReplacementOutcome.OVERFILLED),
+])
+def test_NativeSatisfiedTargetSkipsMutation(filled_lots, outcome) -> None:
+    """Never submit a native replacement after atomic evidence satisfies the target."""
+
+    evidence = Native(filled_lots=filled_lots, attempted=False, receipt=None)
+    result = ReplacementService(ReplacementSupport.NATIVE, native=Mock(return_value=evidence)).Replace(REQUEST)
+
+    assert result.outcome is outcome and result.replacement_lots == 0
+
+
+@pytest.mark.parametrize("change", [
+    {"semantics": "desired_total"},
+    {"accounted_filled_lots": True},
+    {"wire_lots": True},
+    {"mutation_attempted": 1},
+    {"accounted_filled_lots": 3, "wire_lots": 2},
+    {"semantics": NativeQuantitySemantics.WORKING_REMAINDER, "accounted_filled_lots": 3, "wire_lots": 5},
+    {"mutation_attempted": False, "wire_lots": 0},
+])
+def test_NativeEvidenceRejectsGuessedOrContradictoryQuantities(change) -> None:
+    """Require exact atomic fill accounting before trusting a native quantity."""
+
+    with pytest.raises((TypeError, ValueError)):
+        replace(Native(), **change)
 
 
 def test_LateFillReducesFallbackReplacementQuantity() -> None:
@@ -345,12 +413,12 @@ def test_PublicResultRejectsUnreachableFallbackUnresolvedStates() -> None:
 def test_PublicResultRejectsUnmodeledNativeFills() -> None:
     """Keep native results within the evidence its receipt can represent."""
 
-    native = ReplacementService(ReplacementSupport.NATIVE, native=Mock(return_value=ACCEPTED)).Replace(REQUEST)
+    native = ReplacementService(ReplacementSupport.NATIVE, native=Mock(return_value=Native())).Replace(REQUEST)
 
-    with pytest.raises(ValueError, match="unmodeled"):
+    with pytest.raises(ValueError, match="atomic evidence"):
         replace(native, outcome=ReplacementOutcome.PARTIAL, filled_lots=3, replacement_lots=2)
 
-    with pytest.raises(ValueError, match="unmodeled"):
+    with pytest.raises(ValueError, match="atomic evidence"):
         replace(
             native, outcome=ReplacementOutcome.UNRESOLVED, filled_lots=3,
             replacement_lots=1, replacement=None,
@@ -361,9 +429,9 @@ def test_PublicResultRejectsUnmodeledNativeFills() -> None:
 def test_PublicNativeUnresolvedRetainsTheCompleteTarget(replacement_lots: int) -> None:
     """Reject partial native quantities that the portable receipt cannot explain."""
 
-    native = ReplacementService(ReplacementSupport.NATIVE, native=Mock(return_value=ACCEPTED)).Replace(REQUEST)
+    native = ReplacementService(ReplacementSupport.NATIVE, native=Mock(return_value=Native())).Replace(REQUEST)
 
-    with pytest.raises(ValueError, match="complete requested target"):
+    with pytest.raises(ValueError, match="atomic evidence|complete requested target"):
         replace(
             native, outcome=ReplacementOutcome.UNRESOLVED,
             replacement_lots=replacement_lots, replacement=None,

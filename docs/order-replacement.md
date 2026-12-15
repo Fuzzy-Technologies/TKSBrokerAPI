@@ -8,10 +8,22 @@ Native replacement receives the original provider order ID, the superseded
 idempotency key, the new idempotency key and the desired total lots in one
 immutable `ReplaceRequest`. A lost or malformed reply is `unresolved` and is
 never retried automatically. The result retains both keys for later
-reconciliation. The native adapter must translate the desired total into its
-provider's quantity semantics. For example, an adapter for `ReplaceOrder` must
-determine whether that API expects a new total or only the remaining working
-quantity and must not silently pass the portable total through.
+reconciliation.
+
+The callback must return `NativeReplacementEvidence`. It names the provider's
+atomic quantity semantics (`desired_total` or `working_remainder`), the exact
+original fills accounted for by that operation, the wire quantity and whether
+the mutation was attempted. A read performed before the mutation is not enough:
+another fill can arrive between that read and the replace. The wire quantity
+must equal either the portable target or its exact accounted remainder. Missing
+or contradictory evidence is `unresolved`; it never becomes a guessed zero-fill
+replacement.
+
+This contract intentionally does not choose semantics for T-Invest
+`ReplaceOrder`. Its public field description says only “quantity of lots” and
+does not establish how a partially filled original is accounted for. The
+T-Invest adapter remains blocked until provider evidence or an owner decision
+fixes that meaning. No adapter may silently pass the portable target through.
 
 The fallback has three ordered stages:
 
@@ -27,7 +39,7 @@ lots. A full fill completes without a replacement. An overfill remains visible
 and never triggers an automatic correction order.
 
 `accepted` means only that the replacement mutation received a matching
-provider order ID. `partial` additionally records confirmed fills from the
-original order. `completed`, `rejected`, `unresolved` and `overfilled` are
-distinct outcomes. No outcome estimates a fill or treats a lost reply as a
-rejection.
+provider order ID. `partial` additionally records fills atomically accounted
+for by the native provider or confirmed by terminal fallback reconciliation.
+`completed`, `rejected`, `unresolved` and `overfilled` are distinct outcomes.
+No outcome estimates a fill or treats a lost reply as a rejection.
