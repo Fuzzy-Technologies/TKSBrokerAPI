@@ -1,0 +1,357 @@
+"""Offline payment projections with synthetic calendars and dated controls from #370."""
+
+from dataclasses import FrozenInstanceError, replace
+from datetime import date, datetime
+from decimal import Decimal, Inexact, localcontext
+
+import pytest
+
+from tksbrokerapi.bond_cashflows import (
+    BondMark,
+    BondPayment,
+    BondSchedule,
+    CouponEstimate,
+    ProjectBondCashFlows,
+)
+from tksbrokerapi.domain.money import Money, Quotation
+
+_OPEN = date(2024, 1, 2)
+_BUY = date(2024, 2, 28)
+_RECORD = date(2024, 2, 29)
+_FRIDAY = date(2024, 3, 1)
+_PARTIAL = date(2024, 3, 4)
+_RESET = date(2024, 5, 6)
+_END = date(2024, 6, 3)
+_AFTER = date(2024, 6, 4)
+_PAR = Money(1000, "RUB")
+_FIRST = BondPayment(_PARTIAL, Money(30, "RUB"), "coupon", record_date=_RECORD)
+_CAPITAL = BondPayment(_PARTIAL, Money(300, "RUB"), "principal")
+_LAST = BondPayment(_END, Money(21, "RUB"), "coupon", record_date=date(2024, 5, 31))
+_REDEMPTION = BondPayment(_END, Money(700, "RUB"), "principal")
+_FIXED = BondSchedule(
+    source="synthetic/v1", observed_on=_BUY, opening_date=_OPEN, nominal=_PAR,
+    maturity=_END, covered_through=_END, payments=(_REDEMPTION, _FIRST, _LAST, _CAPITAL),
+)
+_PENDING = replace(_LAST, amount=None, reset_date=_RESET)
+_FLOATING = replace(_FIXED, payments=(_CAPITAL, _FIRST, _PENDING, _REDEMPTION))
+_FORECAST = CouponEstimate(
+    payment_date=_END, reset_date=_RESET, amount=Money(25, "RUB"), source="synthetic forward curve",
+    vintage=_BUY, convention="supplied cash per security, ACT/365",
+)
+
+
+def _Project(schedule=_FIXED, **changes):
+    """Price a single bond under a constant percent quote and explicit entry charges."""
+
+    inputs = {
+        "valuation": _BUY, "settlement": _BUY, "horizon": _END, "quote": Quotation(98, "percent"),
+        "accrued_interest": Money("29.12", "RUB"), "fee": Money("0.30", "RUB"),
+    }
+
+    return ProjectBondCashFlows(schedule, **(inputs | changes))
+
+
+def test_AmortizationRedemptionAndCostSeparation():
+    """Revalue 98 percent against 1,000 then 700, preserving each payment at both dates."""
+
+    with localcontext() as caller:
+        caller.prec = 2
+        caller.traps[Inexact] = True
+        plan = _Project()
+
+    assert plan.status == "scheduled" and not plan.gaps, "A covered interval should be conclusive"
+    assert plan.marks == (
+        BondMark(_BUY, _PAR, Money(980, "RUB")),
+        BondMark(_PARTIAL, Money(700, "RUB"), Money(686, "RUB")),
+        BondMark(_END, Money(0, "RUB"), None),
+    ), "Repricing reused the original nominal or quoted a redeemed bond"
+    assert plan.dirty_price == Money("1009.12", "RUB"), "Dirty price must include accrual only once"
+    assert plan.acquisition_outlay == Money("1009.42", "RUB"), "Entry fee must affect only outlay"
+    assert [(leg.payment_date, leg.kind, leg.amount.amount) for leg in plan.cash_flows] == [
+        (_PARTIAL, "coupon", 30), (_PARTIAL, "principal", 300), (_END, "coupon", 21), (_END, "principal", 700),
+    ], "Same-day principal and income must remain separate"
+    assert all(leg.source == _FIXED.source for leg in plan.cash_flows), "Scheduled cash lost its source"
+    revised = replace(_FIXED, source="synthetic/v2", payments=tuple(reversed(_FIXED.payments)))
+    assert _Project(revised).marks == plan.marks, "The order of reported rows changed the balance"
+    assert plan.schedule == _FIXED and plan.schedule.payments[0] == _REDEMPTION, "Source revision was overwritten"
+
+    with pytest.raises(FrozenInstanceError):
+        plan.cash_flows[0].amount = _PAR
+
+
+@pytest.mark.parametrize(("settlement", "accrual", "clean", "first_legs", "excluded"), [
+    (_BUY, "29.12", 980, ["coupon", "principal"], ()),
+    (_RECORD, "29.30", 980, ["coupon", "principal"], ()),
+    (_FRIDAY, "29.50", 980, ["principal"], (_FIRST,)),
+    (_PARTIAL, "0", 686, [], ()),
+    (date(2024, 3, 5), "0.23", 686, [], ()),
+])
+def test_EntitlementUsesSettlementAcrossLeapDayAndWeekend(settlement, accrual, clean, first_legs, excluded):
+    """Use the caller's resolved settlement date, including Monday after a Friday trade."""
+
+    plan = _Project(settlement=settlement, accrued_interest=Money(accrual, "RUB"))
+    assert [leg.kind for leg in plan.cash_flows if leg.payment_date == _PARTIAL] == first_legs, "Cutoff moved"
+    assert plan.excluded == excluded, "The reason for an ex-coupon purchase was lost"
+    assert plan.dirty_price == Money(Decimal(accrual) + clean, "RUB"), "Wrong entry balance or coupon reset"
+
+
+def test_SettlementLagUsesTheProvidedMonday():
+    """Friday's valuation cannot claim income or principal due before the Monday purchase settles."""
+
+    plan = _Project(valuation=_FRIDAY, settlement=_PARTIAL, accrued_interest=Money(0, "RUB"))
+    assert plan.dirty_price == Money(686, "RUB"), "Friday's trade date replaced Monday's settlement"
+    assert [leg.amount.amount for leg in plan.cash_flows] == [21, 700], "Lag created same-day income"
+
+
+def test_RepaymentReducesPrincipalEvenIfBuyerIsIneligible():
+    """An earlier principal record date changes entitlement independently of the face value."""
+
+    payment = replace(_CAPITAL, record_date=_RECORD)
+    plan = _Project(replace(_FIXED, payments=(_FIRST, payment, _LAST, _REDEMPTION)), settlement=_FRIDAY)
+    assert plan.excluded == (_FIRST, payment), "Both earlier record dates must be respected"
+    assert plan.marks[-2].outstanding == Money(700, "RUB"), "Ineligible capital left the wrong balance"
+    assert [leg.amount.amount for leg in plan.cash_flows] == [21, 700], "Past entitlement produced buyer income"
+
+
+def test_ExistingHoldingAndInclusiveHorizon():
+    """A valuation after settlement cannot count earlier payments again."""
+
+    before = _Project(horizon=_FRIDAY)
+    assert before.status == "scheduled" and not before.cash_flows, "Payment escaped beyond the horizon"
+    assert before.marks[-1].outstanding == _PAR, "Principal changed on a record date"
+    at = _Project(horizon=_PARTIAL)
+    assert [leg.amount.amount for leg in at.cash_flows] == [30, 300], "Horizon must include its last day"
+    held = _Project(valuation=_PARTIAL)
+    assert [leg.amount.amount for leg in held.cash_flows] == [21, 700], "Valuation date cash was double counted"
+    assert held.acquisition_outlay == at.acquisition_outlay, "Historical entry costs used today's nominal"
+
+
+@pytest.mark.parametrize("settlement", [_END, _AFTER])
+def test_RedemptionStopsValuation(settlement):
+    """No clean, dirty or acquisition price can accrue to a new buyer after redemption."""
+
+    plan = _Project(settlement=settlement, horizon=_AFTER)
+    assert plan.status == "matured" and not plan.cash_flows, "A settled redemption was projected again"
+    assert plan.dirty_price is None and plan.acquisition_outlay is None, "A redeemed bond was still purchasable"
+    assert plan.marks[-1] == BondMark(_END, Money(0, "RUB"), None), "A post-maturity mark was generated"
+
+
+def test_ForecastChangesOnlyTheMissingCoupon():
+    """An explicit reset scenario can change future income without rewriting known contractual legs."""
+
+    base = _Project(_FLOATING)
+    assert base.status == "incomplete" and base.gaps == ((_END, "missing_future_reset"),), "Last coupon extrapolated"
+    assert [leg.amount.amount for leg in base.cash_flows] == [30, 300, 700], "Known principal disappeared"
+    first = _Project(_FLOATING, estimates=(_FORECAST,))
+    second = _Project(_FLOATING, estimates=(replace(_FORECAST, amount=Money(19, "RUB")),))
+    assert first.status == second.status == "assumed", "Forecast lost its provenance"
+    assert first.cash_flows[-2].estimate == _FORECAST, "Estimate lost its basis or vintage"
+    assert first.cash_flows[-2].source == _FORECAST.source, "Assumed payment was labelled contractual"
+    assert first.cash_flows[-2].amount != second.cash_flows[-2].amount, "Scenario amount was ignored"
+    assert tuple(leg for leg in second.cash_flows if leg.estimate is None) == base.cash_flows, "Known legs changed"
+    assert first.marks == second.marks == base.marks, "Reset scenario changed principal"
+    assert first.acquisition_outlay == second.acquisition_outlay == base.acquisition_outlay, "Entry cash changed"
+    assert _Project(_FLOATING, estimates=(_FORECAST,), horizon=_PARTIAL).status == "scheduled", "Unused assumption"
+    history = _Project(_FLOATING, valuation=_RESET)
+    assert history.gaps == ((_END, "missing_reset_history"),), "A due fixing was labelled a future unknown"
+
+
+def test_ExplicitZeroCouponPreservesTheScheduledLeg():
+    """Only principal carries value in this schedule. Known zero coupons still have evidence."""
+
+    zero = Money(0, "RUB")
+    coupon = replace(_LAST, amount=zero)
+    plan = _Project(replace(_FIXED, payments=(_CAPITAL, coupon, _REDEMPTION)))
+    principal_only = _Project(replace(_FIXED, payments=(_CAPITAL, _REDEMPTION)), accrued_interest=zero)
+
+    assert principal_only.cash_flows == plan.positive_cash_flows, "The same positive principal legs should be priced"
+    assert principal_only.cash_flows != plan.cash_flows, "Absence of coupon rows must remain distinct from a known zero"
+    assert plan.status == "scheduled" and not plan.gaps, "A contractual zero was treated as a missing amount"
+    assert plan.cash_flows[1].amount == zero and plan.cash_flows[1].kind == "coupon", "Zero coupon was discarded"
+    assert plan.cash_flows[1].estimate is None and plan.cash_flows[1].source == _FIXED.source, "Wrong provenance"
+    assert plan.positive_cash_flows == (plan.cash_flows[0], plan.cash_flows[2]), "A zero coupon reached pricing"
+    assert [leg.amount.amount for leg in plan.positive_cash_flows] == [300, 700], "Principal changed with coupon cash"
+    assert plan.marks == _Project().marks, "A zero coupon changed outstanding principal"
+
+
+def test_ZeroResetRetainsItsForecastAndDoesNotMaskMissingEvidence():
+    """A supplied zero fixing resolves only its coupon and remains an assumption even after filtering."""
+
+    missing = _Project(_FLOATING)
+    estimate = replace(_FORECAST, amount=Money(0, "RUB"))
+    plan = _Project(_FLOATING, estimates=(estimate,))
+
+    assert missing.gaps == ((_END, "missing_future_reset"),), "An absent estimate was treated as zero"
+    assert plan.status == "assumed" and not plan.gaps, "A zero estimate lost its assumption status"
+    assert plan.cash_flows[-2].estimate == estimate, "The zero forecast lost its source or vintage"
+    assert plan.cash_flows[-2].amount == estimate.amount, "The explicit zero forecast was replaced"
+    assert plan.positive_cash_flows == missing.cash_flows, "Discounting should include all other legs exactly once"
+    assert plan.marks == missing.marks and plan.acquisition_outlay == missing.acquisition_outlay, "History changed"
+
+
+@pytest.mark.parametrize(("leg", "amount"), [(_CAPITAL, 0), (_CAPITAL, -1), (_FIRST, -1)])
+def test_NonpositivePrincipalAndNegativeCouponsRemainInvalid(leg, amount):
+    """Allow zero only for coupons and costs, keeping capital repayments strictly positive."""
+
+    schedule = replace(_FIXED, payments=(replace(leg, amount=Money(amount, "RUB")), _REDEMPTION))
+
+    with pytest.raises(ValueError, match="positive principal"):
+        _Project(schedule)
+
+
+@pytest.mark.parametrize(("schedule", "gap"), [
+    (replace(_FIXED, maturity=None, payments=(_FIRST, _CAPITAL)), (None, "unknown_maturity")),
+    (replace(_FIXED, payments=(_FIRST, _CAPITAL, _LAST)), (_END, "missing_redemption")),
+    (replace(_FIXED, payments=(_FIRST, _CAPITAL), covered_through=_PARTIAL), (_PARTIAL, "incomplete_calendar")),
+    (replace(_FIXED, payments=(_CAPITAL, replace(_LAST, amount=None), _REDEMPTION)), (_END, "missing_coupon_amount")),
+    (replace(_FIXED, payments=(_CAPITAL, replace(_LAST, record_date=None), _REDEMPTION)),
+     (_END, "unknown_record_date")),
+    (replace(_FIXED, payments=(_FIRST, replace(_CAPITAL, amount=None), _REDEMPTION)), (_PARTIAL, "missing_repayment")),
+])
+def test_UnknownTermsRetainKnownLegs(schedule, gap):
+    """Never infer maturity, entitlement or redemption from a calendar gap."""
+
+    plan = _Project(schedule)
+    assert plan.status == "incomplete" and plan.gaps == (gap,), "Missing evidence had no dated explanation"
+    assert plan.cash_flows, "An independent known leg disappeared"
+
+
+def test_AmendedScheduleIsUsableOnlyFromItsObservationDate():
+    """A later revision changes future principal without mutating the original schedule."""
+
+    larger = replace(_CAPITAL, amount=Money(400, "RUB"))
+    smaller = replace(_REDEMPTION, amount=Money(600, "RUB"))
+    revision = replace(
+        _FIXED, source="synthetic/v2", observed_on=_FRIDAY, payments=(_FIRST, larger, _LAST, smaller),
+    )
+
+    with pytest.raises(ValueError, match="valuation"):
+        _Project(revision)
+
+    revised = _Project(revision, valuation=_FRIDAY)
+    original = _Project(valuation=_FRIDAY)
+    assert revised.schedule == revision and original.schedule == _FIXED, "Schedule revisions were mixed"
+    assert revised.marks[-2].clean_price == Money(588, "RUB"), "Unchanged quote ignored amended principal"
+    assert original.marks[-2].clean_price == Money(686, "RUB"), "The amendment overwrote the earlier balance"
+    assert original.dirty_price == revised.dirty_price, "An amendment rewrote an unaffected entry price"
+
+
+def test_ExactForeignDenominationWithoutAccrual():
+    """A single non-RUB denomination is valid. Missing accrual cannot be treated as zero."""
+
+    face = Money("100.000000001", "USD")
+    capital = BondPayment(_PARTIAL, Money("0.000000001", "USD"), "principal")
+    redemption = BondPayment(_END, Money(100, "USD"), "principal")
+    schedule = replace(_FIXED, nominal=face, payments=(capital, redemption))
+    plan = _Project(schedule, accrued_interest=None, fee=Money(0, "USD"))
+    assert plan.marks[0].clean_price == Money("98.00000000098", "USD"), "Quote conversion rounded a nano"
+    assert plan.marks[1].clean_price == Money(98, "USD"), "Repayment disappeared in rounding"
+    assert plan.dirty_price is None and plan.acquisition_outlay is None, "A missing accrual became zero"
+
+
+def test_PriceIsIndependentOfTheResolvedCalendar():
+    """No entry price or cost is required for a calendar of known obligations."""
+
+    plan = _Project(quote=None, accrued_interest=None, fee=None)
+    assert plan.cash_flows == _Project().cash_flows, "Missing price changed cash flows"
+    assert all(mark.clean_price is None for mark in plan.marks), "An omitted quote became a cash price"
+    assert plan.dirty_price is None and plan.acquisition_outlay is None, "Missing cash became a zero"
+
+
+def test_InconsistentPrincipalCannotHideBehindTheHorizonOrMissingEvidence():
+    """A later known overpayment invalidates the supplied schedule even over a short horizon."""
+
+    too_much = replace(_REDEMPTION, amount=Money("700.000000001", "RUB"))
+
+    with pytest.raises(ValueError, match="principal"):
+        _Project(replace(_FIXED, payments=(_CAPITAL, too_much)), horizon=_FRIDAY)
+
+    with pytest.raises(ValueError, match="principal"):
+        _Project(replace(_FIXED, payments=(replace(_CAPITAL, amount=None), replace(_REDEMPTION, amount=_PAR))))
+
+
+def test_FutureRepaymentsBeforeEntryAreNotHistorical():
+    """A proposed later settlement still depends on principal changes after valuation."""
+
+    schedule = replace(_FIXED, payments=(replace(_CAPITAL, amount=None), _REDEMPTION))
+    plan = _Project(schedule, valuation=_FRIDAY, settlement=_PARTIAL)
+    assert plan.gaps == ((_PARTIAL, "missing_repayment"),), "Forecast gap was reported as missing history"
+    assert plan.dirty_price is None, "Missing future balance allowed an entry price"
+
+
+def test_ReportedPrincipalCannotSupplyAnUnknownMaturity():
+    """Keep the supplied cash even when the instrument terms omit the maturity date."""
+
+    plan = _Project(replace(_FIXED, maturity=None))
+    assert plan.gaps == ((None, "unknown_maturity"),), "A payment manufactured a maturity date"
+    assert plan.cash_flows == _Project().cash_flows, "A known capital payment was discarded"
+
+
+def test_HistoricalBalanceIsNeverBackfilled():
+    """Missing entry history and a missing past reduction must remain visible."""
+
+    late = replace(_FIXED, observed_on=_FRIDAY, opening_date=_FRIDAY)
+    entry = _Project(late, valuation=_FRIDAY)
+    assert entry.gaps == ((_BUY, "missing_principal_history"),), "Used a later nominal at settlement"
+    assert entry.dirty_price is None and entry.acquisition_outlay is None, "Fabricated an entry price"
+    gap = replace(_FIXED, payments=(replace(_CAPITAL, amount=None), _LAST, _REDEMPTION))
+    later = _Project(gap, valuation=_PARTIAL)
+    assert later.gaps == ((_PARTIAL, "missing_principal_history"),), "Missing reduction treated as zero"
+    assert later.marks[-2].clean_price is None, "An unknown outstanding balance was priced"
+
+
+@pytest.mark.parametrize(("start", "end", "cash", "price", "accrual", "dirty", "days"), [
+    (date(2026, 8, 5), date(2027, 2, 3), "40.64", "99.220", "29.48", "1021.68", [50]),
+    (date(2026, 10, 7), date(2027, 10, 6), "29.92", "94.277", "11.34", "954.11", [113, 295]),
+])
+def test_DatedOfzExamples(start, end, cash, price, accrual, dirty, days):
+    """Replay #370 with synthetic record dates granting the specified entitlement."""
+
+    buy = date(2026, 12, 15)
+    dates = [end] if len(days) == 1 else [date(2027, 4, 7), end]
+    coupons = tuple(BondPayment(day, Money(cash, "RUB"), "coupon", record_date=buy) for day in dates)
+    schedule = BondSchedule(
+        source="issue-370/control", observed_on=buy, opening_date=start, nominal=_PAR,
+        maturity=end, covered_through=end, payments=(*coupons, BondPayment(end, _PAR, "principal")),
+    )
+    plan = ProjectBondCashFlows(
+        schedule, valuation=buy, settlement=buy, horizon=end, quote=Quotation(price, "percent"),
+        accrued_interest=Money(accrual, "RUB"),
+    )
+    assert plan.dirty_price == Money(dirty, "RUB") and plan.acquisition_outlay is None, "A missing fee became zero"
+    assert [(leg.payment_date - buy).days for leg in plan.cash_flows] == [*days, days[-1]], "Missing final leg"
+    assert [leg.amount.amount for leg in plan.cash_flows] == [Decimal(cash)] * len(days) + [1000], "OFZ cash changed"
+
+
+@pytest.mark.parametrize("changes", [
+    {"quote": Quotation(98, "RUB")}, {"quote": Quotation(0, "percent")}, {"horizon": _OPEN},
+    {"valuation": _OPEN}, {"settlement": datetime(2024, 2, 28)}, {"fee": Money(-1, "RUB")},
+    {"accrued_interest": Money(1, "EUR")}, {"fee": Money(1, "USD")},
+    {"estimates": [_FORECAST]}, {"estimates": ("missing",)}, {"estimates": (_FORECAST, _FORECAST)},
+    {"estimates": (replace(_FORECAST, vintage=_FRIDAY),)}, {"estimates": (replace(_FORECAST, convention=""),)},
+    {"estimates": (replace(_FORECAST, source=" "),)}, {"estimates": (replace(_FORECAST, amount=Money(1, "GBP")),)},
+    {"estimates": (replace(_FORECAST, amount=Money(-1, "RUB")),)},
+    {"estimates": (replace(_FORECAST, payment_date=_PARTIAL),)},
+    {"estimates": (replace(_FORECAST, reset_date=_PARTIAL),)},
+])
+def test_IncompatibleScenarioEvidence(changes):
+    """No mixing of denominations, mutable assumptions, future vintages or unqualified dates."""
+
+    with pytest.raises((TypeError, ValueError)):
+        _Project(_FLOATING, **changes)
+
+
+@pytest.mark.parametrize("changes", [
+    {"source": ""}, {"nominal": Money(0, "RUB")}, {"payments": []}, {"payments": (None,)},
+    {"maturity": _OPEN}, {"covered_through": _OPEN}, {"payments": (_FIRST, _FIRST)},
+    {"payments": (replace(_FIRST, amount=Money(1, "EUR")),)}, {"payments": (replace(_CAPITAL, amount=_PAR),)},
+    {"payments": (replace(_LAST, reset_date=_RESET),)}, {"payments": (replace(_LAST, record_date=_AFTER),)},
+    {"payments": (replace(_LAST, kind="put"),)}, {"payments": (replace(_CAPITAL, reset_date=_RECORD),)},
+    {"payments": (replace(_LAST, payment_date=_AFTER),), "covered_through": _AFTER},
+    {"maturity": None, "payments": (replace(_CAPITAL, amount=_PAR), _LAST)},
+])
+def test_ContradictoryOrAmbiguousTerms(changes):
+    """Unresolved exercise rights, impossible dates and duplicate obligations require upstream evidence."""
+
+    with pytest.raises((TypeError, ValueError)):
+        _Project(replace(_FIXED, **changes))
