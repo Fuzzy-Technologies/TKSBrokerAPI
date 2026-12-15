@@ -94,16 +94,19 @@ def test_NativeLostAcknowledgementPreservesOnlyAtomicFillEvidence() -> None:
     native.assert_called_once_with(REQUEST)
 
 
-@pytest.mark.parametrize(("filled_lots", "outcome"), [
-    (5, ReplacementOutcome.COMPLETED), (6, ReplacementOutcome.OVERFILLED),
-])
-def test_NativeSatisfiedTargetSkipsMutation(filled_lots, outcome) -> None:
-    """Never submit a native replacement after atomic evidence satisfies the target."""
+@pytest.mark.parametrize("filled_lots", [5, 6])
+def test_NativeSkippedMutationWithoutTerminalStateIsUnresolved(filled_lots) -> None:
+    """Accounted fills do not prove that the still-live original cannot fill again."""
 
     evidence = Native(filled_lots=filled_lots, attempted=False, receipt=None)
     result = ReplacementService(ReplacementSupport.NATIVE, native=Mock(return_value=evidence)).Replace(REQUEST)
 
-    assert result.outcome is outcome and result.replacement_lots == 0
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert result.filled_lots == filled_lots and result.replacement_lots == 0
+
+    for forged in (ReplacementOutcome.COMPLETED, ReplacementOutcome.OVERFILLED):
+        with pytest.raises(ValueError, match="terminal original-order evidence"):
+            replace(result, outcome=forged)
 
 
 @pytest.mark.parametrize("change", [

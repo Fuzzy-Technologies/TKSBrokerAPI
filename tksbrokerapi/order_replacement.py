@@ -311,6 +311,11 @@ class ReplacementResult:
         if self.support is ReplacementSupport.NATIVE and self.replacement_lots != self.RemainingLots:
             raise ValueError("native replacement must retain the complete requested target")
 
+        if self.support is ReplacementSupport.NATIVE and self.outcome in (
+            ReplacementOutcome.COMPLETED, ReplacementOutcome.OVERFILLED,
+        ):
+            raise ValueError("native terminal outcome requires terminal original-order evidence")
+
         if self.support is ReplacementSupport.CANCEL_REPOST and self.native_evidence is not None:
             raise ValueError("fallback replacement cannot contain native evidence")
 
@@ -445,7 +450,9 @@ class ReplacementService:
         receipt = evidence.replacement
 
         if not evidence.mutation_attempted:
-            outcome = ReplacementOutcome.COMPLETED if filled == request.target_lots else ReplacementOutcome.OVERFILLED
+            # Accounted fills alone do not prove that the original order is
+            # terminal.  It may still be working and fill beyond the target.
+            outcome = ReplacementOutcome.UNRESOLVED
         elif not isinstance(receipt, ReplacementReceipt) or not self._ValidReceipt(receipt, request):
             outcome = ReplacementOutcome.UNRESOLVED
         elif not receipt.accepted:

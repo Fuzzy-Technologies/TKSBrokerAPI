@@ -19,6 +19,12 @@ must equal either the portable target or its exact accounted remainder. Missing
 or contradictory evidence is `unresolved`; it never becomes a guessed zero-fill
 replacement.
 
+Accounted fills also do not prove that the original order is terminal. If a
+native mutation is skipped without exact terminal original-order evidence, the
+result remains `unresolved` even when the fills equal or exceed the target. A
+working order can still fill again. Native `completed` and `overfilled` outcomes
+therefore remain unavailable until the contract carries terminal state evidence.
+
 This contract intentionally does not choose semantics for T-Invest
 `ReplaceOrder`. Its public field description says only “quantity of lots” and
 does not establish how a partially filled original is accounted for. The
