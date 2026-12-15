@@ -157,6 +157,36 @@ def test_AverageBasisPoolsReceiptsWithoutDuplicatingThem() -> None:
     assert sum(row.units for row in allocation.selected) == 3
 
 
+def test_AverageBasisPreservesPooledSourcesAndWithholdsCrossDateFx() -> None:
+    """Never apply pooled native cost to one arbitrary acquisition-date FX rate."""
+
+    later = AT + timedelta(days=1)
+    first = Buy("a", "first", 1, "100")
+    second = Buy("b", "second", 1, "200", at=later)
+    ledger = ReconcileLedger("demo", [
+        first, Fee("a", "fee-first", "0"), second, Fee("b", "fee-second", "0", at=later),
+    ])
+    allocation = AllocateCostBasis(BuildAcquisitionBook(
+        ledger, "bond", "RUB", method=BasisMethod.AVERAGE,
+    ), 1)
+    expected_sources = {"source-first", "source-second"}
+    expected_fee_sources = {"source-fee-first", "source-fee-second"}
+
+    assert allocation.totals.clean_cost == allocation.remaining.totals.clean_cost == 150
+    assert set(allocation.selected[0].source_ids) == set(allocation.remaining.slices[0].source_ids) == expected_sources
+    assert set(allocation.selected[0].fee_source_ids) == expected_fee_sources
+    assert set(allocation.remaining.slices[0].fee_source_ids) == expected_fee_sources
+
+    rates = {
+        ("RUB", "USD", AT.date()): FxRateEvidence("RUB", "USD", AT.date(), "day-1", Decimal(".01")),
+        ("RUB", "USD", later.date()): FxRateEvidence("RUB", "USD", later.date(), "day-2", Decimal(".02")),
+    }
+    converted = ConvertCostBasis(allocation, "USD", rates)
+    assert converted.totals is None and not converted.missing
+    assert converted.unavailable_reason == "average_basis_spans_acquisition_dates"
+    assert ConvertCostBasis(allocation, "RUB", {}).totals == allocation.totals
+
+
 def test_ConversionUsesAcquisitionAndReceiptDatesOrWithholdsResult() -> None:
     """Reverse or missing FX never implies parity and native evidence survives."""
 
@@ -178,6 +208,7 @@ def test_ConversionUsesAcquisitionAndReceiptDatesOrWithholdsResult() -> None:
     assert converted.totals.fee == Decimal(".01") and converted.totals.income == Decimal(".10")
     missing = ConvertCostBasis(allocation, "USD", {("USD", "RUB", AT.date()): entry_rate})
     assert missing.totals is None and len(missing.missing) == 2
+    assert missing.unavailable_reason == "missing_rates"
     assert missing.allocation == allocation and missing.allocation.totals.clean_cost == 100
 
 

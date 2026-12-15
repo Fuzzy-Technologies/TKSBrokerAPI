@@ -65,6 +65,7 @@ class BasisSlice:
     fee_source_ids: tuple[str, ...]
     accrued_interest: Decimal
     lot_size: int | None
+    acquisition_dates: tuple[date, ...] = ()
     receipts: tuple[AllocatedReceipt, ...] = ()
 
 
@@ -136,6 +137,7 @@ class BasisConversion:
     target_currency: str
     totals: BasisTotals | None
     missing: tuple[tuple[str, str, date], ...]
+    unavailable_reason: str | None = None
 
 
 def _Amount(value: object) -> bool:
@@ -316,6 +318,9 @@ def _AllocateAverage(
     selected_clean, remaining_clean = components("clean_cost")
     selected_fee, remaining_fee = components("fee")
     selected_accrued, remaining_accrued = components("accrued_interest")
+    pooled_sources = tuple(sorted({source for row in slices for source in row.source_ids}))
+    pooled_fee_sources = tuple(sorted({source for row in slices for source in row.fee_source_ids}))
+    pooled_dates = tuple(sorted({value for row in slices for value in row.acquisition_dates}))
     selected_receipts: list[list[AllocatedReceipt]] = [[] for _ in slices]
     remaining_receipts: list[list[AllocatedReceipt]] = [[] for _ in slices]
     receipt_keys = sorted({receipt.event_key for row in slices for receipt in row.receipts})
@@ -354,12 +359,16 @@ def _AllocateAverage(
     for index, row in enumerate(slices):
         if counts[index]:
             selected.append(replace(
-                row, units=counts[index], clean_cost=selected_clean[index], fee=selected_fee[index],
+                row, source_ids=pooled_sources, fee_source_ids=pooled_fee_sources,
+                acquisition_dates=pooled_dates,
+                units=counts[index], clean_cost=selected_clean[index], fee=selected_fee[index],
                 accrued_interest=selected_accrued[index], receipts=tuple(selected_receipts[index]),
             ))
         if remaining_counts[index]:
             remaining.append(replace(
-                row, units=remaining_counts[index], clean_cost=remaining_clean[index], fee=remaining_fee[index],
+                row, source_ids=pooled_sources, fee_source_ids=pooled_fee_sources,
+                acquisition_dates=pooled_dates,
+                units=remaining_counts[index], clean_cost=remaining_clean[index], fee=remaining_fee[index],
                 accrued_interest=remaining_accrued[index], receipts=tuple(remaining_receipts[index]),
             ))
     return tuple(selected), tuple(remaining)
@@ -416,6 +425,7 @@ def _BuySlice(
         movement.posting.event_key, movement.posting.occurred_at, movement.source_ids,
         movement.posting.units, movement.clean.copy_abs(), fee, fee_source_ids,
         movement.accrued.copy_abs(), movement.lot_size,
+        acquisition_dates=(movement.posting.occurred_at.date(),),
     )
     for value in (row.clean_cost, row.fee, row.accrued_interest):
         _MinorUnits(value, quantum)
@@ -554,6 +564,13 @@ def ConvertCostBasis(
 
     if not isinstance(allocation, BasisAllocation) or not _Currency(target_currency):
         raise ValueError("expected a basis allocation and normalized target currency")
+    if (
+        allocation.method is BasisMethod.AVERAGE and allocation.currency != target_currency
+        and len({value for row in allocation.selected for value in row.acquisition_dates}) > 1
+    ):
+        return BasisConversion(
+            allocation, target_currency, None, (), "average_basis_spans_acquisition_dates",
+        )
     missing: set[tuple[str, str, date]] = set()
 
     def rate(at: datetime) -> Decimal | None:
@@ -584,4 +601,5 @@ def ConvertCostBasis(
                 income = context.add(income, context.multiply(receipt.income, receipt_rate))
                 principal = context.add(principal, context.multiply(receipt.returned_principal, receipt_rate))
     totals = None if missing else BasisTotals(allocation.totals.units, clean, fee, accrued, income, principal)
-    return BasisConversion(allocation, target_currency, totals, tuple(sorted(missing)))
+    reason = "missing_rates" if missing else None
+    return BasisConversion(allocation, target_currency, totals, tuple(sorted(missing)), reason)
