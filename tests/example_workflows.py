@@ -91,7 +91,10 @@ def test_ExampleInventory():
 
     shipped = {path.relative_to(EXAMPLES).as_posix() for path in EXAMPLES.rglob("*")
                if path.suffix in (".py", ".ipynb") and ".ipynb_checkpoints" not in path.parts}
-    assert shipped == {GRID, DETECTOR, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py", *NOTEBOOKS}
+    assert shipped == {
+        GRID, DETECTOR, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py",
+        "PortfolioReport2x.py", *NOTEBOOKS,
+    }
 
 
 @pytest.mark.parametrize("script", ["scenario1.py", "scenario1a.py", GRID, DETECTOR])
