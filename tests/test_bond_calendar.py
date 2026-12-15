@@ -312,6 +312,28 @@ def test_ForgedNestedEvidenceIsRevalidatedBeforeAggregation() -> None:
     with pytest.raises(ValueError, match="canonical money"):
         QueryBondCalendar(_CURRENT, [noncanonical])
 
+    nondecimal_amount = Money(10, "RUB")
+    nondecimal_obligation = replace(_COUPON, amount=nondecimal_amount)
+    object.__setattr__(nondecimal_amount, "amount", 10)
+
+    with pytest.raises(ValueError, match="canonical money"):
+        QueryBondCalendar(_CURRENT, [nondecimal_obligation])
+
+    nondecimal_credit_amount = Money(10, "RUB")
+    nondecimal_credit = replace(_CREDIT, amount=nondecimal_credit_amount)
+    object.__setattr__(nondecimal_credit_amount, "amount", 10)
+
+    with pytest.raises(ValueError, match="canonical money"):
+        QueryBondCalendar(_CURRENT, [_COUPON], credits=[nondecimal_credit])
+
+    noncanonical_currency = replace(_COUPON)
+    object.__setattr__(noncanonical_currency, "currency", "rub")
+
+    with pytest.raises(ValueError, match="canonical obligation currency"):
+        QueryBondCalendar(_CURRENT, [noncanonical_currency])
+
+    assert noncanonical_currency.currency == "rub", "validation repaired forged evidence in place"
+
     invalid_instrument = replace(_COUPON)
     object.__setattr__(invalid_instrument, "instrument", object())
 

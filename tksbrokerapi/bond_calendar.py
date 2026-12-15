@@ -105,10 +105,29 @@ def _CheckSnapshot(value: PortfolioSnapshot) -> None:
 def _CheckMoney(value: Money) -> None:
     """Reject a forged monetary shell instead of repairing it in place."""
 
-    if type(value) is not Money or Money(value.amount, value.currency) != value:
+    if (
+        type(value) is not Money or type(value.amount) is not Decimal
+        or type(value.currency) is not str or Money(value.amount, value.currency) != value
+    ):
         raise ValueError("expected canonical money")
 
     _CheckCash(value)
+
+
+def _CheckCurrency(value: str) -> None:
+    """Require the already-normalized currency stored in published evidence."""
+
+    if type(value) is not str:
+        raise ValueError("expected a canonical obligation currency")
+
+    try:
+        canonical = Money(0, value).currency
+
+    except (TypeError, ValueError) as error:
+        raise ValueError("expected a canonical obligation currency") from error
+
+    if canonical != value:
+        raise ValueError("expected a canonical obligation currency")
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +344,7 @@ def QueryBondCalendar(
         if type(event) is not BondObligation:
             raise ValueError("obligation belongs to another provider")
 
+        _CheckCurrency(event.currency)
         BondObligation.__post_init__(event)
 
         if event.instrument.provider != portfolio.account.provider:
