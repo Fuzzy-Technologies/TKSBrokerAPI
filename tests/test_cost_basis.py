@@ -286,6 +286,74 @@ def test_TransfersConflictsInsufficientUnitsAndInvalidPrecisionFailClosed() -> N
         BuildAcquisitionBook(ledger, "bond", "RUB", receipts=[wrong])
 
 
+def test_NativeInstrumentNamespacePreventsRawIdentityPooling() -> None:
+    """Equal provider values in distinct native namespaces never share basis."""
+
+    def namespaced(
+        namespace: str, order: str, event: str, clean: str, kind: PostingKind,
+    ) -> Posting:
+        arguments = (
+            "demo", order, event, f"source-{event}", "shared", AT,
+            kind, "RUB", -Decimal(clean),
+        )
+        keywords: dict[str, Any] = {
+            "units": 10 if kind is PostingKind.BUY else 0,
+            "accrued_in_payment": False if kind is PostingKind.BUY else None,
+        }
+        if "instrument_namespace" in Posting.__dataclass_fields__:
+            return Posting(*arguments, **keywords, instrument_namespace=namespace)
+
+        class NamespacedPosting(Posting):
+            __slots__ = ()
+
+            @property
+            def instrument_namespace(self) -> str:
+                return namespace
+
+        return NamespacedPosting(*arguments, **keywords)
+
+    figi = namespaced("figi", "figi-order", "figi-buy", "100", PostingKind.BUY)
+    figi_fee = namespaced(
+        "figi", "figi-order", "figi-fee", "0", PostingKind.FEE,
+    )
+    uid = namespaced("instrument_uid", "uid-order", "uid-buy", "200", PostingKind.BUY)
+    uid_fee = namespaced(
+        "instrument_uid", "uid-order", "uid-fee", "0", PostingKind.FEE,
+    )
+    ledger = ReconcileLedger("demo", [figi, figi_fee, uid, uid_fee])
+
+    with pytest.raises(UnresolvedBasis, match="native namespaces"):
+        BuildAcquisitionBook(ledger, "shared", "RUB")
+
+    figi_book = BuildAcquisitionBook(
+        ledger, "shared", "RUB", instrument_namespace="figi",
+    )
+    uid_book = BuildAcquisitionBook(
+        ledger, "shared", "RUB", instrument_namespace="instrument_uid",
+    )
+
+    assert (figi_book.instrument_namespace, figi_book.totals.units) == ("figi", 10)
+    assert (uid_book.instrument_namespace, uid_book.totals.units) == ("instrument_uid", 10)
+    assert (figi_book.totals.clean_cost, uid_book.totals.clean_cost) == (100, 200)
+    assert AllocateCostBasis(figi_book, 1).instrument_namespace == "figi"
+
+    unscoped_receipt = CashReceipt(
+        "demo", "shared", "income", ("cash",), AT, "RUB", income=Decimal(1),
+    )
+    with pytest.raises(UnresolvedBasis, match="receipt instrument"):
+        BuildAcquisitionBook(
+            ledger, "shared", "RUB", instrument_namespace="figi",
+            receipts=[unscoped_receipt],
+        )
+
+    scoped_receipt = replace(unscoped_receipt, instrument_namespace="figi")
+    scoped = BuildAcquisitionBook(
+        ledger, "shared", "RUB", instrument_namespace="figi",
+        receipts=[scoped_receipt],
+    )
+    assert scoped.totals.income == 1
+
+
 def test_InputsAndResultsAreImmutable() -> None:
     ledger = FixtureLedger()
     with localcontext() as caller:
