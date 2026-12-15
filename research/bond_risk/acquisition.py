@@ -53,7 +53,7 @@ def _Instant(value: object, field: str) -> datetime:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DisclosureCapture:
-    """One externally stored disclosure and the factual metadata extracted from it."""
+    """One factual outcome dated by the Moscow calendar of its publication source."""
 
     source_url: str
     event_id: str
@@ -138,6 +138,9 @@ class DisclosureCapture:
             tzinfo=None,
         ) != self.published_at.replace(tzinfo=None):
             raise ValueError("published_at must preserve the Moscow publication clock")
+
+        if self.event_date > self.published_at.date():
+            raise ValueError("event_date cannot follow the Moscow publication day of a factual outcome")
 
         if self.acquired_at.utcoffset() != timedelta() or acquired < published:
             raise ValueError("acquired_at must be UTC and not precede publication")

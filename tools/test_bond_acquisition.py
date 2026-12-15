@@ -118,6 +118,31 @@ def test_PublicationClockControlsVisibility() -> None:
     assert labels(datetime(2022, 2, 4, 5, 0, tzinfo=UTC)) == ("technical_default", "default")
 
 
+@pytest.mark.parametrize("label", ("technical_default", "default", "fulfilled"))
+def test_RejectFutureEconomicEvent(label: str) -> None:
+    """A factual disclosure cannot attest to an outcome on a later Moscow calendar day."""
+
+    original = Captures()[0]
+
+    with pytest.raises(ValueError, match="event_date"):
+        replace(
+            original, event_date=original.published_at.date() + timedelta(days=1), label=label,
+            payment_category="coupon" if label == "fulfilled" else None,
+            completion_percent=100 if label == "fulfilled" else None,
+        )
+
+
+def test_MoscowEventDayAndUtcAvailabilityRemainDistinct() -> None:
+    """A local midnight disclosure still needs evidence of availability at the exact cutoff."""
+
+    midnight = datetime(2022, 1, 20, tzinfo=MSK)
+    available = midnight.astimezone(UTC) + timedelta(microseconds=1)
+    row = replace(Captures()[0], published_at=midnight, first_available_at=available)
+    assert row.event_date > available.date(), "The fixture must cross the UTC calendar boundary"
+    assert VisibleAt((row,), midnight) == (), "Publication alone bypassed the availability delay"
+    assert VisibleAt((row,), available) == (row,), "A Moscow event was delayed until UTC midnight"
+
+
 def test_FirstAvailabilityPreventsArchiveBackfill() -> None:
     """Exclude a late archive capture unless evidence proves it was available at the cutoff."""
 
