@@ -236,6 +236,7 @@ def test_IncompletePoint(point: BreakEvenPoint, reasons: set[BreakEvenReason]) -
 
     assert result.status is BreakEvenStatus.INSUFFICIENT_DATA and set(result.reasons) == reasons
     assert result.blocked_date == AS_OF and result.net_result is None and result.evidence == ("point-0",)
+    assert result.proceeds is point.proceeds and result.costs is point.costs and result.income is point.income
 
 
 def test_AuthoritativeNetResultAvoidsDoubleCharging() -> None:
