@@ -176,3 +176,14 @@ def test_InvalidSelection(options):
 
     with pytest.raises(TypeError):
         _Decode({"events": [_FIRST, _LAST]}, **options)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_OneFigiCannotJoinTwoCouponUids(reverse):
+    """Treat conflicting instrument aliases as a scope error in either response order."""
+
+    events = [dict(_FIRST, uid="bond-A"), dict(_LAST, instrumentUid="bond-B")]
+    result = _Decode({"events": events[::-1] if reverse else events})
+
+    assert result.reason == "invalid_coupon_schedule", "One FIGI overrode conflicting instrument UIDs"
+    assert not result.calendar and not result.complete, "A mixed calendar supplied cash flows"

@@ -569,3 +569,78 @@ def test_AmountErrorsAreNotPrices(bond_api, field):
     responses[_SHORT][source][field]["error"] = "unavailable"
     row = broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
     assert row["yield_to_maturity_pct"] is None, "A failed monetary read contributed to YTM"
+
+
+def test_AnonymousBookCannotSupplyAnotherBondsPrice(bond_api, tmp_path):
+    """Reject an unbound mark in the table and workbook while keeping eligible coupons."""
+
+    broker, responses = bond_api
+    broker.bondsXLSXFile = str(tmp_path / "unbound.xlsx")
+    book = responses[_SHORT]["GetOrderBook"]
+    del book["figi"]
+    book["lastPrice"] = responses[_LONG]["GetOrderBook"]["lastPrice"]
+    table = broker.ExtendBondsData([_SHORT, _LONG], xlsx=True, settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+    assert row["clean_price"] is None and row["yield_to_maturity_pct"] is None, "Anonymous mark supplied a yield"
+    assert row["yield_to_maturity_pct_reason"] == "missing_quote", "Unbound mark lost its unavailable reason"
+    assert row["next_coupon_amount"] == Decimal("40.64"), "Independent coupon disappeared"
+    assert table.loc["SU26232RMFS7", "clean_price"] == Decimal("942.77"), "The valid sibling mark disappeared"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True, read_only=True)
+
+    try:
+        headers, first, second = workbook["Extended bonds data"].values
+        assert first[headers.index("yield_to_maturity_pct")] is None, "Workbook exposed an unsupported YTM"
+        assert second[headers.index("yield_to_maturity_pct_status")] == "available", "Sibling lost its yield"
+
+    finally:
+        workbook.close()
+
+
+def test_UidOnlyBookCanConfirmTheSelectedBond(bond_api):
+    """A trusted catalogue alias can still bind the mark when the book omits FIGI."""
+
+    broker, responses = bond_api
+    source = responses[_SHORT]
+    source["listing"]["uid"] = "bond-A"
+    del source["GetOrderBook"]["figi"]
+    source["GetOrderBook"]["instrumentUid"] = "bond-A"
+    source["GetBondCoupons"]["events"][0]["instrumentUid"] = "bond-A"
+    row = broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert abs(row["yield_to_maturity_pct"] - Decimal("14.3655045950")) <= Decimal("1e-8"), "Matching UID was lost"
+
+
+@pytest.mark.parametrize("scope, aliases", [
+    ("page", {"figi": _LONG}),
+    ("page", {"instrumentUid": "different"}),
+    ("event", {"uid": "different"}),
+    ("event", {"uid": "expected", "instrumentUid": "different"}),
+    ("event", {"instrumentUid": None}),
+    ("book", {"instrumentUid": "different"}),
+    ("listing", {"instrumentUid": "different"}),
+])
+def test_ConflictingCouponIdentityCannotSupplyIncome(bond_api, scope, aliases):
+    """Reject an entire mixed calendar instead of moving a coupon to the wrong listing."""
+
+    broker, responses = bond_api
+    source = responses[_SHORT]
+    page = source["GetBondCoupons"]
+
+    if scope == "book":
+        source["GetOrderBook"]["instrumentUid"] = "expected"
+        page["events"][0].update(aliases)
+
+    elif scope == "listing":
+        source["listing"].update(uid="expected", **aliases)
+
+    else:
+        source["listing"]["uid"] = "expected"
+        target = page if scope == "page" else page["events"][0]
+        target.update(aliases)
+
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+    assert row["yield_to_maturity_pct"] is None, "A foreign coupon supplied the yield"
+    assert row["yield_to_maturity_pct_reason"] == "invalid_coupon_schedule", "No reason for the rejected coupon"
+    assert row["current_coupon_yield_pct"] is None and not row["calendar"], "Mixed cash appeared under one ticker"
+    assert row["clean_price"] == (None if scope == "listing" else Decimal("992.20")), "Wrong price scope"
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available", "Sibling lost its yield"

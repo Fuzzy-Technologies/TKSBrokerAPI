@@ -121,9 +121,12 @@ def _DecodeEvent(value: object, figi: str) -> _Event:
 
 def DecodeCouponSchedule(
     payload: object, *, figi: str, settlement: date, maturity: date | None, assume_entitled: bool = False,
+    instrument_uid: str | None = None,
 ) -> CouponSchedule:
     """Select fixed coupons after settlement, requiring continuous periods through documented maturity.
 
+    Require the requested FIGI on each coupon. Any UID aliases supplied by
+    the listing, response or its events must agree across the entire issue.
     Assume settlement by the record date qualifies for a scheduled payment.
     Only an omitted record date allows an explicit entitlement assumption.
     A known earlier cutoff, shifted payment date or unknown cash flow requires
@@ -149,7 +152,21 @@ def DecodeCouponSchedule(
         if not isinstance(rows, list):
             return CouponSchedule(None, "invalid_coupon_schedule", [])
 
+        if page.get("figi", figi) != figi:
+            raise ValueError("coupon response belongs to another listing")
+
         events = sorted((_DecodeEvent(row, figi) for row in rows), key=lambda event: event.payment)
+        uids = {
+            _Required(row, key)
+            for row in (page, *rows)
+            for key in ("uid", "instrumentUid") if key in row
+        }
+
+        if instrument_uid is not None:
+            uids.add(instrument_uid)
+
+        if len(uids) > 1:
+            raise ValueError("conflicting coupon instrument UIDs")
 
     except (TypeError, ValueError, OverflowError):
         return CouponSchedule(None, "invalid_coupon_schedule", [])

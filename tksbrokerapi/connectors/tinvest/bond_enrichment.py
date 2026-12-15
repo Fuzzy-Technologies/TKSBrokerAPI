@@ -7,6 +7,7 @@ from typing import Any, TypeGuard
 
 from tksbrokerapi.bond_pricing import PriceBond
 from tksbrokerapi.connectors.tinvest.bond_cashflows import (
+    CouponSchedule,
     DecodeCouponSchedule,
     _CompleteMessage,
     _Instant,
@@ -174,11 +175,8 @@ def _ValidBookTime(book: RawBond, field: str) -> bool:
     return True
 
 
-def _PriceFields(row: RawBond, instrument: RawBond, book: RawBond, nominal: Money | None) -> Quotation | None:
+def _PriceFields(row: RawBond, book: RawBond, nominal: Money | None) -> Quotation | None:
     """Keep the original percentage and money columns separate from the exact valuation."""
-
-    if not _ValidMessage(book) or not MatchesBond(instrument, book) or not _ValidBookTime(book, "orderbookTs"):
-        book = {}
 
     prices = {}
 
@@ -290,9 +288,26 @@ def EnrichBond(
         stamp = None
 
     maturity = stamp.date() if stamp else None
-    coupons = DecodeCouponSchedule(
-        schedule, figi=row["figi"], settlement=settlement, maturity=maturity, assume_entitled=assume_entitled,
-    )
+
+    if (
+        not _ValidMessage(book) or not {"figi", "uid", "instrumentUid"}.intersection(book)
+        or not MatchesBond(instrument, book) or not _ValidBookTime(book, "orderbookTs")
+    ):
+        book = {}
+
+    try:
+        # A FIGI-only catalogue can acquire an alias from a book with that same FIGI.
+        instrument_uid = _Uid(instrument) or _Uid(book)
+
+    except ValueError:
+        coupons = CouponSchedule(None, "invalid_coupon_schedule", [])
+
+    else:
+        coupons = DecodeCouponSchedule(
+            schedule, figi=row["figi"], instrument_uid=instrument_uid,
+            settlement=settlement, maturity=maturity, assume_entitled=assume_entitled,
+        )
+
     row["calendar"] = coupons.calendar
     row["schedule_reason"] = coupons.reason
     currency = nominal.currency if nominal else None
@@ -307,7 +322,7 @@ def EnrichBond(
     unknown_terms = any(type(instrument.get(key)) is not bool for key in flags)
 
     with localcontext(Context(prec=60)):
-        quote = _PriceFields(row, instrument, {} if mismatch else book, nominal)
+        quote = _PriceFields(row, {} if mismatch else book, nominal)
         result = PriceBond(
             settlement=settlement, maturity=maturity, nominal=nominal, quote=quote,
             accrued_interest=None if foreign_accrual else accrued,
