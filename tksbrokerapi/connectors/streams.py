@@ -89,7 +89,7 @@ class StreamClosed(Exception):
 class Subscription:
     """A single consumer. Close explicitly to detach before session shutdown."""
 
-    def __init__(self, feed: Feed, capacity: int) -> None:
+    def __init__(self, feed: "Feed", capacity: int) -> None:
         """Allocate one independent mailbox and bind this handle to its original feed."""
 
         self._feed = feed
@@ -137,7 +137,7 @@ class Subscription:
 class Feed:
     """A producer callback for one registration. Old callbacks cannot address a new feed."""
 
-    def __init__(self, topic: Topic, owner: _Streams) -> None:
+    def __init__(self, topic: Topic, owner: "_Streams") -> None:
         """Initialize pending state before any synchronous transport callback."""
 
         self.topic = topic
