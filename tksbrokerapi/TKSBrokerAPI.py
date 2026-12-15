@@ -96,7 +96,7 @@ import traceback as tb
 import threading
 from time import sleep, monotonic
 from uuid import UUID, uuid4
-from argparse import Action, ArgumentParser, Namespace
+from argparse import Action, ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -6027,9 +6027,10 @@ def HistoryAutoUpdater(
     except KeyboardInterrupt:
         uLogger.warning("⚠️ HistoryAutoUpdater stopped by user")
 
-    except BaseException as be:
-        uLogger.debug(tb.format_exc())
-        uLogger.error("❌ HistoryAutoUpdater error: {}".format(be))
+    except Exception:
+        uLogger.error("History auto-update failed. Check the output directory and schedule.")
+
+        raise
 
 
 class Args:
@@ -6047,16 +6048,17 @@ class Args:
         return None
 
 
-class _OrderArguments(Action):
-    """Preserve the original argument list and reject repeated trading options."""
+class _SingleArgument(Action):
+    """Reject repeated actions and schedule options, including equivalent aliases."""
 
     def __call__(self, parser, namespace, values, option_string=None):
-        """Prevent a later, empty option from hiding an invalid explicit size."""
+        """Keep explicit zeroes and empty argument lists distinct from omitted options."""
 
-        if getattr(namespace, self.dest, None) is not None:
-            parser.error("Repeated order option. Specify lots only once.")
+        if self.dest in parser.supplied_options:
+            parser.error(f"Repeated option {self.option_strings[0]}. Specify it only once.")
 
-        setattr(namespace, self.dest, values)
+        parser.supplied_options.add(self.dest)
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
 
 
 def _ValidateCommandPrice(value, field: str, *, allow_zero: bool = False, check_wire: bool = True) -> None:
@@ -6083,7 +6085,7 @@ def _ValidateCommandPrice(value, field: str, *, allow_zero: bool = False, check_
 
 
 def _CommandLots(args: Args | Namespace) -> int | None:
-    """Validate the opening command and return its lot count before broker initialization."""
+    """Reject conflicting trading commands and validate opening lots before broker initialization."""
 
     commands = (
         ("--trade", args.trade, 1, 5, 1),
@@ -6097,15 +6099,30 @@ def _CommandLots(args: Args | Namespace) -> int | None:
     )
     selected = [command for command in commands if command[1] is not None]
 
-    if not selected:
-        return None
-
-    closing = getattr(args, "close_trade", False) or any(
+    closing = int(bool(args.close_trade)) + sum(
         getattr(args, name, None) is not None for name in ("close_order", "close_orders", "close_trades", "close_all")
     )
 
-    if len(selected) > 1 or closing:
-        raise ValueError("Conflicting order options. Specify a single order or position action.")
+    if not selected and not closing:
+        return None
+
+    # Keep historical precedence between reports, but never silently skip or execute a trading action.
+    reports = any((
+        args.version, args.list, args.list_xlsx, args.info, args.price, args.overview, args.overview_digest,
+        args.overview_positions, args.overview_orders, args.overview_analytics, args.overview_calendar,
+        args.limits, args.user_info, args.account,
+    )) or any(
+        getattr(args, name, None) is not None for name in (
+            "history_auto_updater", "bonds_xlsx", "search", "search_literal", "calendar",
+            "prices", "deals", "history", "load_history", "render_chart",
+        )
+    )
+
+    if len(selected) + closing > 1 or reports:
+        raise ValueError("Conflicting commands. Specify a single order or position action without other commands.")
+
+    if not selected:
+        return None
 
     option, values, minimum, maximum, index = selected[0]
 
@@ -6149,6 +6166,108 @@ def _CommandLots(args: Args | Namespace) -> int | None:
     return lots
 
 
+def _UpdaterDelay(value: str) -> int:
+    """Parse integer delays without exposing the supplied value on stderr."""
+
+    try:
+        return int(value)
+
+    except ValueError:
+        raise ArgumentTypeError("Supply a non-negative integer number of seconds.") from None
+
+
+def _ValidateCrontab(expression: str) -> None:
+    """Check all pycron fields before waiting, including terms skipped by a nonmatching clock."""
+
+    fields = expression.split(" ") if isinstance(expression, str) else []
+    limits = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 6))
+
+    if len(fields) != len(limits):
+        raise ValueError("Invalid --crontab. Supply five space-separated fields, e.g. '*/5 10-23 * * 1-5'.")
+
+    for index, (field, (low, high)) in enumerate(zip(fields, limits, strict=True)):
+        if field == "*":
+            continue
+
+        weekday = index == 4
+
+        for term in field.split(","):
+            span, slash, step = term.partition("/")
+
+            if slash and (not step.isdecimal() or int(step) == 0):
+                raise ValueError("Invalid --crontab. Supply a positive integer step.")
+
+            if span == "*" and slash:
+                continue
+
+            parts = span.split("-")
+
+            if len(parts) > 2 or (slash and (len(parts) != 2 or not parts[0].isdecimal())):
+                raise ValueError("Invalid --crontab. Use steps with a wildcard or a numeric range.")
+
+            bounds = []
+
+            for part in parts:
+                if part.isdecimal():
+                    value = int(part)
+
+                elif weekday and part.lower() in pycron.DAY_ABBRS:
+                    value = pycron.DAY_ABBRS.index(part.lower())
+
+                elif weekday and part.lower() in pycron.DAY_NAMES:
+                    value = pycron.DAY_NAMES.index(part.lower())
+
+                else:
+                    raise ValueError("Invalid --crontab. Supply a number, range, weekday name or wildcard.")
+
+                if not low <= value <= high:
+                    raise ValueError(f"Invalid --crontab. Field {index + 1} must be in {low}..{high}.")
+
+                bounds.append(value)
+
+            if not weekday and bounds[0] > bounds[-1]:
+                raise ValueError("Invalid --crontab. Use ascending numeric ranges.")
+
+
+def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
+    """Validate the updater before client setup and preserve omitted Python defaults."""
+
+    if args.crontab is not None:
+        _ValidateCrontab(args.crontab)
+
+    selected = args.history_auto_updater
+
+    if selected is None:
+        return {}
+
+    tickers = (selected,) if isinstance(selected, str) else selected
+
+    if not isinstance(tickers, (list, tuple)) or not tickers or any(
+        not isinstance(ticker, str) or not ticker.strip() for ticker in tickers
+    ):
+        raise ValueError("Supply at least one ticker after --history-auto-updater.")
+
+    try:
+        _HistoryDates(args.date_start, None, "hour" if args.interval is None else args.interval)
+
+    except (ValueError, OverflowError):
+        raise ValueError("Invalid updater history. Check --interval and --date-start.") from None
+
+    if args.csv_sep is not None and (not isinstance(args.csv_sep, str) or len(args.csv_sep) != 1):
+        raise ValueError("Invalid --csv-sep. Supply a single character.")
+
+    for option, delay in (("--wait-next", args.wait_next), ("--wait-after-iteration", args.wait_after_iteration)):
+        if delay is not None and (type(delay) not in (int, float) or not 0 <= delay < float("inf")):
+            raise ValueError(f"Invalid {option}. Supply a non-negative number of seconds.")
+
+    options = {
+        "crontabExpr": args.crontab, "waitAfterIteration": args.wait_after_iteration, "waitNext": args.wait_next,
+        "interval": args.interval, "onlyMissing": args.only_missing, "csvSep": args.csv_sep,
+    }
+
+    return {name: value for name, value in options.items() if value is not None}
+
+
 def ParseArgs() -> Namespace:
     """Parse command line keys and report malformed selected search patterns as usage errors."""
 
@@ -6173,13 +6292,13 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--output", type=str, default=None, help="Option: replace default paths to output files or dirs for some commands. If `None` then used default files or dirs.")
     parser.add_argument("--html", "--HTML", action="store_true", default=False, help="Option: if key present then TKSBrokerAPI generate also HTML reports from Markdown. False by default.")
 
-    parser.add_argument("--interval", type=str, default="hour", help="Option: available values are `1min`, `5min`, `15min`, `hour` and `day`. Used only with `--history` key. This is time period of one candle. Default: `hour` for every history candles.")
+    parser.add_argument("--interval", action=_SingleArgument, type=str, default="hour", help="Option: available values are `1min`, `5min`, `15min`, `hour` and `day`. Used only with `--history` key. This is time period of one candle. Default: `hour` for every history candles.")
     parser.add_argument("--only-missing", action="store_true", default=False, help="Option: if history file define by `--output` key then add only last missing candles, do not request all history length. `False` by default.")
-    parser.add_argument("--csv-sep", type=str, default=",", help="Option: separator if csv-file is used, `,` by default.")
-    parser.add_argument("--crontab", type=str, default="*/5 10-23 * * 1-5", help="Option: crontab expression in pycron format. Default: every 5 min during 10:00–23:55 on weekdays.")
-    parser.add_argument("--date-start", "-ds", type=str, default="-3", help="Option: start date to load with `--history-auto-updater`, e.g. `2025-01-02` or `-1` (yesterday). Default: `-3`.")
-    parser.add_argument("--wait-after-iteration", "-wa",  type=int, default=60, help="Option: delay in seconds after each iteration completed, default: 60.")
-    parser.add_argument("--wait-next", "-wn", type=int, default=1, help="Option: pause in seconds between cron checks, default: 1.")
+    parser.add_argument("--csv-sep", action=_SingleArgument, type=str, default=",", help="Option: separator if csv-file is used, `,` by default.")
+    parser.add_argument("--crontab", action=_SingleArgument, type=str, default="*/5 10-23 * * 1-5", help="Option: crontab expression in pycron format. Default: every 5 min during 10:00–23:55 on weekdays.")
+    parser.add_argument("--date-start", "-ds", action=_SingleArgument, type=str, default="-3", help="Option: start date to load with `--history-auto-updater`, e.g. `2025-01-02` or `-1` (yesterday). Default: `-3`.")
+    parser.add_argument("--wait-after-iteration", "-wa",  action=_SingleArgument, type=_UpdaterDelay, default=60, help="Option: delay in seconds after each iteration completed, default: 60.")
+    parser.add_argument("--wait-next", "-wn", action=_SingleArgument, type=_UpdaterDelay, default=1, help="Option: pause in seconds between cron checks, default: 1.")
 
     parser.add_argument("--debug-level", "--log-level", "--verbosity", "-v", type=int, default=20, help="Option: showing STDOUT messages of minimal debug level, e.g. 10 = DEBUG, 20 = INFO, 30 = WARNING, 40 = ERROR, 50 = CRITICAL. INFO (20) by default.")
     parser.add_argument("--log-file", metavar="PATH", help="Write a rotating diagnostic log in addition to the console. Disabled by default.")
@@ -6211,25 +6330,25 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--history",  "--get-history",  "-gh", type=str, nargs="*", help="Action: get last history candles of the current instrument defined by `--ticker` or `--figi` (FIGI id) keys. History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`. This action may be used together with the `--render-chart` key. Also, you can define `--output` key to save history candlesticks to file.")
     parser.add_argument("--load-history", "-lh", type=str, help="Action: try to load history candles from given csv-file as a Pandas Dataframe and print it in to the console. This action may be used together with the `--render-chart` key.")
     parser.add_argument("--render-chart", type=str, help="Action: render candlesticks chart. This key may only used with `--history` or `--load-history` together. Action has 1 parameter with two possible string values: `interact` (`i`) or `non-interact` (`ni`).")
-    parser.add_argument("--history-auto-updater", "-hu", type=str, nargs="*", metavar="TICKER", help="Action: run auto-updater loop for downloading history of multiple instruments in parallel using cron. Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. Used together with options: `--interval`, `--only-missing`, `--csv-sep`, `--show`, `--token`, `--account-id`. Also accepts cron-specific params: `--crontab`, `--wait-after-iteration`, `--wait-next`, `--date-start`.")
+    parser.add_argument("--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER", help="Action: run auto-updater loop for downloading history of multiple instruments in parallel using cron. Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. Used together with options: `--interval`, `--only-missing`, `--csv-sep`, `--show`, `--token`, `--account-id`. Also accepts cron-specific params: `--crontab`, `--wait-after-iteration`, `--wait-next`, `--date-start`.")
 
-    parser.add_argument("--trade", action=_OrderArguments, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
-    parser.add_argument("--buy", action=_OrderArguments, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
-    parser.add_argument("--sell", action=_OrderArguments, nargs="*", help="Action: immediately open SELL market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
+    parser.add_argument("--trade", action=_SingleArgument, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
+    parser.add_argument("--buy", action=_SingleArgument, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
+    parser.add_argument("--sell", action=_SingleArgument, nargs="*", help="Action: immediately open SELL market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
 
-    parser.add_argument("--order", action=_OrderArguments, nargs="*", help="Action: universal action to open limit or stop-order in any directions. You must specify 4-7 parameters: [direction `Buy` or `Sell`] [order type `Limit` or `Stop`] [lots] [target price] [maybe for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]]. See examples in readme.")
-    parser.add_argument("--buy-limit", action=_OrderArguments, nargs=2, help="Action: open pending BUY limit-order (below current price). You must specify only 2 parameters: [lots] [target price] to open BUY limit-order. A marketable limit order may fill immediately at its limit price or better.")
-    parser.add_argument("--sell-limit", action=_OrderArguments, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
-    parser.add_argument("--buy-stop", action=_OrderArguments, nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
-    parser.add_argument("--sell-stop", action=_OrderArguments, nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
+    parser.add_argument("--order", action=_SingleArgument, nargs="*", help="Action: universal action to open limit or stop-order in any directions. You must specify 4-7 parameters: [direction `Buy` or `Sell`] [order type `Limit` or `Stop`] [lots] [target price] [maybe for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]]. See examples in readme.")
+    parser.add_argument("--buy-limit", action=_SingleArgument, nargs=2, help="Action: open pending BUY limit-order (below current price). You must specify only 2 parameters: [lots] [target price] to open BUY limit-order. A marketable limit order may fill immediately at its limit price or better.")
+    parser.add_argument("--sell-limit", action=_SingleArgument, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
+    parser.add_argument("--buy-stop", action=_SingleArgument, nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
+    parser.add_argument("--sell-stop", action=_SingleArgument, nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
     # parser.add_argument("--buy-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending BUY limit-orders (below current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
     # parser.add_argument("--sell-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending SELL limit-orders (above current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
 
-    parser.add_argument("--close-order", "--cancel-order", type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
-    parser.add_argument("--close-orders", "--cancel-orders", type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
-    parser.add_argument("--close-trade", "--cancel-trade", action="store_true", help="Action: close only one position for instrument defined by `--ticker` (high priority) or `--figi` keys, including for currencies tickers.")
-    parser.add_argument("--close-trades", "--cancel-trades", type=str, nargs="+", help="Action: close positions for list of tickers or FIGIs, including for currencies tickers or FIGIs.")
-    parser.add_argument("--close-all", "--cancel-all", type=str, nargs="*", help="Action: close all available (not blocked) opened trades and orders, excluding for currencies. Also you can select one or more keywords case insensitive to specify trades type: `orders`, `shares`, `bonds`, `etfs` and `futures`, but not `currencies`. Currency positions you must closes manually using `--buy`, `--sell`, `--close-trade` or `--close-trades` operations. If the `--close-all` key present with the `--ticker` or `--figi` keys, then positions and all open limit and stop orders for the specified instrument are closed.")
+    parser.add_argument("--close-order", "--cancel-order", action=_SingleArgument, type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
+    parser.add_argument("--close-orders", "--cancel-orders", action=_SingleArgument, type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
+    parser.add_argument("--close-trade", "--cancel-trade", action=_SingleArgument, nargs=0, default=False, help="Action: close only one position for instrument defined by `--ticker` (high priority) or `--figi` keys, including for currencies tickers.")
+    parser.add_argument("--close-trades", "--cancel-trades", action=_SingleArgument, type=str, nargs="+", help="Action: close positions for list of tickers or FIGIs, including for currencies tickers or FIGIs.")
+    parser.add_argument("--close-all", "--cancel-all", action=_SingleArgument, type=str, nargs="*", help="Action: close all available (not blocked) opened trades and orders, excluding for currencies. Also you can select one or more keywords case insensitive to specify trades type: `orders`, `shares`, `bonds`, `etfs` and `futures`, but not `currencies`. Currency positions you must closes manually using `--buy`, `--sell`, `--close-trade` or `--close-trades` operations. If the `--close-all` key present with the `--ticker` or `--figi` keys, then positions and all open limit and stop orders for the specified instrument are closed.")
 
     parser.add_argument("--limits", "--withdrawal-limits", "-w", action="store_true", help="Action: show table of funds available for withdrawal for current `accountId`. You can change `accountId` with the key `--account-id`. Also, you can define `--output` key to save this information to file, default: `limits.md`.")
     parser.add_argument("--user-info", "-u", action="store_true", help="Action: show all available user's data (`accountId`s, common user information, margin status and tariff connections limit). Also, you can define `--output` key to save this information to file, default: `user-info.md`.")
@@ -6239,6 +6358,7 @@ def ParseArgs() -> Namespace:
 
     try:
         _CommandLots(cmdArgs)
+        _UpdaterOptions(cmdArgs)
 
     except ValueError as error:
         parser.error(str(error))
@@ -6284,6 +6404,7 @@ class _SearchArgumentParser(ArgumentParser):
     def parse_args(self, args: Sequence[str] | None = None, namespace: Namespace | None = None) -> Namespace:
         """Report a malformed search pattern without initializing the command."""
 
+        self.supplied_options: set[str] = set()
         parsed = super().parse_args(args, namespace)
 
         try:
@@ -6396,6 +6517,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     try:
         command_lots = _CommandLots(args)
+        updater_options = _UpdaterOptions(args)
 
     except ValueError as error:
         uLogger.warning("%s", error)
@@ -6460,16 +6582,11 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     tickersList=args.history_auto_updater,
                     dateStart=args.date_start,
                     outputDir=args.output,
-                    crontabExpr=args.crontab,
-                    waitAfterIteration=args.wait_after_iteration,
-                    waitNext=args.wait_next,
                     token=args.token,
                     accountId=args.account_id,
                     useCache=not args.no_cache,
                     sandbox=args.sandbox,
-                    interval=args.interval,
-                    onlyMissing=args.only_missing,
-                    csvSep=args.csv_sep,
+                    **updater_options,
                 )  # Run auto updater in infinite mode
 
             elif args.list:
