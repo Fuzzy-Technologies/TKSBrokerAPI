@@ -286,3 +286,49 @@ def test_RepeatedWallHourIsAnActualInterval() -> None:
     period = replace(FIRST, start=start, end=end, posted=(MarginPosting(INSTRUMENT, end, "vm", Rub(80)),))
     result = EstimateFuturesSettlement(position, (period,), return_basis=replace(BASIS, at=start))
     assert result.gross_price_change == Rub(80) and result.net_change == Rub(0), "Repeated local hour was dropped"
+
+
+@pytest.mark.parametrize("fold", [0, 1])
+@pytest.mark.parametrize("field", [
+    "opening", "as_of", "expiry", "start", "end", "posting", "fee", "basis", "mark",
+])
+def test_RejectNonexistentSettlementEvidence(field: str, fold: int) -> None:
+    """A skipped hour must not alias an actual clearing under either possible offset."""
+
+    gap = datetime(2026, 3, 29, 1, 30, tzinfo=ZoneInfo("Europe/London"), fold=fold)
+    alias = gap.astimezone(UTC)
+    hour = timedelta(hours=1)
+    start = alias + {"opening": 0, "start": 0, "expiry": -2}.get(field, -1) * hour
+    end = start + hour
+
+    def At(name: str, valid: datetime) -> datetime:
+        """Corrupt just one observation while keeping its apparent UTC instant unchanged."""
+
+        return gap if field == name else valid
+
+    fee = replace(FEE, at=At("fee", end))
+    position = replace(
+        POSITION, opened_at=At("opening", start), as_of=At("as_of", end),
+        expiry=At("expiry", end + hour), fees=(fee,),
+    )
+    posting = MarginPosting(INSTRUMENT, At("posting", end), "vm", Rub(80))
+    period = replace(FIRST, start=At("start", start), end=At("end", end), posted=(posting,))
+    basis = replace(BASIS, at=At("basis", end))
+    mark = BrokerMark(INSTRUMENT, 2, At("mark", end), "comparison", Rub(80))
+
+    with pytest.raises(ValueError, match="nonexistent local time"):
+        EstimateFuturesSettlement(position, (period,), return_basis=basis, broker_mark=mark)
+
+
+def test_ValidEquivalentOffsetsAcrossTheGap() -> None:
+    """A UTC posting and a local settlement can still refer to the same actual instant."""
+
+    london = ZoneInfo("Europe/London")
+    start = datetime(2026, 3, 29, 0, 30, tzinfo=london)
+    end = datetime(2026, 3, 29, 2, 30, tzinfo=london)
+    posted_at = datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+    position = replace(POSITION, opened_at=start, as_of=end, fees=(replace(FEE, at=start),))
+    period = replace(FIRST, start=start, end=end, posted=(MarginPosting(INSTRUMENT, posted_at, "vm", Rub(80)),))
+    result = EstimateFuturesSettlement(position, (period,), return_basis=replace(BASIS, at=start))
+    assert result.status is ExitStatus.ESTIMATED, "Equivalent UTC evidence was rejected"
+    assert result.net_change == Rub(0), "The valid posting was missed or credited twice"

@@ -144,12 +144,19 @@ class FuturesResult(SettlementAmounts):
 
 
 def _Time(at: datetime) -> datetime:
-    """Compare absolute times even when a local clock hour repeats."""
+    """Compare real instants across repeated hours and reject skipped local times."""
 
-    if not isinstance(at, datetime) or at.utcoffset() is None:
+    if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
         raise ValueError("futures evidence needs an aware date")
 
-    return at.astimezone(UTC)
+    instant = at.astimezone(UTC)
+
+    # A time in a forward clock gap has an offset but aliases a different
+    # local time when converted back from UTC. Neither fold makes it real.
+    if instant.astimezone(at.tzinfo).replace(tzinfo=None) != at.replace(tzinfo=None):
+        raise ValueError("futures evidence uses a nonexistent local time")
+
+    return instant
 
 
 def _Identity(value: str) -> None:
