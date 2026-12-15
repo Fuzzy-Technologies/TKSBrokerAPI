@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, localcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -215,6 +216,12 @@ def test_ValidateIndependentTerms() -> None:
     ambiguous = replace(terms, expires_at=_EXPIRY.replace(fold=1))
     assert ambiguous.expires_at.fold == 0 and ambiguous.IsExpired(_EXPIRY), "UTC expiry cannot depend on fold"
 
+    with pytest.raises(ValueError, match="primary identifier"):
+        replace(terms, underlying=None)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="immutable"):
+        replace(terms, underlying=SimpleNamespace(provider="t-invest", primary="other", aliases=[]))
+
     for multiplier in (Decimal("NaN"), Decimal("Infinity"), Decimal(-1)):
         with pytest.raises(ValueError, match="multiplier"):
             replace(terms, multiplier=multiplier)
@@ -239,7 +246,7 @@ def test_ValidateIndependentTerms() -> None:
     ("style", 3), ("settlementType", "OPTION_STYLE_UNSPECIFIED"), ("paymentType", False),
     ("expirationDate", None), ("expirationDate", "2027-03-18T15:45:00"),
     ("expirationDate", "2027-03-18T15:45:00.000000001Z"),
-    ("strikePrice", {}), ("strikePrice", {"units": "0", "nano": 0, "currency": "rub"}),
+    ("strikePrice", 125), ("strikePrice", {}), ("strikePrice", {"units": "0", "nano": 0, "currency": "rub"}),
     ("strikePrice", {"units": "100", "nano": 0}), ("settlementCurrency", " RUB"),
     ("basicAssetSize", {"units": "0", "nano": 0}), ("basicAssetSize", {"units": "-1", "nano": 0}),
     ("basicAssetSize", {"units": "1", "nano": 1_000_000_000}), ("lot", True), ("lot", 0), ("lot", 2 ** 31),
@@ -344,6 +351,14 @@ def test_IndependentConnectorAndScope() -> None:
 
     with pytest.raises(ValueError, match="distinct"):
         replace(terms, underlying=replace(underlying, aliases=(instrument.primary,)))
+
+    malformed = Observation(account, "fixture", _EXPIRY, ("wrong-row",))
+
+    with (
+        _FixtureSession(config, malformed) as session,  # type: ignore[arg-type]
+        pytest.raises(TypeError, match="native references"),
+    ):
+        ReadOption(session, instrument)
 
     for bad in (
         replace(result, account=replace(account, environment=Environment.LIVE)),
