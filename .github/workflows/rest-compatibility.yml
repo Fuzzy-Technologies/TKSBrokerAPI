@@ -162,11 +162,13 @@ jobs:
           cp --parents docs/migration.md docs/ru/migration.md "$RUNNER_TEMP/examples/"
           mkdir "$RUNNER_TEMP/examples/tests"
           cp tests/{conftest,example_workflows,contract_tinvest_2x,tinvest_fixtures,test_ExampleDiagnostics,test_scenario_cash}.py "$RUNNER_TEMP/examples/tests/"
+          cp tests/test_*Notifications.py "$RUNNER_TEMP/examples/tests/"
           cp -R tests/fixtures "$RUNNER_TEMP/examples/tests/"
           cp .github/scripts/installed_origin.py "$RUNNER_TEMP/examples/tests/test_installed_origin.py"
           cd "$RUNNER_TEMP/examples"
           python -I -m pytest -q --disable-socket tests/test_installed_origin.py tests/example_workflows.py \
-            tests/contract_tinvest_2x.py tests/test_ExampleDiagnostics.py tests/test_scenario_cash.py
+            tests/contract_tinvest_2x.py tests/test_ExampleDiagnostics.py tests/test_scenario_cash.py \
+            tests/test_*Notifications.py
 
       - name: Build the reference and check user guides against the package
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
