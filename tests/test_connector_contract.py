@@ -1,13 +1,14 @@
 """Verify the connector contract using two providers and no network."""
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
 from typing import cast
 
 import pytest
+from contracts.scorecard import Claim, Gap, PortfolioScorecard
 
-from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.connectors.contract import (
     LIST_ACCOUNTS,
     READ_PORTFOLIO,
@@ -25,6 +26,7 @@ from tksbrokerapi.connectors.contract import (
     UnsupportedOperation,
 )
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
+from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 
 _TINVEST_POSITION = {
     "instrumentUid": "fixture-instrument",
@@ -34,6 +36,28 @@ _TINVEST_POSITION = {
     "quantity": {"units": "20", "nano": 250_000_000},
     "quantityLots": {"units": "2", "nano": 25_000_000},
 }
+
+
+def _PortfolioClaims(provider: str, environment: Environment) -> dict[str, Claim]:
+    """Describe these portfolio fixtures only, independently of other provider APIs."""
+
+    if provider not in {"memory", "t-invest"}:
+        raise ValueError("A new fixture needs its own capability declaration")
+
+    adapter_gap = Gap.NOT_IMPLEMENTED if provider == "t-invest" else Gap.UNSUPPORTED
+
+    return {
+        "portfolio": READ_PORTFOLIO,
+        "market_data": adapter_gap,
+        "instruments": adapter_gap,
+        "accounts": adapter_gap,
+        "orders": adapter_gap,
+        "execution": adapter_gap,
+        "sandbox": adapter_gap if environment is Environment.SANDBOX else Gap.UNSUPPORTED,
+        "streaming": adapter_gap,
+        "schedules": adapter_gap,
+        "extensions": Gap.UNSUPPORTED,
+    }
 
 
 class FixtureTransport:
@@ -162,7 +186,10 @@ def test_PortfolioWorkflow(
     with pytest.raises(RuntimeError, match="closed"):
         _ReadHoldings(connector)
 
+    card = PortfolioScorecard(connector, _PortfolioClaims(provider, environment))
+    assert not card["missing_required"], "The offline portfolio profile lacks its required read"
     assert transport.closed == 1 and len(transport.calls) == 1, "closed sessions must release resources once"
+    print("\n" + json.dumps(card, sort_keys=True))
 
 
 def test_CapabilitiesAreOrderedByContract() -> None:
