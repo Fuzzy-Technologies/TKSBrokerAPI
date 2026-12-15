@@ -1,7 +1,8 @@
 # Reference examples
 
-`PortfolioReport2x.py` is the first provider-neutral 2.x reference workflow. It
-opens one explicitly supplied connector session, reads one normalized portfolio,
+`PortfolioReport2x.py` is the entry point for the packaged provider-neutral 2.x
+reference workflow in `tksbrokerapi.examples.portfolio_report`. It opens one
+explicitly supplied connector session, reads one normalized portfolio,
 closes the session, projects requested native identities and renders the result
 through the standard output registry. Run it directly for an offline in-memory
 demonstration:

@@ -1,9 +1,7 @@
 """Exercise the provider-neutral 2.x reference examples without network access."""
 
-import runpy
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -21,20 +19,12 @@ from tksbrokerapi.connectors.contract import (
     SessionConfig,
 )
 from tksbrokerapi.presentation.serialization import DeserializeProjection
-
-EXAMPLE = Path(__file__).resolve().parents[1] / "docs" / "examples" / "PortfolioReport2x.py"
-
-
-def _Module() -> dict[str, Any]:
-    """Load the public example functions without running its entry point."""
-
-    return runpy.run_path(str(EXAMPLE))
+from tksbrokerapi.examples import portfolio_report
 
 
 def test_PortfolioReportKeepsPerItemFailuresAndClosesSession() -> None:
     """Retain invalid, missing and ambiguous items without another connector read."""
 
-    module = _Module()
     account = AccountRef("memory", Environment.SANDBOX, "scope-A")
     shared = NativeIdentifier("ticker", "DUP")
     positions = (
@@ -63,7 +53,7 @@ def test_PortfolioReportKeepsPerItemFailuresAndClosesSession() -> None:
         config = SessionConfig(account, "memory://portfolio")
         return ConnectorSession(config, (READ_PORTFOLIO.Bind(Read),), close=lambda: closes.append("closed"))
 
-    text = module["RenderPortfolio"](
+    text = portfolio_report.RenderPortfolio(
         Open,
         ("ticker:ONE", "ticker:MISSING", "ticker:DUP", "ticker", 7),
         format="json",
@@ -84,7 +74,7 @@ def test_PortfolioReportKeepsPerItemFailuresAndClosesSession() -> None:
 def test_PortfolioReportRunsAsOfflineDocumentation(capsys: pytest.CaptureFixture[str]) -> None:
     """Run the shipped entry point with only its bounded in-memory connector."""
 
-    runpy.run_path(str(EXAMPLE), run_name="__main__")
+    portfolio_report.Main()
     output = capsys.readouterr().out
 
     assert output.startswith("portfolio\n")
@@ -95,13 +85,12 @@ def test_PortfolioReportRunsAsOfflineDocumentation(capsys: pytest.CaptureFixture
 def test_PortfolioReportRejectsMutableRequestCollection() -> None:
     """Do not let a caller mutate selection while a projection is being built."""
 
-    module = _Module()
-    session = module["OpenExampleSession"]()
+    session = portfolio_report.OpenExampleSession()
     snapshot = session.Invoke(READ_PORTFOLIO, None)
     session.Close()
 
     try:
-        module["QuerySelectedPortfolio"](snapshot, ["ticker:DEMO"])
+        portfolio_report.QuerySelectedPortfolio(snapshot, ["ticker:DEMO"])
 
     except TypeError as error:
         assert "immutable tuple" in str(error)
