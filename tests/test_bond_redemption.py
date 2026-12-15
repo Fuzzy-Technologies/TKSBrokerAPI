@@ -173,3 +173,32 @@ def test_InvalidInventory(rows: Any, complete: Any, perpetual: Any) -> None:
 
     with pytest.raises((TypeError, ValueError)):
         CompareRedemptionYields(rows, issuer_rights_complete=complete, perpetual=perpetual)
+
+
+def test_RevalidateAndDetachFrozenObservations() -> None:
+    """Reject a forged row and keep accepted evidence independent of caller mutation."""
+
+    forged = replace(_MATURITY)
+    object.__setattr__(forged, "gross_annual_effective_pct", 1)
+
+    with pytest.raises(ValueError, match="finite percent"):
+        _Compare(forged)
+
+    forged_price = Money(1000, "RUB")
+    object.__setattr__(forged_price, "amount", 1000)
+    forged = replace(_MATURITY)
+    object.__setattr__(forged, "dirty_price", forged_price)
+
+    with pytest.raises(ValueError, match="exact finite money"):
+        _Compare(forged)
+
+    price = Money(1000, "RUB")
+    original = replace(_MATURITY, dirty_price=price)
+    result = _Compare(original)
+    object.__setattr__(original, "gross_annual_effective_pct", Decimal(1))
+    object.__setattr__(price, "amount", Decimal(1))
+
+    retained, = result.scenarios
+    assert retained.gross_annual_effective_pct == Decimal("6.2")
+    assert retained.dirty_price == Money(1000, "RUB")
+    assert retained is not original and retained.dirty_price is not price

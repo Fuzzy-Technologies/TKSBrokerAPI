@@ -15,6 +15,25 @@ type RateVariable = Literal["annual_effective", "nominal"]
 type PaymentCoverage = Literal["scheduled", "assumed", "incomplete", "matured"]
 
 
+def _Money(value: object) -> Money:
+    """Revalidate and detach one exact canonical money value."""
+
+    if (
+        type(value) is not Money
+        or type(value.amount) is not Decimal
+        or not value.amount.is_finite()
+        or type(value.currency) is not str
+    ):
+        raise ValueError("expected exact finite money")
+
+    copied = Money(value.amount, value.currency)
+
+    if copied.currency != value.currency:
+        raise ValueError("money currency must already be canonical")
+
+    return copied
+
+
 class DatedPayment(Protocol):
     """Read the common fields of an entitled coupon or principal payment."""
 
@@ -91,7 +110,8 @@ def CalculateBondSensitivity(
         raise ValueError("day basis and compounding frequency must be positive integers")
 
     if (
-        rate_variable not in ("annual_effective", "nominal")
+        type(rate_variable) is not str
+        or rate_variable not in ("annual_effective", "nominal")
         or (rate_variable == "annual_effective" and frequency != 1)
     ):
         raise ValueError("choose annual_effective with frequency 1 or a nominal annual rate")
@@ -101,10 +121,10 @@ def CalculateBondSensitivity(
     ):
         raise ValueError("yield must be a finite decimal percent with a positive discount base")
 
-    if coverage not in ("scheduled", "assumed", "incomplete", "matured"):
+    if type(coverage) is not str or coverage not in ("scheduled", "assumed", "incomplete", "matured"):
         raise ValueError("unknown payment coverage")
 
-    if any(type(label) is not str or not label.strip() for label in (scenario, source)):
+    if any(type(label) is not str or not label or label.strip() != label for label in (scenario, source)):
         raise ValueError("scenario and source must identify the frozen payment path")
 
     result = BondSensitivity(
@@ -140,10 +160,12 @@ def CalculateBondSensitivity(
         if type(day) is not date or not settlement < day <= horizon:
             raise ValueError("payment outside the settlement and redemption window")
 
-        if kind not in ("coupon", "principal") or (day, kind) in payments:
+        if type(kind) is not str or kind not in ("coupon", "principal") or (day, kind) in payments:
             raise ValueError("expected one coupon or principal per date and kind")
 
-        if type(cash) is not Money or cash.amount < 0 or (kind == "principal" and not cash.amount):
+        cash = _Money(cash)
+
+        if cash.amount < 0 or (kind == "principal" and not cash.amount):
             raise ValueError("expected nonnegative coupons and positive redemption money")
 
         if currency is not None and cash.currency != currency:

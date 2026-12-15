@@ -22,6 +22,18 @@ class _Payment(NamedTuple):
     kind: Literal["coupon", "principal"]
 
 
+class _ForgedString(str):
+    """Pretend to equal canonical evidence while retaining different text."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = str.__hash__
+
+
 _START = date(2026, 12, 15)
 _END = _START + timedelta(days=365)
 _PAR = _Payment(_END, Money(1000, "RUB"), "principal")
@@ -180,3 +192,27 @@ def test_RejectContradictoryInputs(overrides: dict[str, Any]) -> None:
 
     with pytest.raises((TypeError, ValueError)):
         _Measure(**overrides)
+
+
+def test_RejectForgedPaymentAndLabelEvidence() -> None:
+    """Do not let frozen-shell mutation or string equality change a financial path."""
+
+    amount = Money(1000, "RUB")
+    object.__setattr__(amount, "currency", _ForgedString("USD"))
+
+    for overrides in (
+        {"cash_flows": (_PAR._replace(amount=amount),)},
+        {"cash_flows": (_PAR._replace(kind=cast(Any, _ForgedString("principal"))),)},
+        {"scenario": " fixed"},
+        {"source": "fixture/v1 "},
+        {"coverage": cast(Any, _ForgedString("scheduled"))},
+        {"rate_variable": cast(Any, _ForgedString("annual_effective"))},
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            _Measure(**overrides)
+
+    forged_amount = Money(1000, "RUB")
+    object.__setattr__(forged_amount, "amount", 1000)
+
+    with pytest.raises(ValueError, match="exact finite money"):
+        _Measure(cash_flows=(_PAR._replace(amount=forged_amount),))

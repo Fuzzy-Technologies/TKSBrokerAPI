@@ -30,6 +30,25 @@ from typing import Literal
 from tksbrokerapi.domain.money import Money
 
 
+def _Money(value: object) -> Money:
+    """Revalidate and detach one exact canonical money value."""
+
+    if (
+        type(value) is not Money
+        or type(value.amount) is not Decimal
+        or not value.amount.is_finite()
+        or type(value.currency) is not str
+    ):
+        raise ValueError("dirty price must be exact finite money")
+
+    copied = Money(value.amount, value.currency)
+
+    if copied.currency != value.currency:
+        raise ValueError("dirty-price currency must already be canonical")
+
+    return copied
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RedemptionYield:
     """One named gross yield or an explicit gap on a common ACT/day_basis valuation.
@@ -77,13 +96,13 @@ class RedemptionYield:
         if type(self.day_basis) is not int or self.day_basis <= 0:
             raise ValueError("the ACT basis must be a positive number of days")
 
-        if type(self.dirty_price) is not Money or self.dirty_price.amount <= 0:
+        if _Money(self.dirty_price).amount <= 0:
             raise ValueError("dirty price per bond must be positive money")
 
         rate = self.gross_annual_effective_pct
 
         if rate is None:
-            if type(self.reason) is not str or not self.reason.strip():
+            if type(self.reason) is not str or not self.reason or self.reason.strip() != self.reason:
                 raise ValueError("missing and excluded yields require a reason")
 
         elif (
@@ -171,6 +190,19 @@ def CompareRedemptionYields(
 
     if type(scenarios) is not tuple or not scenarios or any(type(row) is not RedemptionYield for row in scenarios):
         raise TypeError("expected a nonempty tuple of redemption yields")
+
+    detached = []
+
+    for row in scenarios:
+        RedemptionYield.__post_init__(row)
+        detached.append(RedemptionYield(
+            instrument_id=row.instrument_id, source=row.source, scenario=row.scenario, kind=row.kind,
+            eligible=row.eligible, settlement=row.settlement, horizon=row.horizon,
+            dirty_price=_Money(row.dirty_price), day_basis=row.day_basis,
+            gross_annual_effective_pct=row.gross_annual_effective_pct, reason=row.reason,
+        ))
+
+    scenarios = tuple(detached)
 
     if len({row.scenario for row in scenarios}) != len(scenarios):
         raise ValueError("each redemption scenario needs a distinct name")
