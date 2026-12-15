@@ -14,11 +14,13 @@ from importlib.metadata import PackageNotFoundError, metadata
 from pathlib import Path
 from unicodedata import category
 from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "Fuzzy-Technologies/TKSBrokerAPI"
 BLOB = f"https://github.com/{REPOSITORY}/blob"
 LOGO = "docs/media/TKSBrokerAPI-Logo-neon.png"
+ARCHITECTURE = "docs/media/TKSBrokerAPI-architecture.svg"
 
 
 def ReadPinned(revision: str, path: str) -> bytes:
@@ -78,6 +80,19 @@ def ParseMarkdownNavigation(
     return links, images
 
 
+def CheckArchitecture(content: bytes) -> None:
+    """Require the shared diagram to be a well-formed SVG document in the selected source."""
+
+    try:
+        root = ElementTree.fromstring(content)
+
+    except (ElementTree.ParseError, LookupError, ValueError) as error:
+        raise ValueError(f"Invalid SVG document at {ARCHITECTURE}") from error
+
+    if root.tag != "{http://www.w3.org/2000/svg}svg":
+        raise ValueError(f"Expected an SVG document at {ARCHITECTURE}")
+
+
 def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> str:
     """Follow both editions from the package description to their local guides, API and release notes."""
 
@@ -93,6 +108,8 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
 
     if ("TKSBrokerAPI Logo", raw) not in images or not read(revision, LOGO).startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError(f"Missing pinned PNG logo at {revision}")
+
+    CheckArchitecture(read(revision, ARCHITECTURE))
 
     links = {
         "README.md": ("docs/1.x/README.md", "docs/migration.md", "docs/ru/migration.md"),
@@ -113,9 +130,15 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
             missing.append(f"package -> {path}")
 
         headings[path] = set()
-        document, _ = ParseMarkdownNavigation(read(revision, path).decode("utf-8"), headings=headings[path])
+        document, images = ParseMarkdownNavigation(read(revision, path).decode("utf-8"), headings=headings[path])
         documents[path] = document
         missing.extend(f"{path} -> {target}" for target in targets if target not in document)
+
+        if path in ("docs/migration.md", "docs/ru/migration.md"):
+            diagram = posixpath.relpath(ARCHITECTURE, posixpath.dirname(path))
+
+            if diagram not in {src for _, src in images}:
+                missing.append(f"{path} -> {diagram}")
 
     # Resolve links only within the guide set read from the advertised revision.
     for path, document in documents.items():

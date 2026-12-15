@@ -171,6 +171,61 @@ def test_OfflineDesignLinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     builder._CheckLinks(preview)
 
 
+@pytest.mark.parametrize("language", ["en", "ru"])
+@pytest.mark.parametrize("hidden", ["image", "link"])
+def test_LandingRequiresTheVisibleGuideDiagram(tmp_path: Path, language: str, hidden: str) -> None:
+    """The diagram and its hyperlink must both be active in each generated edition."""
+
+    root = tmp_path / "docs"
+    graphic = root / "media" / "TKSBrokerAPI-architecture.svg"
+    graphic.parent.mkdir(parents=True)
+    shutil.copyfile(builder.DOCS / "media" / graphic.name, graphic)
+    decisions = root / "adr" / "README.md"
+    decisions.parent.mkdir()
+    decisions.touch()
+    (root / "1.x").mkdir()
+
+    for locale, base in (("en", tmp_path), ("ru", tmp_path / "ru")):
+        base.mkdir(exist_ok=True)
+        guide = root / base.relative_to(tmp_path) / "migration.md"
+        guide.parent.mkdir(exist_ok=True)
+        notes = (guide.parent if locale == "ru" else tmp_path) / "CHANGELOG.md"
+        manual = root / "1.x" / ("README_RU.md" if locale == "ru" else "README.md")
+        notes.touch()
+        manual.touch()
+        page = base / "tksbrokerapi.html"
+        guide.write_text(
+            f"[API]({page.relative_to(guide.parent, walk_up=True).as_posix()}) "
+            f"[Notes]({notes.relative_to(guide.parent, walk_up=True).as_posix()}) "
+            f"![Architecture]({graphic.relative_to(guide.parent, walk_up=True).as_posix()})", encoding="utf-8",
+        )
+        other, prefix = ("ru", "ru") if locale == "en" else ("en", "..")
+        links = "".join(
+            f'<a href="{target.relative_to(base, walk_up=True).as_posix()}">Open</a>'
+            for target in (notes, guide, manual)
+        )
+        diagram = graphic.relative_to(base, walk_up=True).as_posix()
+        image = f'<img src="{diagram}">'
+        link = f'<a href="{diagram}">Diagram</a>'
+
+        if locale == language:
+            if hidden == "image":
+                image = f"<!-- {image} -->"
+
+            else:
+                link = f"<!-- {link} -->"
+
+        page.write_text(
+            f'<a href="{prefix}/tksbrokerapi.html" lang="{other}">Switch</a>{links}{link}{image}'
+            f'<section class="engineering-reference">'
+            f'<a href="{decisions.relative_to(base, walk_up=True).as_posix()}" hreflang="en">ADR</a></section>',
+            encoding="utf-8",
+        )
+
+    with pytest.raises(ValueError, match=r"architecture.svg"):
+        builder._CheckNavigation(tmp_path)
+
+
 def test_LanguageSwitchFollowsTheSelectedMember() -> None:
     """Run the actual template script against browser URL semantics and simulated navigation events."""
 
