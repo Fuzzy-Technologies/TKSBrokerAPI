@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -37,10 +37,10 @@ def _URL(value: object, field: str) -> str:
 
 
 def _Instant(value: object, field: str) -> datetime:
-    """Require an offset-aware datetime exactly representable at microsecond precision."""
+    """Detach one built-in timezone instant at exact microsecond precision."""
 
-    if type(value) is not datetime or value.utcoffset() is None:
-        raise ValueError(f"{field} requires an explicit UTC offset")
+    if type(value) is not datetime or type(value.tzinfo) not in (timezone, ZoneInfo):
+        raise ValueError(f"{field} requires an exact datetime with a built-in timezone")
 
     instant = value.astimezone(UTC)
     canonical = datetime.fromisoformat(instant.isoformat()).replace(fold=0)
@@ -130,20 +130,23 @@ class DisclosureCapture:
 
         published = _Instant(self.published_at, "published_at")
         acquired = _Instant(self.acquired_at, "acquired_at")
+        published_moscow = published.astimezone(MOSCOW)
 
         if self.published_timezone != "Europe/Moscow":
             raise ValueError("published_timezone must explicitly identify Europe/Moscow")
 
-        if self.published_at.utcoffset() != timedelta(hours=3) or self.published_at.astimezone(MOSCOW).replace(
+        if self.published_at.utcoffset() != timedelta(hours=3) or published_moscow.replace(
             tzinfo=None,
         ) != self.published_at.replace(tzinfo=None):
             raise ValueError("published_at must preserve the Moscow publication clock")
 
-        if self.event_date > self.published_at.date():
+        if self.event_date > published_moscow.date():
             raise ValueError("event_date cannot follow the Moscow publication day of a factual outcome")
 
         if self.acquired_at.utcoffset() != timedelta() or acquired < published:
             raise ValueError("acquired_at must be UTC and not precede publication")
+
+        available: datetime | None = None
 
         if self.first_available_at is None:
             if self.first_availability_proof is not None:
@@ -198,6 +201,12 @@ class DisclosureCapture:
 
             if supersedes == source_url:
                 raise ValueError("a disclosure cannot supersede itself")
+
+        object.__setattr__(self, "published_at", published_moscow)
+        object.__setattr__(self, "acquired_at", acquired)
+
+        if available is not None:
+            object.__setattr__(self, "first_available_at", available)
 
 
 def _Record(capture: DisclosureCapture) -> dict[str, object]:

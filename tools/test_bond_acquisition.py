@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 
 import pytest
 
@@ -141,6 +141,61 @@ def test_MoscowEventDayAndUtcAvailabilityRemainDistinct() -> None:
     assert row.event_date > available.date(), "The fixture must cross the UTC calendar boundary"
     assert VisibleAt((row,), midnight) == (), "Publication alone bypassed the availability delay"
     assert VisibleAt((row,), available) == (row,), "A Moscow event was delayed until UTC midnight"
+
+
+def test_ClocksRejectCallerCallbacksWithoutInvocation() -> None:
+    """Do not let evidence or cutoff timezone callbacks change after validation."""
+
+    class MovingZone(tzinfo):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def utcoffset(self, value: datetime | None) -> timedelta:
+            self.calls += 1
+            return timedelta(hours=3 if self.calls <= 8 else -12)
+
+        def dst(self, value: datetime | None) -> timedelta:
+            return timedelta(0)
+
+    original = Captures()[0]
+
+    for field, value in (
+        ("published_at", datetime(2022, 1, 20, 17, 59)),
+        ("acquired_at", datetime(2026, 12, 15, 15)),
+        ("first_available_at", datetime(2022, 1, 20, 14, 59)),
+    ):
+        zone = MovingZone()
+
+        with pytest.raises(ValueError, match="built-in timezone"):
+            replace(original, **{field: value.replace(tzinfo=zone)})
+
+        assert zone.calls == 0, f"The rejected {field} invoked caller-controlled timezone code"
+
+    zone = MovingZone()
+
+    with pytest.raises(ValueError, match="built-in timezone"):
+        VisibleAt((original,), datetime(2022, 1, 20, 14, 59, tzinfo=zone))
+
+    assert zone.calls == 0, "The rejected visibility cutoff invoked caller-controlled timezone code"
+
+
+def test_BuiltInClocksAreDetachedBeforeManifestReuse() -> None:
+    """Canonicalize accepted fixed offsets once so repeated manifests remain byte-identical."""
+
+    original = Captures()[0]
+    fixed_utc = timezone(timedelta(0), "fixed-zero")
+    row = replace(
+        original,
+        published_at=original.published_at.astimezone(MSK),
+        acquired_at=original.acquired_at.astimezone(fixed_utc),
+        first_available_at=original.first_available_at.astimezone(fixed_utc),
+    )
+
+    assert row.published_at.tzinfo is not MSK and str(row.published_at.tzinfo) == "Europe/Moscow"
+    assert row.acquired_at.tzinfo is UTC
+    assert row.first_available_at is not None and row.first_available_at.tzinfo is UTC
+    assert BuildManifest((row,)) == BuildManifest((row,))
+    assert ManifestDigest((row,)) == ManifestDigest((row,))
 
 
 def test_FirstAvailabilityPreventsArchiveBackfill() -> None:
