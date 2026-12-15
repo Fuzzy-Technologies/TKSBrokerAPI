@@ -260,6 +260,14 @@ def test_DepthReportRevalidatesForgedScenarioBeforeOpeningSession() -> None:
 
     assert opened == []
 
+    scenario = order_book_report.ExampleScenario()
+    object.__setattr__(scenario.request, "depth", 0)
+
+    with pytest.raises(ValueError, match="positive depth"):
+        order_book_report.ReadDepthReport(Open, scenario)
+
+    assert opened == []
+
 
 def test_DepthReportClosesSessionOnScopeMismatch() -> None:
     """Close connector resources when foreign evidence fails scope validation."""

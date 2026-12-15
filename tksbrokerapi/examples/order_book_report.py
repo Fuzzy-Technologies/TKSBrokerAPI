@@ -58,6 +58,8 @@ class DepthScenario:
         if not isinstance(self.request, BookRequest):
             raise TypeError("expected one normalized order book request")
 
+        BookRequest.__post_init__(self.request)
+
         EstimateDepth(
             account=AccountRef(
                 self.request.terms.listing.instrument.provider,

@@ -138,7 +138,9 @@ def QuerySelectedPortfolio(
     )
 
 
-def ReadPortfolioReport(factory: SessionFactory, requested: tuple[object, ...]) -> Projection:
+def ReadPortfolioReport(
+    factory: SessionFactory, requested: tuple[object, ...]
+) -> Projection:
     """Acquire one scoped snapshot, close its session and return an immutable view."""
 
     if type(requested) is not tuple:
@@ -150,10 +152,17 @@ def ReadPortfolioReport(factory: SessionFactory, requested: tuple[object, ...]) 
     return QuerySelectedPortfolio(snapshot, requested)
 
 
-def RenderPortfolio(factory: SessionFactory, requested: tuple[object, ...], *, format: str = "console") -> str | bytes:
+def RenderPortfolio(
+    factory: SessionFactory, requested: tuple[object, ...], *, format: str = "console"
+) -> str | bytes:
     """Render the same closed-session projection through a canonical adapter."""
 
-    return cast(str | bytes, Renderers(SerializeProjection).Render(ReadPortfolioReport(factory, requested), format))
+    return cast(
+        str | bytes,
+        Renderers(SerializeProjection).Render(
+            ReadPortfolioReport(factory, requested), format
+        ),
+    )
 
 
 def OpenExampleSession() -> ConnectorSession:
@@ -168,7 +177,11 @@ def OpenExampleSession() -> ConnectorSession:
     snapshot = PortfolioSnapshot(
         account,
         datetime(2026, 12, 15, 18, tzinfo=UTC),
-        (PortfolioPosition(instrument, InstrumentKind.SHARE, Decimal("12.5"), Decimal("1.25")),),
+        (
+            PortfolioPosition(
+                instrument, InstrumentKind.SHARE, Decimal("12.5"), Decimal("1.25")
+            ),
+        ),
     )
     config = SessionConfig(account, "memory://portfolio")
 
@@ -181,5 +194,3 @@ def Main() -> None:
     output = RenderPortfolio(OpenExampleSession, ("ticker:DEMO", "ticker:MISSING"))
     assert isinstance(output, str)
     print(output, end="")
-
-
