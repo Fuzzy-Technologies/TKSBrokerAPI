@@ -35,22 +35,18 @@ def _Identity(identifier: NativeIdentifier) -> str:
     return f"{identifier.namespace}:{identifier.value}"
 
 
-def _CanonicalRequest(value: object) -> tuple[str, str | None]:
-    """Return a safe display value and a canonical namespaced identifier."""
+def _CanonicalRequest(value: object) -> tuple[str, tuple[str, str] | None]:
+    """Return a safe display value and a structural namespaced identifier."""
 
     if type(value) is not str:
         return f"<{type(value).__name__}>", None
 
     namespace, separator, identifier = value.partition(":")
 
-    if (
-        separator != ":" or not namespace or not identifier
-        or value != value.strip() or namespace != namespace.strip()
-        or identifier != identifier.strip()
-    ):
+    if separator != ":" or not namespace or not identifier:
         return value, None
 
-    return value, value
+    return value, (namespace, identifier)
 
 
 def QuerySelectedPortfolio(
@@ -70,10 +66,11 @@ def QuerySelectedPortfolio(
     if type(requested) is not tuple:
         raise TypeError("requested instrument identities must be an immutable tuple")
 
-    index: dict[str, list[PortfolioPosition]] = {}
+    index: dict[tuple[str, str], list[PortfolioPosition]] = {}
 
     for position in snapshot.positions:
-        keys = {_Identity(position.instrument.primary), *(_Identity(alias) for alias in position.instrument.aliases)}
+        identifiers = (position.instrument.primary, *position.instrument.aliases)
+        keys = {(identifier.namespace, identifier.value) for identifier in identifiers}
 
         for identity in keys:
             index.setdefault(identity, []).append(position)

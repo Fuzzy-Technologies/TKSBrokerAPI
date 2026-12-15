@@ -93,7 +93,7 @@ def test_ExampleInventory():
                if path.suffix in (".py", ".ipynb") and ".ipynb_checkpoints" not in path.parts}
     assert shipped == {
         GRID, DETECTOR, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py",
-        "PortfolioReport2x.py", *NOTEBOOKS,
+        "PortfolioReport2x.py", "DepthReport2x.py", *NOTEBOOKS,
     }
 
 

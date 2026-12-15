@@ -1,6 +1,7 @@
 """Exercise the provider-neutral 2.x reference examples without network access."""
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
@@ -18,8 +19,8 @@ from tksbrokerapi.connectors.contract import (
     PortfolioSnapshot,
     SessionConfig,
 )
+from tksbrokerapi.examples import order_book_report, portfolio_report
 from tksbrokerapi.presentation.serialization import DeserializeProjection
-from tksbrokerapi.examples import portfolio_report
 
 
 def test_PortfolioReportKeepsPerItemFailuresAndClosesSession() -> None:
@@ -97,3 +98,156 @@ def test_PortfolioReportRejectsMutableRequestCollection() -> None:
 
     else:
         raise AssertionError("A mutable requested-instrument collection was accepted")
+
+
+def test_PortfolioReportIndexesNativeIdentityStructurally() -> None:
+    """Do not collapse a colon in a value into a different namespace."""
+
+    account = AccountRef("memory", Environment.SANDBOX, "scope-colon")
+    first = PortfolioPosition(
+        InstrumentRef("memory", NativeIdentifier("ticker", "A:B")),
+        InstrumentKind.SHARE,
+        Decimal(1),
+    )
+    second = PortfolioPosition(
+        InstrumentRef("memory", NativeIdentifier("ticker:A", "B")),
+        InstrumentKind.FUND,
+        Decimal(2),
+    )
+    snapshot = PortfolioSnapshot(account, datetime(2026, 12, 15, 18, tzinfo=UTC), (first, second))
+    rows = portfolio_report.QuerySelectedPortfolio(snapshot, ("ticker:A:B",)).data["rows"]
+
+    assert len(rows) == 1
+    assert rows[0]["status"] == "observed"
+    assert rows[0]["kind"] == "share"
+    assert rows[0]["units"] == Decimal(1)
+
+
+def test_PortfolioReportPreservesWhitespaceInNativeIdentity() -> None:
+    """Match provider-owned whitespace exactly instead of trimming it."""
+
+    account = AccountRef("memory", Environment.SANDBOX, "scope-space")
+    position = PortfolioPosition(
+        InstrumentRef("memory", NativeIdentifier("ticker", " DEMO ")),
+        InstrumentKind.SHARE,
+        Decimal(1),
+    )
+    snapshot = PortfolioSnapshot(account, datetime(2026, 12, 15, 18, tzinfo=UTC), (position,))
+    rows = portfolio_report.QuerySelectedPortfolio(snapshot, ("ticker: DEMO ", "ticker:DEMO")).data["rows"]
+
+    assert rows[0]["status"] == "observed"
+    assert rows[1]["status"] == "unavailable"
+
+
+def test_DepthReportKeepsInsufficientLiquidityAndClosesSession() -> None:
+    """Explain only visible lots and never imply coverage of the remainder."""
+
+    scenario = order_book_report.ExampleScenario()
+    opened = []
+    closed = []
+    source = order_book_report.OpenExampleSession()
+    book = source.Invoke(order_book_report.READ_ORDER_BOOK, scenario.request)
+    source.Close()
+
+    def Open() -> ConnectorSession:
+        """Return the same immutable evidence with observable lifecycle calls."""
+
+        opened.append("opened")
+        config = SessionConfig(book.account, "memory://recorded-book")
+
+        return ConnectorSession(
+            config,
+            (order_book_report.READ_ORDER_BOOK.Bind(lambda _: book),),
+            close=lambda: closed.append("closed"),
+        )
+
+    text = order_book_report.RenderDepth(Open, scenario, format="json")
+    data = cast(dict[str, Any], DeserializeProjection(cast(str, text))["data"])
+    row = data["rows"][0]
+
+    assert row["status"] == "insufficient_depth"
+    assert (row["requested_lots"], row["covered_lots"], row["uncovered_lots"]) == (4, 3, 1)
+    assert row["gross_cash"] == Decimal(2990)
+    assert row["weighted_price"] == Decimal("99.6666666666666666666666666666666666666666666666666666666667")
+    assert opened == ["opened"] and closed == ["closed"]
+
+
+def test_DepthReportWithholdsPricesForStaleBook() -> None:
+    """Retain a stale diagnostic without publishing a usable price."""
+
+    scenario = order_book_report.ExampleScenario()
+    stale = order_book_report.DepthScenario(
+        scenario.request,
+        scenario.side,
+        scenario.lots,
+        scenario.as_of,
+        timedelta(microseconds=999_999),
+    )
+    text = order_book_report.RenderDepth(order_book_report.OpenExampleSession, stale, format="json")
+    row = DeserializeProjection(cast(str, text))["data"]["rows"][0]
+
+    assert row["status"] == "stale_book"
+    assert row["covered_lots"] is None
+    assert row["gross_cash"] is row["weighted_price"] is row["spread_pct"] is None
+
+
+def test_DepthScenarioRejectsInvalidInputBeforeOpeningSession() -> None:
+    """Validate size and direction without touching a connector factory."""
+
+    template = order_book_report.ExampleScenario()
+    opened = []
+
+    def Open() -> ConnectorSession:
+        """Make any accidental connector access observable."""
+
+        opened.append("opened")
+        return order_book_report.OpenExampleSession()
+
+    with pytest.raises(ValueError, match="positive"):
+        invalid = order_book_report.DepthScenario(
+            template.request,
+            template.side,
+            0,
+            template.as_of,
+            template.max_age,
+        )
+        order_book_report.ReadDepthReport(Open, invalid)
+
+    assert opened == []
+
+
+def test_DepthReportClosesSessionOnScopeMismatch() -> None:
+    """Close connector resources when foreign evidence fails scope validation."""
+
+    scenario = order_book_report.ExampleScenario()
+    closed = []
+    account = AccountRef("memory", Environment.SANDBOX, "foreign")
+    source = order_book_report.OpenExampleSession()
+    book = source.Invoke(order_book_report.READ_ORDER_BOOK, scenario.request)
+    source.Close()
+    foreign = replace(book, account=account)
+
+    def Open() -> ConnectorSession:
+        """Bind foreign evidence to the requested local session."""
+
+        config = SessionConfig(AccountRef("memory", Environment.SANDBOX, "local"), "memory://mismatch")
+        return ConnectorSession(
+            config,
+            (order_book_report.READ_ORDER_BOOK.Bind(lambda _: foreign),),
+            close=lambda: closed.append("closed"),
+        )
+
+    with pytest.raises(ValueError, match="account"):
+        order_book_report.ReadDepthReport(Open, scenario)
+
+    assert closed == ["closed"]
+
+
+def test_DepthReportRunsAsOfflineDocumentation(capsys: pytest.CaptureFixture[str]) -> None:
+    """Run the shipped entry point with only its bounded in-memory book."""
+
+    order_book_report.Main()
+    output = capsys.readouterr().out
+
+    assert output.startswith("market_data\n")
+    assert "insufficient_depth" in output and "2990" in output
