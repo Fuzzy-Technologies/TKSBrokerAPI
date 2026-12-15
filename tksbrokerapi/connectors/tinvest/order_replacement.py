@@ -97,7 +97,7 @@ class _OrderTemplate:
 def _Integer(value: object, field: str) -> int:
     """Decode one canonical non-negative protobuf int64 JSON value."""
 
-    if not isinstance(value, str) or not _UINT64.fullmatch(value):
+    if type(value) is not str or not _UINT64.fullmatch(value):
         raise ValueError(f"T-Invest {field} must be a canonical non-negative integer")
 
     decoded = int(value)
@@ -126,7 +126,9 @@ def _Status(value: object) -> OrderStateStatus:
 def _Template(payload: Mapping[str, object], requested_lots: int) -> _OrderTemplate:
     """Extract only order fields that can be reposted without inference."""
 
-    if payload.get("orderType") != "ORDER_TYPE_LIMIT":
+    order_type = payload.get("orderType")
+
+    if type(order_type) is not str or order_type != "ORDER_TYPE_LIMIT":
         raise UnsupportedTInvestReplacement("Only T-Invest limit orders can be safely reposted")
 
     direction = payload.get("direction")
@@ -134,8 +136,9 @@ def _Template(payload: Mapping[str, object], requested_lots: int) -> _OrderTempl
     price = payload.get("initialSecurityPrice")
 
     if (
-        direction not in _DIRECTIONS
-        or not isinstance(instrument_id, str)
+        type(direction) is not str
+        or direction not in _DIRECTIONS
+        or type(instrument_id) is not str
         or not instrument_id
         or instrument_id.strip() != instrument_id
     ):
@@ -230,9 +233,14 @@ def _State(
 
     _CheckAccount(payload, account_id)
 
+    order_id = payload.get("orderId")
+    request_id = payload.get("orderRequestId")
+
     if (
-        payload.get("orderId") != request.original_order_id
-        or payload.get("orderRequestId") != request.original_request_id
+        type(order_id) is not str
+        or order_id != request.original_order_id
+        or type(request_id) is not str
+        or request_id != request.original_request_id
     ):
         raise ValueError("T-Invest order state belongs to another request")
 
@@ -269,7 +277,7 @@ def _Cancellation(payload: object, order_id: str) -> CancellationReceipt:
     if isinstance(payload, Mapping) and "code" not in payload and "error" not in payload:
         timestamp = payload.get("time")
 
-        if isinstance(timestamp, str):
+        if type(timestamp) is str:
             try:
                 if datetime.fromisoformat(timestamp).utcoffset() is not None:
                     outcome = CancellationOutcome.ACKNOWLEDGED
@@ -291,7 +299,12 @@ def _Receipt(
     _CheckAccount(payload, account_id)
     _CheckCurrency(payload, template.price_currency)
 
-    if template.figi is not None and payload.get("figi") not in (None, "", template.figi):
+    figi = payload.get("figi")
+
+    if figi is not None and type(figi) is not str:
+        raise ValueError("T-Invest acknowledgement FIGI is not canonical")
+
+    if template.figi is not None and figi not in (None, "", template.figi):
         raise ValueError("T-Invest acknowledgement contradicts the original FIGI")
 
     order_id = payload.get("orderId")
@@ -320,10 +333,16 @@ def _Receipt(
     nano = price.get("nano")
     currency = price.get("currency")
 
+    direction = payload.get("direction")
+    order_type = payload.get("orderType")
+
     if (
-        instrument_id != template.instrument_id
-        or payload.get("direction") != template.direction
-        or payload.get("orderType") != "ORDER_TYPE_LIMIT"
+        type(instrument_id) is not str
+        or instrument_id != template.instrument_id
+        or type(direction) is not str
+        or direction != template.direction
+        or type(order_type) is not str
+        or order_type != "ORDER_TYPE_LIMIT"
         or units != template.price_units
         or type(nano) is not int
         or nano != template.price_nano
@@ -393,6 +412,13 @@ class TInvestOrderReplacement:
 
         if not isinstance(request, ReplaceRequest):
             raise TypeError("T-Invest replacement requires a ReplaceRequest")
+
+        if (
+            type(request.original_order_id) is not str
+            or not request.original_order_id
+            or request.original_order_id.strip() != request.original_order_id
+        ):
+            raise ValueError("A canonical original order ID is required")
 
         try:
             keys = (request.original_request_id, request.replacement_request_id)

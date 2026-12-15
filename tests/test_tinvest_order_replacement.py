@@ -115,6 +115,22 @@ class _ForgedAccount(str):
     pass
 
 
+class _ForgedScalar(str):
+    """Keep different wire text while pretending to equal every expected string."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = str.__hash__
+
+    def strip(self, chars: str | None = None) -> str:
+        del chars
+        return self
+
+
 @pytest.mark.parametrize("account", [None, 123, "", " fixture-account", "fixture-account ", _ForgedAccount(ACCOUNT)])
 def test_AccountScopeMustBeCanonicalBeforeTransport(account: object) -> None:
     """Never coerce or trim the account that scopes cancellation and reposting."""
@@ -133,6 +149,99 @@ def test_AccountScopeMustBeCanonicalBeforeTransport(account: object) -> None:
         TInvestOrderReplacement(account, post, sandbox=False)  # type: ignore[arg-type]
 
     post.assert_not_called()
+
+
+def test_ForgedOriginalOrderIdFailsBeforeTransport() -> None:
+    """Do not serialize a string subclass whose equality hides another exchange order."""
+
+    post = Mock()
+    adapter = TInvestOrderReplacement(ACCOUNT, post, sandbox=False)
+    request = ReplaceRequest(_ForgedScalar("different-order"), OLD_KEY, NEW_KEY, 5)
+
+    with pytest.raises(ValueError, match="original order ID"):
+        adapter.Replace(request)
+
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("field", [
+    "orderId", "orderRequestId", "lotsRequested", "lotsExecuted", "instrumentUid", "direction",
+])
+def test_ForgedPreflightScalarsCannotReachCancellation(field: str) -> None:
+    """Reject non-JSON scalar subclasses before cancelling the original order."""
+
+    preflight = State("EXECUTION_REPORT_STATUS_NEW", 0)
+    values = {
+        "orderId": "different-order", "orderRequestId": "different-request",
+        "lotsRequested": "5", "lotsExecuted": "0",
+        "instrumentUid": "different-instrument", "direction": "ORDER_DIRECTION_BUY",
+    }
+    preflight[field] = _ForgedScalar(values[field])
+    client, calls = Client(preflight)
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert [name for name, _ in calls] == ["GetOrderState"]
+
+
+def test_ForgedPreflightOrderTypeIsNotAPlainLimitOrder() -> None:
+    """A string subclass cannot select the supported order-type contract."""
+
+    preflight = State("EXECUTION_REPORT_STATUS_NEW", 0)
+    preflight["orderType"] = _ForgedScalar("ORDER_TYPE_LIMIT")
+    client, calls = Client(preflight)
+
+    with pytest.raises(UnsupportedTInvestReplacement, match="limit orders"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert [name for name, _ in calls] == ["GetOrderState"]
+
+
+@pytest.mark.parametrize("field", [
+    "orderId", "orderRequestId", "lotsRequested", "lotsExecuted", "instrumentUid", "direction", "orderType",
+])
+def test_ForgedTerminalScalarsCannotReachSubmission(field: str) -> None:
+    """A forged terminal equality never authorizes the replacement write."""
+
+    terminal = State("EXECUTION_REPORT_STATUS_CANCELLED", 0)
+    values = {
+        "orderId": "different-order", "orderRequestId": "different-request",
+        "lotsRequested": "5", "lotsExecuted": "0", "instrumentUid": "different-instrument",
+        "direction": "ORDER_DIRECTION_BUY", "orderType": "ORDER_TYPE_LIMIT",
+    }
+    terminal[field] = _ForgedScalar(values[field])
+    client, calls = Client(State("EXECUTION_REPORT_STATUS_NEW", 0), {"time": TIME}, terminal)
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert [name for name, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState"]
+
+
+@pytest.mark.parametrize("field", [
+    "lotsRequested", "lotsExecuted", "instrumentUid", "figi", "direction", "orderType",
+])
+def test_ForgedReceiptScalarsStayUnresolvedWithoutWriteRetry(field: str) -> None:
+    """After one uncertain submit, reject forged evidence and never repeat the write."""
+
+    receipt = Receipt(5)
+    values = {
+        "lotsRequested": "5", "lotsExecuted": "0", "instrumentUid": "different-instrument",
+        "figi": "fixture-figi", "direction": "ORDER_DIRECTION_BUY", "orderType": "ORDER_TYPE_LIMIT",
+    }
+    receipt[field] = _ForgedScalar(values[field])
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_NEW", 0),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 0),
+        receipt,
+    )
+
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement is None
+    assert [name for name, _ in calls].count("PostOrder") == 1
 
 
 @pytest.mark.parametrize(
