@@ -1,9 +1,10 @@
 """Map T-Invest REST observations into provider-neutral records without broker I/O."""
 
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
 from typing import Any
 
@@ -11,7 +12,10 @@ from tksbrokerapi.domain.records import (
     AccountDetails,
     InstrumentTerms,
     OrderUpdate,
+    SessionKind,
+    TradingCalendar,
     TradingDay,
+    TradingSession,
 )
 
 type Row = Mapping[str, object]
@@ -164,8 +168,64 @@ def _Timestamp(value: str | None) -> datetime | None:
     return stamp.astimezone(UTC)
 
 
-def Schedule(exchange: Row) -> tuple[TradingDay, ...]:
-    """Normalize an exchange's main sessions and retain closed dates."""
+_PHASES = (
+    (SessionKind.PREMARKET, "premarketStartTime", "premarketEndTime"),
+    (SessionKind.OPENING_AUCTION, "openingAuctionStartTime", "openingAuctionEndTime"),
+    (SessionKind.CLEARING, "clearingStartTime", "clearingEndTime"),
+    (SessionKind.CLOSING_AUCTION, "closingAuctionStartTime", "closingAuctionEndTime"),
+    (SessionKind.EVENING_OPENING_AUCTION, "eveningOpeningAuctionStartTime", None),
+    (SessionKind.EVENING, "eveningStartTime", "eveningEndTime"),
+)
+_SCHEDULE_TIME = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6}0{0,3})?(?:Z|[+-][0-9]{2}:[0-5][0-9])"
+)
+
+
+def _SessionTime(row: Row, field: str) -> datetime | None:
+    """Reject zone-free stamps and sub-microsecond precision that datetime would truncate."""
+
+    value = _Text(row, field)
+
+    if value is not None and not _SCHEDULE_TIME.fullmatch(value):
+        raise ValueError(f"{field} requires an explicit timezone and microsecond precision or coarser")
+
+    return _Timestamp(value)
+
+
+def _Phases(row: Row, trading: bool) -> tuple[TradingSession, ...]:
+    """Preserve provider-specific interval names without treating them as regular trading."""
+
+    phases = []
+
+    for kind, first, last in _PHASES if trading else ():
+        start = _SessionTime(row, first)
+        end = _SessionTime(row, last) if last else None
+
+        if start is not None or end is not None:
+            phases.append(TradingSession(kind, start, end))
+
+    intervals = row.get("intervals", [])
+
+    if not isinstance(intervals, list):
+        raise TypeError("T-Invest intervals must be a list")
+
+    for item in intervals:
+        if not isinstance(item, Mapping) or not isinstance(interval := item.get("interval"), Mapping):
+            raise TypeError("T-Invest interval must be an object")
+
+        name = _Required(item, "type")
+        kind = SessionKind.DEALER if name == "dealer_regular_trading_session" else SessionKind.EXTENSION
+        phases.append(TradingSession(kind, _SessionTime(interval, "startTs"), _SessionTime(interval, "endTs"), name))
+
+    return tuple(phases)
+
+
+def Schedule(exchange: Row, *, zone: tzinfo = UTC) -> tuple[TradingDay, ...]:
+    """Map one venue. Use the calendar zone for date labels and UTC for all phase boundaries."""
+
+    if not isinstance(exchange, Mapping):
+        raise TypeError("T-Invest exchange must be an object")
 
     venue = _Required(exchange, "exchange")
     days = exchange.get("days")
@@ -173,27 +233,48 @@ def Schedule(exchange: Row) -> tuple[TradingDay, ...]:
     if not isinstance(days, list):
         raise TypeError("T-Invest trading schedule requires a days list")
 
+    if not isinstance(zone, tzinfo):
+        raise TypeError("schedule requires an explicit timezone")
+
     result = []
 
     for row in days:
         if not isinstance(row, Mapping):
             raise TypeError("T-Invest trading day must be an object")
 
-        date = _Timestamp(_Required(row, "date"))
+        stamp = _SessionTime(row, "date")
         trading = row.get("isTradingDay")
 
-        if date is None or type(trading) is not bool:
-            raise ValueError("missing or invalid isTradingDay")
+        if stamp is None or type(trading) is not bool:
+            raise ValueError("missing or invalid date or isTradingDay")
 
-        start = _Timestamp(_Text(row, "startTime")) if trading else None
-        end = _Timestamp(_Text(row, "endTime")) if trading else None
-
-        if start is not None and end is not None and start >= end:
-            raise ValueError("invalid trading session bounds")
-
-        result.append(TradingDay(venue, date.date(), trading, start, end))
+        day = stamp.astimezone(zone).date()
+        start = _SessionTime(row, "startTime") if trading else None
+        end = _SessionTime(row, "endTime") if trading else None
+        result.append(TradingDay(venue, day, trading, start, end, _Phases(row, trading)))
 
     return tuple(result)
+
+
+def ExchangeCalendar(response: Row | None, venue: str, *, zone: tzinfo = UTC) -> TradingCalendar:
+    """Select one venue from a TradingSchedules response. None or an absent venue means unavailable."""
+
+    if response is not None and not isinstance(response, Mapping):
+        raise TypeError("T-Invest TradingSchedules response must be an object")
+
+    exchanges = response.get("exchanges") if response is not None else []
+
+    if not isinstance(exchanges, list) or not all(isinstance(row, Mapping) for row in exchanges):
+        raise TypeError("T-Invest TradingSchedules requires an exchanges list")
+
+    matches = [row for row in exchanges if _Required(row, "exchange") == venue]
+
+    if len(matches) > 1:
+        raise ValueError("duplicate exchange schedule")
+
+    days = Schedule(matches[0], zone=zone) if matches else None
+
+    return TradingCalendar(_PROVIDER, venue, zone, days)
 
 
 def Capabilities(session) -> tuple[str, ...]:
