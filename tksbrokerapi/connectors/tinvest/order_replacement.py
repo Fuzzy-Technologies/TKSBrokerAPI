@@ -410,8 +410,10 @@ class TInvestOrderReplacement:
     def Replace(self, request: ReplaceRequest) -> ReplacementResult:
         """Preflight, cancel, reconcile and submit a target remainder once."""
 
-        if not isinstance(request, ReplaceRequest):
+        if type(request) is not ReplaceRequest:
             raise TypeError("T-Invest replacement requires a ReplaceRequest")
+
+        ReplaceRequest.__post_init__(request)
 
         if (
             type(request.original_order_id) is not str

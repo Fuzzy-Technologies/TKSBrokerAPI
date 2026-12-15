@@ -164,6 +164,21 @@ def test_ForgedOriginalOrderIdFailsBeforeTransport() -> None:
     post.assert_not_called()
 
 
+@pytest.mark.parametrize("target_lots", [True, 0, -1, 2**63])
+def test_ForgedTargetLotsFailBeforeTransport(target_lots: int) -> None:
+    """Revalidate a retained request quantity before any cancellation or repost read."""
+
+    post = Mock()
+    adapter = TInvestOrderReplacement(ACCOUNT, post, sandbox=False)
+    request = ReplaceRequest(OLD_ORDER, OLD_KEY, NEW_KEY, 5)
+    object.__setattr__(request, "target_lots", target_lots)
+
+    with pytest.raises(ValueError, match="positive signed 64-bit lots"):
+        adapter.Replace(request)
+
+    post.assert_not_called()
+
+
 @pytest.mark.parametrize("field", [
     "orderId", "orderRequestId", "lotsRequested", "lotsExecuted", "instrumentUid", "direction",
 ])
