@@ -80,6 +80,39 @@ def test_NestedModuleLinks(tmp_path: Path) -> None:
     builder._CheckLinks(tmp_path)
 
 
+def test_MarkdownSectionLinks(tmp_path: Path) -> None:
+    """Resolve visible heading text, repeated titles and encoded links from either HTML or Markdown."""
+
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "## **After** · Read a `2.0` snapshot\n\n"
+        "Replay\n------\n\n## Replay\n\n## Replay-1\n\n"
+        "[Local](#Replay-1) [Collision](#replay-1-1) [Back](#after--read-a-20-snapshot)\n"
+        "[External](https://example.org/guide.md#not-local)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "index.html").write_text(
+        '<a href="guide.md?mode=all#replay%2D1">Read</a>', encoding="utf-8",
+    )
+    builder._CheckLinks(tmp_path)
+
+
+@pytest.mark.parametrize("source", ["index.html", "notes.md", "guide.md"])
+def test_ObsoleteSectionInExistingGuide(tmp_path: Path, source: str) -> None:
+    """A heading inside a comment or fenced report cannot satisfy a real navigation link."""
+
+    guide = tmp_path / "guide.md"
+    guide.write_text("## Read\n\n<!--\n## Removed\n-->\n\n```text\n## Removed\n```\n\n", encoding="utf-8")
+    target = "#removed" if source == "guide.md" else "guide.md#removed"
+    link = f'<a href="{target}">Read</a>' if source == "index.html" else f"[Read]({target})"
+
+    with (tmp_path / source).open("a", encoding="utf-8") as stream:
+        stream.write(link)
+
+    with pytest.raises(ValueError, match=rf"{source}.*#removed"):
+        builder._CheckLinks(tmp_path)
+
+
 def test_OfflineDesignLinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Include the decision index, facade ADR and referenced guides with nested API links."""
 

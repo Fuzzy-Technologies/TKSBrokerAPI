@@ -116,6 +116,27 @@ def test_DevelopmentProjectLinks() -> None:
 
 
 @pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
+def test_PinnedReleaseNotesRejectRenamedSection(path: str) -> None:
+    """The package must follow the release-note fragment at the advertised commit in both languages."""
+
+    def Read(revision: str, name: str) -> bytes:
+        """Rename the first migration heading in the supplied revision only."""
+
+        assert revision == REVISION, "The local checkout replaced the installed package revision"
+        content = (docs.ROOT / name).read_bytes()
+
+        if name == path:
+            return re.sub(rb"^## .+$", b"## Renamed", content, count=1, flags=re.MULTILINE)
+
+        return content
+
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+
+    with pytest.raises(ValueError, match=r"CHANGELOG.md.*migration.md#"):
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+
+
+@pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
 @pytest.mark.parametrize("replacement", [
     b"[API](.artifacts/api-reference/tksbrokerapi.html)",
     b"<!-- {link} -->", b"`{link}`", b"\n```markdown\n{link}\n```\n", b"!{link}",

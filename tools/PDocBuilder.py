@@ -326,7 +326,7 @@ class _PageLinks(HTMLParser):
 
 
 def _CheckLinks(reference: Path) -> None:
-    """Check local HTML fragments and the files linked by API pages and Markdown guides."""
+    """Check local files, HTML anchors and Markdown sections linked by both editions."""
 
     anchors = {}
     links = {}
@@ -339,7 +339,8 @@ def _CheckLinks(reference: Path) -> None:
         links[path] = page.links
 
     for path in reference.rglob("*.md"):
-        guide_links, guide_images = ParseMarkdownNavigation(path.read_text(encoding="utf-8"))
+        anchors[path] = set()
+        guide_links, guide_images = ParseMarkdownNavigation(path.read_text(encoding="utf-8"), headings=anchors[path])
         links[path] = guide_links | {src for _, src in guide_images}
 
     for path, urls in sorted(links.items()):
@@ -357,6 +358,9 @@ def _CheckLinks(reference: Path) -> None:
 
             if target.suffix == ".html" and fragment and fragment not in anchors.get(target, set()):
                 raise ValueError(f"Unknown API anchor in {path.relative_to(reference)}: {url}")
+
+            if target.suffix == ".md" and fragment and fragment.lower() not in anchors.get(target, set()):
+                raise ValueError(f"Unknown Markdown section in {path.relative_to(reference)}: {url}")
 
 
 if __name__ == "__main__":
