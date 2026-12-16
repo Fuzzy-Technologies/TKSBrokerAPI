@@ -1,7 +1,7 @@
 """Read T-Invest exchange schedules through a recording transport only."""
 
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, tzinfo
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -186,6 +186,61 @@ def test_RepeatedWallHourPreservesBothQueryInstants() -> None:
     assert request.ends_at == calendar.ends_at == datetime(2026, 11, 1, 6, 30, tzinfo=UTC), "Lost second hour"
 
 
+def test_MutableTimezoneCannotEnterTheRequestOrCalendar() -> None:
+    """Reject caller-controlled timezone callbacks before transport construction or retention."""
+
+    class MutableZone(tzinfo):
+        offset = timedelta()
+
+        def utcoffset(self, value):
+            """Return mutable state to reproduce a caller-controlled zone."""
+
+            return self.offset
+
+        def dst(self, value):
+            """Report no daylight-saving adjustment."""
+
+            return timedelta()
+
+    zone = MutableZone()
+    start = datetime(2026, 1, 1, tzinfo=zone)
+    end = datetime(2026, 1, 2, tzinfo=zone)
+
+    for build in (
+        lambda: TradingScheduleRequest("X", FROM, TO, zone),
+        lambda: TradingScheduleRequest("X", start, end, MOSCOW),
+        lambda: ExchangeCalendar(None, "X", zone=zone, starts_at=FROM, ends_at=TO),
+        lambda: ExchangeCalendar(None, "X", zone=MOSCOW, starts_at=start, ends_at=end),
+    ):
+        with pytest.raises(TypeError, match="immutable standard timezone"):
+            build()
+
+
+def test_DatetimeSubclassCannotForgeQueryBounds() -> None:
+    """Custom equality cannot make a 2020 bound match retained 2026 evidence."""
+
+    class ForgedDatetime(datetime):
+        def __eq__(self, other):
+            """Pretend every instant is the forged timestamp."""
+
+            return True
+
+        def __ne__(self, other):
+            """Keep inequality consistent with the forged equality result."""
+
+            return False
+
+    forged = ForgedDatetime(2020, 1, 1, tzinfo=UTC)
+    later = ForgedDatetime(2020, 1, 2, tzinfo=UTC)
+
+    for build in (
+        lambda: TradingScheduleRequest("X", forged, later, MOSCOW),
+        lambda: ExchangeCalendar(None, "X", zone=MOSCOW, starts_at=forged, ends_at=later),
+    ):
+        with pytest.raises(ValueError, match="exact datetime"):
+            build()
+
+
 def test_TransportFailureIsNotRetriedOrRelabeled() -> None:
     """Propagate a failed read without another exchange or environment request."""
 
@@ -257,6 +312,50 @@ def test_CachedCalendarRequiresTheExactQueryInterval() -> None:
             ReadTradingSchedule(session, stale, calendar=calendar)
 
     assert len(transport.calls) == 1, "Cached interval validation dispatched another request"
+
+
+def test_TradingDatesMustBelongToTheQueryInterval() -> None:
+    """A stored or fresh response cannot relabel observations from another interval."""
+
+    stale = {
+        "exchanges": [{
+            "exchange": "MOEX",
+            "days": [{"date": "2020-01-01T00:00:00+03:00", "isTradingDay": False}],
+        }],
+    }
+    transport = RecordingTransport(stale)
+
+    with OpenTInvestTradingSchedules(_Config(), lambda supplied: transport) as session:
+        with pytest.raises(ValueError, match="outside"):
+            ReadTradingSchedule(session, REQUEST)
+
+        with pytest.raises(ValueError, match="outside"):
+            ExchangeCalendar(stale, "MOEX", zone=MOSCOW, starts_at=FROM, ends_at=TO)
+
+    assert len(transport.calls) == 1 and transport.closed == 1
+
+
+def test_CachedCalendarRevalidatesItsOwnedGraph() -> None:
+    """Low-level mutation after construction cannot turn stale evidence into a cache hit."""
+
+    calendar = ExchangeCalendar(
+        {"exchanges": [{"exchange": "MOEX", "days": [SHORT]}]},
+        "MOEX",
+        zone=MOSCOW,
+        starts_at=FROM,
+        ends_at=TO,
+    )
+    assert calendar.days is not None
+    object.__setattr__(calendar.days[0], "day", datetime(2020, 1, 1, tzinfo=UTC).date())
+    transport = RecordingTransport({"exchanges": []})
+
+    with (
+        OpenTInvestTradingSchedules(_Config(), lambda supplied: transport) as session,
+        pytest.raises(ValueError, match="outside"),
+    ):
+        ReadTradingSchedule(session, REQUEST, calendar=calendar)
+
+    assert transport.calls == [] and transport.closed == 1
 
 
 def test_UnscopedCalendarCannotSatisfyAnIntervalRead() -> None:

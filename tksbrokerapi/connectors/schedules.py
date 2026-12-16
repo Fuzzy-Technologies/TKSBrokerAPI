@@ -5,7 +5,7 @@ from datetime import datetime, tzinfo
 from typing import Final
 
 from tksbrokerapi.connectors.contract import Capability, ConnectorSession, Operation
-from tksbrokerapi.domain.records import TradingCalendar, _ScheduleBounds
+from tksbrokerapi.domain.records import TradingCalendar, _OwnedZone, _ScheduleBounds
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,8 +32,7 @@ class TradingScheduleRequest:
         ):
             raise ValueError("trading schedule requires an exchange")
 
-        if not isinstance(self.zone, tzinfo):
-            raise TypeError("trading schedule requires an explicit timezone")
+        _OwnedZone(self.zone)
 
         starts_at, ends_at = _ScheduleBounds(self.starts_at, self.ends_at)
         object.__setattr__(self, "starts_at", starts_at)
@@ -59,9 +58,23 @@ def ReadTradingSchedule(
     if calendar is None:
         calendar = session.Invoke(READ_TRADING_SCHEDULE, request)
 
+    if not isinstance(calendar, TradingCalendar):
+        raise TypeError("expected a trading calendar")
+
+    # Revalidate caller-supplied cached evidence.  A frozen dataclass prevents
+    # ordinary assignment, but cannot make an object mutated through low-level
+    # reflection trustworthy without checking its complete owned graph again.
+    TradingCalendar(
+        calendar.provider,
+        calendar.venue,
+        calendar.zone,
+        calendar.days,
+        calendar.starts_at,
+        calendar.ends_at,
+    )
+
     if (
-        not isinstance(calendar, TradingCalendar)
-        or calendar.provider != session.Config.account.provider
+        calendar.provider != session.Config.account.provider
         or calendar.venue != request.exchange
         or calendar.zone != request.zone
         or calendar.starts_at != request.starts_at

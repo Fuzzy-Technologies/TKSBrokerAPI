@@ -82,6 +82,28 @@ def test_QueryIntervalEvidence():
             ExchangeCalendar(None, "X", zone=MOSCOW, **bounds)
 
 
+def test_CalendarDetachesCallerOwnedDaysAndPhases():
+    """Mutation of validated inputs cannot alter cached calendar evidence."""
+
+    phase = TradingSession(SessionKind.CLEARING, OPEN, CLOSE)
+    day = TradingDay("X", YEAR_END, True, OPEN, CLOSE, (phase,))
+    calendar = TradingCalendar(
+        "test-provider",
+        "X",
+        MOSCOW,
+        (day,),
+        datetime(2026, 12, 30, 21, tzinfo=UTC),
+        datetime(2026, 12, 31, 21, tzinfo=UTC),
+    )
+
+    object.__setattr__(phase, "ends_at", datetime(2030, 1, 1, tzinfo=UTC))
+    object.__setattr__(day, "day", date(2020, 1, 1))
+
+    assert calendar.days is not None and calendar.days[0].day == YEAR_END
+    clearing, = calendar.days[0].phases
+    assert clearing.ends_at == CLOSE
+
+
 def test_ProviderPhases():
     """Preserve auctions, clearing, dealer hours, overnight trading and unknown interval types."""
 
