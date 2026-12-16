@@ -77,7 +77,7 @@ No live or sandbox requests are required for this review.
 | [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
 | [StopOrdersService/PostStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order) | Blocked | `instrumentId`, `accountId`, UUID `orderId`, lots, direction, `price`, `stopPrice`, `stopOrderType`, `expirationType` and dated `expireDate` → `stopOrderId`. Legacy supports TP/SL/stop-limit. Bond inputs need points [#179]. |
-| [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Blocked | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview compares returned bond cash to book points [#180]. |
+| [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Partial | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview converts bond book points to the reported stop currency only with matching nominal and settlement currencies [#180]. |
 | [StopOrdersService/CancelStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-cancel-stop-order) | Matched | `accountId`, `stopOrderId` → `time`. Keep stop and exchange IDs distinct [#174]. |
 | [UsersService/GetAccounts](https://developer.tbank.ru/invest/api/users-service-get-accounts) | Matched | List with `{}`. Discover with `status=ACCOUNT_STATUS_ALL` before binding. Verify `accounts[]` with `id`, `status` and `accessLevel`. Preserve the optional name. An open account may omit `closedDate`. |
 | [UsersService/GetInfo](https://developer.tbank.ru/invest/api/users-service-get-info) | Matched | `{}` → `tariff`, `qualStatus`, `qualifiedForWorkWith`. |
@@ -170,7 +170,10 @@ through the real order builders to a recording transport. It checks prepared JSO
 reads synthetic replies. It does not certify automatic price conversion. At the baseline
 the same number passed to both builders is forwarded unchanged. Also, a direct comparison
 of a book price of 97.5 with a listed stop of 780 gives −87.5% instead of 0%.
-Normalize before comparing [#180]. Keep accrued interest separate from clean price and
+The [Overview regression](test_portfolio_allocations.py) checks that the same ask
+and stop produce 780 and 0% for a buy. A bid of 96.525 gives 772.20 and −1% for
+a sell. An unavailable comparison keeps the stop and omits the percentage [#180].
+Keep accrued interest separate from clean price and
 fees [#179]. OrderStage quantity counts lots in the pinned schema, while stream
 OrderTrade quantity counts units. Do not use a later lot size to reconstruct a fill.
 
