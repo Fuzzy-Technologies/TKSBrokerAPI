@@ -11,6 +11,8 @@ from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
     ReadDirectoryWithStatuses,
 )
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+    SandboxRejected,
+    SandboxUnresolved,
     ValidateSandboxLifecycleMessage,
 )
 from tksbrokerapi.http_transport import HTTPTransport
@@ -50,7 +52,7 @@ def _SubmitClose(transport: HTTPTransport, payload: dict[str, str], attempted_id
         # A definite refusal leaves the existing portfolio binding usable.
         attempted_ids.discard(account_id)
 
-        raise RuntimeError("The broker rejected the sandbox account close request")
+        raise SandboxRejected("The broker rejected the sandbox account close request")
 
     return False
 
@@ -137,7 +139,7 @@ def CloseAccount(
     confirmed, observation = _ReconcileClose(transport, target, before, seen_ids)
 
     if not acknowledged or not confirmed:
-        raise RuntimeError(
+        raise SandboxUnresolved(
             f"Sandbox account closure unresolved. {observation} "
             "Use GetAccounts() to check the directory before taking further action. Do not repeat the close request."
         )

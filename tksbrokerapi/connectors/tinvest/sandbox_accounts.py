@@ -13,6 +13,8 @@ from tksbrokerapi.account_discovery import AccountAccess, AccountDirectory
 from tksbrokerapi.connectors.contract import AccountRef, Environment
 from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE, DecodeAccounts
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+    SandboxRejected,
+    SandboxUnresolved,
     ValidateSandboxLifecycleMessage,
 )
 from tksbrokerapi.http_transport import HTTPTransport
@@ -116,6 +118,6 @@ def OpenAccount(
         rejected = type(status) is int and 400 <= status < 500 and status not in (408, 499)
 
     if rejected:
-        raise RuntimeError("The broker rejected the sandbox account request")
+        raise SandboxRejected("The broker rejected the sandbox account request")
 
-    raise RuntimeError("Sandbox account creation unresolved. Check the account directory before taking further action.")
+    raise SandboxUnresolved("Sandbox account creation unresolved. Check the account directory before taking further action.")

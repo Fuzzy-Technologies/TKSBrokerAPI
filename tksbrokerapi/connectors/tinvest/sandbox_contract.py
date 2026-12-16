@@ -18,6 +18,14 @@ PINNED_SCHEMA_SHA256: Final = (
 )
 
 
+class SandboxRejected(RuntimeError):
+    """The broker explicitly refused the sandbox mutation."""
+
+
+class SandboxUnresolved(RuntimeError):
+    """The sandbox mutation may have taken effect. Reconcile its outcome before further action."""
+
+
 @dataclass(frozen=True, slots=True)
 class SandboxMethod:
     """One reviewed unary method and its dispatch safety classification."""
