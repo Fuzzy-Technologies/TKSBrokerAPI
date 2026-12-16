@@ -56,8 +56,10 @@ must match the selected account. This applies to order and stop acknowledgements
 order state lookups, active order lists and cancellations. Even one contradictory
 row or embedded error in an active list prevents cancellation. A continuation
 token or cursor also blocks cancellation, even when `hasNext` is false.
-A timestamp alone cannot authorize the next cancellation when the reply
-identifies another account.
+A cancellation requires a timestamp. The broker may omit the order identifier.
+If supplied, it must match both the identifier and the order type being
+cancelled. A conflicting account, a different ID or a stop ID on a regular
+cancellation stops the sequence before the next request.
 
 ## Check buying power before each purchase
 

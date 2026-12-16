@@ -30,8 +30,8 @@ The actions will be the following:
      probability during the current session.
 - request the current user's portfolio after all trades and show changes.
 
-To understand the example, just save and run this script. Before doing this, don't forget to get a token and find out
-your accountId and set up their as environment variables (see the section "Auth" in `docs/1.x/README.md`).
+This example can submit sandbox orders. Set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` in your 2.0 environment.
+Use `tksbrokerapi --sandbox --accounts` to find the virtual account ID.
 
 # In russian (на русском)
 Пример 1a: используем ООП парадигму, вместо императивного программирования торгового сценария, как в 1-м примере:
@@ -61,9 +61,6 @@ https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_R
      на весь объём, но ещё чуть-чуть выше (на 0.1%) от текущей цены, чтобы позиция закрылась с профитом
      с большой вероятностью в течении текущей сессии.
 - после всех торговых операций напечатать в консоль текущее состояние портфеля пользователя.
-
-Для понимания примера сохраните и запустите этот скрипт. Не забудьте перед этим подставить свой token и accountId
-в разделе инициализации в коде (см. раздел "Аутентификация" в `README.md`).
 
 Комментарии к коду на русском можно найти в документации под спойлерами:
 https://github.com/Tim55667757/TKSBrokerAPI#Пример-реализации-абстрактного-сценария
@@ -97,11 +94,11 @@ from tksbrokerapi.TKSEnums import TKS_PRINT_DATE_TIME_FORMAT
 class TradeScenario(TinkoffBrokerServer):
     """This class describe methods with trading logic."""
 
-    def __init__(self, userToken: str, userAccount: str = None, *, sandbox: bool = True) -> None:
+    def __init__(self, userToken: str | None = None, userAccount: str | None = None, *, sandbox: bool = True) -> None:
         """
         Trade scenario init and parametrize.
 
-        :param userToken: Bearer token for Tinkoff Invest API. Or use environment variable `TKS_API_TOKEN`.
+        :param userToken: Explicit token or `None` to read `TKS_SANDBOX_TOKEN` in the sandbox or `TKS_API_TOKEN` in live mode.
         :param userAccount: string with numeric user account ID in Tinkoff Broker. Or use environment variable `TKS_ACCOUNT_ID`.
 
         See TKSBrokerAPI api-doc: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__
@@ -412,8 +409,8 @@ def Trade():
     # --- Main trader object init:
     trader = TradeScenario(
         sandbox=True,  # Use a sandbox token and a virtual account.
-        userToken="",  # Attention! Set your token here or use environment variable `TKS_API_TOKEN`
-        userAccount="",  # Attention! Set your accountId here or use environment variable `TKS_ACCOUNT_ID`
+        userToken=None,  # Read TKS_SANDBOX_TOKEN.
+        userAccount=None,  # Read TKS_ACCOUNT_ID.
     )
 
     # --- Set here any parameters you need for trading:

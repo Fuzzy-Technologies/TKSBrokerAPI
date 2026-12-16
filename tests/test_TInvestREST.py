@@ -4,7 +4,7 @@ import hashlib
 import json
 import ssl
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -20,6 +20,7 @@ def rest_client(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_API_TOKEN", "test-token")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "test-sandbox-token")
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
     monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
@@ -39,13 +40,13 @@ def Reply(request, status, payload):
 
 
 @pytest.mark.parametrize(
-    ("options", "host", "cache"),
+    ("options", "host", "cache", "token"),
     [
-        ({}, "invest-public-api.tbank.ru", "dump.json"),
-        ({"sandbox": True}, "sandbox-invest-public-api.tbank.ru", "dump.sandbox.json"),
+        ({}, "invest-public-api.tbank.ru", "dump.json", "test-token"),
+        ({"sandbox": True}, "sandbox-invest-public-api.tbank.ru", "dump.sandbox.json", "test-sandbox-token"),
     ],
 )
-def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache):
+def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache, token):
     """Start with an empty cache and read accounts using the selected host."""
 
     methods = []
@@ -63,7 +64,7 @@ def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache):
         payload = json.loads(request.body)
         assert request.method == "POST", "T-Invest unary REST methods use POST"
         assert (url.scheme, url.netloc) == ("https", host), "A request escaped the selected environment"
-        assert request.headers["Authorization"] == "Bearer test-token", "Missing sandbox fixture credentials"
+        assert request.headers["Authorization"] == f"Bearer {token}", "Wrong credential on cold start"
         methods.append(method)
 
         if method == "GetAccounts":
@@ -77,10 +78,13 @@ def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache):
 
         return Reply(request, 200, {"instruments": [{"ticker": "DEMO"}]})
 
+    lookup = Mock(return_value=("ambient", "private"))
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lookup)
     monkeypatch.setattr(requests.Session, "send", Send)
     client = broker.TinkoffBrokerServer(token=None, **options)
     result = client.OverviewAccounts()
 
+    lookup.assert_not_called()
     assert client.accountId is None, "A new client should allow account discovery"
     assert result["stat"]["test-id"]["closed"] == "—", "An open account can omit closedDate"
     assert sorted(methods) == sorted([*broker.TKS_INSTRUMENTS, "GetAccounts"]), "Unexpected cold-start traffic"

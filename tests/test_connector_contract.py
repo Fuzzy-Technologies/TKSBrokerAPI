@@ -51,6 +51,7 @@ def _PortfolioClaims(provider: str, environment: Environment) -> dict[str, Claim
         "market_data": adapter_gap,
         "instruments": adapter_gap,
         "accounts": adapter_gap,
+        "costs": adapter_gap,
         "orders": adapter_gap,
         "execution": adapter_gap,
         "sandbox": adapter_gap if environment is Environment.SANDBOX else Gap.UNSUPPORTED,

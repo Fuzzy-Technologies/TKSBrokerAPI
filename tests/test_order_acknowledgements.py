@@ -425,3 +425,25 @@ def test_ForeignStopCannotAuthorizeAnotherProtectiveOrder(trader, monkeypatch, s
         trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY)
 
     assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "A foreign stop triggered a write"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(("method", "field"), [("CancelOrder", "orderId"), ("CancelStopOrder", "stopOrderId")])
+@pytest.mark.parametrize("echo", ["omitted", "matching", "foreign", "null", "wrong-kind", "both"])
+def test_CancelReceiptMustIdentifyTheSubmittedOrder(trader, monkeypatch, strict, method, field, echo):
+    """Only an unambiguous cancellation may authorize the next request in either receipt mode."""
+
+    trader._strict_order_receipts = strict
+    stop = field == "stopOrderId"
+    other = "orderId" if stop else "stopOrderId"
+    replies = {
+        "omitted": {}, "matching": {field: "first"}, "foreign": {field: "second"},
+        "null": {field: None}, "wrong-kind": {other: "first"}, "both": {field: "first", other: "second"},
+    }
+    sent = Record(monkeypatch, (200, {"time": _TIME, **replies[echo]}), (200, {"time": _TIME}))
+    active = ["first", "second"]
+    trader.CloseOrders(active, [] if stop else active, active if stop else [])
+    accepted = echo in ("omitted", "matching")
+    expected = active if accepted else ["first"]
+    assert sent == [(method, {"accountId": "fixture", field: key}) for key in expected]
+    assert trader._order_submission_failed is not accepted, "An ambiguous receipt was reported as success"
