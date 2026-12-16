@@ -53,7 +53,7 @@ def StageTests(work: Path) -> None:
         tests,
         ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "__pycache__", ".pytest_cache"),
     )
-    shutil.copyfile(Path(__file__).with_name("installed_origin.py"), tests / "test_installed_origin.py")
+    shutil.copytree(ROOT / "docs" / "adr", tests / "_adr")\n    shutil.copyfile(Path(__file__).with_name("installed_origin.py"), tests / "test_installed_origin.py")
 
 
 def CheckPackage(archive: Path, work: Path, version: str) -> None:
