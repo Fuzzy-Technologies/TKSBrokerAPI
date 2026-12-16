@@ -185,11 +185,14 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
 
         return 2
 
+    reported = False
+
     try:
         # No portfolio binding is needed. Never import a configured live ID into a management command.
         with client_type(sandbox=True, token=token, environ={}) as client:
             result = _Execute(client, options, amount)
             print(result)
+            reported = True
 
     except SandboxRejected:
         print("The broker rejected the sandbox request.", file=sys.stderr)
@@ -202,11 +205,19 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
         return 4
 
     except Exception:  # noqa: BLE001 - Errors can contain provider bodies, paths or account identifiers.
-        print("Sandbox command failed. Verify account access and current state before proceeding.", file=sys.stderr)
+        if reported:
+            print("Sandbox action confirmed. Local client cleanup failed.", file=sys.stderr)
 
-        return 255
+        else:
+            print("Sandbox command failed. Verify account access and current state before proceeding.", file=sys.stderr)
+
+            return 255
 
     finally:
-        uLog._EndCommand(logging)
+        try:
+            uLog._EndCommand(logging)
+
+        except OSError:
+            print("Sandbox command log cleanup failed.", file=sys.stderr)
 
     return 0
