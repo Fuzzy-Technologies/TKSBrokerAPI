@@ -5,7 +5,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import (
     ROUND_HALF_EVEN,
     Context,
@@ -222,6 +222,72 @@ def _UnallocatedCash(snapshot: Fields, positions: Sequence[ValuedHolding]) -> Fi
     return evidence
 
 
+def _SnapshotTime(value: object) -> datetime:
+    """Require the immutable UTC clock recorded in a normalized observation."""
+
+    if type(value) is not datetime or type(value.tzinfo) is not timezone or value.utcoffset() != timedelta(0):
+        raise ValueError("expected a UTC snapshot timestamp")
+
+    return value
+
+
+def _CheckOrders(rows: Sequence[Fields]) -> None:
+    """Validate active orders in lots, retaining omitted quantities as unknown."""
+
+    identities: set[str] = set()
+
+    for row in rows:
+        if row.keys() != {"order_id", "instrument_id", "side", "status", "requested_lots", "filled_lots"}:
+            raise ValueError("invalid active order fields")
+
+        order = _Identity(row["order_id"])
+        _Identity(row["instrument_id"])
+        requested, filled = row["requested_lots"], row["filled_lots"]
+
+        if (
+            order in identities or row["side"] not in ("buy", "sell") or row["status"] not in ("active", "partial")
+            or (requested is not None and (type(requested) is not int or not 1 <= requested < 2 ** 63))
+            or (filled is not None and (type(filled) is not int or not 0 <= filled < 2 ** 63))
+            or (type(requested) is int and type(filled) is int and filled >= requested)
+        ):
+            raise ValueError("invalid or duplicate active order")
+
+        identities.add(order)
+
+
+def _CheckCalendar(rows: Sequence[Fields], period: object, positions: Sequence[ValuedHolding]) -> None:
+    """Recheck each payment against the observed bond and selected time interval."""
+
+    if not isinstance(period, (tuple, list)) or len(period) != 2:
+        raise ValueError("expected a coupon period")
+
+    start, end = _SnapshotTime(period[0]), _SnapshotTime(period[1])
+
+    if start >= end:
+        raise ValueError("expected an increasing coupon period")
+
+    bonds = {item.instrument_id for item in positions if item.asset == "bond"}
+    identities: set[tuple[str, int]] = set()
+
+    for row in rows:
+        if row.keys() != {"instrument_id", "coupon_number", "coupon_date", "amount_per_bond", "currency"}:
+            raise ValueError("invalid coupon fields")
+
+        instrument = _Identity(row["instrument_id"])
+        number = row["coupon_number"]
+        currency = _Currency(row["currency"])
+
+        if (
+            instrument not in bonds or type(number) is not int or not 1 <= number < 2 ** 63
+            or (instrument, number) in identities or not start <= _SnapshotTime(row["coupon_date"]) <= end
+            or _Amount(row["amount_per_bond"]) < 0
+            or len(currency) != 3 or not currency.isalpha() or not currency.isupper()
+        ):
+            raise ValueError("invalid or duplicate bond coupon")
+
+        identities.add((instrument, number))
+
+
 def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Result]) -> Result:
     """Build reusable blocks from one observation and hand them to the application projection."""
 
@@ -233,8 +299,28 @@ def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Res
     account = {key: _Identity(snapshot.get(key)) for key in ("provider", "environment", "account_id")}
     positions = Positions(snapshot)
     nav = _Amount(snapshot.get("nav"))
-    orders = snapshot.get("orders")
-    calendar = snapshot.get("calendar")
+    raw_orders = snapshot.get("orders")
+    raw_calendar = snapshot.get("calendar")
+    orders = None if raw_orders is None else _Rows(raw_orders)
+    calendar = None if raw_calendar is None else _Rows(raw_calendar)
+
+    # Legacy projections carry generic rows without a recorded request selection.
+    if "include_orders" in snapshot or "coupon_period" in snapshot:
+        _SnapshotTime(observed_at)
+        period = snapshot.get("coupon_period")
+
+        if (
+            not {"orders", "calendar", "include_orders", "coupon_period"} <= snapshot.keys()
+            or snapshot["include_orders"] is not (orders is not None)
+            or (period is not None) != (calendar is not None)
+        ):
+            raise ValueError("overview selection and result blocks disagree")
+
+        if orders is not None:
+            _CheckOrders(orders)
+
+        if calendar is not None:
+            _CheckCalendar(calendar, period, positions)
 
     return project("overview", {
         "account": account,
@@ -243,8 +329,8 @@ def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Res
         "totals": Totals(positions, nav, _Identity(snapshot.get("base_currency"))),
         "positions": tuple(asdict(row) for row in positions),
         "allocation": {dimension: Allocation(positions, dimension, nav) for dimension in _DIMENSIONS},
-        "orders": None if orders is None else _Rows(orders),
-        "calendar": None if calendar is None else _Rows(calendar),
+        "orders": orders,
+        "calendar": calendar,
         **_UnallocatedCash(snapshot, positions),
     })
 

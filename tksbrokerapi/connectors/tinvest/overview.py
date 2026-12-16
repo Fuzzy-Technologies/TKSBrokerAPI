@@ -374,6 +374,7 @@ def _BondListings(rows: list[_Row], limits: _Row) -> dict[str, _Row]:
 
     bonds = [row for row in rows if row.get("instrumentType") == "bond"]
     aliases = [(_Uid(row), _Text(row, "figi")) for row in bonds]
+    held_uids = {uid for uid, _ in aliases if uid}
 
     if bonds and limits.get("limitsLoadingInProgress") is False and "securities" in limits:
         aliases.extend(
@@ -398,7 +399,9 @@ def _BondListings(rows: list[_Row], limits: _Row) -> dict[str, _Row]:
 
         elif figi:
             uid = uids.get(figi)
-            listings[uid or figi] = {"instrumentUid": uid, "figi": figi}
+            # A custody-only UID may guide the request, but replay needs the portfolio's ID.
+            held_id = uid if uid and uid in held_uids else figi
+            listings[uid or figi] = {"instrumentUid": uid, "figi": figi, "held_id": held_id}
 
         else:
             raise ValueError("bond calendar requires an instrument UID or FIGI")
@@ -434,7 +437,8 @@ def _Calendar(read: _Read, listings: Mapping[str, _Row], start: datetime, end: d
                 raise ValueError("negative bond coupon")
 
             result.append({
-                "instrument_id": instrument, "coupon_number": number, "coupon_date": stamp.astimezone(UTC),
+                "instrument_id": aliases.get("held_id", instrument), "coupon_number": number,
+                "coupon_date": stamp.astimezone(UTC),
                 "amount_per_bond": value.amount, "currency": value.currency,
             })
 
@@ -477,7 +481,9 @@ def _ReplayOverview(
     observed_at = data.get("observed_at")
 
     if (
-        data.get("provider") != account.provider
+        data.get("base_currency") != "RUB"
+        or data.get("conflict") != Conflict.UNVERIFIED.value
+        or data.get("provider") != account.provider
         or data.get("environment") != account.environment.value
         or data.get("account_id") != account.account_id
         or data.get("include_orders") is not include_orders

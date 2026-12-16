@@ -98,8 +98,15 @@ blocks null and does not request stop orders.
 Replay a previously collected immutable snapshot by passing it back through
 `snapshot`. The account, environment, order switch and normalized coupon
 window must match exactly. Replay performs no connector call and returns the
-same evidence object. Do not pass a catalogue when replaying: enrichment
-belongs to the original observation.
+same evidence object. Omit the catalogue during replay. Enrichment belongs
+to the original observation.
+
+Both replay and saved-file projection validate recorded optional blocks.
+Active orders must have distinct IDs and valid lot counts when supplied.
+Coupons must be nonnegative and unique per held bond and coupon number,
+with a payment date in the requested period. A UID learned only from
+custody can identify a calendar request. The saved payment retains the
+portfolio listing ID so the join is reproducible offline.
 
 ```python
 def NoTransport(_config):

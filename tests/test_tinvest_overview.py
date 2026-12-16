@@ -1037,3 +1037,79 @@ def test_CouponPeriodUsesAbsoluteInstantsAtClockRollback():
         ReadTInvestOverviewSnapshot(_CONFIG, factory, coupon_period=(end, start))
 
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize(("block", "patch"), [
+    ("orders", {"side": "unknown"}),
+    ("orders", {"status": "filled"}),
+    ("orders", {"filled_lots": 2}),
+    ("orders", {"filled_lots": -1}),
+    ("orders", {"requested_lots": True}),
+    ("orders", {"instrument_id": ""}),
+    ("orders", {"accountId": "foreign"}),
+    ("orders", None),
+    ("calendar", {"amount_per_bond": Decimal("-0.000000001")}),
+    ("calendar", {"instrument_id": "unrelated"}),
+    ("calendar", {"coupon_date": datetime(2026, 1, 8, tzinfo=UTC)}),
+    ("calendar", {"coupon_number": True}),
+    ("calendar", {"currency": "1"}),
+    ("calendar", None),
+])
+def test_OptionalReplayRejectsContradictoryRows(block: str, patch: dict[str, object] | None) -> None:
+    """Check normalized optional rows on both immutable replay and saved-file projection."""
+
+    portfolio, limits, _ = _Fixture()
+    portfolio["positions"].append({"figi": "B", "instrumentType": "bond", "quantity": _Amount(2)})
+    period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
+    payment = {"figi": "B", "couponDate": "2026-01-03T00:00:00Z", "couponNumber": "1", "payOneBond": _Amount(0)}
+    snapshot, _ = _Read(
+        portfolio, limits, Payload("GetOrders"), {"events": [payment]}, include_orders=True, coupon_period=period,
+    )
+    factory = Mock(side_effect=AssertionError("replay opened a transport"))
+    options = {"include_orders": True, "coupon_period": period}
+    assert ReadTInvestOverviewSnapshot(_CONFIG, factory, snapshot=snapshot, **options) is snapshot
+    assert ReadOverview(SerializeProjection(snapshot.name, snapshot.data)) == QueryOverview(snapshot.data, Projection)
+
+    row, = snapshot.data[block]
+    changed = (row, row) if patch is None else ({**row, **patch},)
+    forged = Projection(snapshot.name, {**snapshot.data, block: changed})
+
+    with pytest.raises(ValueError):
+        ReadTInvestOverviewSnapshot(_CONFIG, factory, snapshot=forged, **options)
+
+    with pytest.raises(ValueError):
+        ReadOverview(SerializeProjection(forged.name, forged.data))
+
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"conflict": None}, {"base_currency": "USD"}])
+def test_ReplayKeepsUnverifiedRubScope(change: dict[str, object]) -> None:
+    """A second projection cannot certify a common revision or relabel RUB NAV."""
+
+    portfolio, limits, _ = _Fixture()
+    snapshot, _ = _Read(portfolio, limits)
+    forged = Projection(snapshot.name, {**snapshot.data, **change})
+    factory = Mock(side_effect=AssertionError("replay opened a transport"))
+
+    with pytest.raises(ValueError):
+        ReadTInvestOverviewSnapshot(_CONFIG, factory, snapshot=forged)
+
+    factory.assert_not_called()
+
+
+def test_CustodyOnlyUidRetainsHeldCouponIdentity() -> None:
+    """A custody alias can scope the read while the saved payment still refers to a held listing."""
+
+    portfolio, limits, _ = _Fixture()
+    portfolio["positions"].append({"figi": "B", "instrumentType": "bond", "quantity": _Amount(2)})
+    limits["securities"] = [{"figi": "B", "instrumentUid": "custody-uid", "balance": "2", "blocked": "0"}]
+    period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
+    event = {"figi": "B", "couponDate": "2026-01-03T00:00:00Z", "couponNumber": "1", "payOneBond": _Amount(5)}
+    snapshot, calls = _Read(portfolio, limits, {"events": [event]}, coupon_period=period)
+    assert calls[-1].args[1]["instrumentId"] == "custody-uid", "The request lost the verified alias"
+    factory = Mock(side_effect=AssertionError("replay opened a transport"))
+    replay = ReadTInvestOverviewSnapshot(_CONFIG, factory, snapshot=snapshot, coupon_period=period)
+    view = ReadOverview(SerializeProjection(replay.name, replay.data))
+    assert view.data["calendar"][0]["instrument_id"] == "B", "The payment cannot be joined to the original holding"
+    factory.assert_not_called()

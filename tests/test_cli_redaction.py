@@ -33,6 +33,7 @@ def local_catalog(tmp_path, monkeypatch):
     handler = broker.uLog.EnableLogger(path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TKS_API_TOKEN", raising=False)
+    monkeypatch.delenv("TKS_SANDBOX_TOKEN", raising=False)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     Path("dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
 
@@ -217,6 +218,8 @@ def test_ConsoleOnlyStartupAndExplicitLog(monkeypatch, tmp_path):
 def test_LogOpenFailureStopsCommand(monkeypatch, tmp_path):
     """Never start a trade if the explicitly requested diagnostic destination failed."""
 
+    monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
+
     with patch.object(broker, "TinkoffBrokerServer") as constructor:
         monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--log-file", str(tmp_path), "--buy"])
 
@@ -237,7 +240,7 @@ def test_LogClosedOnInterrupt(tmp_path, interruption):
 
     with patch.object(broker, "TinkoffBrokerServer", side_effect=interruption):
         with pytest.raises(type(interruption)) as stopped:
-            broker.Main(log_file=path, account=True, more=True)
+            broker.Main(log_file=path, account=True, more=True, token="synthetic")
 
     log = path.read_text(encoding="utf-8")
     assert stopped.value is interruption, "Command diagnostics replaced the original interruption"
@@ -300,7 +303,7 @@ def test_ConcurrentCommandsKeepSeparateLogs(monkeypatch, tmp_path):
         """Run one Python command in its own logging context."""
 
         path = tmp_path / f"{name}.log"
-        assert broker.Main(account_id=name, log_file=path, tag=name, debug_level=level) == 0
+        assert broker.Main(account_id=name, log_file=path, tag=name, debug_level=level, token="synthetic") == 0
 
         return path.read_text(encoding="utf-8")
 

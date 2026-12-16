@@ -21,7 +21,7 @@ python -m pip install tksbrokerapi==1.6.287
 tksbrokerapi --version
 ```
 
-Set `TKS_API_TOKEN` to a [T-Invest sandbox token](docs/1.x/README.md#sandbox) in your shell or IDE. Include `--sandbox` on every command that connects to the broker. The default is live.
+For **1.6.287 only**, set `TKS_API_TOKEN` to a [T-Invest sandbox token](docs/1.x/README.md#sandbox) in a separate shell or IDE profile. The **2.0 preview** reads `TKS_SANDBOX_TOKEN` for the sandbox and reserves `TKS_API_TOKEN` for live access. Include `--sandbox` on every sandbox command in either version. The CLI defaults to live.
 
 ```sh
 tksbrokerapi --sandbox --accounts --output sandbox-accounts.md

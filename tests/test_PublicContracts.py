@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -14,6 +15,7 @@ from tksbrokerapi import TKSBrokerAPI, TradeRoutines
 BASELINE = json.loads(
     Path(__file__).with_name("fixtures").joinpath("public_contract_1_6_287.json").read_text(encoding="utf-8")
 )
+UNSUPPORTED_OPTIONS = (*BASELINE["cli"]["inactive_grid_options"], "--show", "--auto-update")
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +37,9 @@ def test_PublicPythonNamesRemainImportable():
 
     for name in (*api["broker_methods"], *api["t_invest_only_methods"]):
         assert callable(getattr(TKSBrokerAPI.TinkoffBrokerServer, name, None)), f"Broker method {name} is missing"
+
+    for name in api["inactive_broker_names"]:
+        assert not hasattr(TKSBrokerAPI.TinkoffBrokerServer, name), f"Inactive stub {name} is visible in the API"
 
     for name in api["trade_routines"]:
         assert callable(getattr(TradeRoutines, name, None)), f"TradeRoutines callable {name} is missing"
@@ -65,6 +70,7 @@ def test_ModuleHelpWorksWithoutCredentials(monkeypatch, capsys):
     """Exercise the module entry point's standalone help path."""
 
     monkeypatch.delenv("TKS_API_TOKEN", raising=False)
+    monkeypatch.delenv("TKS_SANDBOX_TOKEN", raising=False)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--help"])
     constructor = Mock(side_effect=AssertionError("Help must not start a broker session"))
@@ -74,7 +80,26 @@ def test_ModuleHelpWorksWithoutCredentials(monkeypatch, capsys):
         runpy.run_module("tksbrokerapi", run_name="__main__")
 
     assert result.value.code == 0, "CLI help must exit successfully"
-    assert "--overview" in capsys.readouterr().out, "Module help must describe the broker commands"
+    options = set(re.findall(r"--?[A-Za-z][A-Za-z0-9-]*", capsys.readouterr().out))
+    supported = {option for group, _ in BASELINE["cli"]["argument_groups"] for option in group}
+    assert supported <= options, f"Help lost supported 1.x spellings: {supported - options}"
+    unsupported = options.intersection(UNSUPPORTED_OPTIONS)
+    assert not unsupported, f"Help advertises unsupported commands: {unsupported}"
+    constructor.assert_not_called()
+
+
+@pytest.mark.parametrize("option", UNSUPPORTED_OPTIONS)
+def test_UnsupportedOptionsStopBeforeClientConstruction(monkeypatch: pytest.MonkeyPatch, option: str) -> None:
+    """Reject inactive options even alongside an otherwise valid limit order."""
+
+    constructor = Mock(side_effect=AssertionError("An unsupported option started a broker session"))
+    monkeypatch.setattr(TKSBrokerAPI, "TinkoffBrokerServer", constructor)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", option, "--buy-limit", "1", "100"])
+
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+
+    assert result.value.code == 2, f"{option} must be a usage error"
     constructor.assert_not_called()
 
 
@@ -113,12 +138,23 @@ def test_CliDispatchesLegacyOperations(monkeypatch, argv, method, kwargs):
 
     client = Mock(spec=TKSBrokerAPI.TinkoffBrokerServer)
     client.aliasesKeys = []
+    monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
+    client._DiscoverAccounts.return_value = {"accounts": [{
+        "id": "fixture", "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY",
+    }]}
     patch = Mock(return_value=client)
     monkeypatch.setattr(TKSBrokerAPI, "TinkoffBrokerServer", patch)
 
     assert RunCli(monkeypatch, argv) == 0, f"{argv[0]} did not complete successfully"
     assert patch.call_args.kwargs["sandbox"] is True, "The CLI dropped the explicit sandbox selection"
     getattr(client, method).assert_called_once_with(**kwargs)
+
+    if method in ("Overview", "Deals"):
+        client._DiscoverAccounts.assert_called_once()
+        assert client.accountId == "fixture", "the CLI lost the selected stable account ID"
+
+    else:
+        client._DiscoverAccounts.assert_not_called()
 
 
 def test_CliCalendarUsesSelectedBonds(monkeypatch):
@@ -149,7 +185,8 @@ def test_SubclassAndLegacyConfiguration(monkeypatch, tmp_path, stale):
 
     monkeypatch.chdir(tmp_path)
     credential_env = BASELINE["configuration"]["credential_env"]
-    monkeypatch.setenv(credential_env["token"], "synthetic-env")
+    monkeypatch.setenv(credential_env["token"], "synthetic-live")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic-env")
     monkeypatch.setenv(credential_env["accountId"], "env-account")
     catalog = {category: {} for category in TKSBrokerAPI.TKS_INSTRUMENTS}
     catalog["Shares"]["DEMO"] = {"ticker": "DEMO", "figi": "SYNTHETIC-FIGI", "lot": 1}
