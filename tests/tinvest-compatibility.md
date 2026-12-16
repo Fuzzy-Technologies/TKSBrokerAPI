@@ -87,6 +87,18 @@ No live or sandbox requests are required for this review.
 | [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Smoke | `accountId`, `amount` in currency → `balance`. |
 | [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Smoke | Temporary `accountId` → successful empty response. |
 
+## SandboxService contract
+
+Reviewed 2026-12-16 for [#473]. The package inventory above continues to show
+only routes that the current client or its isolated smoke helper actually uses.
+The separate [21-row SandboxService contract](tinvest-sandbox-contract.md) records
+every provider method, message types, public Python and CLI coverage, selected
+host, permissions, side effects, retry policy, owner and offline test. The [1.55 contract artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
+(`ru.tinkoff.piapi:java-sdk-grpc-contract:1.55`) includes all 21 signatures.
+Its `sandbox.proto` SHA-256 is `533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3`.
+Native `CancelSandboxOrders` remains blocked pending the order integration in
+[#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).
+
 ## Bond observations
 
 Reviewed 2026-12-15 against the [instrument schema](https://developer.tbank.ru/invest/services/instruments/methods).
@@ -192,3 +204,4 @@ current REST pages even if an older proto still declares the RPC.
 [#180]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/180
 [#183]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183
 [#283]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/283
+[#473]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/473

@@ -14,6 +14,7 @@ from tksbrokerapi import TKSBrokerAPI as broker
 
 PREFIX = "/tinkoff.public.invest.api.contract.v1."
 MATRIX = Path(__file__).with_name("tinvest-compatibility.md")
+SANDBOX_MATRIX = Path(__file__).with_name("tinvest-sandbox-contract.md")
 
 
 def Matrix() -> dict[str, str]:
@@ -126,6 +127,17 @@ def test_SandboxHelperInventory():
     rows = Matrix()
     required = {route for route, status in rows.items() if status in {"Smoke", "Recovery"}}
     assert required <= smoke <= rows.keys(), f"Review sandbox RPCs in {MATRIX.name}"
+
+
+def test_SandboxContractIndex() -> None:
+    """Keep the complete sandbox review linked from the established compatibility matrix."""
+
+    overview = MATRIX.read_text(encoding="utf-8")
+    contract = SANDBOX_MATRIX.read_text(encoding="utf-8")
+    assert f"[21-row SandboxService contract]({SANDBOX_MATRIX.name})" in overview
+    assert "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55" in overview
+    assert contract.count("\n| `") == 21
+    assert "CancelSandboxOrders` | `CancelOrdersRequest` → `CancelOrdersResponse` | Blocked" in contract
 
 
 def test_BondWireUnits(tmp_path, monkeypatch):
