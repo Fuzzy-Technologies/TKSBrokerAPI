@@ -172,6 +172,29 @@ CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
 
 
+def _CompleteDenial(response: requests.Response) -> bool:
+    """Accept only a complete, unambiguous broker error envelope with no execution evidence."""
+
+    if "Content-Range" in response.headers:
+        return False
+
+    if not response.content:
+        return True
+
+    try:
+        # The HTTP failure has already been classified. Reuse the strict JSON object decoder only.
+        denial = ParseSuccessPayload(response.content, status_code=200)
+
+    except TransportError:
+        return False
+
+    return (
+        denial.keys() <= {"code", "message", "description"}
+        and type(denial.get("code", 0)) in (int, str)
+        and all(isinstance(denial.get(field, ""), str) for field in ("message", "description"))
+    )
+
+
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
     """Preserve decimal text and use the shortest round-trip text for legacy floats."""
 
@@ -1037,9 +1060,13 @@ class TinkoffBrokerServer:
             body = json.dumps(body)
 
         request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
+        order_write = None
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             request_options["auth"] = _KeepAccountBearer
+
+            if reqType.upper() == "POST" and rpc_method == "PostOrder":
+                order_write = self._cli_writes
 
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
@@ -1055,7 +1082,13 @@ class TinkoffBrokerServer:
 
         except requests.RequestException as error:
             if self._cli_writes is not None and isinstance(error, requests.Timeout):
-                raise TimeoutError("Provider request timed out") from None
+                timeout = TimeoutError("Provider request timed out")
+
+                if order_write is not None and isinstance(error, requests.ConnectTimeout) and error.response is None:
+                    # This first connection failed before a request could be sent.
+                    order_write.DefiniteFailure(timeout)
+
+                raise timeout from None
 
             response = error.response
             interrupted = True
@@ -1112,7 +1145,17 @@ class TinkoffBrokerServer:
             # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
             payload = response.content if 200 <= status < 300 else b""
 
-            return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+            try:
+                return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+
+            except TransportError as error:
+                if order_write is not None and not interrupted and error.kind in (
+                    TransportErrorKind.AUTHENTICATION, TransportErrorKind.AUTHORIZATION, TransportErrorKind.RATE_LIMIT,
+                ):
+                    if _CompleteDenial(response):
+                        order_write.DefiniteFailure(error)
+
+                raise
 
         if interrupted:
             # Never ask Requests to read the remainder of a failed legacy error envelope.

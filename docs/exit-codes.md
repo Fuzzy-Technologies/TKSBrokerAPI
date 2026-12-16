@@ -27,6 +27,8 @@ Capture the integer immediately after the command. A failure diagnostic on stder
 
 A valid empty read, help and version return zero. Submission success confirms acceptance only. A partial fill alone does not mean a failed batch. An unresolved write takes priority over subsequent errors. Never submit again based solely on a status. Verify the affected account, request and broker state first. A failed export cannot undo a confirmed trade.
 
+For a classic market or limit submission, an initial connection timeout returns `67`. A complete HTTP 401 or 403 denial returns `65`, and a complete HTTP 429 denial returns `69`. An interrupted reply, malformed body or conflicting order evidence leaves the result unresolved (`64`).
+
 ## Update a 1.6 wrapper
 
 Replace checks for `1` or `255` with a nonzero check and explicit handling for recoverable cases. A classic rejection formerly reported as `1` now returns `63`, while an inconclusive receipt formerly reported as `1` or `255` returns `64`. A malformed search in Python returns `2` instead of `255`. A log or snapshot file error formerly reported as `2` returns `9`. A malformed snapshot returns `8`. Account selection formerly used `255`. Use `6` for local selection, or the specific connector code for failed discovery.
