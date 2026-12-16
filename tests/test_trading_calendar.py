@@ -58,6 +58,52 @@ def test_Availability():
         ExchangeCalendar(None, "X").On(OPEN)
 
 
+def test_QueryIntervalEvidence():
+    """Normalize complete query bounds and reject partial or ambiguous provenance."""
+
+    local_start = datetime(2026, 12, 31, 10, tzinfo=MOSCOW)
+    local_end = datetime(2027, 1, 1, 10, tzinfo=MOSCOW)
+    calendar = ExchangeCalendar(
+        None, "X", zone=MOSCOW, starts_at=local_start, ends_at=local_end,
+    )
+    assert (calendar.starts_at, calendar.ends_at) == (
+        local_start.astimezone(UTC), local_end.astimezone(UTC),
+    )
+
+    invalid = (
+        {"starts_at": local_start},
+        {"ends_at": local_end},
+        {"starts_at": local_start.replace(tzinfo=None), "ends_at": local_end},
+        {"starts_at": local_end, "ends_at": local_start},
+    )
+
+    for bounds in invalid:
+        with pytest.raises(ValueError):
+            ExchangeCalendar(None, "X", zone=MOSCOW, **bounds)
+
+
+def test_CalendarDetachesCallerOwnedDaysAndPhases():
+    """Mutation of validated inputs cannot alter cached calendar evidence."""
+
+    phase = TradingSession(SessionKind.CLEARING, OPEN, CLOSE)
+    day = TradingDay("X", YEAR_END, True, OPEN, CLOSE, (phase,))
+    calendar = TradingCalendar(
+        "test-provider",
+        "X",
+        MOSCOW,
+        (day,),
+        datetime(2026, 12, 30, 21, tzinfo=UTC),
+        datetime(2026, 12, 31, 21, tzinfo=UTC),
+    )
+
+    object.__setattr__(phase, "ends_at", datetime(2030, 1, 1, tzinfo=UTC))
+    object.__setattr__(day, "day", date(2020, 1, 1))
+
+    assert calendar.days is not None and calendar.days[0].day == YEAR_END
+    clearing, = calendar.days[0].phases
+    assert clearing.ends_at == CLOSE
+
+
 def test_ProviderPhases():
     """Preserve auctions, clearing, dealer hours, overnight trading and unknown interval types."""
 

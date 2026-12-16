@@ -3,6 +3,7 @@
 import re
 import shutil
 import subprocess
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -59,6 +60,37 @@ def test_ClassScopedAnnotations() -> None:
     assert not hasattr(First, "Row") and not hasattr(Second, "Row"), "Temporary type names survived rendering"
 
 
+class _Source:
+    """An inherited name must survive temporary bindings."""
+
+    Value = object()
+
+
+class _Group:
+    """A documented namespace with a nested generic."""
+
+    class History[Value, Delta](_Source):
+        """A newly documented generic with an instance-only annotation."""
+
+        def __init__(self) -> None:
+            """Store both class-local parameters in a private attribute."""
+
+            self._pending: tuple[Value, Delta] | None = None
+
+    Alias = History
+
+
+def test_DiscoverPrivateInitializerAnnotations() -> None:
+    """Expose the declaring class's parameters even for fields found only in __init__."""
+
+    with ExitStack() as stack:
+        builder._BindTypeParameters(stack, *builder._GenericClasses(sys.modules[__name__]))
+        names = vars(_Group.History)
+        assert (names["Value"], names["Delta"]) == _Group.History.__type_params__, "Missing initializer type names"
+
+    assert _Group.History.Value is _Source.Value and not hasattr(_Group.History, "Delta"), "Stale type parameters"
+
+
 def test_NestedModuleLinks(tmp_path: Path) -> None:
     """Follow relative pages and decoded fragments from either edition, ignoring external links and comments."""
 
@@ -78,6 +110,39 @@ def test_NestedModuleLinks(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     builder._CheckLinks(tmp_path)
+
+
+def test_MarkdownSectionLinks(tmp_path: Path) -> None:
+    """Resolve visible heading text, repeated titles and encoded links from either HTML or Markdown."""
+
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "## **After** · Read a `2.0` snapshot\n\n"
+        "Replay\n------\n\n## Replay\n\n## Replay-1\n\n"
+        "[Local](#Replay-1) [Collision](#replay-1-1) [Back](#after--read-a-20-snapshot)\n"
+        "[External](https://example.org/guide.md#not-local)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "index.html").write_text(
+        '<a href="guide.md?mode=all#replay%2D1">Read</a>', encoding="utf-8",
+    )
+    builder._CheckLinks(tmp_path)
+
+
+@pytest.mark.parametrize("source", ["index.html", "notes.md", "guide.md"])
+def test_ObsoleteSectionInExistingGuide(tmp_path: Path, source: str) -> None:
+    """A heading inside a comment or fenced report cannot satisfy a real navigation link."""
+
+    guide = tmp_path / "guide.md"
+    guide.write_text("## Read\n\n<!--\n## Removed\n-->\n\n```text\n## Removed\n```\n\n", encoding="utf-8")
+    target = "#removed" if source == "guide.md" else "guide.md#removed"
+    link = f'<a href="{target}">Read</a>' if source == "index.html" else f"[Read]({target})"
+
+    with (tmp_path / source).open("a", encoding="utf-8") as stream:
+        stream.write(link)
+
+    with pytest.raises(ValueError, match=rf"{source}.*#removed"):
+        builder._CheckLinks(tmp_path)
 
 
 def test_OfflineDesignLinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,6 +169,61 @@ def test_OfflineDesignLinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
     assert (preview / "docs" / "adr" / "README.md").is_file(), "The offline preview lost its decision index"
     builder._CheckLinks(preview)
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+@pytest.mark.parametrize("hidden", ["image", "link"])
+def test_LandingRequiresTheVisibleGuideDiagram(tmp_path: Path, language: str, hidden: str) -> None:
+    """The diagram and its hyperlink must both be active in each generated edition."""
+
+    root = tmp_path / "docs"
+    graphic = root / "media" / "TKSBrokerAPI-architecture.svg"
+    graphic.parent.mkdir(parents=True)
+    shutil.copyfile(builder.DOCS / "media" / graphic.name, graphic)
+    decisions = root / "adr" / "README.md"
+    decisions.parent.mkdir()
+    decisions.touch()
+    (root / "1.x").mkdir()
+
+    for locale, base in (("en", tmp_path), ("ru", tmp_path / "ru")):
+        base.mkdir(exist_ok=True)
+        guide = root / base.relative_to(tmp_path) / "migration.md"
+        guide.parent.mkdir(exist_ok=True)
+        notes = (guide.parent if locale == "ru" else tmp_path) / "CHANGELOG.md"
+        manual = root / "1.x" / ("README_RU.md" if locale == "ru" else "README.md")
+        notes.touch()
+        manual.touch()
+        page = base / "tksbrokerapi.html"
+        guide.write_text(
+            f"[API]({page.relative_to(guide.parent, walk_up=True).as_posix()}) "
+            f"[Notes]({notes.relative_to(guide.parent, walk_up=True).as_posix()}) "
+            f"![Architecture]({graphic.relative_to(guide.parent, walk_up=True).as_posix()})", encoding="utf-8",
+        )
+        other, prefix = ("ru", "ru") if locale == "en" else ("en", "..")
+        links = "".join(
+            f'<a href="{target.relative_to(base, walk_up=True).as_posix()}">Open</a>'
+            for target in (notes, guide, manual)
+        )
+        diagram = graphic.relative_to(base, walk_up=True).as_posix()
+        image = f'<img src="{diagram}">'
+        link = f'<a href="{diagram}">Diagram</a>'
+
+        if locale == language:
+            if hidden == "image":
+                image = f"<!-- {image} -->"
+
+            else:
+                link = f"<!-- {link} -->"
+
+        page.write_text(
+            f'<a href="{prefix}/tksbrokerapi.html" lang="{other}">Switch</a>{links}{link}{image}'
+            f'<section class="engineering-reference">'
+            f'<a href="{decisions.relative_to(base, walk_up=True).as_posix()}" hreflang="en">ADR</a></section>',
+            encoding="utf-8",
+        )
+
+    with pytest.raises(ValueError, match=r"architecture.svg"):
+        builder._CheckNavigation(tmp_path)
 
 
 def test_LanguageSwitchFollowsTheSelectedMember() -> None:
