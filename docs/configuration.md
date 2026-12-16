@@ -11,6 +11,20 @@ The 2.x connector factory receives a session configuration for one account, envi
 
 `settings.Update(changes)` returns a new validated instance. Unknown names reject the entire update. The account ID and log path are omitted from its representation.
 
+## Account discovery
+
+The public `TInvest` facade takes an explicit token and sandbox flag. It prefers `accountId`, then `TKS_ACCOUNT_ID` in a mapping supplied as `environ=env`. It never reads the process environment. Omit both selectors for token-only discovery. Unlike an omitted key, an empty or padded selector is an error. On the first read even an explicit ID must match an accessible open account in the chosen environment. If the ID is stale the read stops.
+
+For classic one-shot reports the equivalent order is `--account-id`, process `TKS_ACCOUNT_ID`, then token-only discovery. The following synthetic examples show selection output for `tksbrokerapi --sandbox --overview` when neither selector is set. Both read-only and full access count. No command reads stdin.
+
+| Accessible open accounts | stderr | stdout |
+| --- | --- | --- |
+| Zero | `No accessible open account matches the request.` | No report |
+| One | `Auto-selected account ***101. Only one open account is accessible with this token.` | Normal report output |
+| Several | `Multiple accounts are accessible. Run --accounts and specify --account-id or TKS_ACCOUNT_ID.` | No report |
+
+Use `--accounts` to list accounts without selecting one. Duplicate IDs, incomplete pages and provider failures return an unverified result. A failed selection exits with status 255. See the [migration guide](migration.md) and [ADR 0011](adr/0011-account-discovery.md).
+
 ## Credentials
 
 `Authentication.TInvest(config, token=token, environ=env)` uses `TKS_API_TOKEN` only when `token` is omitted or `None`. Unlike the legacy client, an explicit empty token fails without switching credentials. Other providers supply `Authentication(config, provider, resolve)`, where the callable returns private HTTP headers. Call `auth.Headers(config)` inside the transport factory for the exact session that created the hook. A different configuration requires a fresh hook, even for an equal account. Keep these headers out of settings, exceptions and reports.

@@ -613,12 +613,14 @@ def BuildAcquisitionBook(
         if movement.posting.kind is PostingKind.BUY:
             buys_by_order.setdefault(movement.posting.order_key, ())
             buys_by_order[movement.posting.order_key] += (movement,)
-    allocated_fees: dict[str, Decimal] = {}
+    # Only buys enter this map. The ledger scopes their native fill IDs to each order.
+    allocated_fees: dict[tuple[str, str], Decimal] = {}
     for order, rows in buys_by_order.items():
         if order not in fees:
             raise UnresolvedBasis(f"missing posted acquisition fee evidence for order {order}")
         parts = _Apportion(fees.get(order, Decimal(0)), tuple(row.posting.units for row in rows), quantum)
-        allocated_fees.update((row.posting.event_key, part) for row, part in zip(rows, parts, strict=True))
+        for buy, part in zip(rows, parts, strict=True):
+            allocated_fees[order, buy.posting.event_key] = part
 
     events: list[tuple[datetime, int, int, str, Movement | CashReceipt]] = []
     events.extend(
@@ -637,7 +639,7 @@ def BuildAcquisitionBook(
             if event.posting.currency != currency:
                 raise UnresolvedBasis("an acquisition uses another currency")
             slices = (*slices, _BuySlice(
-                event, allocated_fees[event.posting.event_key],
+                event, allocated_fees[event.posting.order_key, event.posting.event_key],
                 tuple(sorted(fee_sources[event.posting.order_key])), quantum,
             ))
         elif event.posting.kind is PostingKind.SELL:
