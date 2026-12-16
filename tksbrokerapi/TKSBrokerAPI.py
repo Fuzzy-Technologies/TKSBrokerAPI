@@ -172,6 +172,29 @@ CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
 
 
+def _CompleteDenial(response: requests.Response) -> bool:
+    """Accept only a complete, unambiguous broker error envelope with no execution evidence."""
+
+    if "Content-Range" in response.headers:
+        return False
+
+    if not response.content:
+        return True
+
+    try:
+        # The HTTP failure has already been classified. Reuse the strict JSON object decoder only.
+        denial = ParseSuccessPayload(response.content, status_code=200)
+
+    except TransportError:
+        return False
+
+    return (
+        denial.keys() <= {"code", "message", "description"}
+        and type(denial.get("code", 0)) in (int, str)
+        and all(isinstance(denial.get(field, ""), str) for field in ("message", "description"))
+    )
+
+
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
     """Preserve decimal text and use the shortest round-trip text for legacy floats."""
 
@@ -302,6 +325,10 @@ def _CompileInstrumentSearch(pattern: str) -> re.Pattern[str]:
 
 class UnresolvedOrder(RuntimeError):
     """The broker has not confirmed the outcome of an earlier order request."""
+
+
+class _OrderScopeChanged(ValueError):
+    """The command's active account or endpoint changed before a remaining order action."""
 
 
 def _CancellationConfirmed(receipt: dict) -> bool:
@@ -1037,9 +1064,13 @@ class TinkoffBrokerServer:
             body = json.dumps(body)
 
         request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
+        order_write = None
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             request_options["auth"] = _KeepAccountBearer
+
+            if reqType.upper() == "POST" and rpc_method == "PostOrder":
+                order_write = self._cli_writes
 
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
@@ -1055,7 +1086,13 @@ class TinkoffBrokerServer:
 
         except requests.RequestException as error:
             if self._cli_writes is not None and isinstance(error, requests.Timeout):
-                raise TimeoutError("Provider request timed out") from None
+                timeout = TimeoutError("Provider request timed out")
+
+                if order_write is not None and isinstance(error, requests.ConnectTimeout) and error.response is None:
+                    # This first connection failed before a request could be sent.
+                    order_write.DefiniteFailure(timeout)
+
+                raise timeout from None
 
             response = error.response
             interrupted = True
@@ -1082,8 +1119,11 @@ class TinkoffBrokerServer:
             uLogger.debug("Broker response: HTTP %s", status)
 
         if 200 <= status < 300:
-            if strict_transport and rpc_method == "GetAccounts" and (status != 200 or "Content-Range" in response.headers):
-                # A partial directory cannot establish how many accounts the token can access.
+            if (
+                strict_transport and rpc_method in ("GetAccounts", "GetOperations", "GetWithdrawLimits")
+                and (status != 200 or "Content-Range" in response.headers)
+            ):
+                # Account discovery and reports need complete unary replies.
                 raise TransportError(
                     TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
                 )
@@ -1112,7 +1152,17 @@ class TinkoffBrokerServer:
             # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
             payload = response.content if 200 <= status < 300 else b""
 
-            return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+            try:
+                return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+
+            except TransportError as error:
+                if order_write is not None and not interrupted and error.kind in (
+                    TransportErrorKind.AUTHENTICATION, TransportErrorKind.AUTHORIZATION, TransportErrorKind.RATE_LIMIT,
+                ):
+                    if _CompleteDenial(response):
+                        order_write.DefiniteFailure(error)
+
+                raise
 
         if interrupted:
             # Never ask Requests to read the remainder of a failed legacy error envelope.
@@ -3300,9 +3350,32 @@ class TinkoffBrokerServer:
             uLogger.debug("Requesting history of operations. Please wait...")
 
         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetOperations
-        dealsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
-        self.body = json.dumps({"accountId": self.accountId, "from": startDate, "to": endDate})
-        ops = _QueryRows(self.SendAPIRequest(dealsURL, reqType="POST"), "operations")
+        account_id, origin = self.accountId, self.server
+        dealsURL = origin + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
+        self.body = json.dumps({"accountId": account_id, "from": startDate, "to": endDate})
+
+        try:
+            payload = self.SendAPIRequest(dealsURL, reqType="POST", strict=True)
+
+        except TransportError as error:
+            if error.kind is not TransportErrorKind.INVALID_PAYLOAD:
+                raise
+
+            raise IncompleteQuery("The broker did not return complete operations") from None
+
+        if self.accountId != account_id or self.server != origin:
+            raise IncompleteQuery("The account report scope changed during the request")
+
+        _CheckAccountReportRecord(payload, account_id)
+        ops = _QueryRows(payload, "operations")
+
+        for item in ops:
+            _CheckAccountReportRecord(item, account_id)
+            payment = item.get("payment")
+
+            if isinstance(payment, dict):
+                _CheckAccountReportRecord(payment, account_id)
+
         customStat = {}  # custom statistics in additional to responseJSON
 
         # --- output report in human-readable format:
@@ -4498,6 +4571,12 @@ class TinkoffBrokerServer:
         """
         return self.Order(operation="Sell", orderType="Stop", lots=lots, targetPrice=targetPrice, limitPrice=limitPrice, stopType=stopType, expDate=expDate)
 
+    def _CheckOrderScope(self, account_id: str, server: str) -> None:
+        """Abort remaining order actions if their account or broker origin has changed."""
+
+        if self.accountId != account_id or self.server != server:
+            raise _OrderScopeChanged("Account or endpoint changed during the order operation. Check affected orders before continuing.")
+
     def CloseOrders(self, orderIDs: list, allOrdersIDs: list = None, allStopOrdersIDs: list = None) -> None:
         """
         Cancel order or list of orders by its `orderId` or `stopOrderId` for current `accountId`.
@@ -4507,17 +4586,23 @@ class TinkoffBrokerServer:
                              This avoids unnecessary downloading data from the server.
         :param allStopOrdersIDs: pre-received lists of all active stop orders.
         """
-        if self.accountId is None or not self.accountId:
+        account_id, server = self.accountId, self.server
+
+        if not account_id:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
 
         if orderIDs:
             if allOrdersIDs is None:
+                self._CheckOrderScope(account_id, server)
                 rawOrders = self.RequestPendingOrders()
+                self._CheckOrderScope(account_id, server)
                 allOrdersIDs = [item["orderId"] for item in rawOrders]  # all pending limit orders ID
 
             if allStopOrdersIDs is None:
+                self._CheckOrderScope(account_id, server)
                 rawStopOrders = self.RequestStopOrders()
+                self._CheckOrderScope(account_id, server)
                 allStopOrdersIDs = [item["stopOrderId"] for item in rawStopOrders]  # all stop orders ID
 
             if len(set(orderIDs)) != len(orderIDs) or any(
@@ -4551,13 +4636,15 @@ class TinkoffBrokerServer:
                             uLogger.debug("Cancelling pending order with ID: [{}]. Please wait...".format(orderID))
 
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_CancelOrder
-                        self.body = json.dumps({"accountId": self.accountId, "orderId": orderID})
-                        closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
+                        body = json.dumps({"accountId": account_id, "orderId": orderID})
+                        closeURL = server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
+                        self._CheckOrderScope(account_id, server)
+                        self.body = body
 
                         if self._cli_writes is not None:
                             self._cli_writes.Begin()
 
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
+                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", _internalBody=body, strict=True)
 
                         if _CancellationConfirmed(responseJSON):
                             if self._cli_writes is not None:
@@ -4583,13 +4670,15 @@ class TinkoffBrokerServer:
                             uLogger.debug("Cancelling stop order with ID: [{}]. Please wait...".format(orderID))
 
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/StopOrdersService/StopOrdersService_CancelStopOrder
-                        self.body = json.dumps({"accountId": self.accountId, "stopOrderId": orderID})
-                        closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
+                        body = json.dumps({"accountId": account_id, "stopOrderId": orderID})
+                        closeURL = server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
+                        self._CheckOrderScope(account_id, server)
+                        self.body = body
 
                         if self._cli_writes is not None:
                             self._cli_writes.Begin()
 
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
+                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", _internalBody=body, strict=True)
 
                         if _CancellationConfirmed(responseJSON):
                             if self._cli_writes is not None:
@@ -4617,11 +4706,16 @@ class TinkoffBrokerServer:
         """
         Gets a list of open pending and stop orders and cancel it all.
         """
+        account_id, server = self.accountId, self.server
+        self._CheckOrderScope(account_id, server)
         rawOrders = self.RequestPendingOrders()
+        self._CheckOrderScope(account_id, server)
         allOrdersIDs = [item["orderId"] for item in rawOrders]  # all pending limit orders ID
         lenOrders = len(allOrdersIDs)
 
+        self._CheckOrderScope(account_id, server)
         rawStopOrders = self.RequestStopOrders()
+        self._CheckOrderScope(account_id, server)
         allStopOrdersIDs = [item["stopOrderId"] for item in rawStopOrders]  # all stop orders ID
         lenSOrders = len(allStopOrdersIDs)
 
@@ -4630,6 +4724,7 @@ class TinkoffBrokerServer:
                 f"🔎 Found [{lenOrders}] pending orders and [{lenSOrders}] stop orders. Attempting to cancel all — please wait..."
             )
 
+            self._CheckOrderScope(account_id, server)
             self.CloseOrders(allOrdersIDs + allStopOrdersIDs, allOrdersIDs, allStopOrdersIDs)
 
         else:
@@ -5043,6 +5138,7 @@ class TinkoffBrokerServer:
     def RequestLimits(self) -> dict:
         """
         Method for obtaining the available funds for withdrawal for current `accountId`.
+        Incomplete broker reports raise IncompleteQuery before any balances are reported.
 
         See also:
         - REST API for limits: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetWithdrawLimits
@@ -5060,9 +5156,27 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting funds for withdrawal. Please wait...")
 
-        self.body = json.dumps({"accountId": self.accountId})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetWithdrawLimits"
-        rawLimits = self.SendAPIRequest(portfolioURL, reqType="POST")
+        account_id, origin = self.accountId, self.server
+        self.body = json.dumps({"accountId": account_id})
+        portfolioURL = origin + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetWithdrawLimits"
+
+        try:
+            rawLimits = self.SendAPIRequest(portfolioURL, reqType="POST", strict=True)
+
+        except TransportError as error:
+            if error.kind is not TransportErrorKind.INVALID_PAYLOAD:
+                raise
+
+            raise IncompleteQuery("The broker did not return complete withdrawal limits") from None
+
+        if self.accountId != account_id or self.server != origin:
+            raise IncompleteQuery("The account report scope changed during the request")
+
+        _CheckAccountReportRecord(rawLimits, account_id)
+
+        for field in ("money", "blocked", "blockedGuarantee"):
+            for item in _QueryRows(rawLimits, field):
+                _CheckAccountReportRecord(item, account_id)
 
         if self.moreDebug:
             uLogger.debug("Records about available funds for withdrawal successfully received")
@@ -6060,6 +6174,23 @@ def _QueryRows(payload: dict | None, key: str) -> list[dict]:
                     raise IncompleteQuery("candle quotation is missing")
 
     return payload[key]
+
+
+def _CheckAccountReportRecord(payload: object, account_id: str) -> None:
+    """Reject explicit errors, conflicting scopes and incomplete records before rendering."""
+
+    if not isinstance(payload, dict) or "code" in payload or "error" in payload:
+        raise IncompleteQuery("The broker did not return a successful account report")
+
+    if any(payload.get(field, account_id) != account_id for field in ("accountId", "brokerAccountId")):
+        raise IncompleteQuery("The broker report belongs to another account")
+
+    if (
+        payload.get("isPartial", False) is not False or payload.get("partial", False) is not False
+        or payload.get("isConsistent", True) is not True or payload.get("hasNext", False) is not False
+        or payload.get("nextPageToken", "") not in ("", None) or payload.get("nextCursor", "") not in ("", None)
+    ):
+        raise IncompleteQuery("The broker returned an incomplete account report")
 
 
 def _HistoryAutoUpdaterWrapper(task: dict, *, credential: _TInvestToken | None = None) -> str:
@@ -7326,6 +7457,9 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     except UnresolvedOrder:
         return _ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+    except _OrderScopeChanged:
+        return writes.Result(_ExitCode.PLATFORM_CONTEXT_INVALID)
 
     except IncompleteQuery:
         return writes.Result(_ExitCode.CONNECTOR_INVALID_RESPONSE)

@@ -73,6 +73,9 @@ def _Record(
         calls.append((route, json.loads(request.body)))
         reply = replies[len(calls) - 1]
 
+        if callable(reply):
+            reply = reply()
+
         if reply is None:
             raise requests.Timeout("lost synthetic reply")
 
@@ -464,6 +467,137 @@ def test_RejectAmbiguousCancellation(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         client.CloseOrders(ids, ["regular", "ambiguous"], ["ambiguous"])
 
     assert not calls
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("change", ["snapshot", "account", "endpoint"])
+def test_ClassicCancellationScope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool, change: str,
+) -> None:
+    """Keep stale order IDs from authorizing a cancellation on another account or endpoint."""
+
+    cache = tmp_path / "instruments.json"
+    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}), encoding="utf-8")
+    client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=sandbox)
+    regular = {"orders": [_Row(0)]}
+    stops = {"stopOrders": [{"stopOrderId": "stop"}]}
+
+    def ChangeAfterListing() -> object:
+        """Change the active account during its regular order response."""
+
+        client.accountId = "other-account-with-same-order-ids"
+
+        return regular
+
+    def ChangeAfterReceipt() -> object:
+        """Acknowledge the first removal before redirecting the mutable client."""
+
+        if change == "endpoint":
+            client.server = broker.TKS_PRODUCTION_REST_URL if sandbox else broker.TKS_SANDBOX_REST_URL
+
+        else:
+            client.accountId = "other-account-with-same-order-ids"
+
+        return TIME
+
+    if change == "snapshot":
+        calls = _Record(monkeypatch, sandbox, ChangeAfterListing, stops, TIME, TIME)
+        expected = []
+
+    else:
+        calls = _Record(monkeypatch, sandbox, regular, stops, ChangeAfterReceipt, TIME)
+        expected = [("StopOrdersService/CancelStopOrder", {"accountId": ACCOUNT, "stopOrderId": "stop"})] if change == "endpoint" else [
+            ("OrdersService/CancelOrder", {"accountId": ACCOUNT, "orderId": "ex-0"}),
+        ]
+
+    targets = ["stop", "ex-0"] if change == "endpoint" else ["ex-0", "stop"]
+
+    with pytest.raises(ValueError, match="Account or endpoint changed"):
+        client.CloseOrders(targets)
+
+    assert [item for item in calls if "/Cancel" in item[0]] == expected, "Do not repeat or extend an interrupted cancellation"
+    assert all(body["accountId"] == ACCOUNT for _, body in calls), "A scope switch cannot rebind the original snapshot"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("snapshot", ["regular", "stop"])
+def test_ClassicCloseAllOrdersScope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool, snapshot: str,
+) -> None:
+    """Never pass IDs from an earlier account to the cancellation implementation."""
+
+    cache = tmp_path / "instruments.json"
+    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}), encoding="utf-8")
+    client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=sandbox)
+    regular = {"orders": [_Row(0)]}
+    stops = {"stopOrders": [{"stopOrderId": "stop"}]}
+
+    def ChangeAfterListing() -> object:
+        """Return the original account's response after another account becomes active."""
+
+        client.accountId = "other-account-with-same-order-ids"
+
+        return regular if snapshot == "regular" else stops
+
+    replies = (ChangeAfterListing, stops) if snapshot == "regular" else (regular, ChangeAfterListing)
+    calls = _Record(monkeypatch, sandbox, *replies, TIME, TIME)
+
+    with pytest.raises(ValueError, match="Account or endpoint changed"):
+        client.CloseAllOrders()
+
+    assert len(calls) == (1 if snapshot == "regular" else 2), "Discard the stale scope before doing another RPC"
+    assert all(body["accountId"] == ACCOUNT for _, body in calls), "A scope switch cannot rebind the original snapshot"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("receipt", "expected"), [("snapshot", 6), (TIME, 10), ({}, 64), (None, 64)])
+def test_ClassicCancellationScopeCommand(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    sandbox: bool, receipt: object, expected: int,
+) -> None:
+    """Preserve a confirmed cancellation and stop before using the second account."""
+
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / ("dump.sandbox.json" if sandbox else "dump.json")
+    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}), encoding="utf-8")
+    clients = []
+    factory = broker.TinkoffBrokerServer
+    regular = {"orders": [_Row(0), _Row(1)]}
+
+    def CaptureClient(**kwargs: Any) -> Any:
+        """Use the real CLI client and let the HTTP fixture switch its account."""
+
+        client = factory(**kwargs)
+        clients.append(client)
+
+        return client
+
+    def ChangeAccount() -> object:
+        """Switch the account after dispatch even when the response is lost."""
+
+        clients[0].accountId = "other-account-with-same-order-ids"
+
+        return regular if receipt == "snapshot" else receipt
+
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", CaptureClient)
+    replies = (ChangeAccount, {"stopOrders": []}, TIME, TIME) if receipt == "snapshot" else (
+        regular, {"stopOrders": []}, ChangeAccount, TIME,
+    )
+    calls = _Record(monkeypatch, sandbox, *replies)
+    monkeypatch.setattr(sys, "argv", [
+        "tksbrokerapi", *(["--sandbox"] if sandbox else []), "--account-id", ACCOUNT, "--token", "fixture",
+        "--more", "--close-orders", "ex-0", "ex-1",
+    ])
+
+    with pytest.raises(SystemExit) as failure:
+        broker.Main()
+
+    output = capsys.readouterr()
+    assert failure.value.code == expected, "The command must preserve the outcome of the first write"
+    assert output.err.startswith(f"{expected} "), "Scope interruption must use the reviewed failure channel"
+    assert "All operations were finished success" not in output.out + output.err
+    expected_writes = [] if receipt == "snapshot" else [("OrdersService/CancelOrder", {"accountId": ACCOUNT, "orderId": "ex-0"})]
+    assert [item for item in calls if "/Cancel" in item[0]] == expected_writes, "Never repeat or extend an interrupted cancellation"
 
 
 @pytest.mark.parametrize("change", [

@@ -97,7 +97,7 @@ class CommandParser(ArgumentParser):
 
 
 def Failure(error: Exception) -> ExitCode:
-    """Classify a failed read or local operation. Outstanding writes take priority separately."""
+    """Classify a failure category. Outstanding writes take priority separately."""
 
     if isinstance(error, TransportError):
         match error.kind:
@@ -190,6 +190,12 @@ class WriteEvidence:
         """Treat every outbound mutation as unresolved until the receipt is checked."""
 
         self.steps.append(ExitCode.CONNECTOR_WRITE_UNRESOLVED)
+
+    def DefiniteFailure(self, error: TransportError | TimeoutError) -> None:
+        """Record proof that the current mutation failed without affecting any earlier outcome."""
+
+        if self.steps and self.steps[-1] == ExitCode.CONNECTOR_WRITE_UNRESOLVED:
+            self.steps[-1] = Failure(error)
 
     def Order(self, accepted: bool, receipt: object, request: Mapping[str, object]) -> None:
         """Keep mismatched rejections, lost replies and invalid receipts unresolved."""
