@@ -17,7 +17,7 @@
 
 ### TKSBrokerAPI 2.3 terminal preview (unreleased)
 
-* **Compatible** · The [offline terminal](docs/terminal.md) uses synthetic data and standard line input. Batch commands require no UI extras. Full-screen support, macOS qualification and provider integration are pending. Live orders are disabled.
+* **Compatible** · The [offline terminal](docs/terminal.md) opens a full-screen demo with synthetic data. Use `--line` for plain text. Batch commands need no UI extras. macOS qualification and provider integration are pending. Live orders are disabled.
 
 
 ### TKSBrokerAPI 2.0 development preview
