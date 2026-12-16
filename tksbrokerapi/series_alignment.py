@@ -1,9 +1,10 @@
 """Validate complete candle intervals against exchange sessions without I/O."""
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from itertools import pairwise
+from zoneinfo import ZoneInfo
 
 from tksbrokerapi.connectors.contract import InstrumentRef, NativeIdentifier
 from tksbrokerapi.deals_series import DealInterval
@@ -64,6 +65,18 @@ def _Instrument(value: object) -> InstrumentRef:
     return value
 
 
+def _CopyInstrument(value: object) -> InstrumentRef:
+    """Detach one validated instrument graph from caller-owned frozen shells."""
+
+    instrument = _Instrument(value)
+
+    return InstrumentRef(
+        instrument.provider,
+        NativeIdentifier(instrument.primary.namespace, instrument.primary.value),
+        tuple(NativeIdentifier(item.namespace, item.value) for item in instrument.aliases),
+    )
+
+
 def _Calendar(value: object, provider: str) -> TradingCalendar:
     """Require one exact immutable calendar scope, including an explicit result."""
 
@@ -89,6 +102,37 @@ def _Calendar(value: object, provider: str) -> TradingCalendar:
     _Sessions(value, SessionKind.MAIN)
 
     return value
+
+
+def _CopyCalendar(value: object, provider: str) -> TradingCalendar:
+    """Detach all owned calendar values after validating the nested sessions."""
+
+    calendar = _Calendar(value, provider)
+    assert calendar.days is not None
+
+    if type(calendar.zone) not in (timezone, ZoneInfo):
+        raise TypeError("calendar zone must be an immutable standard timezone")
+
+    days = tuple(
+        TradingDay(
+            day.venue,
+            day.day,
+            day.trading,
+            day.opens_at,
+            day.closes_at,
+            tuple(
+                TradingSession(
+                    session.kind, session.starts_at, session.ends_at, session.source_type,
+                )
+                for session in day.phases
+            ),
+            day.holiday,
+            day.shortened,
+        )
+        for day in calendar.days
+    )
+
+    return TradingCalendar(calendar.provider, calendar.venue, calendar.zone, days)
 
 
 def _Quote(value: object, unit: str) -> Quotation:
@@ -193,6 +237,19 @@ def _Bar(value: object) -> CandleBar:
     return value
 
 
+def _CopyBar(value: object) -> CandleBar:
+    """Detach a validated candle and its nested identity and quotation values."""
+
+    bar = _Bar(value)
+
+    return CandleBar(
+        _CopyInstrument(bar.instrument), bar.index, bar.start, bar.end,
+        Quotation(bar.open.value, bar.open.unit), Quotation(bar.high.value, bar.high.unit),
+        Quotation(bar.low.value, bar.low.unit), Quotation(bar.close.value, bar.close.unit),
+        bar.volume, bar.volume_unit, bar.session, bar.source, bar.source_at, bar.revision, bar.complete,
+    )
+
+
 def _Cadence(bar: CandleBar, session: tuple[datetime, datetime], interval: timedelta) -> None:
     """Anchor full and truncated closing bars to the selected session phase."""
 
@@ -237,9 +294,8 @@ class AlignedCandleSeries:
     def __post_init__(self) -> None:
         """Keep direct construction from bypassing the validated alignment boundary."""
 
-        _Instrument(self.instrument)
-
-        _Calendar(self.calendar, self.instrument.provider)
+        instrument = _CopyInstrument(self.instrument)
+        calendar = _CopyCalendar(self.calendar, instrument.provider)
 
         if type(self.interval) is not timedelta or self.interval <= timedelta():
             raise ValueError("aligned series requires a positive exact interval")
@@ -254,11 +310,12 @@ class AlignedCandleSeries:
         indexes: set[int | str] = set()
         bounds: set[tuple[datetime, datetime]] = set()
 
-        for value in self.bars:
-            bar = _Bar(value)
+        bars = tuple(_CopyBar(value) for value in self.bars)
+
+        for bar in bars:
 
             if (
-                bar.instrument != self.instrument
+                bar.instrument != instrument
                 or bar.open.unit != self.quote_unit or bar.volume_unit != self.volume_unit
             ):
                 raise ValueError("aligned series contains foreign candle evidence")
@@ -267,7 +324,7 @@ class AlignedCandleSeries:
                 raise ValueError("aligned series contains duplicate candle evidence")
 
             matches = [
-                session for session in _Sessions(self.calendar, bar.session)
+                session for session in _Sessions(calendar, bar.session)
                 if session[0] <= bar.start and bar.end <= session[1]
             ]
 
@@ -279,11 +336,15 @@ class AlignedCandleSeries:
             indexes.add(bar.index)
             bounds.add((bar.start, bar.end))
 
-        if tuple(sorted(self.bars, key=lambda row: row.start)) != self.bars:
+        if tuple(sorted(bars, key=lambda row: row.start)) != bars:
             raise ValueError("aligned candles must be ordered")
 
-        if any(left.end > right.start for left, right in pairwise(self.bars)):
+        if any(left.end > right.start for left, right in pairwise(bars)):
             raise ValueError("aligned candle intervals overlap")
+
+        object.__setattr__(self, "instrument", instrument)
+        object.__setattr__(self, "calendar", calendar)
+        object.__setattr__(self, "bars", bars)
 
     @property
     def Intervals(self) -> tuple[DealInterval, ...]:
@@ -350,9 +411,9 @@ def AlignCandles(
 ) -> AlignedCandleSeries:
     """Deduplicate exact page overlap and validate every bar against one session."""
 
-    instrument = _Instrument(instrument)
+    instrument = _CopyInstrument(instrument)
 
-    calendar = _Calendar(calendar, instrument.provider)
+    calendar = _CopyCalendar(calendar, instrument.provider)
 
     if type(bars) is not tuple:
         raise TypeError("candle evidence must be an immutable tuple")
@@ -368,7 +429,7 @@ def AlignCandles(
     by_bounds: dict[tuple[datetime, datetime], list[CandleBar]] = {}
 
     for value in bars:
-        bar = _Bar(value)
+        bar = _CopyBar(value)
 
         if bar.instrument != instrument:
             raise ValueError("candle evidence crosses instrument identities")

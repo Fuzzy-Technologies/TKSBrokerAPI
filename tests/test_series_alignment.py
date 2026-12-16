@@ -1,8 +1,9 @@
 """Align immutable candles and Deals markers without a provider or renderer."""
 
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import fields, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -16,7 +17,7 @@ from tksbrokerapi.connectors.contract import (
     NativeIdentifier,
 )
 from tksbrokerapi.cost_evidence import Evidence, EvidenceScope, EvidenceStatus
-from tksbrokerapi.deals_series import DealsMark, DealsSeriesInput, QueryDealsSeries
+from tksbrokerapi.deals_series import DealInterval, DealsMark, DealsSeriesInput, QueryDealsSeries
 from tksbrokerapi.domain.money import Money, Quotation
 from tksbrokerapi.domain.records import (
     SessionKind,
@@ -187,8 +188,72 @@ def test_EmptyPeriodRetainsExplicitIdentityAndUnits() -> None:
         interval=MINUTE, quote_unit="RUB", volume_unit="instrument_units",
     )
 
-    assert series.instrument is INSTRUMENT and series.quote_unit == "RUB"
+    assert series.instrument == INSTRUMENT and series.instrument is not INSTRUMENT
+    assert series.quote_unit == "RUB"
     assert series.volume_unit == "instrument_units" and series.bars == () and series.Intervals == ()
+
+
+def test_AlignedSeriesDetachesCallerOwnedEvidence() -> None:
+    """Later mutation of validated inputs cannot rewrite a published series."""
+
+    primary = NativeIdentifier("instrument_uid", "A")
+    instrument = InstrumentRef("memory", primary, (NativeIdentifier("figi", "FIGI-A"),))
+    day = replace(DAY)
+    calendar = replace(CALENDAR, days=(day,))
+    bar = replace(
+        Bar(1, AT, AT + MINUTE, instrument=instrument),
+        close=Quotation("101.00", "RUB"), volume=Decimal("12.500"),
+    )
+    series = AlignCandles(
+        instrument, calendar, (bar,),
+        interval=MINUTE, quote_unit="RUB", volume_unit="instrument_units",
+    )
+    direct = AlignedCandleSeries(
+        instrument, calendar, MINUTE, "RUB", "instrument_units", (bar,),
+    )
+    copied = deepcopy(series)
+
+    object.__setattr__(primary, "value", "mutated")
+    object.__setattr__(bar, "end", AT + 2 * MINUTE)
+    object.__setattr__(bar, "source_at", AT + 3 * MINUTE)
+    object.__setattr__(bar.close, "value", Decimal(-999))
+    object.__setattr__(bar, "volume", Decimal(-1))
+    object.__setattr__(day, "closes_at", AT + 2 * MINUTE)
+    object.__setattr__(calendar, "days", ())
+
+    for result in (series, direct):
+        assert result.instrument.primary.value == "A"
+        assert result.bars[0].end == AT + MINUTE
+        assert result.bars[0].source_at == AT + MINUTE
+        assert result.bars[0].close.value.as_tuple() == Decimal("101.00").as_tuple()
+        assert result.bars[0].volume.as_tuple() == Decimal("12.500").as_tuple()
+        assert result.calendar.days == (DAY,)
+        assert result.Intervals == (DealInterval(1, AT, AT + MINUTE),)
+    assert copied == series and copied.bars[0] is not series.bars[0]
+
+
+def test_AlignedSeriesRejectsCallerOwnedMutableTimezone() -> None:
+    """Do not retain an arbitrary callback-bearing timezone in the result."""
+
+    class MutableZone(tzinfo):
+        """A valid but caller-owned timezone with mutable state."""
+
+        def utcoffset(self, value: datetime | None) -> timedelta:
+            return timedelta()
+
+        def dst(self, value: datetime | None) -> timedelta:
+            return timedelta()
+
+        def tzname(self, value: datetime | None) -> str:
+            return "mutable"
+
+    calendar = replace(CALENDAR, zone=MutableZone())
+
+    with pytest.raises(TypeError, match="immutable standard timezone"):
+        AlignCandles(
+            INSTRUMENT, calendar, (),
+            interval=MINUTE, quote_unit="RUB", volume_unit="instrument_units",
+        )
 
 
 def test_SelectedIntervalAllowsOnlyAShortFinalSessionBar() -> None:
