@@ -13,8 +13,8 @@ from uuid import UUID
 
 from tksbrokerapi.account_discovery import AccountAccess, AccountSelection, AccountSelectionError, SelectionStatus
 from tksbrokerapi.connectors.contract import Capability, Environment, Operation
-from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
-from tksbrokerapi.domain.money import Quotation
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, EncodeQuotation
+from tksbrokerapi.domain.money import Money, Quotation
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import TransportError
 
@@ -38,6 +38,10 @@ _ROUTES = {
 }
 
 
+class OrderEvidenceError(ValueError):
+    """The broker did not establish the requested order identity or state."""
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class OrderState:
     """One regular order observation in lots. An absent state means unresolved."""
@@ -51,6 +55,7 @@ class OrderState:
     instrument_uid: str
     figi: str | None
     order_type: str
+    initial_price: Money | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,9 +231,15 @@ def _State(row: object, account_id: str) -> OrderState:
     ):
         raise ValueError("Inconsistent regular order state")
 
+    price = row.get("initialSecurityPrice")
+
+    if "initialSecurityPrice" in row and not isinstance(price, Mapping):
+        raise ValueError("Invalid initial order price")
+
     return OrderState(
         exchange, request, status.removeprefix("EXECUTION_REPORT_STATUS_"), requested, executed, direction,
         _Identifier(row.get("instrumentUid")), _Identifier(row["figi"]) if "figi" in row else None, kind,
+        DecodeMoney(price) if isinstance(price, Mapping) else None,
     )
 
 
@@ -285,11 +296,16 @@ def _Targets(payload: Payload, account_id: str, body: dict[str, object]) -> tupl
 def _Read(post: Post, url: str, account_id: str, body: Payload) -> OrderState:
     """Require positive identity evidence from the named namespace."""
 
-    state = _State(post(url, {**body, "accountId": account_id}), account_id)
+    try:
+        state = _State(post(url, {**body, "accountId": account_id}), account_id)
+
+    except (TypeError, ValueError):
+        raise OrderEvidenceError("Invalid order state") from None
+
     actual = state.request_id if body["orderIdType"] == _REQUEST else state.exchange_id
 
     if actual != body["orderId"]:
-        raise ValueError("Order lookup returned a different identity")
+        raise OrderEvidenceError("Order lookup returned a different identity")
 
     return state
 
@@ -308,6 +324,7 @@ def _Reconcile(post: Post, url: str, account_id: str, original: OrderState) -> O
         or state.instrument_uid != original.instrument_uid or state.figi != original.figi
         or state.order_type != original.order_type or state.requested != original.requested
         or state.executed < original.executed or state.status == "REJECTED"
+        or (original.initial_price is not None and state.initial_price != original.initial_price)
     ):
         return None
 
@@ -341,6 +358,8 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload)
 
     if (
         state.exchange_id == intent
+        or (state.initial_price is not None and "price" in body
+            and EncodeQuotation(Quotation(state.initial_price.amount, "native")) != body["price"])
         or state.direction != body["direction"] or state.order_type != body["orderType"]
         or str(state.requested) != body["quantity"] or body["instrumentId"] not in (state.instrument_uid, state.figi)
     ):
@@ -387,7 +406,12 @@ def _RunOrder(
 
         return _Async(post, prefix + submit, prefix + lookup, account_id, body)
 
-    targets = _Targets(post(prefix + listing, {"accountId": account_id}), account_id, body)
+    try:
+        targets = _Targets(post(prefix + listing, {"accountId": account_id}), account_id, body)
+
+    except (ValueError, TypeError):
+        raise OrderEvidenceError("Unable to verify the targeted orders") from None
+
     attempted.add(key)
 
     try:

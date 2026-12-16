@@ -72,7 +72,7 @@ def test_InvalidUpdaterKeywordCommandReturnsFailure(monkeypatch: pytest.MonkeyPa
     constructor = Mock()
     monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
     monkeypatch.setattr(broker, "HistoryAutoUpdater", Mock())
-    assert broker.Main(**options) == 255, "The keyword command reported a failed updater as successful"
+    assert broker.Main(**options) == 2, "The keyword command reported a failed updater as successful"
     assert "private-input" not in caplog.text and "Traceback" not in caplog.text, "The log disclosed raw input"
     constructor.assert_not_called()
 
@@ -180,6 +180,6 @@ def test_UpdaterOutputFailureCannotSucceed(monkeypatch: pytest.MonkeyPatch, tmp_
     with pytest.raises(SystemExit) as result:
         broker.Main()
 
-    assert result.value.code == 255, "A directory setup failure returned success"
+    assert result.value.code == 9, "A directory setup failure returned success"
     assert "private-path" not in caplog.text, "Setup logged the raw filesystem error"
     clock.assert_not_called()

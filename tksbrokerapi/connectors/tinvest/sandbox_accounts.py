@@ -19,10 +19,23 @@ from tksbrokerapi.connectors.tinvest.sandbox_contract import (
 )
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
-from tksbrokerapi.transport_errors import TransportError
+from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
 
 OPEN_ACCOUNT_ROUTE: Final = "SandboxService/OpenSandboxAccount"
 _CONTRACT: Final = "tinkoff.public.invest.api.contract.v1"
+
+
+class SandboxVerificationError(RuntimeError):
+    """Distinguish unavailable local selection from a failed read without disclosing transport data."""
+
+    def __init__(self, message: str, failure: TransportError | None = None) -> None:
+        """Retain the category and HTTP status only, with no exception chain or request details."""
+
+        super().__init__(message)
+        self.failure = (
+            TransportError(failure.kind, status_code=failure.status_code, timed_out=failure.timed_out)
+            if failure else None
+        )
 
 
 def ReadDirectory(transport: HTTPTransport, environment: Environment, *, seen_ids: set[str]) -> AccountDirectory:
@@ -43,11 +56,17 @@ def ReadDirectoryWithStatuses(
 
     endpoint = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
 
+    failure = TransportError(TransportErrorKind.INVALID_PAYLOAD)
+
     try:
         response = transport.Post(f"{endpoint}/{_CONTRACT}.{ACCOUNTS_ROUTE}", {"status": "ACCOUNT_STATUS_ALL"})
         directory = DecodeAccounts(response, environment=environment, observed_at=datetime.now(UTC))
         rows = cast(list[dict[str, str]], response["accounts"])
         closed_ids = frozenset(row["id"] for row in rows if row["status"] == "ACCOUNT_STATUS_CLOSED")
+
+    except TransportError as error:
+        failure = error
+        directory = None
 
     except Exception:  # noqa: BLE001 - Drop private transport and provider details before raising.
         directory = None
@@ -60,7 +79,7 @@ def ReadDirectoryWithStatuses(
 
             return directory, closed_ids
 
-    raise RuntimeError("Unable to verify the T-Invest account directory")
+    raise SandboxVerificationError("Unable to verify the T-Invest account directory", failure)
 
 
 def _OpenPayload(environment: Environment, name: str | None) -> dict[str, str]:
@@ -92,7 +111,7 @@ def OpenAccount(
         raise RuntimeError("Unable to prepare the sandbox account request")
 
     ReadDirectory(transport, environment, seen_ids=seen_ids)
-    rejected = False
+    rejected = None
 
     try:
         response = transport.Post(f"{TKS_SANDBOX_REST_URL}/{_CONTRACT}.{OPEN_ACCOUNT_ROUTE}", payload)
@@ -114,10 +133,9 @@ def OpenAccount(
 
     except Exception as error:  # noqa: BLE001 - Drop private failures before raising a safe diagnostic.
         # Only a definite client rejection can rule out creation. A timeout leaves the outcome unknown.
-        status = error.status_code if type(error) is TransportError else None
-        rejected = type(status) is int and 400 <= status < 500 and status not in (408, 499)
+        rejected = SandboxRejected.FromError("The broker rejected the sandbox account request", error)
 
-    if rejected:
-        raise SandboxRejected("The broker rejected the sandbox account request")
+    if rejected is not None:
+        raise rejected
 
     raise SandboxUnresolved("Sandbox account creation unresolved. Check the account directory before taking further action.")

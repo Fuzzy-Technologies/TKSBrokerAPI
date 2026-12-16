@@ -216,6 +216,8 @@ def test_AsyncStateAfterSubmit(
 
 @pytest.mark.parametrize("reply", [
     None, _Row(0), _Row(0, orderRequestId=KEY, lotsRequested="4"), _Row(0, orderRequestId=KEY, orderId="intent"),
+    _Row(0, orderRequestId=KEY, initialSecurityPrice={"currency": "rub", "units": "11", "nano": 0}),
+    _Row(0, orderRequestId=KEY, accountId="foreign"), _Row(0, orderRequestId=KEY, instrumentUid="other"),
 ])
 def test_AckCannotEstablishFill(monkeypatch: pytest.MonkeyPatch, reply: object) -> None:
     """Reject missing or foreign execution evidence despite a well-formed intent."""
@@ -287,9 +289,10 @@ def test_OrderCommands(
     with pytest.raises(SystemExit) as exit_info:
         broker.Main()
 
-    assert exit_info.value.code == (1 if action == "submit" else 0)
+    assert exit_info.value.code == (63 if action == "submit" else 0)
     output = capsys.readouterr()
     assert ("CANCELLED" if action == "cancel" else "REJECTED") in output.out
+    assert ("63 BROKER_REJECTED" in output.err) is (action == "submit")
     assert all(value not in output.out + output.err for value in (KEY, ACCOUNT, "fixture"))
     assert calls[-1][0] == _Route(sandbox, "GetOrderState")
 
@@ -306,15 +309,15 @@ def test_SharedTradeAndStops(
     cache = tmp_path / "cache.json"
     cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
     monkeypatch.setattr(broker.TinkoffBrokerServer, "_TradeInstrument", lambda self: instrument)
-    client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=sandbox)
-    client.ticker = "DEMO"
-    client._strict_order_receipts = True
     fill = {"orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
     limit = {"orderId": "limit", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderRequestId": KEY}
     stop = {"stopOrderId": "stop"}
     calls = _Record(
         monkeypatch, sandbox, fill, limit, limit, stop, {"orders": [limit]}, {"stopOrders": [stop]}, TIME, TIME,
     )
+    client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=sandbox)
+    client.ticker = "DEMO"
+    client._strict_order_receipts = True
     client.Trade(side)
     client.Order(side, "Limit", 1, 10, request_id=KEY)
     assert client.ReconcileOrder(KEY)["orderId"] == "limit"
@@ -446,3 +449,91 @@ def test_CloseRetiresOrderScope(monkeypatch: pytest.MonkeyPatch, confirmed: bool
             client.PostOrderAsync(request_id=KEY, instrument_id="uid-0", direction="Buy", lots=1)
 
     assert len(calls) == len(initial) + 4
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_OneAttemptPerKey(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> None:
+    """A lost response must not authorize another submission or a different write with the same key."""
+
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, None, None, DIRECTORY, DIRECTORY)
+    request = {"request_id": KEY, "instrument_id": "figi-0", "direction": "Sell", "lots": 3}
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(**request)
+        assert not result.acknowledged and result.states == (None,)
+
+        with pytest.raises(ValueError, match="already attempted"):
+            client.PostOrderAsync(**request)
+
+        with pytest.raises(ValueError, match="already attempted"):
+            _Cancel(client)
+
+    assert [route for route, _ in calls] == [
+        "UsersService/GetAccounts", _Route(sandbox, "PostOrderAsync"), _Route(sandbox, "GetOrderState"),
+        "UsersService/GetAccounts", "UsersService/GetAccounts",
+    ]
+
+
+@pytest.mark.parametrize(("receipt", "last", "expected", "symbol"), [
+    (None, _Row(1, "CANCELLED"), 64, "CONNECTOR_WRITE_UNRESOLVED"),
+    (ACK, None, 64, "CONNECTOR_WRITE_UNRESOLVED"),
+    (ACK, _Row(1, "PARTIALLYFILL", 1), 64, "CONNECTOR_WRITE_UNRESOLVED"),
+    (ACK, _Row(1, "FILL", 3), 70, "CONNECTOR_PARTIAL"),
+])
+def test_BatchCommandOutcomes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], receipt: object, last: object,
+    expected: int, symbol: str,
+) -> None:
+    """Keep inconclusive writes and terminal late fills distinct for automation."""
+
+    calls = _Record(
+        monkeypatch, True, DIRECTORY, {"orders": [_Row(0), _Row(1)]}, receipt, _Row(0, "CANCELLED"), last,
+    )
+    monkeypatch.setattr(sys, "argv", [
+        "tksbrokerapi", "orders", "--sandbox", "--token", "fixture", "--account-id", ACCOUNT,
+        "cancel", KEY, "Buy", "exchange", "ex-0", "ex-1",
+    ])
+
+    with pytest.raises(SystemExit) as exit_info:
+        broker.Main()
+
+    assert exit_info.value.code == expected and len(calls) == 5
+    output = capsys.readouterr()
+    assert f"{expected} {symbol}" in output.err and "1 CANCELLED" in output.out
+
+
+@pytest.mark.parametrize(("directory", "expected"), [
+    ({"accounts": []}, 6),
+    ({"accounts": [dict(DIRECTORY["accounts"][0], accessLevel="ACCOUNT_ACCESS_LEVEL_READ_ONLY")]}, 65),
+    ({"accounts": [dict(DIRECTORY["accounts"][0], status="ACCOUNT_STATUS_CLOSED")]}, 6),
+])
+def test_AsyncCommandRequiresAccess(monkeypatch: pytest.MonkeyPatch, directory: object, expected: int) -> None:
+    """Reject an absent, closed or read-only account before an asynchronous write."""
+
+    calls = _Record(monkeypatch, True, directory)
+    monkeypatch.setattr(sys, "argv", [
+        "tksbrokerapi", "orders", "--sandbox", "--token", "fixture", "--account-id", ACCOUNT,
+        "submit", KEY, "Buy", "figi-0", "3",
+    ])
+
+    with pytest.raises(SystemExit) as exit_info:
+        broker.Main()
+
+    assert exit_info.value.code == expected and len(calls) == 1
+
+
+def test_OrderAndManagementHelp(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Keep the management confirmation and order help discoverable without any credentials."""
+
+    calls = _Record(monkeypatch, True)
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.delenv("TKS_SANDBOX_TOKEN", raising=False)
+    monkeypatch.delenv("TKS_API_TOKEN", raising=False)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--help"])
+
+    with pytest.raises(SystemExit) as exit_info:
+        broker.Main()
+
+    help_text = capsys.readouterr().out
+    assert exit_info.value.code == 0 and not calls
+    assert "--confirm-close" in help_text and "tksbrokerapi orders --help" in " ".join(help_text.split())

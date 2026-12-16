@@ -230,6 +230,9 @@ or supply an exchange ID with `id_type="exchange"`.
 Use `tksbrokerapi orders --help` for the shared CLI. The following syntax
 uses placeholders. The submit and cancel commands change sandbox orders.
 Omitting `--sandbox` selects live mode. Use `state` for read-only recovery.
+The [exit codes](../docs/exit-codes.md) distinguish a verified rejection (63),
+an unresolved write (64), denied access (65) and partial cancellation after a
+late fill (70). Check every state before placing another order.
 
 ```text
 tksbrokerapi orders --sandbox --account-id ID submit UUID Buy FIGI 1 --limit PRICE

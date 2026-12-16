@@ -4,19 +4,13 @@ import sys
 from argparse import Action, ArgumentParser, Namespace
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Never
 
-from tksbrokerapi.connectors.tinvest.order_controls import OrderState
+from tksbrokerapi import _cli_status
+from tksbrokerapi._cli_status import CommandParser, ExitCode
+from tksbrokerapi.account_discovery import AccountSelectionError, SelectionStatus
+from tksbrokerapi.configuration import _TInvestTokenError
+from tksbrokerapi.connectors.tinvest.order_controls import OrderEvidenceError, OrderResult, OrderState
 from tksbrokerapi.tinvest import TInvest
-
-
-class _Parser(ArgumentParser):
-    """Keep unknown arguments and credential values out of parser errors."""
-
-    def error(self, message: str) -> Never:
-        """Return a fixed diagnostic for invalid arguments."""
-
-        self.exit(2, "Invalid order arguments. See tksbrokerapi orders --help.\n")
 
 
 class _Once(Action):
@@ -41,10 +35,34 @@ def _PrintState(index: int, state: OrderState | None) -> None:
         print(f"{index} {state.status} {state.executed}/{state.requested} lots")
 
 
+def _Outcome(result: OrderResult, submit: bool) -> ExitCode:
+    """Prioritize missing evidence over partial results, including when a receipt was lost."""
+
+    if not result.acknowledged or not result.states or any(state is None for state in result.states):
+        return ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+    statuses = {state.status for state in result.states if state is not None}
+
+    if submit:
+        if statuses == {"REJECTED"}:
+            return ExitCode.BROKER_REJECTED
+
+        if statuses <= {"NEW", "PARTIALLYFILL", "FILL"}:
+            return ExitCode.OK
+
+    elif result.AllCancelled:
+        return ExitCode.OK
+
+    elif statuses <= {"CANCELLED", "FILL"}:
+        return ExitCode.CONNECTOR_PARTIAL
+
+    return ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+
 def RunOrders(argv: Sequence[str]) -> int:
     """Run a single order command. Return nonzero for partial or uncertain evidence."""
 
-    parser = _Parser(prog="tksbrokerapi orders", allow_abbrev=False)
+    parser = CommandParser(prog="tksbrokerapi orders", allow_abbrev=False)
     parser.add_argument("--sandbox", action="store_true", help="Use the sandbox host and token")
     parser.add_argument("--account-id", action=_Once, required=True)
     parser.add_argument("--token", action=_Once)
@@ -66,6 +84,8 @@ def RunOrders(argv: Sequence[str]) -> int:
     read.add_argument("order_id")
     args = parser.parse_args(argv)
 
+    status = ExitCode.OK
+
     try:
         with TInvest(sandbox=args.sandbox, token=args.token, accountId=args.account_id) as client:
             if args.action == "state":
@@ -78,25 +98,39 @@ def RunOrders(argv: Sequence[str]) -> int:
                     request_id=args.request_id, direction=args.direction, instrument_id=args.instrument_id,
                     lots=args.lots, limit_price=None if args.limit is None else Decimal(args.limit),
                 )
-                state = result.states[0]
-                success = result.acknowledged and state is not None and state.status in ("NEW", "PARTIALLYFILL", "FILL")
 
             else:
                 result = client.CancelOrders(
                     idempotency_key=args.idempotency_key, order_ids=tuple(args.order_ids), id_type=args.id_type,
                     direction=args.direction, instrument_ids=tuple(args.instrument or ()),
                 )
-                success = result.AllCancelled
+
+            status = _Outcome(result, args.action == "submit")
 
             for index, observed in enumerate(result.states, 1):
                 _PrintState(index, observed)
 
-            if not success:
-                print("Order action unconfirmed. Verify state before any further action.", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - Report only reviewed diagnostics, including during cleanup.
+        if status == ExitCode.OK:
+            if isinstance(error, _TInvestTokenError):
+                status = ExitCode.PLATFORM_CREDENTIALS_MISSING
 
-            return 0 if success else 1
+            elif isinstance(error, AccountSelectionError):
+                status = (
+                    ExitCode.CONNECTOR_INVALID_RESPONSE if error.selection.status is SelectionStatus.UNVERIFIED
+                    else ExitCode.PLATFORM_CONTEXT_INVALID
+                )
 
-    except (ValueError, TypeError, ArithmeticError, RuntimeError, PermissionError):
-        print("Order command failed. Check scope and reconcile any attempted write.", file=sys.stderr)
+            elif isinstance(error, OrderEvidenceError):
+                status = ExitCode.CONNECTOR_INVALID_RESPONSE
 
-        return 2
+            elif isinstance(error, PermissionError):
+                status = ExitCode.BROKER_ACCESS_DENIED
+
+            elif isinstance(error, (ValueError, TypeError, ArithmeticError)):
+                status = ExitCode.PLATFORM_INVALID_DATA
+
+            else:
+                status = _cli_status.Failure(error)
+
+    return _cli_status.Report(status)
