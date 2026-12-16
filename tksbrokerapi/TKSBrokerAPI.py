@@ -6380,7 +6380,10 @@ def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
 def ParseArgs() -> Namespace:
     """Parse command line keys and report malformed selected search patterns as usage errors."""
 
-    parser = _SearchArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
+    parser = _SearchArgumentParser(epilog=(
+        "Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]. "
+        "Interactive offline demo on a terminal: tksbrokerapi shell --demo"
+    ))
 
     parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
     parser.usage = "\n/as module/ python TKSBrokerAPI.py [some options] [one command]\n/as CLI tool/ tksbrokerapi [some options] [one command]"
@@ -6550,6 +6553,11 @@ def Main(**kwargs):
 
     if kwargs:
         return DebugWrapper(Args(**kwargs))
+
+    if sys.argv[1:2] == ["shell"]:
+        from tksbrokerapi.shell_cli import RunShell
+
+        raise SystemExit(RunShell(sys.argv[2:]))
 
     if sys.argv[1:2] == ["overview"]:
         from tksbrokerapi.overview import _RunCommand
