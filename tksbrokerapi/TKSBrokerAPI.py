@@ -4611,54 +4611,6 @@ class TinkoffBrokerServer:
 
             self.CloseTrades(instruments=[instrument], portfolio=overview)
 
-    @staticmethod
-    def ParseOrderParameters(operation, **inputParameters):
-        """
-        Parse input dictionary of strings with order parameters and return dictionary with parameters to open all orders.
-
-        :param operation: string "Buy" or "Sell".
-        :param inputParameters: this is dict of strings that looks like this
-               `{"lots": "L_int,...", "prices": "P_float,..."}` where
-               "lots" key: one or more lot values (integer numbers) to open with every limit-order
-               "prices" key: one or more prices to open limit-orders
-               Counts of values in lots and prices lists must be equals!
-        :return: list of dictionaries with all lots and prices to open orders that looks like this `[{"lot": lots_1, "price": price_1}, {...}, ...]`
-        """
-        # TODO: update order grid work with api v2
-        pass
-        # uLogger.debug("Input parameters: {}".format(inputParameters))
-        #
-        # if operation is None or not operation or operation not in ("Buy", "Sell"):
-        #     uLogger.error("You must define operation type: 'Buy' or 'Sell'!")
-        #     raise Exception("Incorrect value")
-        #
-        # if "l" in inputParameters.keys():
-        #     inputParameters["lots"] = inputParameters.pop("l")
-        #
-        # if "p" in inputParameters.keys():
-        #     inputParameters["prices"] = inputParameters.pop("p")
-        #
-        # if "lots" not in inputParameters.keys() or "prices" not in inputParameters.keys():
-        #     uLogger.error("Both of 'lots' and 'prices' keys must be defined to open grid orders!")
-        #     raise Exception("Incorrect value")
-        #
-        # lots = [int(item.strip()) for item in inputParameters["lots"].split(",")]
-        # prices = [float(item.strip()) for item in inputParameters["prices"].split(",")]
-        #
-        # if len(lots) != len(prices):
-        #     uLogger.error("'lots' and 'prices' lists must have equal length of values!")
-        #     raise Exception("Incorrect value")
-        #
-        # uLogger.debug("Extracted parameters for orders:")
-        # uLogger.debug("lots = {}".format(lots))
-        # uLogger.debug("prices = {}".format(prices))
-        #
-        # # list of dictionaries with order's parameters: [{"lot": lots_1, "price": price_1}, {...}, ...]
-        # result = [{"lot": lots[item], "price": prices[item]} for item in range(len(prices))]
-        # uLogger.debug("Order parameters: {}".format(result))
-        #
-        # return result
-
     def IsInPortfolio(self, portfolio: dict = None) -> bool:
         """
         Checks if instrument is in the user's portfolio. Instrument must be defined by `ticker` (highly priority) or `figi`.
@@ -6041,16 +5993,15 @@ def HistoryAutoUpdater(
     Periodically updates history for a list of tickers using cron expression and multithreading.
     The `--history-auto-updater` command runs this loop until interrupted.
 
-    Required fields for history update must be passed via **kwargs and will be forwarded to self.History().
+    Each ticker writes `TICKER_INTERVAL.csv` in the output directory. The updater runs `History()` with `show=False`.
 
     Example:
         HistoryAutoUpdater(
             tickersList=["GAZP", "SBER"],
             crontabExpr="*/2 10-18,19-23 * * 0-6",
-            timeToSleep=300,
+            waitAfterIteration=300,
             interval="hour",
             onlyMissing=True,
-            show=True,
             csvSep=","
         )
 
@@ -6060,12 +6011,13 @@ def HistoryAutoUpdater(
     :param tickersList: List of ticker symbols to update.
     :param dateStart: This is `start` parameter from `TinkoffBrokerServer.History()` method. Default is `-3`.
                       See also `TradeRoutines.GetDatesAsString()` method.
-    :param outputDir: Output directory where history files are stored. Default is `None` mean current workdir.
+    :param outputDir: Directory for CSV files. Defaults to the current working directory.
     :param crontabExpr: Cron-style schedule string (evaluated by pycron). Default is `*/5 10-23 * * 1-5`.
                         See example at https://crontab.guru/#*/5_10-23_*_*_1-5
     :param waitAfterIteration: Delay in seconds after each iteration completed, default is `60` seconds.
     :param waitNext: Technical pause (in seconds) between two crontab checks, default is `1` second.
-    :param kwargs: All additional keyword arguments are passed to the `History()` method of the `TinkoffBrokerServer()` class, include token and accountId.
+    :param kwargs: `token`, `accountId`, `useCache` and `sandbox` configure the client. Pass candle options such as
+                   `interval`, `onlyMissing` and `csvSep` to configure `History()`.
     """
     effective_start = dateStart if dateStart is not None else "-3"
     effective_interval = kwargs.get("interval", "hour")
@@ -6421,9 +6373,16 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--output", type=str, default=None, help="Option: replace default paths to output files or dirs for some commands. If `None` then used default files or dirs.")
     parser.add_argument("--html", "--HTML", action="store_true", default=False, help="Option: if key present then TKSBrokerAPI generate also HTML reports from Markdown. False by default.")
 
-    parser.add_argument("--interval", action=_SingleArgument, type=str, default="hour", help="Option: available values are `1min`, `5min`, `15min`, `hour` and `day`. Used only with `--history` key. This is time period of one candle. Default: `hour` for every history candles.")
-    parser.add_argument("--only-missing", action="store_true", default=False, help="Option: if history file define by `--output` key then add only last missing candles, do not request all history length. `False` by default.")
-    parser.add_argument("--csv-sep", action=_SingleArgument, type=str, default=",", help="Option: separator if csv-file is used, `,` by default.")
+    parser.add_argument(
+        "--interval", action=_SingleArgument, type=str, default="hour",
+        help="Candle length for `--history` and `--history-auto-updater`. "
+             "Choose `1min`, `5min`, `15min`, `hour` (default) or `day`.",
+    )
+    parser.add_argument(
+        "--only-missing", action="store_true", default=False,
+        help="Resume from the last saved CSV candle and refresh it if it falls within the requested range.",
+    )
+    parser.add_argument("--csv-sep", action=_SingleArgument, type=str, default=",", help="Field separator for history CSV output (default comma).")
     parser.add_argument("--crontab", action=_SingleArgument, type=str, default="*/5 10-23 * * 1-5", help="Option: crontab expression in pycron format. Default: every 5 min during 10:00–23:55 on weekdays.")
     parser.add_argument("--date-start", "-ds", action=_SingleArgument, type=str, default="-3", help="Option: start date to load with `--history-auto-updater`, e.g. `2025-01-02` or `-1` (yesterday). Default: `-3`.")
     parser.add_argument("--wait-after-iteration", "-wa",  action=_SingleArgument, type=_UpdaterDelay, default=60, help="Option: delay in seconds after each iteration completed, default: 60.")
@@ -6459,7 +6418,14 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--history",  "--get-history",  "-gh", type=str, nargs="*", help="Action: get last history candles of the current instrument defined by `--ticker` or `--figi` (FIGI id) keys. History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`. This action may be used together with the `--render-chart` key. Also, you can define `--output` key to save history candlesticks to file.")
     parser.add_argument("--load-history", "-lh", type=str, help="Action: try to load history candles from given csv-file as a Pandas Dataframe and print it in to the console. This action may be used together with the `--render-chart` key.")
     parser.add_argument("--render-chart", type=str, help="Action: render candlesticks chart. This key may only used with `--history` or `--load-history` together. Action has 1 parameter with two possible string values: `interact` (`i`) or `non-interact` (`ni`).")
-    parser.add_argument("--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER", help="Action: run auto-updater loop for downloading history of multiple instruments in parallel using cron. Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. Used together with options: `--interval`, `--only-missing`, `--csv-sep`, `--show`, `--token`, `--account-id`. Also accepts cron-specific params: `--crontab`, `--wait-after-iteration`, `--wait-next`, `--date-start`.")
+    parser.add_argument(
+        "--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER",
+        help="Download history for one or more tickers on a cron schedule. "
+             "Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. "
+             "Use `--output` to choose a directory for TICKER_INTERVAL.csv files (default current directory). "
+             "Supports `--interval`, `--only-missing` and `--csv-sep`. "
+             "Set the schedule with `--crontab`, `--wait-after-iteration` and `--wait-next`.",
+    )
 
     parser.add_argument("--trade", action=_SingleArgument, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
     parser.add_argument("--buy", action=_SingleArgument, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
@@ -6470,8 +6436,6 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--sell-limit", action=_SingleArgument, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
     parser.add_argument("--buy-stop", action=_SingleArgument, nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
     parser.add_argument("--sell-stop", action=_SingleArgument, nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
-    # parser.add_argument("--buy-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending BUY limit-orders (below current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
-    # parser.add_argument("--sell-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending SELL limit-orders (above current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
 
     parser.add_argument("--close-order", "--cancel-order", action=_SingleArgument, type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
     parser.add_argument("--close-orders", "--cancel-orders", action=_SingleArgument, type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
@@ -6965,28 +6929,6 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
                     expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
                 )
-
-            # elif args.buy_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.buy_order_grid) == 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Buy", **dict(kw.split('=') for kw in args.buy_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Buy", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending BUY limit-orders (below current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
-            #
-            # elif args.sell_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.sell_order_grid) >= 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Sell", **dict(kw.split('=') for kw in args.sell_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Sell", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending SELL limit-orders (above current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
 
             elif args.close_order is not None:
                 trader.CloseOrders(args.close_order)  # close only one order
