@@ -11,6 +11,26 @@ from tksbrokerapi.projections import Projection
 from tksbrokerapi.terminal_reports import DemoReports, ReportPanel
 
 
+def test_frozen_file_names(tmp_path: Path) -> None:
+    """Keep the original case, timestamp, missing values and revision across two exports."""
+
+    at = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    row = {"ticker": "AAA", "lots": 0, "fee": None}
+    panel = ReportPanel.Capture("positions", {"rows": [row]}, observed_at=at)
+    row["ticker"] = "BBB"
+    first, second = tmp_path / "My positions.JSON", tmp_path / "second.xml"
+    panel.Save(str(first))
+    panel.Save(str(second))
+    data = DeserializeProjection(first.read_text(encoding="utf-8"), format="json")["data"]
+    assert data == DeserializeProjection(second.read_text(encoding="utf-8"), format="xml")["data"]
+    assert data["observed_at"] == at and data["snapshot"]["rows"][0]["ticker"] == "AAA"
+    with pytest.raises(FileExistsError):
+        panel.Save(str(first))
+    with pytest.raises(ValueError):
+        panel.Save(str(tmp_path / "invalid.exe"))
+    assert len(list(tmp_path.iterdir())) == 2
+
+
 def test_ReportRoundTrip(tmp_path: Path) -> None:
     """Check exact offset holdings, reservations, fees and coupons across revision changes."""
 

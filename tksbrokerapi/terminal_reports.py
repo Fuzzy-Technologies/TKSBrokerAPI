@@ -5,11 +5,14 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 from tksbrokerapi.presentation.renderers import Renderers
 from tksbrokerapi.presentation.serialization import SerializeProjection
 from tksbrokerapi.projections import Projection
 
+_FORMATS = {".json": "json", ".yaml": "yaml", ".yml": "yaml", ".xml": "xml", ".csv": "csv",
+            ".html": "html", ".md": "markdown", ".txt": "console", ".xlsx": "xlsx"}
 _VIEWS = ("orders", "positions", "operations", "calendar", "allocation", "report")
 
 
@@ -33,6 +36,26 @@ class ReportPanel:
         self._outputs = Renderers(SerializeProjection)
         self._selection = next(iter(self._views), "")
         self._offset = 0
+
+    @classmethod
+    def Capture(cls, view: str, data: Mapping[str, object], *, observed_at: datetime) -> ReportPanel:
+        """Freeze only the permitted report supplied by the session, with its source observation time."""
+
+        if view not in _VIEWS:
+            raise ValueError("Unsupported report")
+        return cls({view: Projection(view, data)}, allowed=frozenset({view}),
+                   revision=uuid4().hex, observed_at=observed_at)
+
+    def Save(self, destination: str) -> None:
+        """Respect path case and the requested suffix. Never infer a default file name."""
+
+        if not destination or not destination.isprintable() or destination != destination.strip():
+            raise ValueError("Explicit destination required")
+        path = Path(destination)
+        codec = _FORMATS.get(path.suffix.lower())
+        if not codec or ":" in destination[len(path.drive):] or (os.name == "nt" and os.path.isreserved(destination)):
+            raise ValueError("Unsupported destination")
+        self.Export(codec, path)
 
     def Select(self, view: str) -> None:
         """Clear the previous selection on failure so a subsequent export cannot use it."""
