@@ -220,7 +220,7 @@ class TrailingReplay:
 
         return tuple(frame.transition for frame in self.frames)
 
-    def Continue(self, samples: tuple[Sample, ...]) -> TrailingReplay:
+    def Continue(self, samples: tuple[Sample, ...]) -> "TrailingReplay":
         """Append a deterministic suffix from the exact final checkpoint."""
 
         suffix = SimulateTrailing(self.final, samples)

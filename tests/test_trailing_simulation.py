@@ -405,7 +405,7 @@ def test_SubclassForgersCannotOverrideTheOwnedTransitionContract() -> None:
     """Reject dynamic dispatch and dataclass subclasses at every restored boundary."""
 
     class ForgedState(TrailingState):
-        def Advance(self, sample: Sample) -> tuple[ForgedState, Transition]:
+        def Advance(self, sample: Sample) -> tuple["ForgedState", Transition]:
             """Attempt to bypass #425 with a fabricated terminal decision."""
 
             assert sample.instrument == self.instrument
