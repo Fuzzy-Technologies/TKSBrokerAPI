@@ -17,7 +17,7 @@ def sandbox_cli(monkeypatch, tmp_path):
     """Run the normal console entry point with a local catalog and synthetic broker receipts."""
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
     instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
@@ -234,6 +234,21 @@ def test_RepeatedOptionCannotHideInvalidSize(sandbox_cli, capfd, extra):
 @pytest.mark.parametrize("entry_point", [broker.ParseArgs, broker.Main], ids=["parser", "cli"])
 @pytest.mark.parametrize(("args", "diagnostic"), [
     (["--buy", "1", "--sell", "1"], "Specify a single order"),
+    (["--close-order", "one", "--cancel-order", "two"], "Repeated option"),
+    (["--cancel-orders", "one", "--close-orders", "two"], "Repeated option"),
+    (["--close-trade", "--cancel-trade"], "Repeated option"),
+    (["--cancel-trades", "DEMO", "--close-trades", "OTHER"], "Repeated option"),
+    (["--cancel-all", "shares", "--close-all"], "Repeated option"),
+    (["--close-order", "one", "--close-all"], "Specify a single order"),
+    (["--close-trade", "--close-trades", "DEMO"], "Specify a single order"),
+    (["--buy", "--list"], "Specify a single order"),
+    (["--buy", "--limits"], "Specify a single order"),
+    (["--buy", "--user-info"], "Specify a single order"),
+    (["--overview-orders", "--overview-calendar", "--buy", "--output", "chosen.md"], "Specify a single order"),
+    (["--version", "--close-all"], "Specify a single order"),
+    (["--overview", "--sell-stop", "1", "100"], "Specify a single order"),
+    (["--history", "--cancel-orders", "one"], "Specify a single order"),
+    (["-hu", "DEMO", "--buy"], "Specify a single order"),
     (["--sell", "1", "--buy", "1"], "Specify a single order"),
     (["--buy", "--close-all"], "Specify a single order"),
     (["--close-trade", "--sell"], "Specify a single order"),
@@ -266,6 +281,7 @@ def test_RejectAccidentalOrderInputsDuringParsing(monkeypatch, capfd, caplog, en
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", *args])
     constructor = Mock()
     monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    monkeypatch.setattr(broker, "HistoryAutoUpdater", Mock())
 
     with pytest.raises(SystemExit) as result:
         entry_point()
@@ -275,6 +291,7 @@ def test_RejectAccidentalOrderInputsDuringParsing(monkeypatch, capfd, caplog, en
     assert output.out == "" and output.err.count(diagnostic) == 1, "The usage diagnostic must appear once on stderr"
     assert not any(diagnostic in row.message for row in caplog.records), "The parser also logged the usage error"
     constructor.assert_not_called()
+    constructor.return_value.SendAPIRequest.assert_not_called()
 
 
 def test_TradingPreflightPreservesPriceInputs(monkeypatch):
@@ -296,6 +313,9 @@ def test_TradingPreflightPreservesPriceInputs(monkeypatch):
 
 @pytest.mark.parametrize("options", [
     {"buy": [], "close_all": []},
+    {"close_all": [], "close_order": ["one"]},
+    {"close_trade": True, "overview": True},
+    {"buy": [], "list": True},
     {"buy_stop": (1,)},
     {"buy_stop": (1, 100, 0, "Typo")},
     {"sell_limit": (1, Decimal("NaN"))},
@@ -360,3 +380,26 @@ def test_VersionCannotHideInvalidOrder(sandbox_cli):
     assert run("--version", "--buy", "0") != 0
     assert broker.Main(version=True, buy=[False]) != 0
     assert not submitted
+
+
+@pytest.mark.parametrize(("args", "method", "positional", "keywords"), [
+    (["--cancel-all", "shares", "orders"], "CloseAll", ("shares", "orders"), {}),
+    (["--close-all", "-t", "demo"], "CloseAllByTicker", (), {"instrument": "DEMO"}),
+    (["--cancel-trade", "-f", "Figi"], "CloseTrades", (["Figi"],), {}),
+    (["--close-trades", "DEMO", "OTHER"], "CloseTrades", (["DEMO", "OTHER"],), {}),
+    (["--cancel-order", "demo"], "CloseOrders", (["demo"],), {}),
+    (["--close-orders", "one", "two"], "CloseOrders", (["one", "two"],), {}),
+])
+def test_CloseActionsKeepModifiers(monkeypatch, args, method, positional, keywords):
+    """Allow documented selectors, filters and target lists on a single action."""
+
+    constructor = Mock()
+    constructor.return_value.aliasesKeys = []
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--account-id", "demo", *args])
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 0, "A supported close action failed"
+    getattr(constructor.return_value, method).assert_called_once_with(*positional, **keywords)

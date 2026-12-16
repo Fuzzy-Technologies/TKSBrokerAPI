@@ -661,6 +661,7 @@ def test_ExpectedOrderReply(route, status, data):
 
 @pytest.mark.parametrize(("change", "omit"), [
     ({"figi": "other"}, ()), ({"direction": "ORDER_DIRECTION_SELL"}, ()), ({"lotsRequested": "2"}, ()),
+    ({"instrumentUid": "different"}, ()), ({"instrumentUid": ""}, ()), ({"instrumentUid": None}, ()),
     ({}, ("direction",)), ({}, ("lotsRequested",)), ({}, ("direction", "lotsRequested")),
 ])
 def test_WrongFillCannotAuthorizeRoundTrip(change, omit):
@@ -680,12 +681,13 @@ def test_WrongFillCannotAuthorizeRoundTrip(change, omit):
     client.SendAPIRequest.side_effect = [{"marketOrderAvailableFlag": True}, state]
 
     with pytest.raises(RuntimeError):
-        smoke.market_round_trip(client, {"figi": "expected"})
+        smoke.market_round_trip(client, {"figi": "expected", "uid": "security"})
 
     client.Sell.assert_not_called()
 
 
-def test_SingleLotReadbackMatchesBothSides():
+@pytest.mark.parametrize("fields", [{}, {"instrumentUid": "security"}])
+def test_SingleLotReadbackMatchesBothSides(fields):
     """Keep local checks out of the wire payload and handle legitimate multi-lot acknowledgements."""
 
     client = Mock(server=smoke.SANDBOX, accountId="temporary", _order_submission_failed=False)
@@ -694,9 +696,9 @@ def test_SingleLotReadbackMatchesBothSides():
     client.SendAPIRequest.side_effect = [
         {"marketOrderAvailableFlag": True},
         *[{"orderId": side, "figi": "expected", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
-           "lotsExecuted": "1", "lotsRequested": "1", "direction": "ORDER_DIRECTION_" + side} for side in ("BUY", "SELL")],
+           "lotsExecuted": "1", "lotsRequested": "1", "direction": "ORDER_DIRECTION_" + side, **fields} for side in ("BUY", "SELL")],
     ]
-    smoke.market_round_trip(client, {"figi": "expected"})
+    smoke.market_round_trip(client, {"figi": "expected", "uid": "security"})
     assert [call.kwargs["_internalBody"] for call in client.SendAPIRequest.call_args_list[1:]] == [
         {"accountId": "temporary", "orderId": side} for side in ("BUY", "SELL")
     ]
@@ -736,6 +738,36 @@ def test_MarketableStopCannotAcceptForeignRejection():
 
     with pytest.raises(RuntimeError):
         smoke.CheckWrite("StopOrdersService/PostStopOrder", body, reply, allow_rejection=True)
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"code":7,"code":3}',
+    b'{"code":3,"accountId":"foreign","accountId":"temporary"}',
+    b'{"code":3,"details":{"reason":"unknown","reason":"invalid"}}',
+    b'{"code":3,"details":NaN}',
+    b'{"code":3,"details":1e9999}',
+])
+def test_AmbiguousMarketableStopRefusalHaltsTrading(monkeypatch, payload):
+    """An ambiguous refusal must latch the failure even if the CLI catches it."""
+
+    response = requests.Response()
+    response.status_code = 400
+    response._content = payload
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+    body = {
+        "accountId": "temporary", "direction": "STOP_ORDER_DIRECTION_BUY",
+        "quantity": "1", "stopOrderType": "STOP_ORDER_TYPE_STOP_LOSS",
+    }
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", set()) as allow:
+        with allow(), pytest.raises(RuntimeError, match="Ambiguous sandbox rejection"):
+            requests.post(smoke.PREFIX + "StopOrdersService/PostStopOrder", json=body)
+
+        with pytest.raises(RuntimeError, match="scope violation"):
+            requests.post(smoke.PREFIX + "OrdersService/PostOrder", json={"accountId": "temporary"})
+
+    transport.assert_called_once()
 
 
 def test_MarketableStopRejectionIsSingleUse(monkeypatch):

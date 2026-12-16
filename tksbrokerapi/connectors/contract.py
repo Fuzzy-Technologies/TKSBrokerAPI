@@ -35,6 +35,7 @@ class Capability(StrEnum):
     INSTRUMENTS = "instruments"
     ACCOUNTS = "accounts"
     PORTFOLIO = "portfolio"
+    COSTS = "costs"  # Read marks, previews, tariff context and posted charges.
     ORDERS = "orders"  # Read and reconcile broker order state.
     EXECUTION = "execution"  # Submit or modify orders.
     SANDBOX = "sandbox"  # Manage sandbox accounts within that environment.

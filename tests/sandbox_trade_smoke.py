@@ -19,7 +19,7 @@ import requests
 
 from tksbrokerapi.retry import READ_URLS
 from tksbrokerapi.TKSBrokerAPI import Main, TinkoffBrokerServer, _CancellationConfirmed
-from tksbrokerapi.transport_errors import ParseSuccessPayload
+from tksbrokerapi.transport_errors import ParseSuccessPayload, _ParseFiniteFloat, _RejectNonJSONNumber, _UniqueFields
 
 SANDBOX = "https://sandbox-invest-public-api.tbank.ru/rest"
 PREFIX = SANDBOX + "/tinkoff.public.invest.api.contract.v1."
@@ -111,7 +111,7 @@ def _CheckEvidence(method: str, response: dict, body: dict) -> None:
                     _CheckRecord(row[field], account)
 
 
-def rpc(client, method, *, expected_figi: str = "", expected_side: str = "", **body):
+def rpc(client, method, *, expected_figi: str = "", expected_side: str = "", expected_uid: str | None = None, **body):
     """Use the package transport against the sandbox only."""
 
     if client.server != SANDBOX:
@@ -138,6 +138,9 @@ def rpc(client, method, *, expected_figi: str = "", expected_side: str = "", **b
 
         if not expected_figi or response.get("figi") != expected_figi:
             raise RuntimeError("Sandbox fill belongs to another instrument")
+
+        if "instrumentUid" in response and Identifier(response["instrumentUid"]) != expected_uid:
+            raise RuntimeError("Unexpected sandbox instrument UID")
 
         direction = "ORDER_DIRECTION_" + expected_side
 
@@ -279,10 +282,18 @@ def CheckWrite(route: str, body: dict, response: requests.Response, *, allow_rej
 
     if allow_rejection and stop and response.status_code == 400:
         # The marketable-stop case accepts this explicit rejection only.
-        rejection = response.json()
+        try:
+            rejection = json.loads(
+                response.content, object_pairs_hook=_UniqueFields,
+                parse_constant=_RejectNonJSONNumber, parse_float=_ParseFiniteFloat,
+            )
+
+        except (TypeError, ValueError, RecursionError):
+            raise RuntimeError("Ambiguous sandbox rejection") from None
 
         if (
-            body.get("direction") == "STOP_ORDER_DIRECTION_BUY" and body.get("quantity") == "1"
+            isinstance(rejection, dict)
+            and body.get("direction") == "STOP_ORDER_DIRECTION_BUY" and body.get("quantity") == "1"
             and body.get("stopOrderType") == "STOP_ORDER_TYPE_STOP_LOSS"
             and type(rejection.get("code")) is int and rejection["code"] == 3
             and "stopOrderId" not in rejection and "orderId" not in rejection
@@ -423,7 +434,7 @@ def market_round_trip(client, instrument):
             raise RuntimeError("Market order rejected")
         for attempt in range(10):
             state = rpc(client, "OrdersService/GetOrderState", accountId=client.accountId, orderId=receipt["orderId"],
-                        expected_figi=instrument["figi"], expected_side=side)
+                        expected_figi=instrument["figi"], expected_uid=instrument.get("uid"), expected_side=side)
 
             if state["executionReportStatus"] == "EXECUTION_REPORT_STATUS_FILL" and state["lotsExecuted"] == "1":
                 break
@@ -585,7 +596,7 @@ def exercise_order(client):
         """Read the exact submitted order back from the sandbox."""
 
         return rpc(client, "OrdersService/GetOrderState", accountId=client.accountId, orderId=order_id,
-                   expected_figi=instrument["figi"], expected_side="BUY")
+                   expected_figi=instrument["figi"], expected_uid=instrument.get("uid"), expected_side="BUY")
 
     status = state()["executionReportStatus"]
     if status == "EXECUTION_REPORT_STATUS_NEW":

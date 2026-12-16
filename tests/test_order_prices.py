@@ -17,7 +17,7 @@ def recorded_orders(monkeypatch, tmp_path):
     """Provide one sandbox instrument, a CLI runner and a recording HTTP adapter."""
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TKS_API_TOKEN", "synthetic-token")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic-token")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "synthetic-account")
     instrument = {
         "ticker": "DEMO",

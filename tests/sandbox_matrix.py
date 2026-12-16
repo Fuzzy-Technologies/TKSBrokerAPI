@@ -230,7 +230,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
         order_id = orders.pop()
         try:
             order = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id,
-                        expected_figi=position_figi, expected_side="SELL")
+                        expected_figi=position_figi, expected_uid=instrument.get("uid"), expected_side="SELL")
             assert order["figi"] == position_figi
             assert order["direction"] == "ORDER_DIRECTION_SELL"
             assert int(order["lotsRequested"]) == 1 and int(order.get("lotsExecuted", 0)) == 0
@@ -252,7 +252,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
             submitted = [body for method, _, body in calls[before_close:] if method == "PostOrder"]
             assert len(submitted) == 1 and int(submitted[0]["lotsRequested"]) == 1
             fill = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=submitted[0]["orderId"],
-                       expected_figi=position_figi, expected_side="SELL")
+                       expected_figi=position_figi, expected_uid=instrument.get("uid"), expected_side="SELL")
             assert fill["figi"] == position_figi and int(fill.get("lotsExecuted", 0)) == 1
             assert order_id in Active(), "partial close removed the original passive sell"
             if check_contract:
@@ -266,7 +266,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
                 CLI("--close-order", order_id)
                 for _ in range(8):
                     cancelled = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id,
-                                    expected_figi=position_figi, expected_side="SELL")
+                                    expected_figi=position_figi, expected_uid=instrument.get("uid"), expected_side="SELL")
                     if cancelled["executionReportStatus"] == "EXECUTION_REPORT_STATUS_CANCELLED" and order_id not in Active():
                         break
                     time.sleep(.5)
@@ -455,7 +455,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
             order = next(body for method, _, body in calls if method == "PostOrder")
             for _ in range(12):
                 state = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order["orderId"],
-                            expected_figi=figi, expected_side=direction.upper())
+                            expected_figi=figi, expected_uid=security.get("uid"), expected_side=direction.upper())
                 if state["executionReportStatus"] == "EXECUTION_REPORT_STATUS_FILL":
                     break
                 time.sleep(0.5)
@@ -541,7 +541,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
                 initialize(self, *args, **kwargs)
                 assert self.accountId == account
             with patch.object(api.TinkoffBrokerServer, "__init__", Init):
-                strategy = runpy.run_path(str(root / name))["TradeScenario"](userToken="", userAccount=account, userName="QA", comment="", pipelineId=1)
+                strategy = runpy.run_path(str(root / name))["TradeScenario"](userToken=None, userAccount=account, userName="QA", comment="", pipelineId=1)
                 strategy.count = 2
                 strategy.testMode = False
                 before = Active()
