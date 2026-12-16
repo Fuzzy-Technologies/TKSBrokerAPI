@@ -18,7 +18,7 @@ from tksbrokerapi.connectors.tinvest.sandbox_contract import (
 )
 from tksbrokerapi.retry import READ_METHODS
 
-PROTO = Path(__file__).with_name("fixtures") / "tinvest_sandbox_1_43.proto"
+PROTO = Path(__file__).with_name("fixtures") / "tinvest_sandbox_1_55.proto"
 MATRIX = Path(__file__).with_name("tinvest-sandbox-contract.md")
 
 
@@ -38,18 +38,18 @@ def _ProtoMethods() -> dict[str, tuple[str, str]]:
 def test_PinnedProviderInventory() -> None:
     """Fail on an unreviewed provider addition, removal or changed message type."""
 
-    raw = PROTO.read_text(encoding="utf-8").encode("utf-8")
-    assert PINNED_SCHEMA_REVISION == "3eaf23a25f598fe483c913184acdbd9132bc68d2"
-    expected = "361cb39aae58cc2e7d5349f39b9ff57a1151d71b9c3b9cbf344f17b058deb404"
+    raw = PROTO.read_bytes()
+    assert PINNED_SCHEMA_REVISION == "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55"
+    expected = "533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3"
     assert PINNED_SCHEMA_SHA256 == expected, "Review changes to the provider artifact independently"
     assert hashlib.sha256(raw).hexdigest() == expected, "Verify raw provider bytes including checkout line endings"
     proto = _ProtoMethods()
     reviewed = {
         method.name: (method.request, method.response) for method in SANDBOX_METHODS
     }
-    assert len(proto) == 20 and len(reviewed) == 21
-    assert set(reviewed) - set(proto) == {"CancelSandboxOrders"}
-    assert {name: reviewed[name] for name in proto} == proto
+    assert len(proto) == 21
+    assert reviewed == proto
+    assert all(method.evidence == "proto" for method in SANDBOX_METHODS)
     assert reviewed["CancelSandboxOrders"] == (
         "CancelOrdersRequest",
         "CancelOrdersResponse",
@@ -64,10 +64,8 @@ def test_ReviewedDispatchPolicy() -> None:
     assert len(SANDBOX_METHODS) == len(names) == 21, "Expected exactly 21 unique reviewed sandbox operations"
     assert {method.owner for method in SANDBOX_METHODS} == {474, 475, 476, 477, 478}
     assert all(not method.retry_safe for method in SANDBOX_METHODS if method.mutates)
-    portal_only = [
-        method for method in SANDBOX_METHODS if method.evidence == "portal-only"
-    ]
-    assert [method.name for method in portal_only] == ["CancelSandboxOrders"]
+    bulk = SandboxContract("CancelSandboxOrders")
+    assert bulk.owner == 478 and bulk.mutates and not bulk.retry_safe
 
 
 def test_RetryPolicyMatchesReviewedReads() -> None:
@@ -310,8 +308,8 @@ def test_OpenRejectsNonprintableNames(name: str) -> None:
         ValidateSandboxLifecycleMessage("OpenSandboxAccount", {"name": name})
 
 
-def test_IdentityAndPortalDiscrepancyFailClosed() -> None:
-    """Reject a foreign ID, unreviewed route and the portal-only bulk method without I/O."""
+def test_IdentityAndUnsupportedOperationsFailClosed() -> None:
+    """Reject a foreign ID, unreviewed route and bulk cancellation without I/O."""
 
     with pytest.raises(ValueError, match="conflicts"):
         ValidateSandboxLifecycleMessage(
@@ -337,7 +335,7 @@ def test_IdentityAndPortalDiscrepancyFailClosed() -> None:
             "CloseSandboxAccount", {"accountId": "sandbox-a"}
         )
 
-    with pytest.raises(ValueError, match="portal-only"):
+    with pytest.raises(ValueError, match="bulk cancellation is blocked"):
         ValidateSandboxLifecycleMessage("CancelSandboxOrders", {})
 
     with pytest.raises(ValueError, match="Unreviewed"):
@@ -349,6 +347,9 @@ def test_ContractObjectsRejectUnsafeClaims() -> None:
 
     with pytest.raises(ValueError, match="safe to replay"):
         SandboxMethod("Mutate", "Request", "Response", True, True, 473)
+
+    with pytest.raises(ValueError, match="verified signature"):
+        SandboxMethod("Claim", "Request", "Response", True, False, 478, "unverified")
 
     with pytest.raises(TypeError, match="string"):
         SandboxContract(1)  # type: ignore[arg-type]

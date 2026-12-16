@@ -442,20 +442,33 @@ class TradeScenario(TinkoffBrokerServer):
 
             self._curTicker = ticker
             self._curFIGI = ""
+            self._rawIData = {}
 
             try:
                 self.ticker = ticker
-                self._rawIData = self.SearchByTicker(requestPrice=False, show=False)
-                self._curFIGI = self._rawIData["figi"]
+                instrument = self.SearchByTicker(requestPrice=False, show=False)
+                instrument = dict(instrument) if isinstance(instrument, dict) else {}
+                figi = instrument.get("figi")
 
-                if self._UpdateOrderBook():
-                    results.append(self.Steps())
-
-                else:
+                if not isinstance(figi, str) or not figi.strip():
                     results.append({
-                        "result": "failure", "message": "Order book unavailable for anomaly detection",
+                        "result": "failure", "message": f"Instrument [{ticker}] is absent from the broker catalogue",
                         "anomalies": None, "notification": "not_attempted",
                     })
+                    uLogger.warning("{}[{}] instrument lookup returned no FIGI".format(tag, ticker))
+
+                else:
+                    self._rawIData = instrument
+                    self._curFIGI = figi
+
+                    if self._UpdateOrderBook():
+                        results.append(self.Steps())
+
+                    else:
+                        results.append({
+                            "result": "failure", "message": "Order book unavailable for anomaly detection",
+                            "anomalies": None, "notification": "not_attempted",
+                        })
 
                 uLogger.info("{}[{}] [{}] {}".format(tag, self._curTicker, results[-1]["result"], results[-1]["message"]))
 

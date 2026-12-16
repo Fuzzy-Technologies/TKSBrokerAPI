@@ -116,6 +116,72 @@ def test_DevelopmentProjectLinks() -> None:
 
 
 @pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
+def test_PinnedReleaseNotesRejectRenamedSection(path: str) -> None:
+    """The package must follow the release-note fragment at the advertised commit in both languages."""
+
+    def Read(revision: str, name: str) -> bytes:
+        """Rename the first migration heading in the supplied revision only."""
+
+        assert revision == REVISION, "The local checkout replaced the installed package revision"
+        content = (docs.ROOT / name).read_bytes()
+
+        if name == path:
+            return re.sub(rb"^## .+$", b"## Renamed", content, count=1, flags=re.MULTILINE)
+
+        return content
+
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+
+    with pytest.raises(ValueError, match=r"CHANGELOG.md.*migration.md#"):
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+
+
+@pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
+@pytest.mark.parametrize("damage", ["link", "comment", "other"])
+def test_PinnedMigrationGuidesShowTheSharedArchitecture(path: str, damage: str) -> None:
+    """A plain link, hidden image or alternative graphic cannot stand in for the shared diagram."""
+
+    def Read(revision: str, name: str) -> bytes:
+        """Modify one guide only at the advertised commit."""
+
+        assert revision == REVISION, "The guide check read a different revision"
+        content = (docs.ROOT / name).read_bytes()
+
+        if name != path:
+            return content
+
+        if damage == "other":
+            return content.replace(b"TKSBrokerAPI-architecture.svg", b"TKSBrokerAPI-Logo-neon.png")
+
+        if damage == "link":
+            return content.replace(b"![", b"[")
+
+        return re.sub(rb"^!\[.+$", rb"<!-- \g<0> -->", content, flags=re.MULTILINE)
+
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+
+    with pytest.raises(ValueError, match=path + r".*architecture.svg"):
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+
+
+@pytest.mark.parametrize("content", [b"", b"<html>Missing graphic</html>", b"<svg>"])
+def test_PinnedArchitectureMustBeAnSvg(content: bytes) -> None:
+    """A working checkout image cannot hide a broken asset at the package revision."""
+
+    def Read(revision: str, name: str) -> bytes:
+        """Substitute invalid bytes for the pinned diagram."""
+
+        assert revision == REVISION, "The image check read a different revision"
+
+        return content if name == "docs/media/TKSBrokerAPI-architecture.svg" else (docs.ROOT / name).read_bytes()
+
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+
+    with pytest.raises(ValueError, match=r"architecture.svg"):
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+
+
+@pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
 @pytest.mark.parametrize("replacement", [
     b"[API](.artifacts/api-reference/tksbrokerapi.html)",
     b"<!-- {link} -->", b"`{link}`", b"\n```markdown\n{link}\n```\n", b"!{link}",
