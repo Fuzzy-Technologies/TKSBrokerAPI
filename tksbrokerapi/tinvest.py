@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from contextlib import ExitStack
+from decimal import Decimal
 from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import Final, Self, cast
@@ -34,6 +35,13 @@ from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
     OpenAccount,
     ReadDirectory,
 )
+from tksbrokerapi.connectors.tinvest.sandbox_pay_in import (
+    PAY_IN_ROUTE,
+    POSITIONS_ROUTE,
+    PayIn,
+    PayInRequest,
+    SandboxPayInReceipt,
+)
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import (
@@ -45,6 +53,7 @@ from tksbrokerapi.transport_errors import (
 
 _GET_ACCOUNTS: Final[Operation[None, AccountDirectory]] = Operation("get_accounts", Capability.ACCOUNTS)
 _OPEN_ACCOUNT: Final[Operation[str | None, AccountRef]] = Operation("open_sandbox_account", Capability.SANDBOX)
+_PAY_IN: Final[Operation[PayInRequest, SandboxPayInReceipt]] = Operation("sandbox_pay_in", Capability.SANDBOX)
 
 
 def _DecodePortfolio(response: Response) -> Mapping[str, object]:
@@ -57,6 +66,12 @@ def _DecodePortfolio(response: Response) -> Mapping[str, object]:
 
     elif url.endswith(OPEN_ACCOUNT_ROUTE):
         operation = _OPEN_ACCOUNT.name
+
+    elif url.endswith(PAY_IN_ROUTE):
+        operation = _PAY_IN.name
+
+    elif url.endswith(POSITIONS_ROUTE):
+        operation = "get_sandbox_positions"
 
     else:
         operation = READ_PORTFOLIO.name
@@ -158,9 +173,12 @@ class _PortfolioAccess:
 
     def Invoke(
         self,
-        operation: Operation[None, PortfolioSnapshot] | Operation[None, AccountDirectory] | Operation[str | None, AccountRef],
-        request: str | None,
-    ) -> PortfolioSnapshot | AccountDirectory | AccountRef:
+        operation: (
+            Operation[None, PortfolioSnapshot] | Operation[None, AccountDirectory]
+            | Operation[str | None, AccountRef] | Operation[PayInRequest, SandboxPayInReceipt]
+        ),
+        request: str | PayInRequest | None,
+    ) -> PortfolioSnapshot | AccountDirectory | AccountRef | SandboxPayInReceipt:
         """Serialize unbound operations without selecting or changing the portfolio account."""
 
         if operation is _GET_ACCOUNTS and request is None:
@@ -175,7 +193,10 @@ class _PortfolioAccess:
 
             return ReadDirectory(transport, self._environment, seen_ids=self._seen_ids)
 
-        if operation is _OPEN_ACCOUNT:
+        if operation is _PAY_IN and isinstance(request, PayInRequest):
+            return PayIn(self._Transport, self._environment, request, seen_ids=self._seen_ids)
+
+        if operation is _OPEN_ACCOUNT and not isinstance(request, PayInRequest):
             return OpenAccount(self._Transport, self._environment, request, seen_ids=self._seen_ids)
 
         if operation is not READ_PORTFOLIO or request is not None:
@@ -211,7 +232,7 @@ class _PortfolioAccess:
 
 
 class TInvest:
-    """List accounts, open sandbox accounts and read holdings from one verified account.
+    """List accounts, open and fund sandbox accounts and read holdings from one verified account.
 
     Use as a context manager. Select the sandbox with ``sandbox=True`` or the
     official live endpoint with ``sandbox=False``. Construction and context
@@ -289,6 +310,23 @@ class TInvest:
         """
 
         return cast(AccountRef, self._client.Invoke(_OPEN_ACCOUNT, name))
+
+    def SandboxPayIn(
+        self, *, accountId: str, amount: Decimal, currency: str = "RUB",
+    ) -> SandboxPayInReceipt:
+        """Deposit exact virtual RUB into one explicitly identified sandbox account.
+
+        Each call requests a separate deposit of up to 30 million RUB, with
+        at most nine fractional digits. The selected portfolio is unchanged.
+        The receipt carries the broker's balance. Its delta_matches flag is
+        False on a discrepancy and None if the observations are incomplete.
+        An unresolved RuntimeError requires read-only reconciliation before
+        any further deposit. This method never retries a payment.
+        """
+
+        request = PayInRequest(account_id=accountId, amount=amount, currency=currency)
+
+        return cast(SandboxPayInReceipt, self._client.Invoke(_PAY_IN, request))
 
     def ReadPortfolio(self) -> PortfolioSnapshot:
         """Read holdings for the bound account inside the open context.

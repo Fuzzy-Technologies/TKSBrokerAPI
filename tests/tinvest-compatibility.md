@@ -6,7 +6,9 @@ order lookup also used by [#174] for recovery. The [#169] adapter adds a distinc
 portfolio RPC. With both changes the package calls 25 methods and the script adds four.
 The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds two routes
 on 2026-12-15 and reuses Bonds for a total of 27. The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py)
-adds OpenSandboxAccount on 2026-12-16 and reuses GetAccounts for a total of 28. A configured rate entry, an example
+adds OpenSandboxAccount on 2026-12-16 and reuses GetAccounts for a total of 28.
+The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds
+SandboxPayIn and GetSandboxPositions for a total of 30. A configured rate entry, an example
 or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -80,7 +82,8 @@ No live or sandbox requests are required for this review.
 | [SandboxService/GetSandboxPortfolio](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-portfolio) | Adapter | [#169] sends `accountId` and reads `positions[]` through the sandbox-specific method. Legacy sandbox mode uses OperationsService/GetPortfolio on the sandbox host. |
 | [MarketDataService/GetTradingStatuses](https://developer.tbank.ru/invest/api/market-data-service-get-trading-statuses) | Smoke | Repeated `instrumentId` → `tradingStatuses[]` for sandbox instrument selection. |
 | [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Adapter | Optional `name` → new `accountId`. The facade verifies full access against a second fresh directory without changing the selection. |
-| [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Smoke | `accountId`, `amount` in currency → `balance`. |
+| [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Adapter | Explicit `accountId` and exact RUB `amount` → reported `balance`. One submission per call, including on response loss. |
+| [SandboxService/GetSandboxPositions](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-positions) | Adapter | Check `accountId`, `money`, `blocked` and complete limits before and after a deposit. No inferred zero for absent RUB. |
 | [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Smoke | Temporary `accountId` → successful empty response. |
 
 ## SandboxService contract
