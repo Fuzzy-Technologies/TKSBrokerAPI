@@ -1,38 +1,17 @@
 # Selecting and replaying bond reports
 
+[Русский](ru/bond-reports.md) · [Portfolio exits](portfolio-exits.md)
+
 The legacy `ExtendBondsData(instruments, xlsx=False)` signature and the existing bond and calendar flags still work. For a catalogue-only read or a reusable projection, select rows before collecting optional details. A public projection can also be supplied to `ExtendBondsData(report)` or, for one listing, `ShowInstrumentInfo(report, show=False)`.
 
 ## Offline example
 
-Run the following with the installed package. The synthetic time is the observation time. No historical effective date is inferred.
+Run the [offline example](examples/bond_report.py) with the installed package. The synthetic time is the observation time. No historical effective date is inferred.
 
-```python
-from datetime import UTC, datetime
-from pathlib import Path
-
-from tksbrokerapi.bond_reports import BondTable, LoadBondReport, RenderBondReport
-from tksbrokerapi.connectors.bonds import BondCatalogue
-from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
-from tksbrokerapi.connectors.tinvest.bond_report import ReadBondReport
-from tksbrokerapi.connectors.tinvest.bonds import DecodeBonds
-
-config = SessionConfig(AccountRef("t-invest", Environment.SANDBOX, "demo"), "https://example.test/rest")
-source = {"instruments": [
-    {"uid": "sample-1", "ticker": "SAME", "currency": "rub", "ratings": []},
-    {"uid": "sample-2", "ticker": "SAME", "currency": "usd"},
-]}
-catalogue = DecodeBonds(
-    config, BondCatalogue(include_all=True), source,
-    observed_at=datetime(2026, 12, 14, 21, 45, tzinfo=UTC),
-)
-report = ReadBondReport(config, catalogue=catalogue, predicate=lambda terms: terms.settlement_currency == "RUB")
-text = RenderBondReport(report, "json")
-assert LoadBondReport(text) == report
-assert list(BondTable(report).index) == [("instrument_uid", "sample-1")]
-Path("bonds.json").write_text(text, encoding="utf-8")
-```
+Choose a directory without an existing `bonds.json` file. The example creates the file and verifies that the observed values survive reload.
 
 ```shell
+python docs/examples/bond_report.py
 tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown
 tksbrokerapi bonds bonds.json --format xlsx --output bonds.xlsx
 ```
@@ -58,3 +37,7 @@ For example, use `groups=("detail", "pricing")`. Settlement defaults to the UTC 
 - Bid, ask, last, close and both limits retain the percentage of current par in the corresponding `Percent` field. The cash column is per security, excluding accrued interest. A missing quote or incompatible currency leaves the cash value and its currency empty with a reason.
 - JSON, YAML and XML are versioned interchange formats. Console, Markdown, HTML, CSV and workbook output use field paths, including array indexes for ratings and coupons. The projection workbook writes literal text for exact amounts and long IDs. The legacy ticker-indexed workbook retains its numeric display cells.
 - Original adapter evidence stays in the account-scoped capture. Supply the matching `client_scope=config.account` only to inspect the separate private projection, including required tests, client rates and coefficients. Public bond exports reject that projection.
+
+## Command status
+
+Success returns `0`. Errors go to stderr with `2 PLATFORM_USAGE` for invalid arguments or an unknown selection, `8 PLATFORM_INVALID_DATA` for a malformed or private snapshot and `9 PLATFORM_IO_ERROR` for file or stream failures. No broker connection is required. Choose a separate output path. Never substitute a private snapshot for the public JSON.
