@@ -6608,7 +6608,11 @@ def DebugWrapper(args: Args | Namespace) -> int:
         args = Args(**vars(args))
 
         try:
-            args.token = _TInvestToken(vars(args).get("sandbox", False), args.token, args.environ).Value()
+            args.token = _TInvestToken(
+                vars(args).get("sandbox", False),
+                args.token,
+                getattr(args, "environ", None),
+            ).Value()
 
         except _TInvestTokenError as error:
             print(error, file=sys.stderr)
