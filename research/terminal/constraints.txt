@@ -1,0 +1,11 @@
+# Transitive versions for the Linux prototype environments only.
+jinxed==2.1.1
+linkify-it-py==2.2.1
+markdown-it-py==4.3.0
+mdit-py-plugins==0.7.0
+mdurl==0.1.2
+platformdirs==4.15.1
+pygments==2.21.0
+rich==15.0.0
+typing-extensions==4.16.0
+wcwidth==0.9.6

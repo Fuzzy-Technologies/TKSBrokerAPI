@@ -83,7 +83,7 @@ def test_ValidUpdaterCanBeInterrupted(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     clock = Mock(return_value=False)
     wait = Mock(side_effect=KeyboardInterrupt)
-    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock())
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=Mock(token="synthetic")))
     monkeypatch.setattr(broker.pycron, "is_now", clock)
     monkeypatch.setattr(broker, "sleep", wait)
     monkeypatch.setattr(sys, "argv", [
@@ -103,7 +103,7 @@ def test_UpdaterKeywordDefaultsReachTheScheduler(monkeypatch: pytest.MonkeyPatch
 
     clock = Mock(return_value=False)
     wait = Mock(side_effect=KeyboardInterrupt)
-    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock())
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=Mock(token="synthetic")))
     monkeypatch.setattr(broker.pycron, "is_now", clock)
     monkeypatch.setattr(broker, "sleep", wait)
     assert broker.Main(history_auto_updater="DEMO", output=tmp_path) == 0, "A default updater failed"
@@ -152,6 +152,7 @@ def test_ValidDirectUpdaterCanBeInterrupted(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(broker, "sleep", wait)
     broker.HistoryAutoUpdater(
         tickersList=["DEMO", "OTHER"],
+        token="synthetic",
         dateStart="2024-02-29",
         outputDir=tmp_path / "history",
         crontabExpr="0,30 8-18/2 1-28 */2 mon-fri",
@@ -172,7 +173,7 @@ def test_UpdaterOutputFailureCannotSucceed(monkeypatch: pytest.MonkeyPatch, tmp_
     path = tmp_path / "private-path"
     path.touch()
     clock = Mock()
-    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock())
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=Mock(token="synthetic")))
     monkeypatch.setattr(broker.pycron, "is_now", clock)
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "-hu", "DEMO", "--output", str(path)])
 

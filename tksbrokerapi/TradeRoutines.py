@@ -1609,11 +1609,19 @@ def FastDfa(series: np.ndarray, scale: int = 12) -> float:
     :param series: NumPy array of floats.
     :param scale: Box size for detrending.
 
-    :return: Scaling exponent alpha.
+    :return: Scaling exponent alpha. A series no longer than one box returns 0.5.
+        For constant finite input or exactly zero mean fluctuation, the limit is negative
+        infinity and the corresponding DFA confidence is zero.
     """
+
     n = len(series)
+
     if n <= scale:
         return 0.5  # Not enough data to compute DFA.
+
+    # A rounded mean can introduce a tiny trend even when every input is identical.
+    if np.isfinite(series[0]) and np.all(series == series[0]):
+        return np.float64(-np.inf)
 
     cumdev = np.cumsum(series - np.mean(series))  # Integrated (profile) series with zero mean.
     num = n // scale  # Number of segments of size `scale`.
@@ -1628,7 +1636,12 @@ def FastDfa(series: np.ndarray, scale: int = 12) -> float:
 
         flucts[i] = np.sqrt(np.mean((segment - fit) ** 2))  # Root-mean-square deviation from the trend.
 
-    return np.log(np.mean(flucts)) / np.log(scale)  # Log-log slope = DFA exponent (alpha).
+    mean_fluctuation = np.mean(flucts)
+
+    if mean_fluctuation == 0:
+        return np.float64(-np.inf)
+
+    return np.log(mean_fluctuation) / np.log(scale)
 
 
 def ChaosMeasure(series: np.ndarray, model: str = "hurst") -> float:

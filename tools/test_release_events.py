@@ -199,3 +199,14 @@ def test_HeartbeatStaysIndependent():
         context = {"github.event_name": event, "github.ref": ref}
         active = {name for name, job in jobs.items() if _Enabled(job["if"], context)}
         assert active == expected, "The heartbeat no longer routes the scheduler to the sandbox"
+
+
+@pytest.mark.parametrize("job", [
+    JOBS["sandbox-candidate"], JOBS["sandbox-accounts"], WORKFLOWS["sandbox-alive.yml"]["jobs"]["ping"],
+], ids=["candidate", "accounts", "heartbeat"])
+def test_SandboxCredentialSource(job: dict) -> None:
+    """Keep the sandbox jobs independent of the live variable, including in shell and Python snippets."""
+
+    bindings = [step["env"]["TKS_SANDBOX_TOKEN"] for step in job["steps"] if "TKS_SANDBOX_TOKEN" in step.get("env", {})]
+    assert bindings == ["${{ secrets.TKS_SANDBOX_TOKEN }}"]
+    assert "TKS_API_TOKEN" not in str(job)

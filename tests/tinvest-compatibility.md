@@ -5,8 +5,11 @@ The baseline has 23 package RPCs. The optional sandbox script adds five, includi
 order lookup also used by [#174] for recovery. The [#169] adapter adds a distinct sandbox
 portfolio RPC. With both changes the package calls 25 methods and the script adds four.
 The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds two routes
-on 2026-12-15 and reuses Bonds for a total of 27. A configured rate entry, an example
-or a user-supplied URL passed to `SendAPIRequest` does not establish support.
+on 2026-12-15 and reuses Bonds for a total of 27. The
+[option adapter](../tksbrokerapi/connectors/tinvest/options.py) adds `OptionBy` and the
+[schedule adapter](../tksbrokerapi/connectors/tinvest/calendar.py) adds
+`TradingSchedules`, bringing the package total to 29. A configured rate entry, an
+example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
 (1.55 at review) for current behavior. The [public proto snapshot](https://github.com/RussianInvestments/investAPI/tree/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts)
@@ -57,7 +60,9 @@ No live or sandbox requests are required for this review.
 | [InstrumentsService/GetAssetBy](https://developer.tbank.ru/invest/api/instruments-service-get-asset-by) | Adapter | Explicit asset UID in `id` → `asset.uid` and optional `asset.security.bond`. No implicit enrichment on list/detail reads. |
 | [InstrumentsService/Etfs](https://developer.tbank.ru/invest/api/instruments-service-etfs) | Partial | Catalogue → ETF identifiers and lot. A ticker alone cannot select a listing [#172]. |
 | [InstrumentsService/Futures](https://developer.tbank.ru/invest/api/instruments-service-futures) | Partial | Catalogue → expiry and tick. Points alone cannot determine cash value [#179]. |
+| [InstrumentsService/OptionBy](https://developer.tbank.ru/invest/api/instruments-service-option-by) | Adapter | `idType=INSTRUMENT_ID_TYPE_UID` and `id` → `instrument` with matching UID and any requested position UID. See [option terms](../docs/options.md#t-invest-mapping) for required fields and limits. |
 | [InstrumentsService/GetBondCoupons](https://developer.tbank.ru/invest/api/instruments-service-get-bond-coupons) | Matched | `instrumentId`, `from`, `to` → `events[]` with `couponDate`, `couponType` and `payOneBond`. |
+| [InstrumentsService/TradingSchedules](https://developer.tbank.ru/invest/api/instruments-service-trading-schedules) | Partial | Explicit `exchange`, `from` and `to` → the matching `exchanges[].days[]`. The typed adapter preserves venue dates, UTC session bounds and an unavailable missing venue. It rejects malformed, failed or incomplete responses and does not infer order eligibility [#90]. |
 | [MarketDataService/GetOrderBook](https://developer.tbank.ru/invest/api/market-data-service-get-order-book) | Partial | `instrumentId`, `depth` → `asks`, `bids`, `lastPrice`. Legacy `buy` maps to asks and `sell` to bids. Six-place rounding loses smaller ticks [#179]. |
 | [MarketDataService/GetTradingStatus](https://developer.tbank.ru/invest/api/market-data-service-get-trading-status) | Matched | `instrumentId` → `tradingStatus`, `apiTradeAvailableFlag` and market/limit flags. A trading session alone does not grant account permission. |
 | [MarketDataService/GetCandles](https://developer.tbank.ru/invest/api/market-data-service-get-candles) | Partial | `instrumentId`, `from`, `to`, `interval` → `candles[]`. Only 1/5/15 minutes, hour and day exposed. The provider also supports seconds and other intervals [#180]. |
@@ -81,6 +86,18 @@ No live or sandbox requests are required for this review.
 | [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Smoke | `name` → temporary `accountId`. |
 | [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Smoke | `accountId`, `amount` in currency → `balance`. |
 | [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Smoke | Temporary `accountId` → successful empty response. |
+
+## SandboxService contract
+
+Reviewed 2026-12-16 for [#473]. The package inventory above continues to show
+only routes that the current client or its isolated smoke helper actually uses.
+The separate [21-row SandboxService contract](tinvest-sandbox-contract.md) records
+every provider method, message types, public Python and CLI coverage, selected
+host, permissions, side effects, retry policy, owner and offline test. The [1.55 contract artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
+(`ru.tinkoff.piapi:java-sdk-grpc-contract:1.55`) includes all 21 signatures.
+Its `sandbox.proto` SHA-256 is `533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3`.
+Native `CancelSandboxOrders` remains blocked pending the order integration in
+[#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).
 
 ## Bond observations
 
@@ -187,3 +204,4 @@ current REST pages even if an older proto still declares the RPC.
 [#180]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/180
 [#183]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183
 [#283]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/283
+[#473]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/473
