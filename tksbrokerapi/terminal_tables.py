@@ -5,8 +5,8 @@ from fractions import Fraction
 
 from tksbrokerapi._portfolio import NANOS_PER_UNIT as N
 from tksbrokerapi._portfolio import _CashNanos
-from tksbrokerapi.terminal_positions import MISSING as _MISSING
 from tksbrokerapi.terminal_positions import (
+    BREAKDOWNS,
     Allocation,
     Instrument,
     Position,
@@ -14,6 +14,7 @@ from tksbrokerapi.terminal_positions import (
     Row,
     Scoped,
 )
+from tksbrokerapi.terminal_positions import MISSING as _MISSING
 from tksbrokerapi.terminal_positions import Rows as _Rows
 from tksbrokerapi.terminal_positions import Text as _Text
 from tksbrokerapi.terminal_positions import Unit as _Unit
@@ -274,7 +275,9 @@ def _Table(
         cells = []
         for field in fields:
             size, value = sizes[field], values[field]
-            if field in ("Ticker", "Type", "Unit", "Name", "FIGI"):
+            if field == "Ticker" and monitor and value.endswith("*"):
+                cells.append((_Fit(value[:-1], size - 1) + "*").ljust(size))
+            elif field in ("Ticker", "Type", "Unit", "Name", "FIGI"):
                 cells.append(_Fit(value, size).ljust(size))
             else:
                 cells.append(value.rjust(size))
@@ -289,34 +292,135 @@ def _Table(
     return result
 
 
+_TABS = {
+    "type": ("Type", "Тип"), "currency": ("Currency", "Валюта"),
+    "positions": ("Positions", "Позиции"), "company": ("Companies & funds", "Компании и фонды"),
+    "sector": ("Sector", "Сектор"), "country": ("Country", "Страна"),
+}
+_ASSETS = {
+    "share": "Shares", "bond": "Bonds", "currency": "Cash", "etf": "Funds",
+    "futures": "Futures", "option": "Options", "sp": "Structured products",
+}
+_SECTORS = {
+    "financial": ("Financials", "Финансы"), "it": ("Technology", "Технологии"),
+    "energy": ("Energy", "Энергетика"), "materials": ("Materials", "Сырьё"),
+    "telecom": ("Telecom", "Связь"), "industrials": ("Industrials", "Промышленность"),
+    "consumer": ("Consumer", "Потребительский сектор"), "utilities": ("Utilities", "ЖКХ"),
+    "real_estate": ("Real estate", "Недвижимость"), "health_care": ("Health care", "Здравоохранение"),
+    "government": ("Government", "Государство"), "municipal": ("Municipal", "Муниципалитеты"),
+}
+
+
+def _Categories(breakdown: str, width: int, ru: bool) -> str:
+    """Keep the selected category visible in monochrome and on compact screens."""
+
+    tabs = []
+    for key in BREAKDOWNS:
+        title = _TABS[key][ru]
+        if key == "company" and width < 68:
+            title = "Компании" if ru else "Companies"
+        tabs.append(f"[{title}]" if key == breakdown else title)
+    for spaces in (4, 2, 1):
+        switch = (" " * spaces).join(tabs)
+        if len(switch) <= width:
+            return switch.center(width)
+    index = BREAKDOWNS.index(breakdown)
+    return f"←  {tabs[index]}  {index + 1}/{len(tabs)}  →".center(width)
+
+
+def _GroupTitle(key: str, breakdown: str, countries: dict[str, str], ru: bool) -> str:
+    """Translate financial categories while retaining the source names of companies and symbols."""
+
+    if breakdown == "type":
+        return _Label(key, True) if ru else _ASSETS[key]
+    if key == "Cash delta":
+        return "Разница валют" if ru else key
+    if breakdown == "positions":
+        return key
+    if key == "Unknown":
+        return "Нет данных" if ru else key
+    if key == "Cash":
+        return "Деньги" if ru else key
+    if breakdown == "country":
+        name = countries.get(key, "")
+        if key == "RU":
+            name = "Россия" if ru else "Russia"
+        return f"{key}  {name}".rstrip()
+    if breakdown == "sector":
+        return _SECTORS[key][ru] if key in _SECTORS else key.replace("_", " ").capitalize()
+    return key
+
+
+def _Chart(values: list[Fraction], nav: int, width: int) -> list[str]:
+    """Use one zero baseline for shorts and longs, expanding the scale for weights above 100%."""
+
+    if width < 10:
+        return [""] * (len(values) + 1)
+    negative, positive = max(Fraction(), -min(values)), max(Fraction(nav), max(values))
+    count = width - int(bool(negative))
+    left = max(1, min(count - 1, round(count * negative / (negative + positive)))) if negative else 0
+    right = count - left
+    low = _Percent(-negative * 100 / nav, False) if negative else "0%"
+    high = _Percent(positive * 100 / nav, False) if positive > nav else "100%"
+    title = low + high.rjust(width - len(low)) if len(low) + len(high) < width else ""
+    result = [title]
+    for amount in values:
+        loss = round(-amount * left / negative) if amount < 0 else 0
+        gain = round(amount * right / positive) if amount > 0 else 0
+        before = ("█" * loss).rjust(left, "·") + "│" if left else ""
+        result.append(before + ("█" * gain).ljust(right, "·"))
+    return result
+
+
 def _Weights(
     portfolio: Row, rows: list[Position], breakdown: str, width: int, height: int, offset: int, ru: bool,
 ) -> list[str]:
     """Show broker or reconciled position weights using the actual reported NAV denominator."""
 
+    breakdown = "positions" if breakdown == "position" else breakdown
+    if breakdown not in BREAKDOWNS:
+        return [_Label("Allocation unavailable", ru)]
+    tabs = _Categories(breakdown, width, ru)
     groups = Allocation(portfolio, rows, breakdown)
     total = portfolio.get("totalAmountPortfolio")
     nav = _CashNanos(total)
-    title = f"{_Label(breakdown, ru)}   │   {_Label('Total', ru)}  {_Money(total)}"
+    title = f"{_Label('Total', ru)}  {_Money(total)}"
+    if len(title) > width:
+        return [tabs, _Label("Enlarge terminal", ru)]
     if not groups or not nav:
-        return [title, _Label("Allocation unavailable", ru)]
+        return [tabs, title, "─" * width, _Label("Allocation unavailable", ru),
+                "Проверьте оценки, курсы валют и НКД." if ru else "Check valuations, FX rates and accrued interest."]
     groups = dict(sorted(groups.items(), key=lambda pair: pair[1], reverse=True))
-    names = [_Label(key, ru) if breakdown == "type" else
-             "Разница валют" if key == "Cash delta" and ru else key for key in groups]
-    size = min(max(map(len, names)), max(10, width // 3))
-    values = [_Number(value) + " " + _Unit(total) for value in groups.values()]
-    amounts = max(map(len, values))
+    countries = {r.country: r.country_name for r in rows if r.country_name != _MISSING}
+    names = [_GroupTitle(key, breakdown, countries, ru) for key in groups]
+    values = [_Number(value) for value in groups.values()]
     weights = [_Percent(value * 100 / nav, False) for value in groups.values()]
-    pct = max(map(len, weights))
-    bar = width - size - amounts - pct - 6
-    if bar < 0:
-        return [title, _Label("Enlarge terminal", ru)]
-    result = [title, "─" * width]
-    for name, value, weight, amount in zip(names, values, weights, groups.values(), strict=True):
-        length = max(0, min(bar, round(bar * amount / nav)))
-        result.append(f"{_Fit(name, size):<{size}}  {value:>{amounts}}  {weight:>{pct}}  " + "█" * length)
-    start = min(offset, max(0, len(result) - height))
-    return result[:2] + result[2 + start:]
+    name_header = _TABS[breakdown][ru]
+    amount_header = ("Сумма" if ru else "Value") + ", " + _Unit(total)
+    pct_header = "Доля" if ru else "Weight"
+    amounts = max(len(amount_header), max(map(len, values)))
+    pct = max(len(pct_header), max(map(len, weights)))
+    room = width - amounts - pct - 6
+    if room < len(name_header):
+        return [tabs, title, _Label("Enlarge terminal", ru)]
+    size = min(max(len(name_header), max(map(len, names)), 12), width // 3, room)
+    bars = _Chart(list(groups.values()), nav, room - size)
+    count = max(1, height - 4)
+    start = min(offset, max(0, len(groups) - count))
+    end = min(start + count, len(groups))
+    pages = f"{start + 1}–{end} / {len(groups)}"
+    delta = groups.get("Cash delta")
+    if delta:
+        note = f"  │  Δ FX {_Number(delta, True)} {_Unit(total)}"
+        if len(title + note + pages) < width:
+            title += note
+    if len(title + pages) < width:
+        title += pages.rjust(width - len(title))
+    result = [tabs, title, "─" * width,
+              f"{name_header:<{size}}  {amount_header:>{amounts}}  {pct_header:>{pct}}  {bars[0]}"]
+    for i in range(start, end):
+        result.append(f"{_Fit(names[i], size):<{size}}  {values[i]:>{amounts}}  {weights[i]:>{pct}}  {bars[i + 1]}")
+    return result
 
 
 def _Frame(lines: list[str], width: int, view: str, ru: bool) -> tuple[str, ...]:
@@ -324,7 +428,7 @@ def _Frame(lines: list[str], width: int, view: str, ru: bool) -> tuple[str, ...]
 
     hint = " ↑ ↓  " + _Label("Ticker", ru) + " "
     if view == "allocation":
-        hint = " ↑ ↓ "
+        hint = " ← →  Категория   ·   ↑ ↓  Прокрутка " if ru else " ← →  Category   ·   ↑ ↓  Scroll "
     elif view != "depth":
         hint += "  ·   Enter  " + _Label("Depth", ru) + " "
     top = "┌" + "─" * (width + 2) + "┐"

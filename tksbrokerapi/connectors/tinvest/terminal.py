@@ -26,6 +26,9 @@ _ROUTES = {
     *_TRADING_READS, "InstrumentsService/FindInstrument", "InstrumentsService/GetInstrumentBy",
     "InstrumentsService/BondBy", "MarketDataService/GetCandles", "InstrumentsService/GetBondCoupons",
     "StopOrdersService/GetStopOrders",
+    "UsersService/GetInfo", "UsersService/GetUserTariff", "UsersService/GetMarginAttributes",
+    "UsersService/GetAccountValues", "InstrumentsService/ShareBy", "InstrumentsService/EtfBy",
+    "InstrumentsService/CurrencyBy", "InstrumentsService/GetAssetBy",
     ACCOUNTS_ROUTE, "OperationsService/GetPortfolio", "OrdersService/GetOrders",
     "OperationsService/GetOperationsByCursor", "MarketDataService/GetLastPrices", "MarketDataService/GetOrderBook",
 }
@@ -50,6 +53,7 @@ class ReadOnlyMarket:
         self._mode = mode
         self._host = _SANDBOX if mode == "sandbox" else _HOST
         self.directory: AccountDirectory | None = None
+        self.account_fields: Row = {}
         self._account = account_id
         self._headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
         self._tls = ssl.create_default_context(cafile=certifi.where())
@@ -65,7 +69,7 @@ class ReadOnlyMarket:
 
     @property
     def account_id(self) -> str:
-        """Return the pinned ID for request binding, never for presentation."""
+        """Return the pinned ID for binding. Only the opt-in account view may reveal it."""
 
         return self._account
 
@@ -103,6 +107,7 @@ class ReadOnlyMarket:
         """Pin the environment, access and account on first and subsequent reads."""
 
         self._verified = False
+        self.account_fields = {}
         raw = self._Read(ACCOUNTS_ROUTE, {"status": "ACCOUNT_STATUS_ALL"})
         try:
             environment = Environment.SANDBOX if self.mode == "sandbox" else Environment.LIVE
@@ -122,9 +127,58 @@ class ReadOnlyMarket:
         expected = AccountAccess.READ_ONLY if self.mode == "readonly" else AccountAccess.FULL
         if not entry.is_open or entry.account.account_id != self._account or entry.access is not expected:
             raise ScopeError
+        selected = next(row for row in raw["accounts"] if row["id"] == self._account)
+        self.account_fields = {key: selected.get(key) for key in ("name", "type", "openedDate", "closedDate")}
         self.directory = directory
         self._verified = True
         return directory
+
+    def AccountDetails(self, section: str) -> Row:
+        """Fetch optional details for this profile without retaining user IDs or other accounts."""
+
+        if section == "info":
+            info = self._Read("UsersService/GetInfo", {})
+            return {k: info.get(k) for k in ("premStatus", "qualStatus", "tariff", "qualifiedForWorkWith")}
+        if section == "limits":
+            result = self._Read("UsersService/GetUserTariff", {})
+            return {k: result.get(k) for k in ("unaryLimits", "streamLimits")}
+        if section == "margin":
+            result = self._Read("UsersService/GetMarginAttributes", {"accountId": self._account})
+            if result.get("accountId", self._account) != self._account:
+                raise ValueError
+            return result
+        if section == "fees":
+            params = {"accounts": [self._account], "values": [
+                "ACCOUNT_VALUE_MARGIN_FEE", "ACCOUNT_VALUE_AMOUNT_WITHOUT_EXTRA_FEE",
+            ]}
+            accounts = self._Read("UsersService/GetAccountValues", params)["accounts"]
+            if len(accounts) != 1 or accounts[0]["accountId"] != self._account:
+                raise ValueError
+            return {row["name"]: row["value"] for row in accounts[0]["values"]}
+        raise ValueError
+
+    def AllocationDetails(self, instrument: Row) -> Row:
+        """Read type-specific grouping fields lazily. Do not mix in other instruments' terms."""
+
+        kind = instrument.get("instrumentType", "")
+        if kind == "bond":
+            asset_id = instrument.get("assetUid")
+            if not asset_id:
+                return {}
+            asset = self._Read("InstrumentsService/GetAssetBy", {"id": asset_id})["asset"]
+            if asset.get("uid") != asset_id:
+                raise ValueError
+            return {"issuerName": asset["security"]["bond"].get("borrowName")}
+        route = {"share": "ShareBy", "etf": "EtfBy", "currency": "CurrencyBy"}.get(kind)
+        if not route:
+            return {}
+        uid = instrument["uid"]
+        params = {"idType": "INSTRUMENT_ID_TYPE_UID", "id": uid}
+        item = self._Read("InstrumentsService/" + route, params)["instrument"]
+        if item.get("uid") != uid:
+            raise ValueError
+        fields = ("sector", "countryOfRisk", "countryOfRiskName", "nominal")
+        return {key: item[key] for key in fields if item.get(key)}
 
     def Portfolio(self) -> Row:
         """Check the account echo before publishing any positions."""
@@ -203,6 +257,8 @@ class ReadOnlyMarket:
             if bond.get("uid") != uid:
                 raise ValueError
             item = {**item, **bond, "instrumentType": "bond"}
+        if item.get("instrumentType") in ("share", "etf"):
+            item = {**item, "companyName": item.get("name")}
         return item
 
     def Find(self, text: str) -> list[Row]:

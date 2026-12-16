@@ -18,9 +18,11 @@ from tksbrokerapi.connectors.tinvest.terminal import (
     Row,
     ScopeError,
 )
-from tksbrokerapi.terminal_catalogue import Activity, Box, Calendar, Search
+from tksbrokerapi.terminal_account import PAGES, Account
+from tksbrokerapi.terminal_catalogue import Activity, Calendar, Search
+from tksbrokerapi.terminal_positions import BREAKDOWNS, Allocation, Positions
 from tksbrokerapi.terminal_positions import Text as _Text
-from tksbrokerapi.terminal_tables import OrderedRows, RenderTable, _Money
+from tksbrokerapi.terminal_tables import OrderedRows, RenderTable
 
 _ACTIVITY = ("orders", "stops", "history")
 _ERRORS = (OSError, HTTPException, LookupError, TypeError, ValueError, AttributeError)
@@ -69,7 +71,13 @@ class LiveSession:
         self._group = self._figi = False
         self._sort = ""
         self._breakdown = "type"
-        self._offset.update(calendar=0, allocation=0, search=0)
+        self._allocation_capacity = 1
+        self._offset.update(calendar=0, allocation=0, search=0, account=0)
+        self._account_page = "summary"
+        self._account_data: dict[str, Row | None] = {}
+        self._last_account_row = 0
+        self._reveal_until = 0.0
+        self._classified: set[str] = set()
         self._instruments: dict[str, Row] = {}
         self._daily: dict[str, Row] = {}
         self._coupons: dict[str, list[Row]] = {}
@@ -84,6 +92,10 @@ class LiveSession:
         self._reviewed = False
         self._shown: dict[str, tuple[Row, ...]] = {}
         self._trade_error = False
+        self._at: dict[str, datetime] = {}
+        self._report: Any = None
+        self._report_name = ""
+        self._writer: Thread | None = None
 
     def Start(self) -> None:
         """Start the single reader after the UI has bound the verified account."""
@@ -99,13 +111,17 @@ class LiveSession:
             self._worker.join(timeout=6)
         if self._dispatch is not None:
             self._dispatch.join()
+        if self._writer:
+            self._writer.join()
+        self._report = None
 
     def Commands(self) -> tuple[str, ...]:
         """Offer catalogue and display commands without recording free text in history."""
 
         with self._lock:
-            return ("refresh", "pause", "resume", "group", "figi", "sort", "find", "fav", "unfav", "stops",
-                    "allocation type", "allocation currency", "allocation positions",
+            return ("snapshot", "export", "refresh", "pause", "resume", "group", "figi", "sort", "find", "fav", "unfav", "stops",
+                    "account id", *(f"account {page}" for page in PAGES),
+                    *(f"allocation {key}" for key in BREAKDOWNS),
                     *(f"sort {key}" for key in ("ticker", "name", "type", "qty", "price", "value", "pnl", "pct")),
                     *(f"depth {key.lower()}" for key in self._symbols))
 
@@ -123,6 +139,8 @@ class LiveSession:
                 self._trade.Handle("clear", symbol="", instrument={}, book={})
             if self._executor is not None:
                 self._executor.Invalidate()
+        if view == "account":
+            self._reveal_until = 0.0
         if view == "orders":
             self._stops = False
 
@@ -147,17 +165,27 @@ class LiveSession:
         elif name not in self._symbols and len(self._symbols) >= 30:
             self._notice = self._Say("30 subscriptions. Remove a favorite first.", "Лимит 30. Удалите инструмент.")
         else:
-            if name not in _Symbols(self._portfolio):
+            held = name in _Symbols(self._portfolio)
+            if not held:
                 self._favorites[name] = uid
             self._symbols[name] = uid
             self._Select(name)
-            self._notice = self._Say("Watching ", "В мониторе ") + name
+            self._notice = (self._Say("Already held · ", "Уже в портфеле · ") if held else
+                            self._Say("★ Added · ", "★ Добавлено · ")) + name
 
     def _Move(self, view: str, step: int) -> None:
         if view in self._offset:
-            size = {"search": len(self._found), "calendar": len(self._Events()),
-                    "allocation": len(self._portfolio.get("positions", ())) + 1}.get(view, len(self._activity.get(view, [])))
-            self._offset[view] = max(0, min(self._offset[view] + step, size - 1))
+            if view == "allocation":
+                rows = Positions(view, self._portfolio, self._symbols, self._prices, self._instruments, self._group, self._sort)
+                groups = Allocation(self._portfolio, rows, self._breakdown)
+                last = max(0, len(groups or {}) - self._allocation_capacity)
+            elif view == "calendar":
+                last = len(self._Events()) - 1
+            elif view == "account":
+                last = self._last_account_row
+            else:
+                last = len(self._found if view == "search" else self._activity.get(view, [])) - 1
+            self._offset[view] = max(0, min(min(self._offset[view], last) + step, last))
         elif view in ("depth", "overview", "monitor"):
             order = OrderedRows("overview" if view == "overview" else "monitor", portfolio=self._portfolio,
                                 symbols=self._symbols, instruments=self._instruments, prices=self._prices,
@@ -174,6 +202,20 @@ class LiveSession:
         value = value.strip()
         with self._lock:
             self._notice = ""
+            if verb in ("snapshot", "export"):
+                self._Export(view, verb, value)
+                return None
+            if view == "account" and key in ("left", "right"):
+                verb, value = "account", PAGES[(PAGES.index(self._account_page) + (1 if key == "right" else -1)) % len(PAGES)]
+            elif view == "allocation" and key in ("left", "right"):
+                value = BREAKDOWNS[(BREAKDOWNS.index(self._breakdown) + (1 if key == "right" else -1)) % len(BREAKDOWNS)]
+                verb = "allocation"
+            if verb == "account" and value in (*PAGES, "id"):
+                now = monotonic()
+                self._reveal_until = now + 15 if value == "id" and now >= self._reveal_until else 0
+                self._account_page = "summary" if value == "id" else value
+                self._offset["account"] = 0
+                return "account"
             if key in ("up", "down"):
                 self._Move("stops" if self._stops and view == "orders" else view, 1 if key == "down" else -1)
             elif key == "enter" and view == "search" and self._found:
@@ -195,7 +237,7 @@ class LiveSession:
             elif verb == "sort" and value.removeprefix("-") in ("ticker", "name", "type", "qty", "price", "value",
                                                               "pnl", "pct", ""):
                 self._sort = value if not value or value != self._sort else "-" + value.lstrip("-")
-            elif verb == "allocation" and value in ("type", "currency", "positions"):
+            elif verb == "allocation" and value in BREAKDOWNS:
                 self._breakdown = value
                 self._offset["allocation"] = 0
                 return "allocation"
@@ -210,13 +252,19 @@ class LiveSession:
                 return "search" if verb in ("find", "search") else "monitor"
             elif verb == "unfav":
                 ticker = value.upper() or self._symbol
-                self._favorites.pop(ticker, None)
-                if ticker not in _Symbols(self._portfolio):
+                if ticker in _Symbols(self._portfolio):
+                    self._notice = self._Say("Holding · always shown", "Позиция в портфеле · видна всегда")
+                elif ticker in self._favorites:
+                    del self._favorites[ticker]
                     self._symbols.pop(ticker, None)
                     if ticker == self._symbol:
                         self._Select(next(iter(self._symbols), ""))
+                    self._notice = self._Say("Removed · ", "Удалено · ") + ticker
+                else:
+                    self._notice = self._Say("No such favorite", "Нет в избранном")
                 return "monitor"
             elif key == "pause":
+                self._reveal_until = 0.0
                 self.Leave("trade")
                 self._paused = True
             elif key == "resume":
@@ -232,6 +280,71 @@ class LiveSession:
                 self._notice = self._Say("Check command arguments. F1 for help.", "Проверьте параметры. F1 — помощь.")
         return None
 
+    def _Capture(self, view: str) -> None:
+        """Freeze authorized source rows once. Retire the last snapshot on any unsuccessful selection."""
+
+        from tksbrokerapi.terminal_snapshot import ActivityRows, Holdings, Payments
+
+        self._report = None
+        self._report_name = ""
+        if self._failed:
+            raise ValueError
+        reports = import_module("tksbrokerapi.terminal_reports")
+        view = "stops" if self._stops and view == "orders" else view
+        observed = self._at["overview"]
+        if view in ("overview", "allocation"):
+            name = "positions" if view == "overview" else "allocation"
+            data = Holdings(self._portfolio, self._instruments, self._symbols, self._group, self._sort,
+                            self._breakdown if view == "allocation" else "")
+        elif view == "calendar" and not self._WaitingCoupons():
+            name = "calendar"
+            data = Payments(self._Events())
+        elif view in _ACTIVITY:
+            name = "operations" if view == "history" else "orders"
+            observed = self._at[view]
+            data = ActivityRows(view, self._activity[view])
+        else:
+            raise ValueError
+        self._report = reports.ReportPanel.Capture(name, data, observed_at=observed)
+        self._report_name = f"{view} {observed:%H:%M:%S} UTC"
+
+    def _Export(self, view: str, verb: str, value: str) -> None:
+        """Export the frozen data outside the UI thread, never the active connection."""
+
+        if self._writer and self._writer.is_alive():
+            self._notice = self._Say("Saving…", "Идёт запись…")
+            return
+        if verb == "snapshot":
+            try:
+                self._Capture(view)
+            except (*_ERRORS, ImportError):
+                self._notice = self._Say("No report available for this view", "Отчёт недоступен для этой вкладки")
+                return
+            self._notice = self._Say("Frozen · ", "Снимок · ") + self._report_name + "   →   export out.json"
+            return
+        report = self._report
+        if report is None or self._failed:
+            self._notice = self._Say("Use snapshot first", "Сначала выполните snapshot")
+            return
+        if not value:
+            self._notice = self._report_name + "  ·  export out.json   .md .csv .xlsx .xml .yaml .html .txt"
+            return
+        self._notice = self._Say("Saving…", "Идёт запись…")
+
+        def Write() -> None:
+            try:
+                report.Save(value)
+                message = self._Say("Saved · ", "Сохранено · ") + self._report_name
+            except FileExistsError:
+                message = self._Say("File exists. Use another name.", "Файл уже есть. Выберите другое имя.")
+            except Exception:  # noqa: BLE001 - never disclose a private destination or report in diagnostics
+                message = self._Say("Check destination and format", "Проверьте путь и формат")
+            with self._lock:
+                self._notice = message
+
+        self._writer = Thread(target=Write, name="tks-export", daemon=False)
+        self._writer.start()
+
     def _Events(self) -> list[Row]:
         """Include known coupon amounts and identify maturity separately from redemption value."""
 
@@ -243,12 +356,12 @@ class LiveSession:
             uid = row.get("instrumentUid", "")
             symbol = _Text(row.get("ticker"))
             for entry in self._coupons.get(uid, []):
-                events.append({"date": entry.get("couponDate", ""), "symbol": symbol, "amount": entry.get("payOneBond")})
+                events.append({"uid": uid, "date": entry.get("couponDate", ""), "symbol": symbol, "amount": entry.get("payOneBond")})
             info = self._instruments.get(uid, {})
             if stamp := info.get("maturityDate"):
                 with suppress(ValueError, TypeError):
                     if now <= datetime.fromisoformat(stamp) <= now + timedelta(days=365):
-                        events.append({"date": stamp, "symbol": symbol, "maturity": True,
+                        events.append({"uid": uid, "date": stamp, "symbol": symbol, "maturity": True,
                                        "amount": None if info.get("amortizationFlag") else info.get("nominal")})
         return sorted(events, key=lambda x: x["date"])
 
@@ -339,28 +452,13 @@ class LiveSession:
                             book=self._books.get(uid, {}), lang=self._lang)
         return (heading, "─" * width, *rows)[:height]
 
-    def _Account(self, width: int, height: int) -> tuple[str, ...]:
-        directory = self.market.directory
-        if not directory:
-            return ()
-        entry = directory.entries[0]
-        suffix = entry.account.account_id[-3:] if len(entry.account.account_id) > 3 else ""
-        values = [
-            f"T-Invest   ·   {directory.environment.name}   ·   {entry.access.value}",
-            self._Say("Account", "Счёт") + "    ***" + (suffix if suffix.isalnum() else ""),
-            self._Say("Status     Open", "Статус    Открыт"),
-            self._Say("Portfolio  ", "Портфель  ") + _Money(self._portfolio.get("totalAmountPortfolio")),
-            self._Say("Cash       ", "Валюта    ") + _Money(self._portfolio.get("totalAmountCurrencies")),
-            self._Say("Positions  ", "Позиций   ") + str(len(self._portfolio.get("positions", ()))),
-            self._Say("mode   Change account profile", "mode   Сменить профиль счёта"),
-        ]
-        return Box(values, width, height)
-
     def Frame(self, view: str, width: int, height: int) -> tuple[str, tuple[str, ...]]:
         """Take one coherent frame without waiting on the network."""
 
         with self._lock:
             view = "stops" if self._stops and view == "orders" else view
+            if view != "account" or self._failed:
+                self._reveal_until = 0
             self._view = view
             ru = self._lang == "ru"
             if self._failed:
@@ -383,7 +481,12 @@ class LiveSession:
             if view == "trade":
                 return info, self._OrderFrame(width, height)
             if view == "account":
-                return info, self._Account(width, height)
+                lines, self._last_account_row = Account(
+                    self.market, self._portfolio, self._account_data, self._account_page,
+                    self._reveal_until - now, self._offset["account"], width, height, ru, self._local,
+                )
+                self._offset["account"] = min(self._last_account_row, self._offset["account"])
+                return info, lines
             if view == "search":
                 return info, Search(self._found, self._offset[view], width, height, ru)
             if view == "calendar":
@@ -400,6 +503,8 @@ class LiveSession:
             if not self._symbols and view in ("depth", "monitor"):
                 return info, (self._Say("No symbols. Try find TICKER.", "Нет бумаг. Введите find ТИКЕР."),)
             book = self._books.get(self._symbols.get(self._symbol, ""), {})
+            if view == "allocation":
+                self._allocation_capacity = max(1, height - 4 - (2 if width >= 60 and height >= 10 else 0))
             rows = RenderTable(view, width, height, portfolio=self._portfolio, prices=self._prices, book=book,
                                symbol=self._symbol, symbols=self._symbols, offset=self._offset.get(view, 0),
                                lang=self._lang, local=self._local, instruments=self._instruments, daily=self._daily,
@@ -424,6 +529,11 @@ class LiveSession:
             details = [uid for uid in uids if uid and uid not in self._instruments
                        and now - self._observed.get("lookup:" + uid, -120) >= 60]
             days = [uid for uid in self._symbols.values() if now - self._observed.get("day:" + uid, -120) >= 60]
+            pages = {"summary": ("info",), "access": ("info",), "margin": ("margin", "fees"), "limits": ("limits",)}
+            wanted = pages[self._account_page] if self._view == "account" else ()
+            account_key = next((name for name in wanted if now - self._observed.get("account:" + name, -120) >= 60), "")
+            categories = [uid for uid in uids if uid in self._instruments and uid not in self._classified
+                          and now - self._observed.get("classify:" + uid, -120) >= 60] if self._view == "allocation" else []
         key = ""
         try:
             if query:
@@ -443,6 +553,14 @@ class LiveSession:
                         self._Favorite(exact[0])
                     elif verb in ("fav", "depth") and found:
                         self._notice = self._Say("Select venue: 8 → ↑ ↓ → Enter", "Выберите площадку: 8 → ↑ ↓ → Enter")
+            elif account_key:
+                try:
+                    details_response = self.market.AccountDetails(account_key)
+                except (*_ERRORS, ScopeError):
+                    details_response = None
+                with self._lock:
+                    self._account_data[account_key] = details_response
+                    self._observed["account:" + account_key] = monotonic()
             elif waiting and now - self._observed.get("coupons:" + waiting[0], -120) > 60:
                 key = "coupons:" + waiting[0]
                 payments = self.market.Coupons(waiting[0])
@@ -453,6 +571,16 @@ class LiveSession:
                 instrument = self.market.Instrument(details[0])
                 with self._lock:
                     self._instruments[details[0]] = instrument
+            elif categories:
+                uid = categories[0]
+                key = "classify:" + uid
+                try:
+                    extra = self.market.AllocationDetails(self._instruments[uid])
+                except ScopeError:
+                    extra = {}
+                with self._lock:
+                    self._instruments[uid] = {**self._instruments[uid], **extra}
+                    self._classified.add(uid)
             elif days and self._view == "monitor":
                 key = "day:" + days[0]
                 daily = self.market.Daily(days[0])
@@ -536,6 +664,7 @@ class LiveSession:
                         if self._symbol not in symbols:
                             self._Select(next(iter(symbols), ""))
                         self._observed["overview"] = monotonic()
+                        self._at["overview"] = datetime.now(UTC)
                     next_account = now + 60
                     next_poll = 0
                 if now >= next_aux:
@@ -564,6 +693,7 @@ class LiveSession:
                         if not self._paused:
                             self._activity[view] = data
                             self._observed[view] = monotonic()
+                            self._at[view] = datetime.now(UTC)
                             self._offset[view] = 0
                 if not ids or self._stop.is_set() or self._paused:
                     self._stop.wait(0.25)
@@ -678,7 +808,7 @@ def RunLive(*, profile: Any = None, lang: str = "en") -> int:
         source.Start()
         result = screen.RunScreen(workspace)
         if workspace.switch_profile:
-            return 76 if workspace.language == "ru" else 75
+            return (77 if workspace.replace_token else 75) + int(workspace.language == "ru")
         if result is not None:
             return int(result)
         print("An interactive VT terminal is required.", file=sys.stderr)

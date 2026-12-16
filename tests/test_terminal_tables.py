@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from tksbrokerapi.terminal_positions import BREAKDOWNS, Allocation, Positions
 from tksbrokerapi.terminal_tables import OrderedRows, RenderTable
 
 
@@ -113,3 +114,62 @@ def test_QuotesAndDepth() -> None:
     assert "11700 RUB" in "\n".join(RenderTable("depth", 80, 12, **source))
     instrument["instrumentType"] = "futures"  # Points are not a cash price.
     assert "11700 RUB" not in "\n".join(RenderTable("depth", 80, 12, **source))
+
+
+def test_AllocationDimensions() -> None:
+    """Reconcile the same source exactly once across six tabs, including cash and missing metadata."""
+
+    def Holding(key: str, kind: str, price: int) -> dict[str, Any]:
+        """One unit, already priced in RUB. USD is worth 90 RUB."""
+
+        return {"ticker": key, "instrumentUid": key, "instrumentType": kind,
+                "currentPrice": _Wire(price), "quantity": _Wire(1)}
+
+    portfolio = {
+        "positions": [Holding("RUB", "currency", 1), Holding("USD", "currency", 90),
+                      Holding("AAA", "share", 200), dict(Holding("BBB", "bond", 50), currentNkd=_Wire(5)),
+                      Holding("CCC", "etf", 54)],
+        "totalAmountPortfolio": _Wire(400, 1), "totalAmountCurrencies": _Wire(91, 1),
+        "totalAmountBonds": _Wire(55), "totalAmountShares": _Wire(200), "totalAmountEtf": _Wire(54),
+    }
+    instruments = {
+        "USD": {"countryOfRisk": "US", "nominal": _Wire(1, currency="usd")},
+        "AAA": {"companyName": "Fuel", "sector": "energy", "countryOfRisk": "RU"},
+        "BBB": {"issuerName": "Fuel", "sector": "Energy", "countryOfRisk": "ru", "name": "Bond 10"},
+        "CCC": {"uid": "other", "sector": "energy", "companyName": "Fuel"},  # Foreign metadata must be ignored.
+    }
+    source: dict[str, Any] = dict(portfolio=portfolio, instruments=instruments, prices={}, book={}, symbol="", symbols={})
+    rows = Positions("allocation", portfolio, {}, {}, instruments, False, "")
+    for mode in BREAKDOWNS:
+        groups = Allocation(portfolio, rows, mode)
+        assert sum(groups.values()) == 400_000_000_001
+        if mode != "type":
+            assert groups["Cash delta"] == 1
+        for width, lang in ((80, "en"), (132, "ru")):
+            frame = RenderTable("allocation", width, 16, lang=lang, breakdown=mode, **source)
+            assert all(len(line) == width for line in frame)
+            assert "█" in "".join(frame) and "← →" in frame[-1]
+    assert Allocation(portfolio, rows, "currency")["USD"] == 90_000_000_000
+    assert Allocation(portfolio, rows, "company")["Fuel"] == 255_000_000_000
+    assert Allocation(portfolio, rows, "country")["RU"] == 256_000_000_000
+    assert Allocation(portfolio, rows, "sector")["Unknown"] == 54_000_000_000
+    ru = "\n".join(RenderTable("allocation", 80, 14, breakdown="company", lang="ru", **source))
+    assert "Компании и фонды" in ru and "63.75%" in ru and "Нет данных" in ru and "Разница валют" in ru
+
+    # A missing non-cash amount cannot be assigned to the FX difference.
+    portfolio["totalAmountShares"] = _Wire(201)
+    assert not Allocation(portfolio, rows, "sector")
+
+
+def test_AllocationScroll() -> None:
+    """Retain the scale and signed values on a scrolled tab and preserve long favorite markers."""
+
+    positions = [{"ticker": f"T{index}", "instrumentUid": str(index), "instrumentType": "share",
+                  "currentPrice": _Wire(10), "quantity": _Wire(-1 if index == 9 else 1)} for index in range(10)]
+    source: dict[str, Any] = dict(
+        portfolio={"positions": positions, "totalAmountShares": _Wire(80), "totalAmountPortfolio": _Wire(80)},
+        prices={}, book={}, symbol="", symbols={"VERYLONGWATCHLISTSYMBOL": "favorite"},
+    )
+    screen = "\n".join(RenderTable("allocation", 80, 10, offset=100, breakdown="positions", **source))
+    assert "T9" in screen and "-12.50%" in screen and "7–10 / 10" in screen
+    assert "…*" in "\n".join(RenderTable("monitor", 60, 10, **source))

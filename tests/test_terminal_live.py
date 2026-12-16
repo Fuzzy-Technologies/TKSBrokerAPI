@@ -6,6 +6,23 @@ import pytest
 
 from tksbrokerapi.connectors.tinvest.terminal import ReadOnlyMarket, ScopeError
 from tksbrokerapi.terminal_live import LiveSession, _Symbols
+from tksbrokerapi.terminal_snapshot import Holdings
+
+
+def test_snapshot_classification() -> None:
+    """Keep the selected sector and reserved lots when exporting from a narrow screen."""
+
+    price = {"units": "125", "nano": 0, "currency": "rub"}
+    portfolio = {"totalAmountPortfolio": price, "totalAmountShares": price, "positions": [
+        {"instrumentUid": "one", "ticker": "AAA", "instrumentType": "share", "blockedLots": "1",
+         "quantity": {"units": "1", "nano": 0}, "currentPrice": price},
+    ]}
+    instruments = {"one": {"uid": "one", "sector": "energy", "figi": "SYNTHETIC"}}
+    symbols = {"AAA": "one"}
+    allocation = Holdings(portfolio, instruments, symbols, False, "", "sector")
+    assert allocation["rows"] == [{"group": "energy", "amount": 125, "currency": "RUB", "weight_percent": 100}]
+    holding = Holdings(portfolio, instruments, symbols, False, "")["rows"][0]
+    assert (holding["figi"], holding["blocked_lots"], holding["price"]) == ("SYNTHETIC", "1", 125)
 
 
 def test_scope(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,3 +97,70 @@ def test_favorite_venue(monkeypatch: pytest.MonkeyPatch) -> None:
     assert live._favorites == {"AAA": "a"}
     live.Handle("monitor", "unfav aaa")
     assert not live._favorites and not live._symbols
+
+
+def test_private_details(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only show the pinned number on request. Do not fetch a profile on every repaint."""
+
+    now = [30.0]
+    monkeypatch.setattr("tksbrokerapi.terminal_live.monotonic", lambda: now[0])
+    market = ReadOnlyMarket("test-only", "12340001")
+    calls = []
+
+    def Read(route: str, body: dict[str, Any]) -> dict[str, Any]:
+        calls.append(route)
+        if route.endswith("/GetAccounts"):
+            return {"accounts": [{"id": "12340001", "name": "Fixture 12340001", "type": "ACCOUNT_TYPE_TINKOFF",
+                                  "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY"}]}
+        if route.endswith("/GetInfo"):
+            return {"tariff": "Individual", "userId": "private-user", "premStatus": False}
+        if route.endswith("/GetAccountValues"):
+            assert body["accounts"] == ["12340001"]
+            return {"accounts": [{"accountId": "another", "values": []}]}
+        raise ValueError
+
+    monkeypatch.setattr(market, "_Read", Read)
+    market.Verify()
+    live = LiveSession(market)
+
+    def Render() -> str:
+        return "\n".join(live.Frame("account", 74, 14)[1])
+
+    assert "12340001" not in Render()
+    live._Enrich()
+    assert "Individual" in Render() and "private-user" not in Render()
+    live._Enrich()
+    assert len(calls) == 2
+    live.Handle("account", "account id")
+    assert Render().count("12340001") == 1
+    now[0] += 15
+    assert "12340001" not in Render()
+    live.Handle("account", "account id")
+    live.Leave("account")
+    assert "12340001" not in Render()
+    live.Handle("account", "left")
+    assert "[API limits]" in Render()
+    live.Handle("account", "left")
+    live._Enrich()
+    live._Enrich()
+    assert "[Margin]" in Render() and "Unavailable" in Render() and not live._failed
+    assert live._account_data["fees"] is None
+
+
+def test_cycle_and_holdings() -> None:
+    """An owned ticker is pinned even when the operator removes a watchlist-only instrument."""
+
+    session = LiveSession(ReadOnlyMarket("test-only", "12340001"))
+    session._portfolio = {"positions": [{"ticker": "AAA", "instrumentUid": "1"}]}
+    session._symbols = {"AAA": "1"}
+    session._symbol = "AAA"
+    session.Handle("monitor", "unfav")
+    assert session._symbols == {"AAA": "1"}
+    session._Favorite({"ticker": "BBB", "uid": "2"})
+    session.Handle("monitor", "unfav")
+    assert session._symbols == {"AAA": "1"} and session._symbol == "AAA"
+    for category in ("currency", "positions", "company", "sector", "country", "type"):
+        session.Handle("allocation", "right")
+        assert session._breakdown == category
+    session.Handle("allocation", "left")
+    assert session._breakdown == "country"

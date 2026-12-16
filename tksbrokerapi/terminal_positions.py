@@ -14,6 +14,7 @@ TYPES = {
     "currency": "Currencies", "share": "Shares", "bond": "Bonds", "etf": "Etf",
     "futures": "Futures", "option": "Options", "sp": "Sp",
 }
+BREAKDOWNS = ("type", "currency", "positions", "company", "sector", "country")
 
 
 def Text(value: object) -> str:
@@ -69,6 +70,20 @@ class Position:
     value: Fraction | None
     denomination: str
     favorite: bool
+    issuer: str = MISSING
+    issuer_uid: str = MISSING
+    sector: str = MISSING
+    country: str = MISSING
+    country_name: str = MISSING
+
+
+def _Country(info: Row, ruble: bool) -> str:
+    """Keep the same country-of-risk dimension as Overview, including the ruble cash fallback."""
+
+    code = Text(info.get("countryOfRisk")).upper()
+    if ruble and code == MISSING:
+        return "RU"
+    return code if len(code) == 2 and code.isascii() and code.isalpha() else MISSING
 
 
 def _Position(ticker: str, uid: str, info: Row, item: Row, quote: Row | None) -> Position:
@@ -101,9 +116,15 @@ def _Position(ticker: str, uid: str, info: Row, item: Row, quote: Row | None) ->
     if quote is not None:
         price = _CashNanos(quote.get("price"))
         unit = "points" if kind in ("bond", "futures") else Unit(quote.get("price")) or unit or Unit(info) or "quote"
+    issuer = info.get("issuer")
+    issuer_info = issuer if isinstance(issuer, dict) else {}
+    issuer_name = info.get("issuerName") or info.get("companyName") or issuer_info.get("name")
     return Position(
         ticker, uid, kind, Text(info.get("name") or item.get("name")), Text(info.get("figi") or item.get("figi")),
         unit, qty, price, pnl, pct, value, denomination, not item,
+        Text(issuer_name).strip(), Text(info.get("issuerUid") or issuer_info.get("uid")),
+        Text(info.get("sector")).strip().lower(), _Country(info, kind == "currency" and denomination == "RUB"),
+        Text(info.get("countryOfRiskName")),
     )
 
 
@@ -138,6 +159,43 @@ def Positions(
     return positions
 
 
+def _Issuers(rows: list[Position]) -> dict[str, str]:
+    """Group issues by explicit issuer UID, distinguishing equal names without printing identifiers."""
+
+    names: dict[str, str] = {}
+    for row in rows:
+        if row.issuer != MISSING and row.issuer_uid != MISSING:
+            names.setdefault(row.issuer_uid, row.issuer)
+    labels = {}
+    used = {row.issuer for row in rows if row.issuer_uid == MISSING}
+    for uid, name in sorted(names.items()):
+        label = name
+        index = 1
+        while label in used:
+            index += 1
+            label = f"{name} ({index})"
+        used.add(label)
+        labels[uid] = label
+    return labels
+
+
+def _Group(row: Position, breakdown: str, issuers: dict[str, str]) -> str:
+    """Classify once per dimension. Unresolved attribution never removes a known amount."""
+
+    if breakdown == "currency":
+        return row.denomination
+    if breakdown == "country":
+        return row.country if row.country != MISSING else "Unknown"
+    if breakdown in ("company", "sector"):
+        if row.kind == "currency":
+            return "Cash"
+        label = row.sector if breakdown == "sector" else issuers.get(row.issuer_uid, row.issuer)
+        if label == MISSING:
+            return "Unknown"
+        return label if label not in ("Cash", "Cash delta", "Unknown") else f"{label} (issuer)"
+    return row.ticker
+
+
 def Allocation(portfolio: Row, rows: list[Position], breakdown: str) -> dict[str, Fraction]:
     """Reconcile to NAV before showing weights. Cash quotes already include the FX conversion."""
 
@@ -157,7 +215,9 @@ def Allocation(portfolio: Row, rows: list[Position], breakdown: str) -> dict[str
     if breakdown == "type":
         return reported if sum(reported.values()) == nav else {}
     items = portfolio.get("positions")
-    if breakdown not in ("currency", "position", "positions") or not isinstance(items, (tuple, list)) or len(rows) != len(items):
+    if breakdown == "position":
+        breakdown = "positions"
+    if breakdown not in BREAKDOWNS or not isinstance(items, (tuple, list)) or len(rows) != len(items):
         return {}
     rates = {base: N}
     for row in rows:
@@ -169,14 +229,15 @@ def Allocation(portfolio: Row, rows: list[Position], breakdown: str) -> dict[str
     result: dict[str, Fraction] = {}
     observed: dict[str, Fraction] = {}
     seen = set()
+    issuers = _Issuers(rows) if breakdown == "company" else {}
     for row in rows:
         identity = row.uid or row.figi
         if identity == MISSING or identity in seen or row.value is None or row.unit not in rates:
             return {}
         seen.add(identity)
         amount = row.value * rates[row.unit] / N
-        key = row.denomination if breakdown == "currency" else row.ticker
-        if not key or key == MISSING or (breakdown != "currency" and key in result):
+        key = _Group(row, breakdown, issuers)
+        if not key or key == MISSING or (breakdown == "positions" and key in result):
             return {}
         result[key] = result.get(key, Fraction()) + amount
         observed[row.kind] = observed.get(row.kind, Fraction()) + amount
