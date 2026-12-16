@@ -44,6 +44,8 @@ The CLI and `TinkoffBrokerServer` default to live. Choose the sandbox explicitly
 
 A valid `--token` or `token=` overrides the selected variable for that call only. Remove `--token ""` from wrappers. An empty or malformed override stops the call before any request. Python checks only the supplied `environ` mapping, even `{}`, or the process environment if no mapping is supplied.
 
+See [Sandbox accounts](sandbox-lifecycle.md) for verified account selection, funding and closure in Python and the CLI.
+
 ### Check a CLI wrapper offline
 
 Run this parser check in each environment. It never submits an order. Expect `[1.0, 12.5]` on 1.6 and `['1', '12.50']` on 2.0. Use the latter input strings directly in a wrapper to preserve decimal precision.

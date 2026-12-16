@@ -111,17 +111,17 @@ credential present and no `TKS_ACCOUNT_ID`. Run from the checkout.
 SANDBOX_LIFECYCLE=true .venv-python3.14/bin/python -I -B tests/installed_lifecycle.py --authorized-sandbox
 ```
 
-The [probe](../tests/installed_lifecycle.py) requires a fresh idle account with
+The [probe](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/68168b0a1a04ec34e350046c2d3e1f7457dea0f2/tests/installed_lifecycle.py) requires a fresh idle account with
 confirmed zero RUB and complete inventories. It checks Python funding, CLI funding,
 both portfolio views and confirmed CLI closure. It places no orders. A report failure
 still permits cleanup after rechecking ownership and inactivity. On uncertainty,
 `FAIL_LIFECYCLE_UNRESOLVED_CLEANUP` requires private read-only reconciliation.
 Only `PASS_SANDBOX_LIFECYCLE` confirms the sequence. Run the separate
-[trading checks](../tests/sandbox_trade_smoke.py) under their own approval.
+[trading checks](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/104f68babdfec9947af32f5657daa1421c1e365c/tests/sandbox_trade_smoke.py) under their own approval.
 
 ## Coverage and evidence
 
-Use the [21-method matrix dated 2026-12-16](../tests/tinvest-sandbox-contract.md#capability-matrix).
+Use the [21-method matrix dated 2026-12-16](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/608c4eee6b30d545619aa7cbd18afffd8f40331e/tests/tinvest-sandbox-contract.md#capability-matrix).
 The four lifecycle rows are release requirements. The seven reads and estimates
 belong to [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477)
 and the ten order operations to [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).
