@@ -24,12 +24,16 @@ from tksbrokerapi.projections import Projection, QueryLedgerDeals
 
 
 def _Instant(value: datetime) -> datetime:
-    """Compare absolute instants, including repeated local hours."""
+    """Reject skipped local times and preserve both instants in a repeated hour."""
 
     if not isinstance(value, datetime) or value.utcoffset() is None:
         raise ValueError("Deals timestamps require an explicit offset")
 
     instant = value.astimezone(UTC)
+
+    if instant.astimezone(value.tzinfo).replace(tzinfo=None) != value.replace(tzinfo=None):
+        raise ValueError("nonexistent local Deals time")
+
     canonical = datetime.fromisoformat(instant.isoformat()).replace(fold=0)
 
     if instant != canonical:
