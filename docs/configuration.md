@@ -11,6 +11,21 @@ The 2.x connector factory receives a session configuration for one account, envi
 
 `settings.Update(changes)` returns a new validated instance. Unknown names reject the entire update. The account ID and log path are omitted from its representation.
 
+## Provider selection
+
+`SelectConnector(provider, environment)` from `tksbrokerapi.connectors.discovery` requires both values and returns a structured selection with the exact environment, capability groups and operation names declared by the installed adapter. `AvailableConnectors()` returns immutable local descriptors. Neither call resolves credentials, opens a session or contacts a provider.
+
+The one-shot CLI exposes the same local declarations as JSON. It never reads stdin:
+
+```bash
+tksbrokerapi --connectors
+tksbrokerapi --connectors --provider t-invest --sandbox
+```
+
+The second command reports the selected `sandbox` environment. Invalid and repeated provider selectors are usage errors rather than prompts or fallbacks. Existing legacy commands still use T-Invest when `--provider` is omitted; pass `--provider t-invest` to select it explicitly.
+
+Keep provider-owned options in `ProviderSettings` namespaces. `Namespace("memory")` returns only a recursively read-only `memory` mapping and cannot expose options stored under `t-invest`. Configuration values are restricted to plain JSON-shaped dictionaries, arrays and scalar values; dictionaries become read-only mappings and arrays become tuples. Arbitrary objects and mapping subclasses are rejected without invoking their copy or representation hooks. The container representation lists provider IDs but never values. Authentication remains separate, so discovery output cannot include tokens.
+
 ## Account discovery
 
 The public `TInvest` facade takes an explicit token and sandbox flag. It prefers `accountId`, then `TKS_ACCOUNT_ID` in a mapping supplied as `environ=env`. It never reads the process environment. Omit both selectors for token-only discovery. Unlike an omitted key, an empty or padded selector is an error. On the first read even an explicit ID must match an accessible open account in the chosen environment. If the ID is stale the read stops.

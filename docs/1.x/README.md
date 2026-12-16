@@ -384,6 +384,7 @@ Explore [usage examples](#Usage-examples).
 |---------------------------------|-------------------------------------------------------------------------------|---------------------------------|
 | `--token TOKEN`                 | API token. If not provided, uses env `TKS_API_TOKEN`.                         | `--token abc123`                |
 | `--sandbox` | Use the T-Invest sandbox for this command. Requires a Sandbox token. | `--sandbox --accounts` |
+| `--provider CONNECTOR` | Select an installed provider explicitly. Legacy commands use `t-invest` when omitted. | `--provider t-invest --accounts` |
 | `--account-id ACCOUNT_ID`       | Account ID. Can be taken from broker reports and set to env `TKS_ACCOUNT_ID`. | `--account-id 123456789`        |
 | `--ticker TICKER`, `-t TICKER`  | Ticker name, e.g. `GAZP`, `SBER`, `USD`.                                      | `--ticker YNDX`                 |
 | `--figi FIGI`, `-f FIGI`        | Instrument FIGI code.                                                         | `--figi BBG000TJ6F42`           |
@@ -403,6 +404,7 @@ Explore [usage examples](#Usage-examples).
 | `--csv-sep SEP`                 | CSV separator, default `,`.                                                   | `--csv-sep ;`                   |
 | `--no-cancelled`                | Do not show cancelled deals.                                                  | `--no-cancelled`                |
 | `--version`, `--ver`            | Show version of TKSBrokerAPI.                                                 | `--version`                     |
+| `--connectors`                   | Print installed connectors, capabilities and exact operations as JSON.        | `--connectors --provider t-invest --sandbox` |
 
 ### 🛠 Commands
 

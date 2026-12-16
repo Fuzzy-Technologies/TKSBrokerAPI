@@ -128,7 +128,9 @@ if packageDir not in sys.path:
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
 from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
+from tksbrokerapi.command_cli import RunCommandCLI as RunCommandCLI
 from tksbrokerapi.connectors.contract import Environment
+from tksbrokerapi.connectors.discovery import AvailableConnectors, SelectConnector
 from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
@@ -4636,54 +4638,6 @@ class TinkoffBrokerServer:
 
             self.CloseTrades(instruments=[instrument], portfolio=overview)
 
-    @staticmethod
-    def ParseOrderParameters(operation, **inputParameters):
-        """
-        Parse input dictionary of strings with order parameters and return dictionary with parameters to open all orders.
-
-        :param operation: string "Buy" or "Sell".
-        :param inputParameters: this is dict of strings that looks like this
-               `{"lots": "L_int,...", "prices": "P_float,..."}` where
-               "lots" key: one or more lot values (integer numbers) to open with every limit-order
-               "prices" key: one or more prices to open limit-orders
-               Counts of values in lots and prices lists must be equals!
-        :return: list of dictionaries with all lots and prices to open orders that looks like this `[{"lot": lots_1, "price": price_1}, {...}, ...]`
-        """
-        # TODO: update order grid work with api v2
-        pass
-        # uLogger.debug("Input parameters: {}".format(inputParameters))
-        #
-        # if operation is None or not operation or operation not in ("Buy", "Sell"):
-        #     uLogger.error("You must define operation type: 'Buy' or 'Sell'!")
-        #     raise Exception("Incorrect value")
-        #
-        # if "l" in inputParameters.keys():
-        #     inputParameters["lots"] = inputParameters.pop("l")
-        #
-        # if "p" in inputParameters.keys():
-        #     inputParameters["prices"] = inputParameters.pop("p")
-        #
-        # if "lots" not in inputParameters.keys() or "prices" not in inputParameters.keys():
-        #     uLogger.error("Both of 'lots' and 'prices' keys must be defined to open grid orders!")
-        #     raise Exception("Incorrect value")
-        #
-        # lots = [int(item.strip()) for item in inputParameters["lots"].split(",")]
-        # prices = [float(item.strip()) for item in inputParameters["prices"].split(",")]
-        #
-        # if len(lots) != len(prices):
-        #     uLogger.error("'lots' and 'prices' lists must have equal length of values!")
-        #     raise Exception("Incorrect value")
-        #
-        # uLogger.debug("Extracted parameters for orders:")
-        # uLogger.debug("lots = {}".format(lots))
-        # uLogger.debug("prices = {}".format(prices))
-        #
-        # # list of dictionaries with order's parameters: [{"lot": lots_1, "price": price_1}, {...}, ...]
-        # result = [{"lot": lots[item], "price": prices[item]} for item in range(len(prices))]
-        # uLogger.debug("Order parameters: {}".format(result))
-        #
-        # return result
-
     def IsInPortfolio(self, portfolio: dict = None) -> bool:
         """
         Checks if instrument is in the user's portfolio. Instrument must be defined by `ticker` (highly priority) or `figi`.
@@ -6066,16 +6020,15 @@ def HistoryAutoUpdater(
     Periodically updates history for a list of tickers using cron expression and multithreading.
     The `--history-auto-updater` command runs this loop until interrupted.
 
-    Required fields for history update must be passed via **kwargs and will be forwarded to self.History().
+    Each ticker writes `TICKER_INTERVAL.csv` in the output directory. The updater runs `History()` with `show=False`.
 
     Example:
         HistoryAutoUpdater(
             tickersList=["GAZP", "SBER"],
             crontabExpr="*/2 10-18,19-23 * * 0-6",
-            timeToSleep=300,
+            waitAfterIteration=300,
             interval="hour",
             onlyMissing=True,
-            show=True,
             csvSep=","
         )
 
@@ -6085,12 +6038,13 @@ def HistoryAutoUpdater(
     :param tickersList: List of ticker symbols to update.
     :param dateStart: This is `start` parameter from `TinkoffBrokerServer.History()` method. Default is `-3`.
                       See also `TradeRoutines.GetDatesAsString()` method.
-    :param outputDir: Output directory where history files are stored. Default is `None` mean current workdir.
+    :param outputDir: Directory for CSV files. Defaults to the current working directory.
     :param crontabExpr: Cron-style schedule string (evaluated by pycron). Default is `*/5 10-23 * * 1-5`.
                         See example at https://crontab.guru/#*/5_10-23_*_*_1-5
     :param waitAfterIteration: Delay in seconds after each iteration completed, default is `60` seconds.
     :param waitNext: Technical pause (in seconds) between two crontab checks, default is `1` second.
-    :param kwargs: All additional keyword arguments are passed to the `History()` method of the `TinkoffBrokerServer()` class, include token and accountId.
+    :param kwargs: `token`, `accountId`, `useCache` and `sandbox` configure the client. Pass candle options such as
+                   `interval`, `onlyMissing` and `csvSep` to configure `History()`.
     """
     effective_start = dateStart if dateStart is not None else "-3"
     effective_interval = kwargs.get("interval", "hour")
@@ -6239,7 +6193,7 @@ def _CommandLots(args: Args | Namespace) -> int | None:
     reports = any((
         args.version, args.list, args.list_xlsx, args.info, args.price, args.overview, args.overview_digest,
         args.overview_positions, args.overview_orders, args.overview_analytics, args.overview_calendar,
-        args.limits, args.user_info, args.account,
+        args.limits, args.user_info, args.account, args.connectors,
     )) or any(
         getattr(args, name, None) is not None for name in (
             "history_auto_updater", "bonds_xlsx", "search", "search_literal", "calendar",
@@ -6434,6 +6388,10 @@ def ParseArgs() -> Namespace:
 
     parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
     parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox for all requests (requires a Sandbox token).")
+    parser.add_argument(
+        "--provider", action=_SingleArgument, type=str, default=None, metavar="CONNECTOR",
+        help="Select an installed provider connector explicitly. Existing legacy commands use t-invest when omitted.",
+    )
     parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://developer.tbank.ru/invest/intro/intro/token")
     parser.add_argument("--account-id", action=_AccountSelector, type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
 
@@ -6462,6 +6420,10 @@ def ParseArgs() -> Namespace:
     # --- commands:
 
     parser.add_argument("--version", "--ver", action="store_true", help="Action: shows current semantic version, looks like `major.minor.buildnumber`. If TKSBrokerAPI not installed via pip, then used local build number `.dev0`.")
+    parser.add_argument(
+        "--connectors", action="store_true",
+        help="Inspect installed connectors and exact declared operations as one JSON document without opening a session.",
+    )
 
     parser.add_argument("--list", "-l", action="store_true", help="Action: get and print all available instruments and some information from broker server. Also, you can define `--output` key to save list of instruments to file, default: `instruments.md`.")
     parser.add_argument("--list-xlsx", "-x", action="store_true", help="Action: get all available instruments from server for current account and save raw data into xlsx-file for further used by data scientists or stock analytics, default: `dump.xlsx`.")
@@ -6484,7 +6446,14 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--history",  "--get-history",  "-gh", type=str, nargs="*", help="Action: get last history candles of the current instrument defined by `--ticker` or `--figi` (FIGI id) keys. History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`. This action may be used together with the `--render-chart` key. Also, you can define `--output` key to save history candlesticks to file.")
     parser.add_argument("--load-history", "-lh", type=str, help="Action: try to load history candles from given csv-file as a Pandas Dataframe and print it in to the console. This action may be used together with the `--render-chart` key.")
     parser.add_argument("--render-chart", type=str, help="Action: render candlesticks chart. This key may only used with `--history` or `--load-history` together. Action has 1 parameter with two possible string values: `interact` (`i`) or `non-interact` (`ni`).")
-    parser.add_argument("--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER", help="Action: run auto-updater loop for downloading history of multiple instruments in parallel using cron. Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. Used together with options: `--interval`, `--only-missing`, `--csv-sep`, `--show`, `--token`, `--account-id`. Also accepts cron-specific params: `--crontab`, `--wait-after-iteration`, `--wait-next`, `--date-start`.")
+    parser.add_argument(
+        "--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER",
+        help="Download history for one or more tickers on a cron schedule. "
+             "Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. "
+             "Use `--output` to choose a directory for TICKER_INTERVAL.csv files (default current directory). "
+             "Supports `--interval`, `--only-missing` and `--csv-sep`. "
+             "Set the schedule with `--crontab`, `--wait-after-iteration` and `--wait-next`.",
+    )
 
     parser.add_argument("--trade", action=_SingleArgument, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
     parser.add_argument("--buy", action=_SingleArgument, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
@@ -6514,7 +6483,10 @@ def ParseArgs() -> Namespace:
         _CommandLots(cmdArgs)
         _UpdaterOptions(cmdArgs)
 
-    except ValueError as error:
+        if cmdArgs.provider is not None:
+            SelectConnector(cmdArgs.provider, Environment.SANDBOX if cmdArgs.sandbox else Environment.LIVE)
+
+    except (LookupError, TypeError, ValueError) as error:
         parser.error(str(error))
 
     return cmdArgs
@@ -6731,7 +6703,40 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
         return 255
 
     try:
-        if args.version:
+        if args.connectors:
+            environment = Environment.SANDBOX if args.sandbox else Environment.LIVE
+
+            if args.provider is None:
+                report = {
+                    "connectors": [
+                        {
+                            "provider": connector.provider,
+                            "environments": [
+                                {
+                                    "environment": selected.environment.value,
+                                    "capabilities": [capability.value for capability in selected.capabilities],
+                                    "operations": list(selected.operations),
+                                }
+                                for profile in connector.profiles
+                                for selected in (profile.Discover(connector.provider),)
+                            ],
+                        }
+                        for connector in AvailableConnectors()
+                    ]
+                }
+
+            else:
+                selected = SelectConnector(args.provider, environment)
+                report = {
+                    "provider": selected.provider,
+                    "environment": selected.environment.value,
+                    "capabilities": [capability.value for capability in selected.capabilities],
+                    "operations": list(selected.operations),
+                }
+
+            print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
+
+        elif args.version:
             print(
                 f"⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
                 f"\n\nTechnologies · Knowledge · Science"
@@ -6739,6 +6744,11 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
             uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
 
         else:
+            # The legacy facade remains T-Invest-specific. Other installed
+            # providers must supply their own command adapter before selection.
+            if args.provider not in (None, "t-invest"):
+                raise ValueError("the selected connector has no legacy command adapter")
+
             # Init class for trading with Tinkoff Broker:
             trader = TinkoffBrokerServer(
                 token=args.token,
@@ -6990,28 +7000,6 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
                     expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
                 )
-
-            # elif args.buy_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.buy_order_grid) == 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Buy", **dict(kw.split('=') for kw in args.buy_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Buy", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending BUY limit-orders (below current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
-            #
-            # elif args.sell_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.sell_order_grid) >= 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Sell", **dict(kw.split('=') for kw in args.sell_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Sell", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending SELL limit-orders (above current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
 
             elif args.close_order is not None:
                 trader.CloseOrders(args.close_order)  # close only one order
