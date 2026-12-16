@@ -135,6 +135,23 @@ def _StartCommand(path, level: int | None, tag: str | None) -> Token:
     return _COMMAND_LOG.set(target)
 
 
+def _ShowAccountReport(text: str) -> None:
+    """Send a requested CLI report to its console without copying private fields into diagnostics."""
+
+    target = _COMMAND_LOG.get()
+
+    if target is None:
+        UniLogger.info(text)
+
+        return
+
+    # FileHandler also inherits StreamHandler. Only the console created by _StartCommand may see a report.
+    for handler in target.handlers:
+        if type(handler) is logging.StreamHandler and handler.level <= logging.INFO:
+            record = target.makeRecord(target.name, logging.INFO, __file__, 0, text, (), None)
+            handler.handle(record)
+
+
 def _EndCommand(token: Token) -> None:
     """Restore the outer invocation and release only the completed command's sinks."""
 

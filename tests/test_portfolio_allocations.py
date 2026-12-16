@@ -5,6 +5,7 @@ import re
 import sys
 from collections import Counter
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 from xml.etree import ElementTree
@@ -146,15 +147,15 @@ def CheckReports(monkeypatch, client, view, expected):
 
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview-analytics", "--html", "--output", "check.md"])
-    output = Mock()
-    monkeypatch.setattr(broker.uLogger, "info", output)
+    output = StringIO()
+    monkeypatch.setattr(broker.uLog.streamHandler, "stream", output)
 
     with pytest.raises(SystemExit) as result:
         broker.Main()
 
     assert result.value.code == 0, "The analytics CLI exited unsuccessfully"
     reports = {
-        "CLI": "\n".join(str(call.args[0]) for call in output.call_args_list),
+        "CLI": output.getvalue(),
         "Markdown": Path("check.md").read_text(encoding="utf-8"),
     }
     document = ElementTree.parse("check.html")

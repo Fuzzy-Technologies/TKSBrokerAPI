@@ -15,6 +15,8 @@ from tksbrokerapi.connectors.contract import Environment
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, EncodeMoney
 from tksbrokerapi.connectors.tinvest.sandbox_accounts import ReadDirectory
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+    SandboxRejected,
+    SandboxUnresolved,
     ValidateSandboxLifecycleMessage,
 )
 from tksbrokerapi.domain.money import Money
@@ -58,7 +60,7 @@ class _Positions:
     blocked: Fraction
 
 
-def _Payload(environment: Environment, request: PayInRequest) -> dict[str, object]:
+def PayInPayload(environment: Environment, request: PayInRequest) -> dict[str, object]:
     """Validate the entire wire message before requesting a transport or inspecting the directory."""
 
     if environment is not Environment.SANDBOX:
@@ -164,7 +166,7 @@ def PayIn(
     from a position change or use a prior selection to authorize a payment.
     """
 
-    payload = _Payload(environment, request)
+    payload = PayInPayload(environment, request)
     account_id, amount = request.account_id, request.amount
 
     try:
@@ -198,7 +200,7 @@ def PayIn(
         rejected = type(status) is int and 400 <= status < 500 and status not in (408, 499)
 
     if rejected:
-        raise RuntimeError("The broker rejected the sandbox pay-in")
+        raise SandboxRejected("The broker rejected the sandbox pay-in")
 
     try:
         after = _ReadPositions(transport, account_id)
@@ -207,6 +209,6 @@ def PayIn(
         after = None
 
     if balance is None:
-        raise RuntimeError("Sandbox pay-in unresolved. Reconcile the account before taking further action.")
+        raise SandboxUnresolved("Sandbox pay-in unresolved. Reconcile the account before taking further action.")
 
     return SandboxPayInReceipt(balance, _DeltaMatches(before, amount, balance, after))
