@@ -63,6 +63,7 @@ class LiveSession:
         self._offset = dict.fromkeys(_ACTIVITY, 0)
         self._view = "overview"
         self._mode = "Connecting"
+        self._missing_stream = False
         self._paused = False
         self._refresh = False
         self._failed = False
@@ -473,6 +474,9 @@ class LiveSession:
                     age = int(now - self._observed[key])
                     stale = " STALE" if age > (45 if key == "feed" else 75) else ""
                     status.append(f"{label} {age}s{stale}")
+            if self._missing_stream and not self._paused and mode.startswith("POLL") and not any("STALE" in s for s in status):
+                hint = self._Say("For streaming install", "Для стриминга установите") + " tksbrokerapi[terminal]"
+                status.insert(1, hint)
             info = "  │  ".join(status)
             if self._notice:
                 info = mode + "  │  " + self._notice
@@ -723,9 +727,11 @@ class LiveSession:
                 if stream is None and now >= retry_stream and not self._stop.is_set():
                     try:
                         stream = self.market.Subscribe(ids)
+                        self._missing_stream = False
                         pending = set(_ACKS)
                         deadline = monotonic() + 8
                     except ImportError:
+                        self._missing_stream = True
                         retry_stream = float("inf")
                     except ScopeError:
                         raise
