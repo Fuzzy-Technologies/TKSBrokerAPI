@@ -82,6 +82,18 @@ No live or sandbox requests are required for this review.
 | [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Smoke | `accountId`, `amount` in currency → `balance`. |
 | [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Smoke | Temporary `accountId` → successful empty response. |
 
+## SandboxService contract
+
+Reviewed 2026-12-16 for [#473]. The package inventory above continues to show
+only routes that the current client or its isolated smoke helper actually uses.
+The separate [21-row SandboxService contract](tinvest-sandbox-contract.md) records
+every provider method, message types, public Python and CLI coverage, selected
+host, permissions, side effects, retry policy, owner and offline test. Its pinned
+`sandbox.proto` revision is `3eaf23a25f598fe483c913184acdbd9132bc68d2`
+(SHA-256 `361cb39aae58cc2e7d5349f39b9ff57a1151d71b9c3b9cbf344f17b058deb404`).
+It explicitly blocks the portal-only `CancelSandboxOrders` discrepancy instead
+of treating a local cancellation loop as native bulk semantics.
+
 ## Bond observations
 
 Reviewed 2026-12-15 against the [instrument schema](https://developer.tbank.ru/invest/services/instruments/methods).
@@ -187,3 +199,4 @@ current REST pages even if an older proto still declares the RPC.
 [#180]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/180
 [#183]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183
 [#283]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/283
+[#473]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/473
