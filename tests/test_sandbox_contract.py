@@ -337,7 +337,7 @@ def test_IdentityAndUnsupportedOperationsFailClosed() -> None:
             "CloseSandboxAccount", {"accountId": "sandbox-a"}
         )
 
-    with pytest.raises(ValueError, match="bulk cancellation is blocked"):
+    with pytest.raises(ValueError, match="Use TInvest.CancelOrders"):
         ValidateSandboxLifecycleMessage("CancelSandboxOrders", {})
 
     with pytest.raises(ValueError, match="Unreviewed"):

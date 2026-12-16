@@ -214,7 +214,9 @@ def test_AsyncStateAfterSubmit(
     })
 
 
-@pytest.mark.parametrize("reply", [None, _Row(0), _Row(0, orderRequestId=KEY, lotsRequested="4")])
+@pytest.mark.parametrize("reply", [
+    None, _Row(0), _Row(0, orderRequestId=KEY, lotsRequested="4"), _Row(0, orderRequestId=KEY, orderId="intent"),
+])
 def test_AckCannotEstablishFill(monkeypatch: pytest.MonkeyPatch, reply: object) -> None:
     """Reject missing or foreign execution evidence despite a well-formed intent."""
 
@@ -337,3 +339,110 @@ def test_MutationsRemainSingleShot(sandbox: bool) -> None:
 
     for method in ("PostOrderAsync", "CancelOrders"):
         assert RetryPolicy(base + PREFIX + _Route(sandbox, method), 10, 1).retries == 0
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("arguments", "operation"), [
+    (["--trade", "Buy", "1"], "PostOrder"),
+    (["--order", "Sell", "Limit", "1", "10"], "PostOrder"),
+    (["--buy-stop", "1", "10"], "PostStopOrder"),
+    (["--sell-stop", "1", "10"], "PostStopOrder"),
+    (["--cancel-order", "regular"], "CancelOrder"),
+    (["--cancel-order", "stop"], "CancelStopOrder"),
+])
+def test_LegacyOrderCommands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool, arguments: list[str], operation: str,
+) -> None:
+    """Verify legacy argument parsing, body construction and exact host through HTTP."""
+
+    monkeypatch.chdir(tmp_path)
+    instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub", "step": 0.01}
+    cache = tmp_path / ("dump.sandbox.json" if sandbox else "dump.json")
+    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "_TradeInstrument", lambda self: instrument)
+    monkeypatch.setattr(sys, "argv", [
+        "tksbrokerapi", *(["--sandbox"] if sandbox else []), "--account-id", ACCOUNT,
+        "--token", "fixture", "--ticker", "DEMO", *arguments,
+    ])
+    regular = {"orderId": "regular", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}
+    stop = {"stopOrderId": "stop"}
+
+    if operation.startswith("Cancel"):
+        calls = _Record(monkeypatch, sandbox, {"orders": [regular]}, {"stopOrders": [stop]}, TIME)
+
+    else:
+        calls = _Record(monkeypatch, sandbox, stop if operation == "PostStopOrder" else regular)
+
+    with pytest.raises(SystemExit) as exit_info:
+        broker.Main()
+
+    assert exit_info.value.code == 0
+    assert calls[-1][0].endswith("/" + operation) and all(body["accountId"] == ACCOUNT for _, body in calls)
+    assert len(calls) == (3 if operation.startswith("Cancel") else 1)
+
+
+@pytest.mark.parametrize("ids", [["regular", "ambiguous"], ["regular", "regular"]])
+def test_RejectAmbiguousCancellation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ids: list[str]) -> None:
+    """A later stop/exchange collision or repeated ID must abort before the first write."""
+
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "cache.json"
+    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": "DEMO", "lot": 1}}}), encoding="utf-8")
+    calls = _Record(monkeypatch, True)
+    client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=True)
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        client.CloseOrders(ids, ["regular", "ambiguous"], ["ambiguous"])
+
+    assert not calls
+
+
+@pytest.mark.parametrize("change", [
+    {"lots": True}, {"lots": 0}, {"lots": 2 ** 63}, {"request_id": "invalid"},
+    {"instrument_id": "TEST_TQBR"}, {"direction": "Both"}, {"limit_price": 1.0},
+    {"limit_price": Decimal("NaN")}, {"limit_price": Decimal("0.0000000001")},
+])
+def test_RejectInvalidAsync(monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]) -> None:
+    """Avoid submitting orders we cannot identify and reconcile in the requested units."""
+
+    calls = _Record(monkeypatch, True)
+
+    with broker.TInvest(token="fixture", sandbox=True, accountId=ACCOUNT) as client, pytest.raises(ValueError):
+        client.PostOrderAsync(**{
+            "request_id": KEY, "instrument_id": "figi-0", "direction": "Buy", "lots": 1, **change,
+        })
+
+    assert not calls
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("bound", [True, False])
+def test_CloseRetiresOrderScope(monkeypatch: pytest.MonkeyPatch, confirmed: bool, bound: bool) -> None:
+    """Even a stale directory showing full access cannot revive a retired order account."""
+
+    initial = [DIRECTORY, _Row(0)] if bound else []
+    calls = _Record(monkeypatch, True, *initial, DIRECTORY, {} if confirmed else None, {"accounts": []}, DIRECTORY)
+
+    with broker.TInvest(token="fixture", sandbox=True, accountId=ACCOUNT) as client:
+        if bound:
+            client.ReconcileOrder("ex-0", id_type="exchange")
+
+        if confirmed:
+            client.CloseSandboxAccount(accountId=ACCOUNT)
+
+        else:
+            with pytest.raises(RuntimeError, match="unresolved"):
+                client.CloseSandboxAccount(accountId=ACCOUNT)
+
+        assert client.GetAccounts().entries[0].is_open
+
+        with pytest.raises(AccountSelectionError):
+            client.ReconcileOrder("ex-0", id_type="exchange")
+
+        with pytest.raises(AccountSelectionError):
+            _Cancel(client)
+
+        with pytest.raises(AccountSelectionError):
+            client.PostOrderAsync(request_id=KEY, instrument_id="uid-0", direction="Buy", lots=1)
+
+    assert len(calls) == len(initial) + 4

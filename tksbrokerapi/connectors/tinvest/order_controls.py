@@ -69,9 +69,9 @@ class OrderResult:
         )
 
 
-POST_ASYNC: Final = Operation[dict[str, object], OrderResult]("post_order_async", Capability.EXECUTION)
-CANCEL_BATCH: Final = Operation[dict[str, object], OrderResult]("cancel_orders", Capability.EXECUTION)
-READ_STATE: Final = Operation[dict[str, object], OrderState]("get_order_state", Capability.ORDERS)
+POST_ASYNC: Final[Operation[dict[str, object], OrderResult]] = Operation("post_order_async", Capability.EXECUTION)
+CANCEL_BATCH: Final[Operation[dict[str, object], OrderResult]] = Operation("cancel_orders", Capability.EXECUTION)
+READ_STATE: Final[Operation[dict[str, object], OrderState]] = Operation("get_order_state", Capability.ORDERS)
 
 
 def _Identifier(value: object) -> str:
@@ -88,7 +88,9 @@ def _Key(value: object) -> str:
 
     key = _Identifier(value)
 
-    if len(key) != 36 or str(UUID(key)) != key or not UUID(key).int:
+    parsed = UUID(key)
+
+    if str(parsed) != key or not parsed.int:
         raise ValueError("Expected a nonzero canonical request UUID")
 
     return key
@@ -131,11 +133,14 @@ def AsyncRequest(
 ) -> dict[str, object]:
     """Validate lots and optional settlement-currency price per instrument before discovery."""
 
+    if "_" in _Identifier(instrument_id):
+        raise ValueError("Specify a FIGI or instrument UID for order reconciliation")
+
     if type(lots) is not int or not 1 <= lots < 2 ** 63:
         raise ValueError("Specify positive int64 lots")
 
     body: dict[str, object] = {
-        "orderId": _Key(request_id), "instrumentId": _Identifier(instrument_id),
+        "orderId": _Key(request_id), "instrumentId": instrument_id,
         "direction": _Direction(direction), "quantity": str(lots), "orderType": "ORDER_TYPE_MARKET",
     }
 
@@ -313,14 +318,16 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload)
     """Send once and look up the original key, including after an interrupted response."""
 
     key = _Key(body["orderId"])
+    intent = None
 
     try:
         receipt = post(submit, body)
+        intent = _Identifier(receipt.get("tradeIntentId"))
         acknowledged = (
             set(receipt) <= {"orderRequestId", "tradeIntentId", "executionReportStatus"}
             and receipt.get("orderRequestId") == key
             and receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW") == "EXECUTION_REPORT_STATUS_NEW"
-            and _Identifier(receipt.get("tradeIntentId")) != key
+            and intent != key
         )
 
     except (TransportError, ValueError):
@@ -333,7 +340,8 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload)
         return OrderResult(acknowledged, (None,))
 
     if (
-        state.direction != body["direction"] or state.order_type != body["orderType"]
+        state.exchange_id == intent
+        or state.direction != body["direction"] or state.order_type != body["orderType"]
         or str(state.requested) != body["quantity"] or body["instrumentId"] not in (state.instrument_uid, state.figi)
     ):
         return OrderResult(acknowledged, (None,))

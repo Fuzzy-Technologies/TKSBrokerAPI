@@ -18,6 +18,14 @@ PINNED_SCHEMA_SHA256: Final = (
 )
 
 
+class SandboxRejected(RuntimeError):
+    """The broker explicitly refused the sandbox mutation."""
+
+
+class SandboxUnresolved(RuntimeError):
+    """The sandbox mutation may have taken effect. Reconcile its outcome before further action."""
+
+
 @dataclass(frozen=True, slots=True)
 class SandboxMethod:
     """One reviewed unary method and its dispatch safety classification."""
@@ -284,7 +292,7 @@ def ValidateSandboxLifecycleMessage(
     SandboxContract(method)
 
     if method == "CancelSandboxOrders":
-        raise ValueError("Sandbox bulk cancellation is blocked in account lifecycle messages. Use TInvest.CancelOrders")
+        raise ValueError("Use TInvest.CancelOrders for native order cancellation")
 
     if method == "OpenSandboxAccount":
         if response:
