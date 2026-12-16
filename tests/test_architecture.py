@@ -11,6 +11,7 @@ import tksbrokerapi
 
 CORE = (
     "client", "configuration", "connectors.contract", "account_discovery", "buying_power", "execution", "ledger", "projections",
+    "command_registry",
 )
 INFRASTRUCTURE = (
     "socket", "socketserver", "ssl", "ftplib", "smtplib", "imaplib", "poplib",

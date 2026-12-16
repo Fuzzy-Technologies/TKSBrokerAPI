@@ -1,10 +1,12 @@
 """Verify query values independently of presentation and output side effects."""
 
-from collections.abc import Mapping
-from datetime import UTC, datetime
+from collections.abc import ItemsView, Iterator, Mapping
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal, localcontext
+from enum import Enum
 from pathlib import Path
 from typing import NamedTuple, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -23,6 +25,61 @@ class PaymentFixture(NamedTuple):
 
     amount: Decimal
     currency: str = "RUB"
+
+
+class MutableInt(int):
+    """An integer shell that can retain caller-owned state."""
+
+
+class MutableStr(str):
+    """A text shell that can retain caller-owned state."""
+
+
+class MutableDecimal(Decimal):
+    """A decimal shell that can retain caller-owned state."""
+
+
+class MutableDateTime(datetime):
+    """A timestamp shell that can retain caller-owned state."""
+
+
+class MutableTZ(tzinfo):
+    """A caller-owned time zone whose offset can change after validation."""
+
+    def __init__(self, offset: timedelta) -> None:
+        self.offset = offset
+
+    def utcoffset(self, value: datetime | None) -> timedelta:
+        return self.offset
+
+    def dst(self, value: datetime | None) -> timedelta:
+        return timedelta(0)
+
+    def tzname(self, value: datetime | None) -> str:
+        return "Mutable"
+
+
+class SplitViewMapping(Mapping[str, object]):
+    """Expose safe keys through iteration but a reserved key through items()."""
+
+    items_called = False
+
+    def __iter__(self) -> Iterator[str]:
+        yield "safe"
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, key: str) -> object:
+        if key != "safe":
+            raise KeyError(key)
+
+        return {"nested": [Decimal("1.00")]}
+
+    def items(self) -> ItemsView[str, object]:
+        self.items_called = True
+
+        return {"$private": object()}.items()
 
 
 _BUY = Deal("buy-1", DealKind.BUY, PaymentFixture(Decimal(-100)), posted=True)
@@ -150,6 +207,93 @@ def test_UnstableValuesAreRejectedBeforeDispatch() -> None:
 
     with pytest.raises(ValueError, match="keys"):
         Projection("history", {"row": {"$unknown": "invalid"}})
+
+
+@pytest.mark.parametrize("value", [
+    MutableInt(1),
+    MutableStr("caller-owned"),
+    MutableDecimal("1.000"),
+    MutableDateTime(2026, 12, 16, tzinfo=UTC),
+])
+def test_ScalarSubclassesCannotEscapeRecursiveFreeze(value: object) -> None:
+    """Reject scalar shells instead of retaining state hidden on immutable subclasses."""
+
+    with pytest.raises(TypeError, match="exact normalized"):
+        Projection("history", {"outer": ({"inner": [value]},)})
+
+    assert Projection("history", {"flag": True}).data["flag"] is True
+
+
+def test_ProjectionSnapshotsEnumValueOnce() -> None:
+    """Validate and retain one exact enum value instead of rereading caller behavior."""
+
+    reads = 0
+
+    class ChangingValue(Enum):
+        VALUE = "stable"
+
+        @property
+        def value(self) -> object:
+            nonlocal reads
+            reads += 1
+
+            return "stable" if reads == 1 else object()
+
+    projection = Projection("history", {"kind": ChangingValue.VALUE})
+
+    assert reads == 1
+    assert projection.data["kind"] == "stable"
+
+
+def test_ProjectionOwnsOnlyImmutableStandardTimeZones() -> None:
+    """Preserve safe instants and DST folds without retaining callback-bearing tzinfo."""
+
+    mutable = MutableTZ(timedelta(hours=3))
+
+    with pytest.raises(TypeError, match="immutable standard time zone"):
+        Projection("history", {"nested": ({"at": datetime(2026, 12, 16, tzinfo=mutable)},)})
+
+    zone = ZoneInfo("America/New_York")
+    values = (
+        datetime(2026, 12, 16, 3, 4, 5, 6, tzinfo=UTC),
+        datetime(2026, 12, 16, 3, 4, 5, 6, tzinfo=timezone(timedelta(hours=3))),
+        datetime(2026, 11, 1, 1, 30, tzinfo=zone, fold=0),
+        datetime(2026, 11, 1, 1, 30, tzinfo=zone, fold=1),
+    )
+
+    frozen = cast(tuple[datetime, ...], Projection("history", {"times": values}).data["times"])
+
+    for source, owned in zip(values, frozen, strict=True):
+        assert type(owned) is datetime
+        assert owned is not source
+        assert owned == source
+        assert owned.fold == source.fold
+        assert owned.tzinfo is source.tzinfo
+        assert owned.isoformat() == source.isoformat()
+        assert owned.timestamp() == source.timestamp()
+
+    assert frozen[2].utcoffset() != frozen[3].utcoffset()
+
+
+def test_MappingFreezeUsesOneSnapshotAndRejectsCycles() -> None:
+    """Do not validate one custom mapping view and copy a different one."""
+
+    source = SplitViewMapping()
+    projection = Projection("history", source)
+
+    assert projection.data == {"safe": {"nested": (Decimal("1.00"),)}}
+    assert not source.items_called
+
+    mapping_cycle: dict[str, object] = {}
+    mapping_cycle["self"] = mapping_cycle
+    list_cycle: list[object] = []
+    list_cycle.append(list_cycle)
+    mixed: dict[str, object] = {"list": []}
+    cast(list[object], mixed["list"]).append(mixed)
+
+    for cyclic in (mapping_cycle, {"list": list_cycle}, mixed):
+        with pytest.raises(ValueError, match="cycles"):
+            Projection("history", cyclic)
 
 
 @pytest.mark.parametrize("variant", ["fee ", " fee", "fee\t", "fee\u00a0"])
