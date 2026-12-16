@@ -1,0 +1,576 @@
+"""Verify provider-shared live/sandbox reads without broker side effects."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+import requests
+
+from tksbrokerapi.connectors.tinvest.reads import (
+    CursorRequest,
+    MaxLotsRequest,
+    OperationsRequest,
+)
+from tksbrokerapi.cost_evidence import EvidenceStatus, PreviewRequest, TradeSide
+from tksbrokerapi.domain.money import Money, Quotation
+from tksbrokerapi.tinvest import TInvest
+
+ACCOUNT = "read-account"
+TOKEN = "read-only-token"
+START = datetime(2026, 12, 1, tzinfo=UTC)
+INTERVAL = OperationsRequest(
+    START, START + timedelta(days=1), instrument_id="instrument-A"
+)
+
+
+def _Money(units: str, nano: int = 0) -> dict[str, object]:
+    return {"currency": "rub", "units": units, "nano": nano}
+
+
+def _Responses(
+    monkeypatch: pytest.MonkeyPatch, *, foreign: bool = False
+) -> list[requests.PreparedRequest]:
+    """Record exact prepared requests and serve route-specific immutable fixtures."""
+
+    calls: list[requests.PreparedRequest] = []
+
+    def Send(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        calls.append(request)
+        route = (request.url or "").split(".")[-1]
+        body = json.loads(request.body or b"{}")
+        scope = (
+            "other-account"
+            if foreign and route != "UsersService/GetAccounts"
+            else ACCOUNT
+        )
+        if route == "UsersService/GetAccounts":
+            payload: object = {
+                "accounts": [
+                    {
+                        "id": ACCOUNT,
+                        "status": "ACCOUNT_STATUS_OPEN",
+                        "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY",
+                    }
+                ]
+            }
+        elif route.endswith("Positions"):
+            payload = {
+                "accountId": scope,
+                "money": [_Money("100")],
+                "blocked": [_Money("0")],
+                "limitsLoadingInProgress": False,
+                "securities": [
+                    {
+                        "accountId": scope,
+                        "instrumentUid": "instrument-A",
+                        "figi": "FIGI-A",
+                        "balance": "12",
+                        "blocked": "0",
+                    }
+                ],
+                "futures": [],
+                "options": [],
+            }
+        elif route.endswith("OperationsByCursor"):
+            cursor = body["cursor"]
+            item = {
+                "id": "operation-A",
+                "brokerAccountId": scope,
+                "type": "OPERATION_TYPE_BUY",
+            }
+            payload = (
+                {
+                    "accountId": scope,
+                    "items": [item],
+                    "hasNext": True,
+                    "nextCursor": "next",
+                }
+                if cursor == ""
+                else {
+                    "accountId": scope,
+                    "items": [
+                        item,
+                        {
+                            "id": "operation-B",
+                            "brokerAccountId": scope,
+                            "type": "OPERATION_TYPE_SELL",
+                        },
+                    ],
+                    "hasNext": False,
+                }
+            )
+        elif route.endswith("Operations"):
+            payload = {
+                "accountId": scope,
+                "operations": [
+                    {
+                        "id": "operation-A",
+                        "brokerAccountId": scope,
+                        "type": "OPERATION_TYPE_BUY",
+                    }
+                ],
+            }
+        elif route.endswith("WithdrawLimits"):
+            payload = {
+                "accountId": scope,
+                "money": [_Money("10", 1)],
+                "blocked": [_Money("0")],
+                "blockedGuarantee": [],
+            }
+        elif route.endswith("OrderPrice"):
+            payload = {
+                "accountId": scope,
+                "instrumentId": "instrument-A",
+                "direction": "ORDER_DIRECTION_BUY",
+                "lotsRequested": "2",
+                "initialOrderAmount": _Money("20"),
+                "totalOrderAmount": _Money("21"),
+                "executedCommission": _Money("1"),
+                "extraBond": {"aciValue": _Money("2")},
+            }
+        elif route.endswith("MaxLots"):
+            payload = {
+                "accountId": scope,
+                "currency": "rub",
+                "buyLimits": {
+                    "accountId": scope,
+                    "buyMaxLots": "7",
+                    "buyMaxMarketLots": "6",
+                    "buyMoneyAmount": {"units": "70", "nano": 1},
+                },
+                "buyMarginLimits": {
+                    "accountId": scope,
+                    "buyMaxLots": "17",
+                    "buyMaxMarketLots": "16",
+                    "buyMoneyAmount": {"units": "170", "nano": 2},
+                },
+                "sellLimits": {"accountId": scope, "sellMaxLots": "5"},
+                "sellMarginLimits": {"accountId": scope, "sellMaxLots": "15"},
+            }
+        else:
+            raise AssertionError(f"unexpected RPC {route}")
+        response = requests.Response()
+        response.request = request
+        response.url = request.url or ""
+        response.status_code = 200
+        response.headers["Content-Type"] = "application/json"
+        response._content = json.dumps(payload).encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    return calls
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_PublicReadsHaveLiveSandboxParityAndNoWrites(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool
+) -> None:
+    calls = _Responses(monkeypatch)
+    preview = PreviewRequest("instrument-A", TradeSide.BUY, 2, Quotation("10", "RUB"))
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        positions = client.ReadPositions()
+        operations = client.ReadOperations(INTERVAL)
+        cursor = client.ReadOperationsByCursor(
+            CursorRequest(INTERVAL, limit=2, max_pages=3)
+        )
+        limits = client.ReadWithdrawLimits()
+        price = client.ReadOrderPrice(preview)
+        lots = client.ReadMaxLots(
+            MaxLotsRequest("instrument-A", Quotation("10", "RUB"))
+        )
+
+    assert positions.status is EvidenceStatus.OBSERVED and positions.value is not None
+    assert positions.value.money == (Money(100, "RUB"),)
+    assert (
+        positions.value.securities[0].balance == 12
+        and positions.value.securities[0].blocked == 0
+    )
+    assert len(operations.items) == 1 and cursor.pages == 2 and len(cursor.items) == 2
+    assert limits.available == (Money("10.000000001", "RUB"),) and limits.blocked == (
+        Money(0, "RUB"),
+    )
+    assert (
+        price.estimated_fee == Money(1, "RUB")
+        and price.accrued_interest == Money(2, "RUB")
+        and lots.buy_max_lots == 7
+        and lots.sell_max_lots == 5
+    )
+    assert lots.buy_money_amount == Money("70.000000001", "RUB")
+    assert (
+        lots.buy_margin_max_lots == 17
+        and lots.buy_margin_max_market_lots == 16
+        and lots.sell_margin_max_lots == 15
+        and lots.buy_margin_money_amount == Money("170.000000002", "RUB")
+    )
+
+    rpc = [
+        request
+        for request in calls
+        if not (request.url or "").endswith("UsersService/GetAccounts")
+    ]
+    expected_service = "SandboxService/GetSandbox" if sandbox else None
+    assert all(
+        request.method == "POST"
+        and request.headers["Authorization"] == f"Bearer {TOKEN}"
+        for request in calls
+    )
+    assert all(
+        not any(
+            word in (request.url or "")
+            for word in ("PostOrder", "PayIn", "Withdraw", "CloseAccount")
+        )
+        or (request.url or "").endswith("WithdrawLimits")
+        for request in calls
+    )
+    assert all(
+        ("sandbox-invest-public-api" in (request.url or "")) is sandbox
+        for request in calls
+    )
+    if expected_service:
+        assert all(expected_service in (request.url or "") for request in rpc)
+    else:
+        assert not any("SandboxService" in (request.url or "") for request in rpc)
+
+    bodies = [json.loads(request.body or b"{}") for request in rpc]
+    assert bodies[1]["figi"] == "instrument-A" and "instrumentId" not in bodies[1]
+    assert bodies[2]["instrumentId"] == "instrument-A" and "figi" not in bodies[2]
+    assert bodies[2]["cursor"] == "" and bodies[3]["cursor"] == "next"
+    assert bodies[-1] == {
+        "accountId": ACCOUNT,
+        "instrumentId": "instrument-A",
+        "price": {"units": "10", "nano": 0},
+    }
+
+
+@pytest.mark.parametrize("field", ["money", "blocked", "blockedGuarantee"])
+@pytest.mark.parametrize("wire", [_Money("-1"), _Money("0", -1)])
+def test_NegativeWithdrawalMoneyFailsClosed(
+    monkeypatch: pytest.MonkeyPatch, field: str, wire: dict[str, object],
+) -> None:
+    """Availability and every reservation class must be nonnegative."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Negative(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxWithdrawLimits"):
+            payload = json.loads(response.content)
+            payload[field] = [wire]
+            response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Negative)
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="withdrawal money must be nonnegative"),
+    ):
+        client.ReadWithdrawLimits()
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("field", ["buyLimits", "buyMarginLimits"])
+@pytest.mark.parametrize("wire", [{"units": "-1", "nano": 0}, {"units": "0", "nano": -1}])
+def test_NegativeMaximumLotsBuyingPowerFailsClosed(
+    monkeypatch: pytest.MonkeyPatch, field: str, wire: dict[str, object],
+) -> None:
+    """Regular and margin buying-power quotations cannot be negative."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Negative(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxMaxLots"):
+            payload = json.loads(response.content)
+            payload[field]["buyMoneyAmount"] = wire
+            response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Negative)
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="buying power must be nonnegative"),
+    ):
+        client.ReadMaxLots(MaxLotsRequest("instrument-A"))
+    assert len(calls) == 2
+
+
+def test_ZeroAndNanoReadMoneyPreservesExactCurrencyEvidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep exact zero/nano amounts and each response currency after sign checks."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Exact(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        route = request.url or ""
+        payload = json.loads(response.content)
+        if route.endswith("GetSandboxWithdrawLimits"):
+            payload["money"] = [{"currency": "usd", "units": "0", "nano": 0}]
+            payload["blocked"] = [{"currency": "eur", "units": "0", "nano": 1}]
+            payload["blockedGuarantee"] = [
+                {"currency": "cny", "units": "0", "nano": 999_999_999},
+            ]
+        elif route.endswith("GetSandboxMaxLots"):
+            payload["currency"] = "usd"
+            payload["buyLimits"]["buyMoneyAmount"] = {"units": "0", "nano": 0}
+            payload["buyMarginLimits"]["buyMoneyAmount"] = {"units": "0", "nano": 1}
+        response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Exact)
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        limits = client.ReadWithdrawLimits()
+        lots = client.ReadMaxLots(MaxLotsRequest("instrument-A"))
+
+    assert limits.available[0].currency == "USD"
+    assert limits.available[0].amount.as_tuple() == Money("0.000000000", "USD").amount.as_tuple()
+    assert limits.blocked == (Money("0.000000001", "EUR"),)
+    assert limits.blocked_guarantee == (Money("0.999999999", "CNY"),)
+    assert lots.buy_money_amount is not None and lots.buy_money_amount.currency == "USD"
+    assert lots.buy_money_amount.amount.as_tuple() == Money("0.000000000", "USD").amount.as_tuple()
+    assert lots.buy_margin_money_amount == Money("0.000000001", "USD")
+    assert len(calls) == 3
+
+
+def test_ForeignScopeFailsClosedBeforeReturningData(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _Responses(monkeypatch, foreign=True)
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="another account"),
+    ):
+        client.ReadPositions()
+    assert len(calls) == 2
+
+
+def test_LoadingPositionsAreTypedUnavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Loading(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxPositions"):
+            response._content = json.dumps(
+                {"accountId": ACCOUNT, "limitsLoadingInProgress": True}
+            ).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Loading)
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        result = client.ReadPositions()
+    assert (
+        result.status is EvidenceStatus.UNAVAILABLE
+        and result.value is None
+        and result.reason
+    )
+    assert len(calls) == 2
+
+
+def test_SignedShortBalancePreservesNonnegativeReservations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sandbox short positions are signed while blocked units remain nonnegative."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Short(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxPositions"):
+            payload = json.loads(response.content)
+            payload["securities"][0]["balance"] = "-2"
+            response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Short)
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        result = client.ReadPositions()
+    assert result.value is not None
+    assert result.value.securities[0].balance == -2
+    assert result.value.securities[0].blocked == 0
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("blocked", "-1"),
+    ("balance", str(-(2**63) - 1)),
+    ("balance", str(2**63)),
+    ("balance", True),
+])
+def test_InvalidPositionCountsFailClosed(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: object
+) -> None:
+    """Reservations stay nonnegative and balances stay within signed int64."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Invalid(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxPositions"):
+            payload = json.loads(response.content)
+            payload["securities"][0][field] = value
+            response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Invalid)
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError),
+    ):
+        client.ReadPositions()
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("missing", ["positions", "operation", "operation-later"])
+def test_MissingAccountScopeFailsClosed(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """A response cannot inherit account identity from the outbound request."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Unscoped(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        route = request.url or ""
+        payload = json.loads(response.content)
+
+        if missing == "positions" and route.endswith("GetSandboxPositions"):
+            payload.pop("accountId")
+
+        elif missing == "operation" and route.endswith(
+            "GetSandboxOperationsByCursor"
+        ):
+            for item in payload["items"]:
+                item.pop("brokerAccountId")
+
+        elif missing == "operation-later" and route.endswith(
+            "GetSandboxOperationsByCursor"
+        ) and json.loads(request.body or b"{}")["cursor"]:
+            for item in payload["items"]:
+                item.pop("brokerAccountId")
+
+        response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Unscoped)
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        with pytest.raises(ValueError, match="account scope"):
+            if missing == "positions":
+                client.ReadPositions()
+            else:
+                client.ReadOperationsByCursor(CursorRequest(INTERVAL, max_pages=3))
+    assert len(calls) == (3 if missing == "operation-later" else 2)
+
+
+@pytest.mark.parametrize("patch", [
+    {"lotsRequested": None},
+    {"lotsRequested": True},
+    {"lotsRequested": "3"},
+    {"extraBond": False},
+    {
+        "aciValue": _Money("1"),
+        "extraBond": {"aciValue": _Money("2")},
+    },
+])
+def test_InvalidOrderPreviewFailsClosed(
+    monkeypatch: pytest.MonkeyPatch, patch: dict[str, object]
+) -> None:
+    """Require exact lots and one unambiguous nested bond accrued-interest value."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Invalid(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxOrderPrice"):
+            payload = json.loads(response.content)
+            payload.update(patch)
+
+            if "lotsRequested" in patch and patch["lotsRequested"] is None:
+                payload.pop("lotsRequested", None)
+
+            response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Invalid)
+    request = PreviewRequest(
+        "instrument-A", TradeSide.BUY, 2, Quotation("10", "RUB")
+    )
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises((TypeError, ValueError)),
+    ):
+        client.ReadOrderPrice(request)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("next_cursor", ["", "same"])
+def test_CursorLoopOrMissingContinuationFailsClosed(
+    monkeypatch: pytest.MonkeyPatch, next_cursor: str
+) -> None:
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Loop(
+        adapter: object, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        response = original(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxOperationsByCursor"):
+            body = json.loads(request.body or b"{}")
+            cursor = body["cursor"]
+            continuation = next_cursor if next_cursor != "same" else cursor or "repeat"
+            response._content = json.dumps(
+                {
+                    "accountId": ACCOUNT,
+                    "items": [],
+                    "hasNext": True,
+                    "nextCursor": continuation,
+                }
+            ).encode()
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Loop)
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="cursor"),
+    ):
+        client.ReadOperationsByCursor(CursorRequest(INTERVAL, max_pages=3))
+    assert len(calls) <= 3
+
+
+def test_RequestValidationPerformsNoIO(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _Responses(monkeypatch)
+    with pytest.raises(ValueError, match="increasing"):
+        OperationsRequest(START, START)
+    with pytest.raises(ValueError, match="page bound"):
+        CursorRequest(INTERVAL, max_pages=0)
+    with pytest.raises(ValueError, match="positive"):
+        MaxLotsRequest("instrument-A", Quotation(0, "RUB"))
+    assert calls == []

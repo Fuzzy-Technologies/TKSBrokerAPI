@@ -100,6 +100,19 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/sandbox_accounts.py").is_file():
         expected.add("SandboxService/OpenSandboxAccount")
 
+    if (package / "connectors/tinvest/reads.py").is_file():
+        expected.update({
+            "OperationsService/GetOperationsByCursor",
+            "OrdersService/GetMaxLots",
+            "OrdersService/GetOrderPrice",
+            "SandboxService/GetSandboxMaxLots",
+            "SandboxService/GetSandboxOperations",
+            "SandboxService/GetSandboxOperationsByCursor",
+            "SandboxService/GetSandboxOrderPrice",
+            "SandboxService/GetSandboxPositions",
+            "SandboxService/GetSandboxWithdrawLimits",
+        })
+
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
 
 
