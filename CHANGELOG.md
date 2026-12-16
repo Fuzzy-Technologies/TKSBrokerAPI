@@ -17,8 +17,12 @@
 
 ### TKSBrokerAPI 2.0 development preview
 
+* **Breaking** · [Bond yields](docs/migration.md#bond-yields) now distinguish the next coupon from effective return through maturity. **Deprecated** · Request `legacy_estimates=True` to read `couponsYield` and `currentYield` during migration.
+* **Breaking** · Public bond tables and workbooks exclude client-specific tests, margin coefficients and rates. Read these terms from a scoped bond snapshot.
+* **Breaking** · [Update CLI wrappers](docs/exit-codes.md) for separate platform and integration statuses. Reconcile a possible write on `64`.
 * **Breaking** · Use Python 3.14 or 3.15. Review [lot validation, CLI price arguments, file logging and indicator changes](docs/migration.md#what-changes) before switching environments.
 * **Breaking** · [Update sandbox launchers](docs/migration.md#sandbox-credentials) to use `TKS_SANDBOX_TOKEN`. Live access still uses `TKS_API_TOKEN`. Omit the Python token argument or pass `None` to use the selected environment. An explicit empty string now fails.
+* **Breaking** · [Overview](docs/migration.md#what-changes) compares bond stops in cash per bond and omits unsupported futures return percentages.
 * **Compatible** · Open a T-Invest session with `TInvest` from `tksbrokerapi.TKSBrokerAPI` and call [`ReadPortfolio()`](docs/migration.md#after--read-a-20-snapshot) to get holdings in instrument units.
 * **Compatible** · Read a portfolio once and [export the same data in multiple formats](docs/migration.md#export-the-same-observation). The new `tksbrokerapi overview snapshot.json` command works offline with a separately valued snapshot. The existing `--overview` command still queries the broker.
 

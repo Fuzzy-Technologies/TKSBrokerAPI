@@ -83,8 +83,14 @@ def test_InvalidApprovalCannotEnableAnotherSession(probe, identity):
     ({"accounts": []}, Result.ACCOUNTS), ({"accounts": [None]}, Result.ACCOUNTS),
     ({"accounts": [_OPEN], "code": 16}, Result.ACCOUNTS), ({"accounts": [_OPEN], "error": {}}, Result.ACCOUNTS),
     ({"accounts": [_OPEN, _OPEN]}, Result.ACCOUNTS),
+    ({"accounts": [_OPEN], "accountId": "foreign"}, Result.SCOPE),
+    ({"accounts": [dict(_OPEN, accountId="foreign")]}, Result.SCOPE),
+    ({"accounts": [dict(_OPEN, error={})]}, Result.ACCOUNTS),
+    ({"accounts": [dict(_OPEN, code=0)]}, Result.ACCOUNTS),
     ({"accounts": [_OPEN], "nextPageToken": "more"}, Result.ACCOUNTS),
     ({"accounts": [_OPEN], "hasNext": True}, Result.ACCOUNTS),
+    ({"accounts": [_OPEN], "hasNext": 0}, Result.ACCOUNTS),
+    ({"accounts": [_OPEN], "nextPageToken": False}, Result.ACCOUNTS),
     ({"accounts": [_OPEN, dict(_OPEN, id="other")]}, Result.ACCOUNTS),
     ({"accounts": [_OPEN, dict(_OPEN, id="former", status="ACCOUNT_STATUS_CLOSED")]}, Result.ACCOUNTS),
     ({"accounts": [dict(_OPEN, id="other")]}, Result.SCOPE),
@@ -159,6 +165,13 @@ def test_TemporaryRouteChangeInvalidatesRead(probe, method):
 @pytest.mark.parametrize("portfolio", [
     None, {}, {"accountId": _ID.account_id}, {"accountId": "other", "positions": []},
     {"accountId": _ID.account_id, "positions": [], "code": 16},
+    {"accountId": _ID.account_id, "positions": [], "hasNext": True},
+    {"accountId": _ID.account_id, "positions": [], "hasNext": 0},
+    {"accountId": _ID.account_id, "positions": [], "nextPageToken": False},
+    {"accountId": _ID.account_id, "positions": [], "nextPageToken": "more"},
+    {"accountId": _ID.account_id, "positions": [None]},
+    {"accountId": _ID.account_id, "positions": [{"accountId": "other"}]},
+    {"accountId": _ID.account_id, "positions": [{"accountId": _ID.account_id}, {"error": "unknown"}]},
 ])
 def test_MismatchedOrIncompletePortfolioCannotPass(probe, portfolio):
     """An empty response or a different account must not be reported as a successful audit."""
@@ -166,6 +179,18 @@ def test_MismatchedOrIncompletePortfolioCannotPass(probe, portfolio):
     probe.GetPortfolio.return_value = portfolio
 
     assert CheckManualRead(_RUN, _ID, probe) is Result.PORTFOLIO, "A malformed response passed."
+    probe.GetPortfolio.assert_called_once_with(account_id=_ID.account_id)
+
+
+def test_AccountScopedPositionRows(probe):
+    """Unscoped position rows inherit the verified account, while explicit IDs must agree."""
+
+    probe.GetPortfolio.return_value["positions"] = [
+        {"figi": "fixture-a"}, {"figi": "fixture-b", "accountId": _ID.account_id},
+        {"uid": "same", "instrumentUid": "same"}, {"positionUid": "pool"}, {"instrumentUid": "listing"},
+    ]
+
+    assert CheckManualRead(_RUN, _ID, probe) is Result.PASS, "A complete single-account result was rejected"
     probe.GetPortfolio.assert_called_once_with(account_id=_ID.account_id)
 
 

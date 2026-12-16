@@ -212,7 +212,8 @@ def test_NoFallbackOrPortfolio(
         monkeypatch.setenv("TKS_ACCOUNT_ID", configured)
 
     flags = ["--account-id", explicit] if explicit is not None else []
-    assert _Run(monkeypatch, streams, "--sandbox", "--overview", *flags) == 255
+    expected = {302: 60, 403: 65, 429: 69, 503: 71}.get(status, 68 if reason == "verified" else 6)
+    assert _Run(monkeypatch, streams, "--sandbox", "--overview", *flags) == expected
     send.assert_called_once()
     overview.assert_not_called()
     assert stdout.getvalue() == "", "failure reached the report stream"
@@ -229,7 +230,7 @@ def test_RangedDirectory(monkeypatch: pytest.MonkeyPatch, streams: tuple[StringI
     overview = Mock()
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", overview)
-    assert _Run(monkeypatch, streams, "--sandbox", "--overview") == 255
+    assert _Run(monkeypatch, streams, "--sandbox", "--overview") == 68
     send.assert_called_once()
     overview.assert_not_called()
     assert streams[0].getvalue() == "" and "verified" in streams[1].getvalue()
@@ -301,7 +302,7 @@ def test_RejectChangedOrigin(
     send = Mock()
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
-    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 255
+    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 6
     send.assert_not_called()
     assert "verified" in streams[1].getvalue()
 
@@ -314,7 +315,7 @@ def test_DiscoveryNetworkFailure(monkeypatch: pytest.MonkeyPatch, streams: tuple
     send = Mock(side_effect=requests.ConnectionError("SYNTHETIC_TOKEN"))
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
-    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 255
+    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 61
     send.assert_called_once()
     assert client.retry == retries and client.accountId == "previous"
     assert streams[0].getvalue() == "" and "verified" in streams[1].getvalue()
@@ -347,5 +348,5 @@ def test_InvalidDealsDoNotDiscover(
 
     send = Mock()
     monkeypatch.setattr(requests.Session, "send", send)
-    assert _Run(monkeypatch, streams, "--deals", *dates) == 255
+    assert _Run(monkeypatch, streams, "--deals", *dates) == 2
     send.assert_not_called()

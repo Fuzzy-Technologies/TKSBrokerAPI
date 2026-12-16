@@ -14,9 +14,8 @@ from enum import StrEnum
 from typing import Final
 
 from tksbrokerapi.connectors.contract import AccountRef, Capability, Operation
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
 from tksbrokerapi.domain.money import Money, Quotation
-
-_SCALE: Final = Decimal(1_000_000_000)
 
 
 class EvidenceStatus(StrEnum):
@@ -176,6 +175,10 @@ class OrderPricePreview:
     Components are diagnostic parts of ``estimated_fee``.  They are never added
     to it.  A RUB equivalent or another currency representation belongs in a
     separate provider extension and is not another charge.
+
+    Bond accrual is the unscaled amount as reported. Neither a per-unit basis
+    nor an order-wide basis can be inferred from its presence. The optional
+    nominal conversion ratio is evidence only and does not change any amount.
     """
 
     request: PreviewRequest
@@ -185,6 +188,7 @@ class OrderPricePreview:
     estimated_fee: Money
     components: tuple[FeeComponent, ...] = ()
     accrued_interest: Money | None = None
+    nominal_conversion_rate: Quotation | None = None
 
     def __post_init__(self) -> None:
         """Require nonnegative amounts in one settlement currency."""
@@ -203,6 +207,14 @@ class OrderPricePreview:
             or self.accrued_interest.currency != currency
         ):
             raise ValueError("preview accrued interest must use the settlement currency")
+
+        if self.nominal_conversion_rate is not None and (
+            not isinstance(self.nominal_conversion_rate, Quotation)
+            or self.nominal_conversion_rate.unit != "ratio"
+            or self.nominal_conversion_rate.value <= 0
+        ):
+            raise ValueError("preview nominal conversion rate must be a positive ratio")
+
         if not isinstance(self.components, tuple) or not all(isinstance(row, FeeComponent) for row in self.components):
             raise TypeError("preview fee components must be immutable")
         if any(row.amount.currency != currency for row in self.components):
@@ -491,41 +503,138 @@ def ObservedCommissionRate(posted: Money, notional: Money) -> Decimal:
     return Context(prec=34).divide(posted.amount, notional.amount)
 
 
-def _MoneyValue(raw: object, field: str) -> Money:
-    """Decode an exact T-Invest MoneyValue without accepting floats or mixed signs."""
+def _PreviewRecord(raw: object, field: str) -> Mapping[str, object]:
+    """Reject missing records and embedded provider errors before reading amounts."""
 
     if not isinstance(raw, Mapping):
         raise TypeError(f"T-Invest preview requires {field}")
-    units = raw.get("units")
-    nano = raw.get("nano")
-    currency = raw.get("currency")
-    if isinstance(units, str) and units.removeprefix("-").isdigit():
-        units = int(units)
-    if type(units) is not int or type(nano) is not int or abs(nano) >= 1_000_000_000 or units * nano < 0:
-        raise ValueError(f"T-Invest {field} must use consistent integer billionths")
-    amount = Decimal(units) + Decimal(nano) / _SCALE
-    return Money(amount, currency)  # type: ignore[arg-type]
+
+    if "code" in raw or "error" in raw:
+        raise RuntimeError(f"T-Invest returned a preview error in {field}")
+
+    return raw
+
+
+def _MoneyValue(raw: object, field: str) -> Money:
+    """Apply the exact T-Invest wire codec independently of caller decimal precision."""
+
+    record = _PreviewRecord(raw, field)
+
+    if record.keys() - {"currency", "units", "nano"}:
+        raise ValueError(f"unexpected fields in T-Invest {field}")
+
+    try:
+        return DecodeMoney(record)
+
+    except ValueError as error:
+        raise ValueError(f"T-Invest {field} must use consistent integer billionths and a currency") from error
+
+
+def _BondPreview(payload: Mapping[str, object]) -> tuple[Money | None, Quotation | None]:
+    """Read ExtraBond once and reconcile the earlier flat accrual representation."""
+
+    accrued = _MoneyValue(payload["aciValue"], "aciValue") if payload.get("aciValue") is not None else None
+
+    if payload.get("extraBond") is None:
+        return accrued, None
+
+    bond = _PreviewRecord(payload["extraBond"], "extraBond")
+
+    if bond.keys() - {"aciValue", "nominalConversionRate"}:
+        raise ValueError("unexpected fields in T-Invest extraBond")
+
+    if bond.get("aciValue") is not None:
+        nested = _MoneyValue(bond["aciValue"], "extraBond.aciValue")
+
+        if accrued is not None and accrued != nested:
+            raise ValueError("conflicting T-Invest aciValue and extraBond.aciValue")
+
+        accrued = nested
+
+    rate = bond.get("nominalConversionRate")
+
+    if rate is None:
+        return accrued, None
+
+    conversion = _PreviewRecord(rate, "extraBond.nominalConversionRate")
+
+    if conversion.keys() != {"units", "nano"}:
+        raise ValueError("unexpected fields in T-Invest extraBond.nominalConversionRate")
+
+    return accrued, DecodeQuotation(conversion, unit="ratio")
 
 
 def DecodeTInvestOrderPreview(
     request: PreviewRequest,
     payload: Mapping[str, object],
     scope: EvidenceScope,
+    *,
+    require_lots: bool = False,
 ) -> OrderPricePreview:
-    """Normalize GetOrderPrice while preserving the aggregate fee as an estimate."""
+    """Normalize GetOrderPrice and keep the aggregate fee provisional.
+
+    Set ``require_lots=True`` for fresh responses. Legacy snapshots may omit
+    the echo or store only a flat accrual. Every supplied count must match
+    the request as a positive int64. Fresh bond accruals require extraBond.
+    A supplied RUB equivalent must agree with a RUB-denominated commission.
+    """
 
     if not isinstance(request, PreviewRequest) or not isinstance(scope, EvidenceScope):
         raise TypeError("T-Invest preview requires a request and evidence scope")
+
     if scope.account.provider != "t-invest":
         raise ValueError("T-Invest preview requires a T-Invest account scope")
+
     if not isinstance(payload, Mapping) or "code" in payload or "error" in payload:
         raise RuntimeError("T-Invest returned an order-price preview error")
+
+    if type(require_lots) is not bool:
+        raise TypeError("require_lots must be a boolean")
+
+    if request.lots >= 2 ** 63:
+        raise ValueError("T-Invest lotsRequested must fit a positive int64")
+
+    if require_lots or "lotsRequested" in payload:
+        lots = payload.get("lotsRequested")
+
+        if type(lots) not in (int, str) or lots not in (request.lots, str(request.lots)):
+            raise ValueError("T-Invest lotsRequested must match the requested lot count")
+
+    if "price" in payload:
+        echoed = _PreviewRecord(payload["price"], "price")
+
+        if (
+            echoed.keys() != {"units", "nano"}
+            or DecodeQuotation(echoed, unit=request.limit_price.unit) != request.limit_price
+        ):
+            raise ValueError("unexpected T-Invest preview price")
+
+    if payload.get("extraBond") is not None and payload.get("extraFuture") is not None:
+        raise ValueError("T-Invest preview contains conflicting instrument extensions")
+
+    if require_lots and payload.get("aciValue") is not None:
+        bond = payload.get("extraBond")
+
+        if not isinstance(bond, Mapping) or bond.get("aciValue") is None:
+            raise ValueError("a fresh T-Invest bond accrual requires extraBond.aciValue")
 
     clean = _MoneyValue(payload.get("initialOrderAmount"), "initialOrderAmount")
     total = _MoneyValue(payload.get("totalOrderAmount"), "totalOrderAmount")
     aggregate = _MoneyValue(payload.get("executedCommission"), "executedCommission")
-    accrued = _MoneyValue(payload["aciValue"], "aciValue") if payload.get("aciValue") is not None else None
+
+    if payload.get("executedCommissionRub") is not None:
+        # A converted fee is diagnostic. Charge the settlement amount only once.
+        converted = _MoneyValue(payload["executedCommissionRub"], "executedCommissionRub")
+
+        if (
+            converted.currency != "RUB" or converted.amount < 0
+            or (aggregate.currency == "RUB" and converted != aggregate)
+        ):
+            raise ValueError("inconsistent T-Invest executedCommissionRub")
+
+    accrued, conversion = _BondPreview(payload)
     components: list[FeeComponent] = []
+
     for wire_name, name in (
         ("serviceCommission", "service"),
         ("dealCommission", "deal"),
@@ -534,7 +643,7 @@ def DecodeTInvestOrderPreview(
         if payload.get(wire_name) is not None:
             components.append(FeeComponent(name, _MoneyValue(payload[wire_name], wire_name)))
 
-    return OrderPricePreview(request, scope, clean, total, aggregate, tuple(components), accrued)
+    return OrderPricePreview(request, scope, clean, total, aggregate, tuple(components), accrued, conversion)
 
 
 READ_COST_EVIDENCE: Final[Operation[None, tuple[PortfolioCostEvidence, ...]]] = Operation(

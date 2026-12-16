@@ -15,6 +15,11 @@ ROOT_CA = Path(__file__).resolve().parents[2] / "tksbrokerapi/certs/russian-trus
 
 def CheckAccounts(token: str) -> None:
     """Require a valid GetAccounts response and retry temporary transport or broker failures."""
+
+    # http.client can include the entire Authorization value in a header error.
+    if not token or not token.isascii() or not token.isprintable() or " " in token:
+        raise SystemExit("Invalid sandbox token format.")
+
     context = ssl.create_default_context()
     context.load_verify_locations(cafile=str(ROOT_CA))
     for attempt in range(3):
@@ -36,6 +41,8 @@ def CheckAccounts(token: str) -> None:
             reason = f"HTTP {response.status}"
             if response.status not in (408, 429, 500, 502, 503, 504):
                 raise SystemExit(f"GetAccounts failed: {reason}.")
+        except ValueError:
+            raise SystemExit("Invalid sandbox request.") from None
         except ssl.SSLError:
             raise SystemExit("GetAccounts TLS validation or handshake failed.")
         except (OSError, http.client.HTTPException):

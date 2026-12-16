@@ -15,6 +15,24 @@ Keep Markdown headings in order. Separate headings, lists and tables with blank 
 
 For a quick check with development dependencies and pytest-socket installed, run `python -m pytest -q --disable-socket tests/test_position_transport.py`. Expect passing reservation checks without a broker connection. Follow [the test policy](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183) for separate sandbox and owner checks.
 
+## Connector review and functional acceptance
+
+The product owner and technical lead agree on architecture. The lead owns the workflow, implementation and automated tests. Track each agent's task, branch, starting revision and open findings. Review each full diff, reproduce critical cases independently and verify interactions in the combined build.
+
+### Provider evidence
+
+1. Link the current official request and response definitions in the PR. Record the date, method, version and pinned schema revision. For T-Invest orders, start with the [provider's message definitions](https://developer.tbank.ru/invest/services/orders/methods). Resolve material discrepancies before using the data.
+2. Derive fixtures and expected results from those definitions independently of the adapter. Check the prepared request for each supported environment. Validate positive messages against the provider schema and report coverage using the [offline checks](docs/test-layers.md#checking-provider-messages). Separate legacy and intentionally invalid inputs. Use only synthetic data in Git, PRs and CI. Any comparison with anonymized real samples requires separate authorization and stays private. Record gaps.
+3. Check field paths, alternatives, units, currency, identifiers, direction and lots against the request. For example, distinguish `GetOrderPriceResponse.extraBond.aciValue` from `PostOrderResponse.aciValue`. Count matching amounts once. Preserve the difference between a missing fee and zero. Withhold dependent amounts on conflicting evidence.
+4. Reject a replacement confirmation that reuses the cancelled ID or supplies a different account. Allow omitted fields where the contract permits. Preserve the request key for reconciliation and never repeat an uncertain write automatically.
+5. Reproduce each reported defect on the affected revision. Add a regression test and record the failing and corrected behavior, commands and exact revisions. Explain any reproduction gap. The reviewer checks the expected result against the original provider definition.
+
+### Acceptance build
+
+Deliver the actual archive through the agreed private channel with its SHA-256. Include a README with offline steps, expected behavior, remaining gaps, runtime, full source revisions, combined tree and distribution hashes. Extract it afresh, verify the hashes and test the installed wheel outside the checkout before handoff.
+
+The local tester independently exercises the installed product as a user. Record the exact wheel hash, platforms, scenarios and outcomes separately from development tests and CI. A local rebuild has its own results. Repeat affected scenarios on the replacement build before marking them accepted.
+
 ## Release ownership
 
 On `develop`, pushes, pull requests, scheduled health checks and ordinary manual runs cannot publish. The production branch still contains the legacy 1.6 workflow. Do not select `master` for development runs. Keep the heartbeat independent.

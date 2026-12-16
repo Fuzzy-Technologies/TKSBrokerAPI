@@ -1,0 +1,52 @@
+{
+  "GetOrderPriceRequest": {
+    "accountId": "fixture-account",
+    "instrumentId": "A",
+    "quantity": "2",
+    "direction": "ORDER_DIRECTION_BUY",
+    "price": {
+      "units": "99",
+      "nano": 220000000
+    }
+  },
+  "GetOrderPriceResponse": {
+    "initialOrderAmount": {
+      "currency": "rub",
+      "units": "1984",
+      "nano": 400000000
+    },
+    "totalOrderAmount": {
+      "currency": "rub",
+      "units": "1991",
+      "nano": 360000000
+    },
+    "lotsRequested": "2",
+    "executedCommission": {
+      "currency": "rub",
+      "units": "5",
+      "nano": 960000000
+    },
+    "executedCommissionRub": {
+      "currency": "rub",
+      "units": "5",
+      "nano": 960000000
+    },
+    "serviceCommission": {
+      "currency": "rub",
+      "units": "1",
+      "nano": 0
+    },
+    "dealCommission": {
+      "currency": "rub",
+      "units": "4",
+      "nano": 960000000
+    },
+    "extraBond": {
+      "aciValue": {
+        "currency": "rub",
+        "units": "1",
+        "nano": 0
+      }
+    }
+  }
+}

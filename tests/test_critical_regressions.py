@@ -39,6 +39,55 @@ def client(tmp_path, monkeypatch):
     return session
 
 
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("first", [
+    {}, {"code": 3},
+    {"orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "lotsExecuted": "0"},
+    {"orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
+    {"orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"},
+])
+def test_NextPositionRequiresConfirmedClose(client, strict, first):
+    """A partial, pending or ambiguous close cannot trigger a new instrument."""
+
+    client._strict_order_receipts = strict
+    portfolio = {"stat": {section: [] for section in broker.TKS_INSTRUMENTS}}
+
+    for ticker, figi, lot in (("FIRST", "id-A", 10), ("SECOND", "id-B", 100_000)):
+        portfolio["stat"]["Shares"].append({
+            "ticker": ticker, "figi": figi, "lots": 2, "volume": 2 * lot, "lotSize": lot,
+            "blocked": 0, "availableLots": 2, "direction": "Long",
+        })
+
+    client.SendAPIRequest = Mock(side_effect=[
+        first, {"orderId": "second", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"},
+    ])
+    client.CloseTrades(["FIRST", "SECOND"], portfolio)
+    completed = first.get("lotsExecuted") == "2"
+    ids = [call.kwargs["_internalBody"]["instrumentId"] for call in client.SendAPIRequest.call_args_list]
+    assert ids == (["id-A", "id-B"] if completed else ["id-A"]), "A close was repeated or followed prematurely"
+    assert client._order_submission_failed is not completed, "An incomplete close was lost"
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_CloseAllRequiresCompleteFirstCategory(client, confirmed):
+    """A second instrument category shares the same close outcome as the first one."""
+
+    stats = {section: [] for section in broker.TKS_INSTRUMENTS}
+    stats["Shares"] = [{
+        "figi": "id-A", "ticker": "FIRST", "lots": 2, "volume": 20, "lotSize": 10,
+        "blocked": 0, "availableLots": 2, "direction": "Long",
+    }]
+    client.Overview = Mock(return_value={"stat": stats})
+    client.CloseAllTrades = Mock(wraps=client.CloseAllTrades)
+    client.SendAPIRequest = Mock(return_value={
+        "orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2",
+    } if confirmed else {})
+    client.CloseAll("shares", "bonds", "currencies")
+    categories = [call.args[0] for call in client.CloseAllTrades.call_args_list]
+    assert categories == (["Shares", "Bonds"] if confirmed else ["Shares"]), "Close state did not reach the outer batch"
+    client.SendAPIRequest.assert_called_once()
+
+
 @pytest.mark.parametrize("reservation", ["position", "order", "both"])
 def test_RepeatedCloseAndExplicitCancellation(client, reservation):
     """Observe three lots sold once, zero on repeat and two after an explicit cancellation."""

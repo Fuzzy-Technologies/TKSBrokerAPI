@@ -8,6 +8,14 @@ from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
 from typing import Any
 
+from tksbrokerapi.connectors.contract import (
+    AccountRef,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
+)
+from tksbrokerapi.domain.market import Execution, OpenOrder
+from tksbrokerapi.domain.money import Money, Quotation
 from tksbrokerapi.domain.records import (
     AccountDetails,
     InstrumentTerms,
@@ -421,17 +429,13 @@ class TInvestMapper[Reference, AccountType, PositionType, Cash, Quote, ActiveOrd
         return self.fill(order.instrument, order.order_id, trade_id, signed_units, self.money(payments[key]))
 
 
-def BindTInvest():
+def BindTInvest() -> TInvestMapper[
+    InstrumentRef, AccountRef, PortfolioPosition, Money, Quotation, OpenOrder, Execution[Money],
+]:
     """Connect to the installed v1 contracts without cloning their types or conversion rules."""
 
-    from tksbrokerapi.connectors.contract import (
-        AccountRef,
-        InstrumentRef,
-        NativeIdentifier,
-    )
     from tksbrokerapi.connectors.tinvest.portfolio import _NormalizePosition
     from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
-    from tksbrokerapi.domain.market import Execution, OpenOrder
 
     def Reference(identifiers: Identifiers) -> InstrumentRef:
         """Construct native aliases in the same priority order as the portfolio adapter."""

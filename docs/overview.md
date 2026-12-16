@@ -42,6 +42,94 @@ The report does not determine trading availability.
 currency, country, asset and sector breakdowns, orders and calendar rows.
 Each bucket retains its source identities.
 
+## Read T-Invest observations
+
+[ReadTInvestOverviewSnapshot](../tksbrokerapi/connectors/tinvest/overview.py)
+uses one account and one transport. In this example the mock supplies both
+responses. No credentials or network access are required. The portfolio
+reports a NAV of 160 RUB. The custody response reserves one of the two USD.
+Both USD still contribute to the valuation.
+
+```python
+from unittest.mock import Mock
+
+from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
+from tksbrokerapi.connectors.tinvest.overview import ReadTInvestOverviewSnapshot
+from tksbrokerapi.overview import QueryOverview, ReadOverview
+from tksbrokerapi.presentation.serialization import SerializeProjection
+from tksbrokerapi.projections import Projection
+
+account = AccountRef("t-invest", Environment.SANDBOX, "demo")
+config = SessionConfig(account, "https://fixture.invalid/rest")
+transport = Mock(spec_set=["Post", "Close"])
+transport.Post.side_effect = [
+    {
+        "accountId": "demo",
+        "totalAmountPortfolio": {"currency": "rub", "units": "160", "nano": 0},
+        "positions": [{
+            "figi": "BBG0013HGFT4", "instrumentType": "currency",
+            "quantity": {"units": "2", "nano": 0},
+            "currentPrice": {"currency": "rub", "units": "80", "nano": 0},
+        }],
+    },
+    {
+        "money": [{"currency": "usd", "units": "2", "nano": 0}],
+        "blocked": [{"currency": "usd", "units": "1", "nano": 0}],
+        "limitsLoadingInProgress": False,
+    },
+]
+snapshot = ReadTInvestOverviewSnapshot(config, lambda _: transport)
+transport.Close.assert_called_once_with()
+view = QueryOverview(snapshot.data, Projection)
+assert view.data["totals"]["nav"] == view.data["totals"]["known_value"] == 160
+assert view.data["positions"][0]["reserved_units"] == 1
+assert view.data["conflict"] == "unverified_revision"
+wire = SerializeProjection(snapshot.name, snapshot.data)
+assert ReadOverview(wire).data == view.data
+assert transport.Post.call_count == 2
+```
+
+Pass currency catalogue rows with `currency_catalogue` for optional metadata.
+Use `include_orders=True` to read active exchange orders. A `coupon_period`
+of two increasing timezone-aware datetimes requests a coupon schedule for
+each held bond. Coupon amounts are per bond. The adapter leaves unrequested
+blocks null and does not request stop orders.
+
+Replay a previously collected immutable snapshot by passing it back through
+`snapshot`. The account, environment, order switch and normalized coupon
+window must match exactly. Replay performs no connector call and returns the
+same evidence object. Omit the catalogue during replay. Enrichment belongs
+to the original observation.
+
+Both replay and saved-file projection validate recorded optional blocks.
+Active orders must have distinct IDs and valid lot counts when supplied.
+Coupons must be nonnegative and unique per held bond and coupon number,
+with a payment date in the requested period. A UID learned only from
+custody can identify a calendar request. The saved payment retains the
+portfolio listing ID so the join is reproducible offline.
+
+```python
+def NoTransport(_config):
+    raise AssertionError("replay opened a transport")
+
+replayed = ReadTInvestOverviewSnapshot(config, NoTransport, snapshot=snapshot)
+assert replayed is snapshot
+```
+
+Account reads are sequential. The status `unverified_revision` means they
+do not establish a common settlement revision, even if the marks reconcile
+exactly to NAV. When custody loading has finished, an unmatched security,
+future or option must have both `balance` and `blocked` explicitly set to
+zero. Otherwise the read stops before optional requests. Custody rows never add
+another mark to NAV. Multiple pools for one listing retain separate position
+IDs. An ambiguous security reservation stays unknown.
+
+If a native cash balance or reserve cannot be attributed to an
+individual row, the optional `unallocated_cash_balances` or
+`unallocated_cash_reservations` field preserves it by currency. These fields
+do not contribute extra value to NAV. A shared reserve leaves the individual
+`reserved_units` unknown.
+
 ## Read and export a saved snapshot
 
 Run this example in an empty directory with the integrated 2.x package.

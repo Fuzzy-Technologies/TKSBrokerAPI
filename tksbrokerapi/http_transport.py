@@ -181,6 +181,7 @@ class HTTPTransport:
 
         response = None
         interrupted = False
+        timed_out = False
 
         def BufferResponse(received: requests.Response, **_options: object) -> None:
             """Keep headers before Requests reads a body or prepares an unfollowed redirect."""
@@ -215,10 +216,11 @@ class HTTPTransport:
                         response = error.response
 
                     interrupted = True
+                    timed_out = isinstance(error, requests.Timeout)
 
             # Raise outside the handler so neither request details nor partial JSON are chained.
             if response is None:
-                raise TransportError(TransportErrorKind.NETWORK)
+                raise TransportError(TransportErrorKind.NETWORK, timed_out=timed_out)
 
             if not interrupted:
                 try:
