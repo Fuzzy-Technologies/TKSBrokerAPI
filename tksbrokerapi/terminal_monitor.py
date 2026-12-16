@@ -3,10 +3,10 @@
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from tksbrokerapi.connectors.contract import AccountRef
+from tksbrokerapi.connectors.contract import AccountRef, Environment
 from tksbrokerapi.projections import Projection
 
 
@@ -157,3 +157,44 @@ class Monitor:
         self._latest.clear()
         self._held = None
         self._cleanup.close()
+
+
+class _DemoWatch:
+    """Represent a local replay without registering an actual feed."""
+
+    Mode = "poll"
+    Health = "current"
+
+    def Close(self) -> None:
+        """Retire the simulated subscription."""
+
+        self.Health = "cancelled"
+
+
+def DemoMonitor() -> Monitor:
+    """Step fixed observations forward on explicit refresh, including a stale interval."""
+
+    account = AccountRef("DEMO", Environment.SANDBOX, "synthetic-001")
+    watches = {name: _DemoWatch() for name in _FIELDS}
+    step = 0
+
+    def Refresh() -> None:
+        """Repeat a four-step scenario with a gap before recovery."""
+
+        nonlocal step
+        at = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=step)
+        bid = 99 + step % 4
+        watches["quotes"].Health = "stale" if step % 4 == 2 else "current"
+        rows = {
+            "quotes": [{"symbol": "AAA", "last": bid + 1, "bid": bid, "ask": bid + 2, "currency": "RUB"}],
+            "holdings": [{"symbol": "AAA", "held": 2, "reserved": 0, "unit": "share"}],
+            "orders": [],
+        }
+        for name, items in rows.items():
+            if watches[name].Health == "current":
+                monitor.Update(Observation("fixture", account, at, Projection(name, {"rows": items}), True))
+        step += 1
+
+    monitor = Monitor("fixture", account, watches, refresh=Refresh, cancel=lambda _: None)
+    Refresh()
+    return monitor
