@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from threading import Event, Thread
+from time import monotonic, sleep
 
 import pytest
 
@@ -634,3 +635,96 @@ def test_RouteCannotRetireInsideLazyCredentialAcquisition() -> None:
     client, = factory.backends
     assert client.closed == 1 and "other | LIVE" in host.Prompt()
     host.Close()
+
+
+@pytest.mark.parametrize("command", ["depth", "info"])
+@pytest.mark.parametrize("action", ["cancel", "accept", "switch", "close", "newer"])
+def test_PromptFollowsAcceptedView(command: str, action: str) -> None:
+    """Hold a completed command before collection, including cancellation after provider return."""
+
+    factory = _Factory(_FIRST)
+    host = ShellSession(factory.Open, provider="fixture", environment=_ENV)
+    assert host.Execute("depth AAA").status is OutcomeStatus.OK
+    previous = host.Prompt()
+    pending: list[tuple[object, Callable[[], bool]]] = []
+    results: list[CommandOutcome] = []
+
+    class Worker(Thread):
+        """Model the one-result handoff without importing the optional background controller."""
+
+        def _StageShellView(self, result: object, publish: Callable[[], bool]) -> None:
+            """Capture the exact result and the action reserved for its UI owner."""
+
+            pending.append((result, publish))
+
+    worker = Worker(target=lambda: results.append(host.Execute(f"{command} BBB")))
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive() and results[0].status is OutcomeStatus.OK
+    assert host.Prompt() == previous, "A worker changed the instrument before the view was accepted"
+    (result, publish), = pending
+    assert result is results[0]
+
+    if action == "accept":
+        assert publish() and host.Prompt().endswith("BBB > ")
+    elif action == "switch":
+        host.Switch(provider="fixture", environment=_ENV)
+        assert not publish() and host.Prompt().endswith("— > ")
+    elif action == "close":
+        host.Close()
+        assert not publish() and host.Prompt() == "Closed"
+    elif action == "newer":
+        assert host.Execute("info CCC").status is OutcomeStatus.OK
+        assert not publish() and host.Prompt().endswith("CCC > ")
+    else:
+        pending.clear()
+        assert host.Prompt() == previous
+
+    host.Close()
+    assert factory.backends[0].closed == 1
+
+
+def test_CancelledDepthRetainsBothViewAndPrompt() -> None:
+    """Replay the public integration path whenever the view controller is installed."""
+
+    jobs = pytest.importorskip("tksbrokerapi.shell_jobs").ViewJobs("fixture")
+    factory = _Factory(_FIRST)
+    host = ShellSession(factory.Open, provider="fixture", environment=_ENV)
+    entered, release = Event(), Event()
+
+    def Pause() -> None:
+        """Hold the second provider response until cancellation."""
+
+        entered.set()
+        assert release.wait(5)
+
+    def Finish() -> None:
+        """Let the owner collect a returned read within a bounded interval."""
+
+        deadline = monotonic() + 5
+
+        while jobs.Inspect().busy:
+            assert monotonic() < deadline
+            sleep(0.001)
+
+    try:
+        assert jobs.Start(lambda _: host.Execute("depth AAA"))
+        Finish()
+        previous = jobs.Inspect().view
+        assert previous.result.data["received"]["symbol"] == "AAA" and host.Prompt().endswith("AAA > ")
+        factory.backends[0].before_return = Pause
+        assert jobs.Start(lambda _: host.Execute("depth BBB"))
+        assert entered.wait(5)
+        jobs.Cancel()
+        release.set()
+        Finish()
+        state = jobs.Inspect()
+        assert state.status == "cancelled" and state.view is previous and host.Prompt().endswith("AAA > ")
+        assert jobs.Start(lambda _: host.Execute("depth BBB"))
+        Finish()
+        assert jobs.Inspect().view.result.data["received"]["symbol"] == "BBB" and host.Prompt().endswith("BBB > ")
+
+    finally:
+        release.set()
+        assert jobs.Close(5)
+        host.Close()

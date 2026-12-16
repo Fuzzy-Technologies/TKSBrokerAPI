@@ -8,8 +8,8 @@ import re
 import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from threading import Lock, RLock
-from typing import Protocol
+from threading import Lock, RLock, current_thread
+from typing import Protocol, runtime_checkable
 
 from tksbrokerapi.account_aliases import AccountAliases
 from tksbrokerapi.account_discovery import (
@@ -70,6 +70,7 @@ class _Scope:
     directory: AccountDirectory | None = None
     selected: DirectoryEntry | None = None
     symbol: str | None = None
+    symbol_revision: int = 0
 
     def __post_init__(self) -> None:
         """Require an explicit route and at most one exact account selector."""
@@ -151,6 +152,16 @@ def _Choose(rows: tuple[DirectoryEntry, ...], choose: Callable[[str], str] | Non
 
 
 _ACCOUNT_READS = frozenset(("overview", "deals", "calendar"))
+
+
+@runtime_checkable
+class _ViewWorker(Protocol):
+    """Let an optional view controller defer prompt changes until collection."""
+
+    def _StageShellView(self, result: object, publish: Callable[[], bool]) -> None:
+        """Stage a selection for the matching successful result only."""
+
+        ...
 
 
 class ShellSession:
@@ -334,6 +345,42 @@ class ShellSession:
         if notify is not None:
             notify(selected.notice or f"Selected account {_Masked(scope.selected)}.")
 
+    def _SelectSymbol(self, scope: _Scope, symbol: str, outcome: CommandOutcome) -> None:
+        """Select synchronously or wait for the UI owner to accept this exact view."""
+
+        with self._state_lock:
+            if self._scope is not scope:
+                raise UnavailableCommand("Inactive shell scope.")
+
+            worker = current_thread()
+
+            if not isinstance(worker, _ViewWorker):
+                scope.symbol = symbol
+                scope.symbol_revision += 1
+                return
+
+            revision = scope.symbol_revision
+
+        def Publish() -> bool:
+            """Never wait for a factory or overwrite a newer selection or a retired scope."""
+
+            if not self._state_lock.acquire(blocking=False):
+                return False
+
+            try:
+                if self._scope is not scope or scope.symbol_revision != revision:
+                    return False
+
+                scope.symbol = symbol
+                scope.symbol_revision += 1
+
+                return True
+
+            finally:
+                self._state_lock.release()
+
+        worker._StageShellView(outcome, Publish)
+
     def Execute(
         self, line: str, *, choose: Callable[[str], str] | None = None, notify: Callable[[str], None] | None = None,
     ) -> CommandOutcome:
@@ -381,10 +428,12 @@ class ShellSession:
                 result = self._registry.Invoke(request, (request.spec.capability,))
                 self._Check(scope, name)
 
-                if name in ("info", "depth"):
-                    scope.symbol = str(request.arguments["symbol"])
+                outcome = CommandOutcome(OutcomeStatus.OK, request, result)
 
-                return CommandOutcome(OutcomeStatus.OK, request, result)
+                if name in ("info", "depth"):
+                    self._SelectSymbol(scope, str(request.arguments["symbol"]), outcome)
+
+                return outcome
 
             except KeyboardInterrupt:
                 return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Read cancelled.")
