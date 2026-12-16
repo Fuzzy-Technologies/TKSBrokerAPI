@@ -539,6 +539,7 @@ def test_ExitReadTrace(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFi
     expected = ["GetAccounts", "GetSandboxPortfolio"]
     results = []
 
+    snapshot = exits = None
     for mode in ("default", "exits", "preview", "replay"):
         calls.clear()
         tracing = tracemalloc.is_tracing()
@@ -551,7 +552,7 @@ def test_ExitReadTrace(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFi
             start = perf_counter_ns()
 
             if mode == "replay":
-                assert exits.Project() == exits.Project()
+                assert exits is not None and exits.Project() == exits.Project()
             else:
                 with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
                     if mode == "default":
