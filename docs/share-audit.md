@@ -50,7 +50,9 @@ The query rechecks ledger cash. It rejects a different account, mixed
 currencies, bond accruals, conflicting identities and selected events after
 the observation time. Each native namespace must be distinct within a
 posting. A source from the selected revision trail cannot also belong to
-another instrument, order or side. No currency conversion, marks, taxes, dividends,
+another instrument, order or side. Split fills may share a parent operation.
+Distinct fee events require independent sources, including their revisions.
+No currency conversion, marks, taxes, dividends,
 corporate actions, transfers, shorts or investment recommendations enter the
 calculation. The caller must establish that posted charges are final.
 

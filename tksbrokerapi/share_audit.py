@@ -351,7 +351,7 @@ def _Select(ledger: Ledger, request: ShareAuditInput) -> list[Movement]:
     rows = [row for row in ledger.movements if row.posting.instrument_id == request.instrument_id]
     namespaces = set()
     aliases: dict[str, str] = {}
-    sources: dict[str, tuple[str, PostingKind]] = {}
+    sources: dict[str, tuple[str, PostingKind, str | None]] = {}
 
     for row in rows:
         event = row.posting
@@ -362,11 +362,12 @@ def _Select(ledger: Ledger, request: ShareAuditInput) -> list[Movement]:
         if row.currency != request.currency or event.accrued_interest or event.accrued_in_payment is not None:
             raise UnresolvedHistory("expected single-currency share evidence without bond accruals")
 
-        owner = event.order_key, event.kind
+        # A parent operation may cover split fills. Each charge needs independent evidence.
+        owner = event.order_key, event.kind, event.event_key if event.kind is PostingKind.FEE else None
 
         for source in row.source_ids:
             if sources.setdefault(source, owner) != owner:
-                raise UnresolvedHistory("operation evidence crosses orders or sides")
+                raise UnresolvedHistory("operation evidence crosses orders, sides or fees")
 
         namespaces.add(_Namespace(event, aliases))
 

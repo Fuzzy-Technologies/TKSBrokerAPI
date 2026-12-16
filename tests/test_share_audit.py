@@ -1,5 +1,6 @@
 """Reconcile share-audit rules with a hand-checked ledger and the shared projection codec."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
@@ -196,6 +197,30 @@ def test_ForeignOrContradictoryEvidenceIsRejected(invalid: Posting) -> None:
         QueryShareAudit(ReconcileLedger("0001", rows), REQUEST)
 
 
+@pytest.mark.parametrize("source", (ZERO.operation_id, "revision"))
+def test_OneFeeSourceCannotFundTwoEventKeys(source: str) -> None:
+    """Reject duplicate charges even when the shared source appears only in a revision."""
+
+    fee = replace(ZERO, payment=Decimal(-1))
+    duplicate = replace(fee, event_key="2", operation_id=source)
+    rows = (BUY, SELL, fee, replace(fee, operation_id="revision"), duplicate, ROUND_TRIP[-1])
+
+    with pytest.raises(UnresolvedHistory, match="fees"):
+        QueryShareAudit(ReconcileLedger("0001", rows), REQUEST)
+
+
+def test_SplitFillsAndIndependentFeesRemainDistinct() -> None:
+    """Split fills may share an operation, while each distinct charge needs its own source."""
+
+    first = replace(BUY, units=2, payment=Decimal(-40))
+    fee = replace(ZERO, payment=Decimal(-1))
+    second_fee = replace(fee, event_key="2", operation_id="independent-charge")
+    rows = (first, replace(first, event_key="2"), SELL, fee, second_fee, ROUND_TRIP[-1])
+    summary = QueryShareAudit(ReconcileLedger("0001", rows), REQUEST).data["summary"]
+    assert isinstance(summary, Mapping), "The audit summary is missing"
+    assert summary["total_profit"] == Decimal(-2), "A fill or independent charge was dropped"
+
+
 @pytest.mark.parametrize("source", (BUY.operation_id, "revision"))
 def test_AnotherInstrumentCannotReuseAnySelectedSource(source: str) -> None:
     """Check the entire revision trail before projecting only the requested instrument."""
@@ -254,8 +279,10 @@ def test_LedgerSnapshotDoesNotRetainCallerOwnedRecords() -> None:
     object.__setattr__(movement, "amount", Decimal("NaN"))
 
     assert report.data["instrument_id"] == REQUEST.instrument_id
-    assert report.data["events"][0]["instrument_namespace"] is None
-    assert report.data["events"][0]["amount"].is_finite()
+    events = report.data["events"]
+    assert isinstance(events, tuple) and events, "The original audit evidence is missing"
+    assert events[0]["instrument_namespace"] is None
+    assert events[0]["amount"].is_finite()
 
 
 @dataclass(frozen=True, slots=True)
