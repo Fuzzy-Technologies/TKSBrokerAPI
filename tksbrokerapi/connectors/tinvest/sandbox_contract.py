@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
+from tksbrokerapi.transport_errors import TransportError
+
 SANDBOX_HOST: Final = "https://sandbox-invest-public-api.tbank.ru/rest"
 SANDBOX_SERVICE: Final = "SandboxService"
 PINNED_SCHEMA_REVISION: Final = "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55"
@@ -20,6 +22,24 @@ PINNED_SCHEMA_SHA256: Final = (
 
 class SandboxRejected(RuntimeError):
     """The broker explicitly refused the sandbox mutation."""
+
+    def __init__(self, message: str, failure: TransportError | None = None) -> None:
+        """Retain the refusal category without any provider message or request."""
+
+        super().__init__(message)
+        self.failure = TransportError(failure.kind, status_code=failure.status_code) if failure else None
+
+    @staticmethod
+    def FromError(message: str, error: Exception) -> "SandboxRejected | None":
+        """Distinguish a definite client refusal from a lost or interrupted write."""
+
+        if type(error) is TransportError:
+            status = error.status_code
+
+            if type(status) is int and 400 <= status < 500 and status not in (408, 499):
+                return SandboxRejected(message, error)
+
+        return None
 
 
 class SandboxUnresolved(RuntimeError):

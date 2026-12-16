@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 from test_sandbox_accounts import (
     DETAIL,
     FIRST,
@@ -88,7 +89,7 @@ def run_failure(
 
         streams = capsys.readouterr()
         assert status == expected, "The command returned the wrong failure category"
-        assert streams.err.strip(), "A caller needs an actionable diagnostic on stderr"
+        assert streams.err.startswith(f"{expected} "), "A caller needs the status and an actionable diagnostic on stderr"
         assert before == {key: os.getenv(key) for key in _CREDENTIALS}, "The command changed process configuration"
         assert not set(tmp_path.iterdir()) - {log}, "A failed mutation created a catalogue or report"
         diagnostics = streams.err + streams.out + caplog.text + console.getvalue()
@@ -113,6 +114,7 @@ def run_failure(
     ["--sandbox", "--confirm-close"],
     ["--sandbox", "--account-name", NAME],
     ["--sandbox", "--accounts", "--confirm-close"],
+    ["--sandbox", "--connectors", *_CLOSE],
     ["--sandbox", *_OPEN, "--confirm-close"],
     ["--sandbox", *_PAY, "--confirm-close"],
     ["--sandbox", *_CLOSE, "--account-name", NAME],
@@ -259,7 +261,7 @@ def test_RejectMissingSandboxToken(
         monkeypatch.setenv("TKS_SANDBOX_TOKEN", credential)
 
     captured = _Record(monkeypatch)
-    error = run_failure(["--sandbox", *action], 255)
+    error = run_failure(["--sandbox", *action], 5)
     assert "TKS_SANDBOX_TOKEN" in error, "Credential errors must identify the selected source"
     assert not captured, "A bad token reached account discovery"
 
@@ -278,7 +280,7 @@ def test_RejectInvalidCredentialOverride(
     """An explicit invalid credential or empty mapping cannot use a valid ambient token."""
 
     captured = _Record(monkeypatch)
-    error = run_failure(command, 255)
+    error = run_failure(command, 5)
 
     if isinstance(command, dict) and "environ" in command:
         assert "TKS_SANDBOX_TOKEN" in error, "Empty mapping did not suppress process credentials"
@@ -286,24 +288,27 @@ def test_RejectInvalidCredentialOverride(
     assert not captured, "An explicit invalid credential fell back to the environment"
 
 
-@pytest.mark.parametrize("directory", [
-    None, 401, 403, _Directory(SECOND), AccountList(FIRST), _Directory(FIRST, FIRST),
-    _Directory(FIRST, status="ACCOUNT_STATUS_CLOSED"), {"message": DETAIL},
+@pytest.mark.parametrize(("directory", "status"), [
+    (None, 61), (401, 65), (403, 65), (429, 69), (503, 71),
+    (_Directory(SECOND), 6), (AccountList(FIRST), 6), (_Directory(FIRST, FIRST), 68),
+    (_Directory(FIRST, status="ACCOUNT_STATUS_CLOSED"), 6), ({"message": DETAIL}, 68),
 ])
 @pytest.mark.parametrize("action", [_PAY, _CLOSE])
 def test_FailedVerificationIsNotBrokerRejection(
-    monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, directory: object, action: list[str],
+    monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, directory: object, action: list[str], status: int,
 ) -> None:
     """Verify permission before the first mutation and keep directory errors distinct from write errors."""
 
     captured = _Record(monkeypatch, directory)
-    run_failure(["--sandbox", *action], 255)
+    run_failure(["--sandbox", *action], status)
     assert _Calls(captured) == [LIST], "An unverified ID triggered a mutation or instrument lookup"
 
 
 @pytest.mark.parametrize("keyword", [False, True])
 @pytest.mark.parametrize("action", ["open", "pay", "close"])
-@pytest.mark.parametrize(("reply", "status"), [(403, 3), (408, 4), (503, 4), (None, 4), ({"message": DETAIL}, 4)])
+@pytest.mark.parametrize(("reply", "status"), [
+    (400, 63), (401, 65), (403, 65), (429, 69), (408, 64), (503, 64), (None, 64), ({"message": DETAIL}, 64),
+])
 def test_ProviderFailures(
     monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, keyword: bool, action: str, reply: object, status: int,
 ) -> None:
@@ -321,7 +326,7 @@ def test_ProviderFailures(
         responses.insert(1, {"accountId": FIRST, "money": []})
         expected = [LIST, _POSITIONS, _PAYMENT]
 
-        if status == 4:
+        if status == 64:
             responses.append({"accountId": FIRST, "money": [_ONE]})
             expected.append(_POSITIONS)
 
@@ -330,12 +335,39 @@ def test_ProviderFailures(
         options = {"account_id": FIRST, "close_account": True, "confirm_close": True}
         expected = [LIST, _CLOSURE]
 
-        if status == 4:
+        if status == 64:
             responses.append(_Directory(SECOND))
             expected.append(LIST)
 
     captured = _Record(monkeypatch, *responses)
     command: Command = {"sandbox": True, **options} if keyword else ["--sandbox", *flags]
     error = run_failure(command, status)
-    assert ("rejected" if status == 3 else "unresolved") in error.lower(), "Unsafe or ambiguous provider diagnostic"
+    symbols = {63: "BROKER_REJECTED", 64: "CONNECTOR_WRITE_UNRESOLVED", 65: "BROKER_ACCESS_DENIED", 69: "BROKER_RATE_LIMITED"}
+    assert symbols[status] in error, "Unsafe or ambiguous provider diagnostic"
     assert _Calls(captured) == expected, "A failed mutation was replayed or followed by an unrelated operation"
+
+
+@pytest.mark.parametrize(("timeout_at", "status"), [(1, 67), (2, 64), (3, 64)])
+def test_SandboxTimeoutByDispatchPhase(
+    monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, timeout_at: int, status: int,
+) -> None:
+    """The same HTTP timeout blocks a preflight or leaves the single submitted open unresolved."""
+
+    _Record(monkeypatch, _Directory(), {"accountId": FIRST})
+    send = requests.adapters.HTTPAdapter.send
+    attempts: list[requests.PreparedRequest] = []
+
+    def Send(adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Interrupt exactly one call at the HTTP adapter without sending any traffic."""
+
+        attempts.append(request)
+
+        if len(attempts) == timeout_at:
+            raise requests.Timeout(DETAIL, request=request)
+
+        return send(adapter, request, **options)
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    error = run_failure(["--sandbox", *_OPEN], status)
+    assert ("CONNECTOR_TIMEOUT" if timeout_at == 1 else "CONNECTOR_WRITE_UNRESOLVED") in error
+    assert _Calls(attempts) == [LIST, OPEN, LIST][:timeout_at]

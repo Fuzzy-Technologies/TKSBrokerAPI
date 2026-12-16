@@ -25,7 +25,7 @@ For classic one-shot reports the equivalent order is `--account-id`, process `TK
 | One | `Auto-selected account ***101. Only one open account is accessible with this token.` | Normal report output |
 | Several | `Multiple accounts are accessible. Run --accounts and specify --account-id or TKS_ACCOUNT_ID.` | No report |
 
-Use `--accounts` to list accounts without selecting one. Duplicate IDs, incomplete pages and provider failures return an unverified result. A failed selection exits with status 255. See the [migration guide](migration.md) and [ADR 0011](adr/0011-account-discovery.md).
+Use `--accounts` to list accounts without selecting one. Duplicate IDs, incomplete pages and provider failures return an unverified result. An invalid local selection returns `6`. A failed directory read returns a [connector status](exit-codes.md). See the [migration guide](migration.md) and [ADR 0011](adr/0011-account-discovery.md).
 
 ## Credentials
 

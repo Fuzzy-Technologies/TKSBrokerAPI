@@ -59,7 +59,7 @@ def test_AccountsCliDoesNotLogRejectedBearer(monkeypatch, caplog, more):
         with pytest.raises(SystemExit) as result:
             broker.Main()
 
-    assert result.value.code == 255
+    assert result.value.code == 65
     assert send.call_count == 1
     assert send.call_args.args[0].headers["Authorization"] == f"Bearer {MARKER}"
     assert "Authentication token" in caplog.text
@@ -127,7 +127,7 @@ def test_CliDoesNotLogRequestConfigurationError(monkeypatch, caplog):
         with pytest.raises(SystemExit) as result:
             broker.Main()
 
-    assert result.value.code == 255
+    assert result.value.code == 9
     assert send.call_count == 1
     assert MARKER not in caplog.text, "Untrusted response data reached application diagnostics"
 
@@ -226,8 +226,8 @@ def test_LogOpenFailureStopsCommand(monkeypatch, tmp_path):
         with pytest.raises(SystemExit) as result:
             broker.Main()
 
-        assert result.value.code == 2, "Log setup failures must retain their CLI status"
-        assert broker.Main(log_file=tmp_path, buy=[]) == 2, "Python must return the same setup status"
+        assert result.value.code == 9, "Log setup failures must report local I/O"
+        assert broker.Main(log_file=tmp_path, buy=[]) == 9, "Python must return the same setup status"
         constructor.assert_not_called()
 
 

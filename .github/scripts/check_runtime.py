@@ -53,6 +53,10 @@ def StageTests(work: Path) -> None:
         tests,
         ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "__pycache__", ".pytest_cache"),
     )
+    for guide in ("docs/exit-codes.md", "docs/ru/exit-codes.md"):
+        (work / "tests" / guide).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / guide, work / "tests" / guide)
+
     shutil.copyfile(Path(__file__).with_name("installed_origin.py"), tests / "test_installed_origin.py")
 
 
@@ -101,6 +105,25 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
                 startup.chmod(0o700)
 
     subprocess.run([python, "-I", "-c", "from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer"], cwd=work, check=True)
+    invalid = startup / "bad.json"
+    invalid.write_text("{}", encoding="utf-8")
+
+    for entry in ([cli], [python, "-I", "-m", "tksbrokerapi"], [python, "-I", "-m", "tksbrokerapi.TKSBrokerAPI"]):
+        result = subprocess.run(
+            [*entry, "overview", invalid], check=False, cwd=work, env=environment, capture_output=True, encoding="utf-8",
+        )
+
+        if result.returncode != 8 or result.stdout or not result.stderr.startswith("8 PLATFORM_INVALID_DATA "):
+            raise RuntimeError(f"Incorrect exit status or streams for {entry}")
+
+    result = subprocess.run(
+        [python, "-I", "-m", "tksbrokerapi.overview", "missing.json"], check=False, cwd=work, env=environment,
+        capture_output=True, encoding="utf-8",
+    )
+
+    if result.returncode != 9 or result.stdout or not result.stderr.startswith("9 PLATFORM_IO_ERROR "):
+        raise RuntimeError("The installed overview entry point lost an input file error")
+
     StageTests(work)
     subprocess.run(
         [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],

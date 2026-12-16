@@ -39,8 +39,14 @@ case "$1" in
     push) test "$2" = "tim55667757/tksbrokerapi:2.0.dev321" && touch pushed ;;
     run) if [[ "${!#}" == --version ]]; then
              printf '⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v%s\\n\\nTechnologies · Knowledge · Science\\n' "$RELEASE_VERSION"
-         else
+         elif [[ "${!#}" == --help ]]; then
              echo --sandbox
+         elif [[ "${!#}" == /missing-snapshot.json ]]; then
+             printf '%s' "${REPORT_OUTPUT:-}"
+             echo "${REPORT_ERROR:-9 PLATFORM_IO_ERROR Check the file or output stream.}" >&2
+             exit "${REPORT_CODE:-9}"
+         else
+             exit 1
          fi ;;
 esac
 """,
@@ -101,10 +107,22 @@ def test_DevelopmentImageRoundTrip(runner, tmp_path):
     commands = (tmp_path / "calls").read_text().splitlines()
     writes = [line for line in commands if line.startswith(("tag ", "push "))]
     assert writes == [f"tag tksbrokerapi:candidate {IMAGE}:{VERSION}", f"push {IMAGE}:{VERSION}"]
-    assert commands[-4:] == [
+    assert commands[-5:] == [
         f"pull {IMAGE}@{DIGEST}", f"image inspect --format {{{{.Id}}}} {IMAGE}@{DIGEST}",
         f"run --rm {IMAGE}@{DIGEST} --version", f"run --rm {IMAGE}@{DIGEST} --help",
+        f"run --rm --network none {IMAGE}@{DIGEST} overview /missing-snapshot.json",
     ], "The post-publication check must run the image downloaded by digest"
+
+
+@pytest.mark.parametrize("changes", [
+    {"REPORT_CODE": "0"}, {"REPORT_CODE": "2"}, {"REPORT_OUTPUT": "unexpected"},
+    {"REPORT_ERROR": "9 UNKNOWN_FAILURE Check the file or output stream."},
+])
+def test_OfflineReportFailureContract(runner, changes):
+    """Reject an unexpected return code, output contamination or a missing error symbol."""
+
+    result = runner("check_docker_cli", IMAGE, VERSION, **changes)
+    assert result.returncode != 0, "Docker smoke accepted a broken report failure contract"
 
 
 @pytest.mark.parametrize(("key", "value"), [

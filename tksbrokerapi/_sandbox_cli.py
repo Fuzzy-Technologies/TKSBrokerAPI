@@ -2,14 +2,17 @@
 
 import re
 import sys
-from argparse import Action, ArgumentParser, Namespace
+from argparse import Action, Namespace
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Final, NoReturn
 
 from tksbrokerapi import UniLogger as uLog
+from tksbrokerapi import _cli_status
+from tksbrokerapi._cli_status import ExitCode
 from tksbrokerapi.configuration import _TInvestToken, _TInvestTokenError
 from tksbrokerapi.connectors.contract import Environment
+from tksbrokerapi.connectors.tinvest.sandbox_accounts import SandboxVerificationError
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
     SandboxRejected,
     SandboxUnresolved,
@@ -31,7 +34,7 @@ _ALLOWED: Final = FIELDS | {
 }
 
 
-class _ManagementParser(ArgumentParser):
+class _ManagementParser(_cli_status.CommandParser):
     """Never reproduce arbitrary option values in an argparse diagnostic."""
 
     supplied_options: set[str]
@@ -39,7 +42,7 @@ class _ManagementParser(ArgumentParser):
     def error(self, message: str) -> NoReturn:
         """Keep malformed input, tokens, account IDs and unknown options out of stderr."""
 
-        super().error("Invalid sandbox account command. Use --help and specify exactly one action.")
+        self.Usage("Invalid sandbox account command. Use --help and specify exactly one action.")
 
 
 def IsManagement(argv: Sequence[str]) -> bool:
@@ -173,40 +176,52 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
     try:
         amount = _Validate(options)
         token = _TInvestToken(True, options.get("token"), options.get("environ")).Value()
-        logging = uLog._StartCommand(options.get("log_file"), options.get("debug_level"), options.get("tag"))
 
     except _TInvestTokenError:
-        print("Invalid sandbox credential. Check TKS_SANDBOX_TOKEN or --token.", file=sys.stderr)
+        return _cli_status.Report(ExitCode.PLATFORM_CREDENTIALS_MISSING, "Check TKS_SANDBOX_TOKEN or --token.")
 
-        return 255
-
-    except (ValueError, TypeError, ArithmeticError, OSError):
-        print("Invalid sandbox account command. Check --help and the requested log.", file=sys.stderr)
-
-        return 2
+    except (ValueError, TypeError, ArithmeticError):
+        return _cli_status.Report(ExitCode.PLATFORM_USAGE, "Invalid sandbox account command.")
 
     try:
-        # No portfolio binding is needed. Never import a configured live ID into a management command.
+        logging = uLog._StartCommand(options.get("log_file"), options.get("debug_level"), options.get("tag"))
+
+    except (OSError, ValueError, TypeError):
+        return _cli_status.Report(ExitCode.PLATFORM_IO_ERROR, "Check the requested log.")
+
+    status = ExitCode.OK
+
+    try:
+        # Keep confirmed outcomes even if the client or logger fails during cleanup.
         with client_type(sandbox=True, token=token, environ={}) as client:
-            result = _Execute(client, options, amount)
-            print(result)
+            try:
+                result = _Execute(client, options, amount)
 
-    except SandboxRejected:
-        print("The broker rejected the sandbox request.", file=sys.stderr)
+            except SandboxRejected as error:
+                status = _cli_status.Failure(error.failure) if error.failure else ExitCode.BROKER_REJECTED
 
-        return 3
+                if status == ExitCode.CONNECTOR_ERROR:
+                    status = ExitCode.BROKER_REJECTED
 
-    except SandboxUnresolved:
-        print("Sandbox outcome unresolved. Verify the account before any further action. Do not retry.", file=sys.stderr)
+            except SandboxUnresolved:
+                status = ExitCode.CONNECTOR_WRITE_UNRESOLVED
 
-        return 4
+            except SandboxVerificationError as error:
+                status = _cli_status.Failure(error.failure) if error.failure else ExitCode.PLATFORM_CONTEXT_INVALID
 
-    except Exception:  # noqa: BLE001 - Errors can contain provider bodies, paths or account identifiers.
-        print("Sandbox command failed. Verify account access and current state before proceeding.", file=sys.stderr)
+            else:
+                print(result)
 
-        return 255
+    except Exception as error:  # noqa: BLE001 - Keep raw provider and setup diagnostics private.
+        if status == ExitCode.OK:
+            status = _cli_status.Failure(error)
 
     finally:
-        uLog._EndCommand(logging)
+        try:
+            uLog._EndCommand(logging)
 
-    return 0
+        except OSError:
+            if status == ExitCode.OK:
+                status = ExitCode.PLATFORM_IO_ERROR
+
+    return _cli_status.Report(status)

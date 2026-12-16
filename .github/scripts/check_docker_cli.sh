@@ -31,3 +31,10 @@ if grep -E 'SyntaxWarning:|Traceback \(most recent call last\):' "$output/help";
 fi
 grep -Fq -- '--sandbox' "$output/help"
 echo "Fresh containers passed --version and --help with empty stderr."
+
+status=0
+docker run --rm --network none "$image" overview /missing-snapshot.json \
+    >"$output/report" 2>"$output/report.err" || status=$?
+test "$status" -eq 9
+test ! -s "$output/report"
+grep -q '^9 PLATFORM_IO_ERROR ' "$output/report.err"
