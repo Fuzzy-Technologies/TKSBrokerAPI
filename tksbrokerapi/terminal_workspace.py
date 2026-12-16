@@ -1,4 +1,4 @@
-"""Keyboard workspace for the optional, read-only line terminal (ADR 0013).
+"""Keyboard workspace for the optional, read-only terminal (ADR 0013).
 
 The host owns discovery and I/O. Only detached, sanitized display rows enter
 the workspace. Redrawing cannot dispatch a command or change account scope.
@@ -178,6 +178,28 @@ class Workspace:
 
         return bool(self._identity) and width >= max(60, len(self._identity)) and height >= 8
 
+    def Enabled(self, width: int, height: int) -> bool:
+        """Reserve the last column against wrapping and room for the full-screen controls."""
+
+        return width >= 64 and height >= 12 and self._Enabled(width - 1, height)
+
+    def Panels(self) -> tuple[str, ...]:
+        """List the panels installed in this session without loading any new ones."""
+
+        return tuple(self._panels)
+
+    def Preview(self, view: str) -> tuple[str, ...]:
+        """Return cached display rows without selecting the view or reading the provider."""
+
+        return self._views.get(view, ())
+
+    def Frame(self, width: int, height: int) -> tuple[str, str, tuple[str, ...]]:
+        """Return scope, feed status and rows for a content area without line-mode decorations."""
+
+        panel = self._panels.get(self.view)
+        rows = panel.Render(width, height)[:height] if panel else self._Rows()
+        return self._identity, self._status, rows
+
     def Handle(self, key: str, width: int, height: int) -> bool:
         """Handle submitted navigation words or adapter keys. False means leave the workspace."""
 
@@ -205,7 +227,7 @@ class Workspace:
             count = len(self._Rows())
             self.selected = max(0, min(count - 1, self.selected + (1 if command == "down" else -1)))
         elif command == "enter" and self.view == "palette" and self._commands:
-            self.draft = self._commands[self.selected].split()[0]
+            self.draft = self._Rows()[self.selected].split()[0]
             self.focus = "command"
         else:
             raise ValueError("Unknown command. Type help.")
@@ -220,7 +242,7 @@ class Workspace:
                     ": palette   enter copy command to draft",
                     *(f"{name}   {hint}" for name, hint in _HINTS.items() if name in self._panels))
         if self.view == "palette":
-            return self._commands
+            return (*self._commands, *(f"{name}  {_HINTS.get(name, '')}" for name in self._panels))
         return self._views.get(self.view, ("Unavailable",))
 
     def Render(self, width: int, height: int) -> tuple[str, ...]:
@@ -240,7 +262,8 @@ class Workspace:
             first = max(0, min(self.selected, len(lines) - 1) - budget + 1)
             rows = tuple(("> " if index == self.selected else "  ") + line
                          for index, line in enumerate(lines[first:first + budget], first))
-        return tuple(_Fit(line, width) for line in (*head, *rows, "? help   back   exit", f"Draft > {self.draft}"))
+        hints = (f"Draft: {self.draft}",) if self.draft else ()
+        return tuple(_Fit(line, width) for line in (*head, *rows, "? help   back   exit", *hints))
 
 
 _HINTS = {
@@ -268,25 +291,32 @@ def DemoWorkspace() -> Workspace:
     return workspace
 
 
-def RunDemo() -> int:
-    """Run line mode only on an explicit terminal. Leave all terminal modes untouched."""
+def RunDemo(*, line: bool = False) -> int:
+    """Run an offline demo in a TTY, falling back to lines for basic terminal hosts."""
 
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return 2
     workspace = DemoWorkspace()
-    print(workspace.TakeNotice())
     try:
+        if not line:
+            from tksbrokerapi.terminal_screen import RunScreen
+
+            result = RunScreen(workspace)
+            if result is not None:
+                return result
+        print("TKSBrokerAPI  |  Offline demo")
+        print(workspace.TakeNotice())
         while True:
             print(*workspace.Render(*shutil.get_terminal_size()), sep="\n")
             print("demo> ", end="", flush=True)
-            line = sys.stdin.readline(257)
-            if not line:
+            command = sys.stdin.readline(257)
+            if not command:
                 return 0
-            if len(line) > 256 or not line.endswith("\n"):
+            if len(command) > 256 or not command.endswith("\n"):
                 print("Input too long or incomplete.")
                 return 2
             try:
-                if not workspace.Handle(line, *shutil.get_terminal_size()):
+                if not workspace.Handle(command, *shutil.get_terminal_size()):
                     return 0
             except ValueError:
                 print("Unavailable command. Type help.")
