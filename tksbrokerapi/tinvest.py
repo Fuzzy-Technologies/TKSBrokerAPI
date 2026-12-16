@@ -465,7 +465,7 @@ class TInvest:
 
     Use as a context manager. Select the sandbox with ``sandbox=True`` or the
     official live endpoint with ``sandbox=False``. Construction and context
-    entry do no I/O. Only the first portfolio read attempts to bind an account.
+    entry do no I/O. The first account-scoped read binds the selected account.
     Inspect Selection for the chosen account or a safe automatic notice.
     """
 
@@ -501,7 +501,7 @@ class TInvest:
 
     @property
     def Selection(self) -> AccountSelection | None:
-        """Return the portfolio selection or None before a portfolio read, without I/O."""
+        """Return the selection or None before an account-scoped read, without I/O."""
 
         return self._access.selection
 

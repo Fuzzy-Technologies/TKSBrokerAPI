@@ -172,9 +172,16 @@ def _Responses(
 def test_PublicReadsHaveLiveSandboxParityAndNoWrites(
     monkeypatch: pytest.MonkeyPatch, sandbox: bool
 ) -> None:
+    """Check both credential variables on discovery and every subsequent page."""
+
     calls = _Responses(monkeypatch)
     preview = PreviewRequest("instrument-A", TradeSide.BUY, 2, Quotation("10", "percent"))
-    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+    environ = {
+        "TKS_API_TOKEN": "unused-live" if sandbox else TOKEN,
+        "TKS_SANDBOX_TOKEN": TOKEN if sandbox else "unused-sandbox",
+    }
+
+    with TInvest(sandbox=sandbox, accountId=ACCOUNT, environ=environ) as client:
         positions = client.ReadPositions()
         operations = client.ReadOperations(INTERVAL)
         cursor = client.ReadOperationsByCursor(
