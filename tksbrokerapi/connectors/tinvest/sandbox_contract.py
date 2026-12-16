@@ -2,8 +2,7 @@
 
 This inventory is deliberately inert.  It records the provider wire contract
 that downstream adapters must bind, but cannot open a transport or authorize a
-mutation.  A method absent from the pinned provider schema stays blocked even
-when the documentation portal advertises it.
+mutation. A verified wire signature alone does not enable an operation.
 """
 
 import re
@@ -13,9 +12,9 @@ from typing import Final
 
 SANDBOX_HOST: Final = "https://sandbox-invest-public-api.tbank.ru/rest"
 SANDBOX_SERVICE: Final = "SandboxService"
-PINNED_SCHEMA_REVISION: Final = "3eaf23a25f598fe483c913184acdbd9132bc68d2"
+PINNED_SCHEMA_REVISION: Final = "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55"
 PINNED_SCHEMA_SHA256: Final = (
-    "361cb39aae58cc2e7d5349f39b9ff57a1151d71b9c3b9cbf344f17b058deb404"
+    "533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3"
 )
 
 
@@ -55,8 +54,8 @@ class SandboxMethod:
         if type(self.owner) is not int or self.owner < 1:
             raise ValueError("sandbox contract rows require an owner issue")
 
-        if type(self.evidence) is not str or self.evidence not in {"proto", "portal-only"}:
-            raise ValueError("unknown sandbox contract evidence")
+        if type(self.evidence) is not str or self.evidence != "proto":
+            raise ValueError("sandbox contract rows require a verified signature")
 
 
 SANDBOX_METHODS: Final = (
@@ -192,7 +191,6 @@ SANDBOX_METHODS: Final = (
         True,
         False,
         478,
-        "portal-only",
     ),
 )
 
@@ -285,17 +283,16 @@ def ValidateSandboxLifecycleMessage(
     """Validate sandbox-owned lifecycle messages before dispatch or acceptance.
 
     Shared order and portfolio messages remain owned by their normal connector
-    operations.  The portal-only bulk cancellation method remains blocked until
-    machine-readable provider evidence is available.
+    operations. Bulk cancellation requires a separate scoped order contract.
     """
 
     if type(response) is not bool:
         raise TypeError("sandbox response selector must be a boolean")
 
-    contract = SandboxContract(method)
+    SandboxContract(method)
 
-    if contract.evidence != "proto":
-        raise ValueError("portal-only sandbox methods are not safe to dispatch")
+    if method == "CancelSandboxOrders":
+        raise ValueError("Sandbox bulk cancellation is blocked pending order integration")
 
     if method == "OpenSandboxAccount":
         if response:

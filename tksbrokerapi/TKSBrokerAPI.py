@@ -94,6 +94,7 @@ import re
 import json
 import traceback as tb
 import threading
+import unicodedata
 from copy import copy as _copy
 from datetime import UTC, datetime as _datetime
 from typing import cast
@@ -101,9 +102,8 @@ from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Mapping, Sequence
-from functools import lru_cache, partial
+from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from math import ulp
@@ -140,7 +140,7 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
-from tksbrokerapi._certificates import WriteBankTrustBundle as _WriteBankTrustBundle
+from tksbrokerapi._bank_trust import BankTrustDirectory as _BankTrustDirectory
 from tksbrokerapi.http_transport import _CaptureLegacyResponse
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
 from tksbrokerapi.tinvest import TInvest as TInvest
@@ -168,16 +168,6 @@ uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerA
 
 CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
-
-
-@lru_cache(maxsize=1)
-def _BankTrustDirectory() -> TemporaryDirectory:
-    """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
-
-    directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
-    _WriteBankTrustBundle(directory.name)
-
-    return directory
 
 
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
@@ -392,100 +382,89 @@ class RateLimiter:
         self.methodLimits = methodLimits
         """Per-method RPM limits."""
 
-        self.counters = defaultdict(int)
+        self.counters: defaultdict[str, int] = defaultdict(int)
         """Number of requests sent per method in the current window."""
 
-        self.timestamps = defaultdict(float)
+        self.timestamps: defaultdict[str, float] = defaultdict(float)
         """Timestamp (monotonic) of the start of current window per method."""
 
-        self.events = defaultdict(threading.Event)
-        """Synchronization event for each method to coordinate waiting."""
+        self.events: defaultdict[str, threading.Event] = defaultdict(threading.Event)
+        """Retained for clients inspecting the legacy limiter state."""
+
+        self._window_lock = threading.Lock()
+        self._blocked_until: dict[str, float] = {}
 
         self.moreDebug = False
         """Enables more debug information in this class. `False` by default."""
 
-    def CheckRateLimit(self, methodName: str) -> None:
-        """
-        Check if the request for the method can proceed. Wait if needed.
+    def _ServerDelay(self, method_name: str, now: float) -> float:
+        """Consume a completed cooldown exactly once while holding the window lock."""
 
-        :param methodName: str with the method name.
-        """
-        now = monotonic()
+        deadline = self._blocked_until.get(method_name)
+
+        if deadline is None:
+            return 0.0
+
+        if deadline > now:
+            return deadline - now
+
+        del self._blocked_until[method_name]
+        self.timestamps[method_name] = now
+        self.counters[method_name] = 0
+
+        return 0.0
+
+    def CheckRateLimit(self, methodName: str) -> None:
+        """Reserve one slot atomically, rechecking after any local or server wait."""
+
         limit = self.methodLimits.get(methodName, self.methodLimits["default"])
 
-        if self.timestamps[methodName] == 0.0:
-            self.timestamps[methodName] = now
-            elapsed = 0.0
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("Requests per minute must be a positive integer")
 
-        else:
-            elapsed = now - self.timestamps[methodName]
+        while True:
+            with self._window_lock:
+                now = monotonic()
+                delay = self._ServerDelay(methodName, now)
 
-        if self.moreDebug:
-            uLogger.debug(f"[RateLimiter] Checking method='{_DiagnosticMethod(methodName)}': counter={self.counters[methodName]}, elapsed={elapsed:.2f}s, limit={limit}")
+                if not delay:
+                    start = self.timestamps.get(methodName)
 
-        # Reset counters if the time window has passed:
-        if elapsed > 60.0:
+                    # Looking up a public defaultdict entry before first use inserts zero.
+                    if not self.counters.get(methodName) or start is None or now >= start + 60:
+                        self.timestamps[methodName] = now
+                        self.counters[methodName] = 0
+
+                    if self.counters[methodName] < limit:
+                        self.counters[methodName] += 1
+
+                        return
+
+                    delay = self.timestamps[methodName] + 60 - now
+
             if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Resetting window for method='{_DiagnosticMethod(methodName)}' after {elapsed:.2f}s.")
+                uLogger.debug(f"[RateLimiter] Waiting {delay:.2f}s for method='{_DiagnosticMethod(methodName)}'.")
 
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = now
-            self.events[methodName].set()
-            self.events[methodName].clear()
-
-        # If the limit is exceeded, wait cooperatively:
-        if self.counters[methodName] >= limit:
-            event = self.events[methodName]
-
-            if event.is_set():
-                if self.moreDebug:
-                    uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' is waiting on event from another thread...")
-
-                event.wait()
-
-            else:
-                waitTime = max(0.0, 60.0 - elapsed)
-
-                uLogger.debug(f"[RateLimiter] 🔥 Limit reached for method='{_DiagnosticMethod(methodName)}'. Waiting {waitTime:.2f}s...")
-
-                sleep(waitTime)
-
-                self.counters[methodName] = 0
-                self.timestamps[methodName] = monotonic()
-
-                event.set()
-                event.clear()
-
-        self.counters[methodName] += 1
+            sleep(delay)
 
     def HandleServerRateLimit(self, methodName: str, waitTime: int) -> None:
-        """
-        Handle server-enforced rate limit using cooperative waiting.
+        """Share the longest server cooldown without holding a lock across sleep."""
 
-        :param methodName: str with the method name.
-        :param waitTime: int time in seconds to wait before retrying the request.
-        """
-        uLogger.debug(f"[RateLimiter] 🔥 Server-enforced limit for method='{_DiagnosticMethod(methodName)}', waitTime={waitTime}s.")
+        if type(waitTime) is not int or not 0 <= waitTime <= threading.TIMEOUT_MAX:
+            raise ValueError("Server delay must be a nonnegative integer within the supported timeout")
 
-        event = self.events[methodName]
+        with self._window_lock:
+            deadline = monotonic() + waitTime
+            self._blocked_until[methodName] = max(deadline, self._blocked_until.get(methodName, deadline))
 
-        if event.is_set():
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' waiting on event triggered by server limit...")
+        while True:
+            with self._window_lock:
+                delay = self._ServerDelay(methodName, monotonic())
 
-            event.wait()
+            if not delay:
+                return
 
-        else:
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Sleeping {waitTime}s due to server rate limit for method='{_DiagnosticMethod(methodName)}'.")
-
-            sleep(waitTime)
-
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = monotonic()
-
-            event.set()
-            event.clear()
+            sleep(delay)
 
 
 def _ReportError(method: str, payload: dict) -> RuntimeError:
@@ -2943,25 +2922,19 @@ class TinkoffBrokerServer:
                 ])
 
             if details in ["full", "positions"]:
-                info.extend([
-                    "## 📈 Open positions\n\n",
-                    "| Ticker [FIGI]               | Volume (blocked)                | Lots     | Curr. price  | Avg. price   | Current volume cost | Profit (%)                   |\n",
-                    "|-----------------------------|---------------------------------|----------|--------------|--------------|---------------------|------------------------------|\n",
-                ])
+                def _CellWidth(value: str) -> int:
+                    """Count display columns for the raw Markdown, including double-width group icons."""
 
-                def _SplitStr(CostRUB: float = 0, typeStr: str = "", noTradeStr: str = "") -> list:
-                    """Start an asset class section with its RUB subtotal or a message for an empty position list."""
+                    if value.isascii():
+                        return len(value)
 
-                    return [
-                        "|                             |                                 |          |              |              |                     |                              |\n",
-                        "| {:<26} |                                 |          |              |              | {:>19} |                              |\n".format(
-                            noTradeStr if noTradeStr else typeStr,
-                            "" if noTradeStr else "**{:.2f} RUB**".format(CostRUB),
-                        ),
-                    ]
+                    return sum(
+                        2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+                        for char in value if not unicodedata.combining(char)
+                    )
 
-                def _InfoStr(data: dict, isCurr: bool = False) -> str:
-                    """Format a position row with held and blocked quantities, prices, value and profit."""
+                def _PositionCells(data: dict, isCurr: bool = False) -> tuple[str, ...]:
+                    """Format a holding before sizing the columns shared by the entire table."""
 
                     profit_text = "n/a"
 
@@ -2974,8 +2947,8 @@ class TinkoffBrokerServer:
                     blocked = data["blocked"]
                     blocked_text = f"{blocked:.2f}" if blocked is not None else "n/a"
 
-                    return "| {:<27} | {:>31} | {:<8} | {:>12} | {:>12} | {:>19} | {:<28} |\n".format(
-                        "{} [{}]".format(data["ticker"], data["figi"]),
+                    return (
+                        f"{data['ticker']} [{data['figi']}]",
                         "{:.2f} ({}) {}".format(
                             data["volume"],
                             blocked_text,
@@ -2991,56 +2964,47 @@ class TinkoffBrokerServer:
                         profit_text,
                     )
 
-                # --- Show currencies section:
-                if view["stat"]["Currencies"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["allCurrenciesCostRUB"], typeStr="💵 **Currencies:**"))
-                    for item in view["stat"]["Currencies"]:
-                        info.append(_InfoStr(item, isCurr=True))
+                headers = ("Ticker [FIGI]", "Volume (blocked)", "Lots", "Curr. price", "Avg. price", "Current volume cost", "Profit (%)")
+                rows: list[tuple[str, ...]] = [headers]
 
-                else:
-                    info.extend(_SplitStr(noTradeStr="💵 **Currencies:** no trades"))
+                for section, title, subtotal in (
+                    ("Currencies", "💵 **Currencies:**", "allCurrenciesCostRUB"),
+                    ("Shares", "📃 **Shares:**", "sharesCostRUB"),
+                    ("Bonds", "🧾 **Bonds:**", "bondsCostRUB"),
+                    ("Etfs", "🏦 **Etfs:**", "etfsCostRUB"),
+                    ("Futures", "⏳ **Futures:**", "futuresCostRUB"),
+                ):
+                    holdings = view["stat"][section]
+                    total = f"**{view['stat'][subtotal]:.2f} RUB**" if holdings else ""
+                    rows.append(("",) * len(headers))
+                    rows.append((title if holdings else f"{title} no trades", "", "", "", "", total, ""))
 
-                # --- Show shares section:
-                if view["stat"]["Shares"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["sharesCostRUB"], typeStr="📃 **Shares:**"))
-
-                    for item in view["stat"]["Shares"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="📃 **Shares:** no trades"))
-
-                # --- Show bonds section:
-                if view["stat"]["Bonds"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["bondsCostRUB"], typeStr="🧾 **Bonds:**"))
-
-                    for item in view["stat"]["Bonds"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="🧾 **Bonds:** no trades"))
-
-                # --- Show etfs section:
-                if view["stat"]["Etfs"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["etfsCostRUB"], typeStr="🏦 **Etfs:**"))
-
-                    for item in view["stat"]["Etfs"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="🏦 **Etfs:** no trades"))
-
-                # --- Show futures section:
-                if view["stat"]["Futures"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["futuresCostRUB"], typeStr="⏳ **Futures:**"))
-
-                    for item in view["stat"]["Futures"]:
-                        if item["percentProfit"] is not None:
+                    for item in holdings:
+                        if section == "Futures" and item["percentProfit"] is not None:
                             item["percentProfit"] /= 10  # little hack for futures profit calculation
-                        info.append(_InfoStr(item))
 
-                else:
-                    info.extend(_SplitStr(noTradeStr="⏳ **Futures:** no trades"))
+                        rows.append(_PositionCells(item, isCurr=section == "Currencies"))
+
+                # Keep the original layout for short values and expand only overflowing columns.
+                widths = [27, 31, 8, 12, 12, 19, 28]
+
+                for row in rows:
+                    for index, cell in enumerate(row):
+                        widths[index] = max(widths[index], _CellWidth(cell))
+
+                info.append("## 📈 Open positions\n\n")
+
+                for number, row in enumerate(rows):
+                    cells = []
+
+                    for index, cell in enumerate(row):
+                        padding = " " * (widths[index] - _CellWidth(cell))
+                        cells.append(padding + cell if number and index in (1, 3, 4, 5) else cell + padding)
+
+                    info.append("| " + " | ".join(cells) + " |\n")
+
+                    if number == 0:
+                        info.append("|" + "|".join("-" * (width + 2) for width in widths) + "|\n")
 
             if details in ["full", "orders"]:
                 # --- Show pending limit orders section:
@@ -4625,54 +4589,6 @@ class TinkoffBrokerServer:
 
             self.CloseTrades(instruments=[instrument], portfolio=overview)
 
-    @staticmethod
-    def ParseOrderParameters(operation, **inputParameters):
-        """
-        Parse input dictionary of strings with order parameters and return dictionary with parameters to open all orders.
-
-        :param operation: string "Buy" or "Sell".
-        :param inputParameters: this is dict of strings that looks like this
-               `{"lots": "L_int,...", "prices": "P_float,..."}` where
-               "lots" key: one or more lot values (integer numbers) to open with every limit-order
-               "prices" key: one or more prices to open limit-orders
-               Counts of values in lots and prices lists must be equals!
-        :return: list of dictionaries with all lots and prices to open orders that looks like this `[{"lot": lots_1, "price": price_1}, {...}, ...]`
-        """
-        # TODO: update order grid work with api v2
-        pass
-        # uLogger.debug("Input parameters: {}".format(inputParameters))
-        #
-        # if operation is None or not operation or operation not in ("Buy", "Sell"):
-        #     uLogger.error("You must define operation type: 'Buy' or 'Sell'!")
-        #     raise Exception("Incorrect value")
-        #
-        # if "l" in inputParameters.keys():
-        #     inputParameters["lots"] = inputParameters.pop("l")
-        #
-        # if "p" in inputParameters.keys():
-        #     inputParameters["prices"] = inputParameters.pop("p")
-        #
-        # if "lots" not in inputParameters.keys() or "prices" not in inputParameters.keys():
-        #     uLogger.error("Both of 'lots' and 'prices' keys must be defined to open grid orders!")
-        #     raise Exception("Incorrect value")
-        #
-        # lots = [int(item.strip()) for item in inputParameters["lots"].split(",")]
-        # prices = [float(item.strip()) for item in inputParameters["prices"].split(",")]
-        #
-        # if len(lots) != len(prices):
-        #     uLogger.error("'lots' and 'prices' lists must have equal length of values!")
-        #     raise Exception("Incorrect value")
-        #
-        # uLogger.debug("Extracted parameters for orders:")
-        # uLogger.debug("lots = {}".format(lots))
-        # uLogger.debug("prices = {}".format(prices))
-        #
-        # # list of dictionaries with order's parameters: [{"lot": lots_1, "price": price_1}, {...}, ...]
-        # result = [{"lot": lots[item], "price": prices[item]} for item in range(len(prices))]
-        # uLogger.debug("Order parameters: {}".format(result))
-        #
-        # return result
-
     def IsInPortfolio(self, portfolio: dict = None) -> bool:
         """
         Checks if instrument is in the user's portfolio. Instrument must be defined by `ticker` (highly priority) or `figi`.
@@ -6055,16 +5971,15 @@ def HistoryAutoUpdater(
     Periodically updates history for a list of tickers using cron expression and multithreading.
     The `--history-auto-updater` command runs this loop until interrupted.
 
-    Required fields for history update must be passed via **kwargs and will be forwarded to self.History().
+    Each ticker writes `TICKER_INTERVAL.csv` in the output directory. The updater runs `History()` with `show=False`.
 
     Example:
         HistoryAutoUpdater(
             tickersList=["GAZP", "SBER"],
             crontabExpr="*/2 10-18,19-23 * * 0-6",
-            timeToSleep=300,
+            waitAfterIteration=300,
             interval="hour",
             onlyMissing=True,
-            show=True,
             csvSep=","
         )
 
@@ -6074,13 +5989,14 @@ def HistoryAutoUpdater(
     :param tickersList: List of ticker symbols to update.
     :param dateStart: This is `start` parameter from `TinkoffBrokerServer.History()` method. Default is `-3`.
                       See also `TradeRoutines.GetDatesAsString()` method.
-    :param outputDir: Output directory where history files are stored. Default is `None` mean current workdir.
+    :param outputDir: Directory for CSV files. Defaults to the current working directory.
     :param crontabExpr: Cron-style schedule string (evaluated by pycron). Default is `*/5 10-23 * * 1-5`.
                         See example at https://crontab.guru/#*/5_10-23_*_*_1-5
     :param waitAfterIteration: Delay in seconds after each iteration completed, default is `60` seconds.
     :param waitNext: Technical pause (in seconds) between two crontab checks, default is `1` second.
-    :param kwargs: Select `sandbox`, `token`, `environ`, `accountId` and `useCache` for the worker clients.
-                   Resolve the token once before starting the loop. Other arguments go to `History()`.
+    :param kwargs: `sandbox`, `token`, `environ`, `accountId` and `useCache` configure the worker clients.
+                   The updater resolves the token once for the selected environment before starting the loop.
+                   Pass candle options such as `interval`, `onlyMissing` and `csvSep` to configure `History()`.
     """
 
     effective_start = dateStart if dateStart is not None else "-3"
@@ -6456,9 +6372,16 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--output", type=str, default=None, help="Option: replace default paths to output files or dirs for some commands. If `None` then used default files or dirs.")
     parser.add_argument("--html", "--HTML", action="store_true", default=False, help="Option: if key present then TKSBrokerAPI generate also HTML reports from Markdown. False by default.")
 
-    parser.add_argument("--interval", action=_SingleArgument, type=str, default="hour", help="Option: available values are `1min`, `5min`, `15min`, `hour` and `day`. Used only with `--history` key. This is time period of one candle. Default: `hour` for every history candles.")
-    parser.add_argument("--only-missing", action="store_true", default=False, help="Option: if history file define by `--output` key then add only last missing candles, do not request all history length. `False` by default.")
-    parser.add_argument("--csv-sep", action=_SingleArgument, type=str, default=",", help="Option: separator if csv-file is used, `,` by default.")
+    parser.add_argument(
+        "--interval", action=_SingleArgument, type=str, default="hour",
+        help="Candle length for `--history` and `--history-auto-updater`. "
+             "Choose `1min`, `5min`, `15min`, `hour` (default) or `day`.",
+    )
+    parser.add_argument(
+        "--only-missing", action="store_true", default=False,
+        help="Resume from the last saved CSV candle and refresh it if it falls within the requested range.",
+    )
+    parser.add_argument("--csv-sep", action=_SingleArgument, type=str, default=",", help="Field separator for history CSV output (default comma).")
     parser.add_argument("--crontab", action=_SingleArgument, type=str, default="*/5 10-23 * * 1-5", help="Option: crontab expression in pycron format. Default: every 5 min during 10:00–23:55 on weekdays.")
     parser.add_argument("--date-start", "-ds", action=_SingleArgument, type=str, default="-3", help="Option: start date to load with `--history-auto-updater`, e.g. `2025-01-02` or `-1` (yesterday). Default: `-3`.")
     parser.add_argument("--wait-after-iteration", "-wa",  action=_SingleArgument, type=_UpdaterDelay, default=60, help="Option: delay in seconds after each iteration completed, default: 60.")
@@ -6494,7 +6417,14 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--history",  "--get-history",  "-gh", type=str, nargs="*", help="Action: get last history candles of the current instrument defined by `--ticker` or `--figi` (FIGI id) keys. History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`. This action may be used together with the `--render-chart` key. Also, you can define `--output` key to save history candlesticks to file.")
     parser.add_argument("--load-history", "-lh", type=str, help="Action: try to load history candles from given csv-file as a Pandas Dataframe and print it in to the console. This action may be used together with the `--render-chart` key.")
     parser.add_argument("--render-chart", type=str, help="Action: render candlesticks chart. This key may only used with `--history` or `--load-history` together. Action has 1 parameter with two possible string values: `interact` (`i`) or `non-interact` (`ni`).")
-    parser.add_argument("--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER", help="Action: run auto-updater loop for downloading history of multiple instruments in parallel using cron. Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. Used together with options: `--interval`, `--only-missing`, `--csv-sep`, `--show`, `--token`, `--account-id`. Also accepts cron-specific params: `--crontab`, `--wait-after-iteration`, `--wait-next`, `--date-start`.")
+    parser.add_argument(
+        "--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER",
+        help="Download history for one or more tickers on a cron schedule. "
+             "Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. "
+             "Use `--output` to choose a directory for TICKER_INTERVAL.csv files (default current directory). "
+             "Supports `--interval`, `--only-missing` and `--csv-sep`. "
+             "Set the schedule with `--crontab`, `--wait-after-iteration` and `--wait-next`.",
+    )
 
     parser.add_argument("--trade", action=_SingleArgument, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
     parser.add_argument("--buy", action=_SingleArgument, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
@@ -6505,8 +6435,6 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--sell-limit", action=_SingleArgument, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
     parser.add_argument("--buy-stop", action=_SingleArgument, nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
     parser.add_argument("--sell-stop", action=_SingleArgument, nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
-    # parser.add_argument("--buy-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending BUY limit-orders (below current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
-    # parser.add_argument("--sell-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending SELL limit-orders (above current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
 
     parser.add_argument("--close-order", "--cancel-order", action=_SingleArgument, type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
     parser.add_argument("--close-orders", "--cancel-orders", action=_SingleArgument, type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
@@ -7026,28 +6954,6 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
                     expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
                 )
-
-            # elif args.buy_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.buy_order_grid) == 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Buy", **dict(kw.split('=') for kw in args.buy_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Buy", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending BUY limit-orders (below current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
-            #
-            # elif args.sell_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.sell_order_grid) >= 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Sell", **dict(kw.split('=') for kw in args.sell_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Sell", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending SELL limit-orders (above current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
 
             elif args.close_order is not None:
                 trader.CloseOrders(args.close_order)  # close only one order

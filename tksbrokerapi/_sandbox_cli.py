@@ -46,7 +46,7 @@ def IsManagement(argv: Sequence[str]) -> bool:
     """Isolate account writes from legacy command precedence and long-option abbreviations."""
 
     return any(
-        entry.startswith(("--op", "--pa", "--account-n", "--co", "--close-ac"))
+        (entry != "--connectors" and entry.startswith(("--op", "--pa", "--account-n", "--co", "--close-ac")))
         or entry.partition("=")[0] in {"--close", "--close-", "--close-a", "--account-"}
         for entry in argv
     )
