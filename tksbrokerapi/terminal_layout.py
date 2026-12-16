@@ -17,26 +17,53 @@ _TABS = {
     "calendar": ("9 Calendar", "9 Календарь"), "trade": ("0 Trade", "0 Торговля"),
 }
 _TITLES = {
-    "depth": ("Order book", "Стакан"), "palette": ("Command palette", "Палитра команд"),
-    "help": ("Commands", "Команды"), "monitor": ("Monitor / Watchlist", "Монитор котировок"),
+    "overview": ("Portfolio positions", "Позиции портфеля"), "depth": ("Order book", "Стакан заявок"),
+    "history": ("Recent operations", "Последние операции"),
+    "help": ("Commands", "Команды"), "palette": ("Command palette", "Палитра команд"),
+    "monitor": ("Quotes & favorites", "Котировки и избранное"),
+    "allocation": ("Portfolio breakdown", "Структура портфеля"),
+    "account": ("Account & access", "Счёт и доступ"), "search": ("Instrument search", "Поиск инструментов"),
+    "calendar": ("Payment calendar", "Календарь выплат"),
     "trade": ("Order ticket", "Торговая заявка"), "chart": ("Chart", "График"), "reports": ("Reports", "Отчёты"),
 }
 _HINTS = {
-    "overview": ("↑↓ Select   Enter Open book", "↑↓ Выбор   Enter Открыть стакан"),
-    "monitor": ("↑↓ Select   Enter Open book", "↑↓ Выбор   Enter Открыть стакан"),
+    "overview": ("↑↓ Select   Enter Order book", "↑↓ Выбор   Enter Открыть стакан"),
+    "monitor": ("↑↓ Select  Enter Book  Ins/+ Find  Del/- Unstar", "↑↓ Выбор  Enter Стакан  Ins/+ Поиск  Del/- Снять *"),
     "depth": ("↑↓ Change ticker", "↑↓ Сменить тикер"),
-    "orders": ("Open orders   ↑↓ Scroll", "Активные заявки   ↑↓ Прокрутка"),
-    "history": ("Recent operations   ↑↓ Scroll", "Последние операции   ↑↓ Прокрутка"),
-    "search": ("find TEXT", "find ТЕКСТ"),
+    "orders": ("↑↓ Scroll", "↑↓ Прокрутка"),
+    "history": ("↑↓ Scroll", "↑↓ Прокрутка"),
+    "allocation": ("←→ Group by   ↑↓ Scroll", "←→ Группировка   ↑↓ Прокрутка"),
+    "account": ("←→ Section  ↑↓ Scroll  I Show/hide ID (15s)", "←→ Раздел  ↑↓ Листать  I Показать/скрыть ID (15 с)"),
+    "search": ("↑↓ Select   Enter Add favorite", "↑↓ Выбор   Enter В избранное"),
     "calendar": ("↑↓ Scroll", "↑↓ Прокрутка"),
     "trade": ("Review before confirming", "Проверьте перед подтверждением"),
     "palette": ("↑↓ Select   Enter Edit", "↑↓ Выбор   Enter Вставить"),
+}
+_TIPS = {
+    "overview": ("Type a view number or command, then press Enter. Try 5.",
+                 "Введите номер или команду и нажмите Enter. Пример — 5"),
+    "monitor": ("* Favorite   Del/- removes the star and keeps holdings",
+                "* Избранное   Del/- снимает метку, позиции сохраняются"),
+    "search": ("find SBER + Enter   Enter on a result returns to Monitor",
+               "find SBER + Enter   Enter на результате откроет монитор"),
+    "allocation": ("Try allocation sector for a breakdown by industry. F1 More",
+                   "Введите allocation sector для разбивки по отраслям. F1 Ещё"),
+    "account": ("mode Profiles   token Change key using hidden input only",
+                "mode Профили   token Смена ключа через скрытый ввод"),
+    "help": ("Numbers and commands need Enter. Hotkeys work immediately.",
+             "Номер или команда — затем Enter. Клавиши работают сразу."),
 }
 _EXAMPLES = {
     "depth": ("Compare the best bid and ask", "Сравнить лучшие цены покупки и продажи"),
     "monitor": ("Watch prices change with refresh, pause and resume", "Наблюдать за изменениями цен"),
     "reports": ("Explore holdings and the bond calendar", "Позиции и календарь выплат"),
     "help": ("See commands and keyboard shortcuts", "Команды и сочетания клавиш"),
+}
+_LIVE_EXAMPLES = {
+    "monitor": ("5", "Watch quotes for holdings and favorites", "Котировки позиций и избранного"),
+    "search": ("find SBER", "Search for a ticker or company", "Поиск по тикеру или названию"),
+    "allocation": ("6", "Explore portfolio breakdowns with ←→", "Переключать группировки стрелками ←→"),
+    "account": ("7", "Check account and access details", "Сведения о счёте и правах"),
 }
 _INK = "38;5;254;48;5;234"
 _MUTED = "38;5;250;48;5;234"
@@ -59,7 +86,7 @@ _DECORATE = re.compile(
     r"|(?<=█) +\d+(?:[.,]\d+)?(?: [A-Z]{3})?)"
 )
 
-_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓−—", "+++++++++-|.#^v--")
+_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓←→−—–", "+++++++++-|.#^v<>---")
 _ROBOT = (
     r"     _/^^\_     ",
     r" __./ o  o \.__ ",
@@ -179,7 +206,7 @@ def _Help(panels: tuple[str, ...], live: bool, ru: bool) -> tuple[str, ...]:
     def Add(command: str, en: str, ru_text: str) -> None:
         """Align descriptions within the minimum content width."""
 
-        lines.append(f"{command:<20}{ru_text if ru else en}")
+        lines.append(command + " " * max(1, 20 - len(command)) + (ru_text if ru else en))
 
     Add("1  overview", "Portfolio and positions", "Портфель и позиции")
     if live:
@@ -190,35 +217,66 @@ def _Help(panels: tuple[str, ...], live: bool, ru: bool) -> tuple[str, ...]:
     Add("4  history", "Recent operations", "Последние операции")
     if "monitor" in panels:
         if live:
-            Add("5  monitor", "Watch quotes, Enter opens the book", "Котировки, Enter открывает стакан")
+            Add("5  monitor", "Ins/+ Find   Del/- Remove favorite (*)", "Ins/+ Поиск   Del/- Убрать звёздочку")
         else:
             Add("   monitor", "Replay changes in quotes", "Имитация изменения котировок")
     if "allocation" in panels:
-        Add("6  allocation", "Portfolio breakdown", "Распределение портфеля")
+        Add("6  allocation", "←→ Switch portfolio breakdowns", "←→ Сменить группировку портфеля")
     if "account" in panels:
-        Add("7  account", "Account information", "Сведения о счёте")
+        Add("7  account", "←→ Section   I Show/hide ID (15s)", "←→ Раздел   I Показать/скрыть ID (15 с)")
     if "search" in panels:
-        Add("8  find TEXT", "Search for an instrument", "Найти инструмент")
+        Add("8  find TEXT", "Enter on a result adds it to Monitor", "Enter на результате добавит в монитор")
     if "calendar" in panels:
         Add("9  calendar", "Payments calendar", "Календарь выплат")
     if "trade" in panels:
         Add("0  trade", "Check mode and ticket before confirming", "Проверьте режим и заявку до отправки")
     if live:
+        if "monitor" in panels:
+            Add("   Insert / +", "In Monitor, start a search with find", "В мониторе открыть поиск с find")
+            Add("   find SBER", "↑↓ Select, Enter adds a favorite", "↑↓ Выбор, Enter добавляет в избранное")
+            Add("   Delete / -", "Unstar in Monitor, keep holdings", "Снять * в мониторе, позиции остаются")
+            Add("   fav TICKER", "Add to favorites", "Добавить в избранное")
+            Add("   unfav TICKER", "Remove from favorites", "Убрать из избранного")
         Add("   group", "Toggle grouping by asset type", "Группировка по типу актива")
         Add("   sort pnl", "Sort by profit and loss", "Сортировка по прибыли и убытку")
         Add("   figi", "Toggle instrument identifiers", "Показать или скрыть FIGI")
-        Add("   fav TICKER", "Add to favorites", "Добавить в избранное")
-        Add("   unfav TICKER", "Remove from favorites", "Удалить из избранного")
+        if "allocation" in panels:
+            Add("   allocation type", "By asset type", "По типам активов")
+            Add("   allocation currency", "By currency", "По валютам")
+            Add("   allocation positions", "By position", "По позициям")
+            Add("   allocation company", "By company", "По компаниям")
+            Add("   allocation sector", "By sector", "По отраслям")
+            Add("   allocation country", "By country", "По странам")
+        if "account" in panels:
+            Add("   account", "Summary, Access, Margin, Limits", "Сводка, доступ, маржа, лимиты")
+            Add("   account id", "Show ID for 15s, repeat to hide", "Показать ID на 15 с, повторить и скрыть")
     Add("   mode", "Open the session profile picker", "Сменить профиль сеанса")
+    Add("   token", "Type alone, then use the hidden prompt", "Без аргументов, затем скрытый ввод")
+    if live:
+        Add("   snapshot", "Freeze current report", "Зафиксировать отчёт")
+        Add("   export out.json", "Save frozen report to a new file", "Записать снимок в новый файл")
     Add("   time    F2", "Switch local time and UTC", "Местное время или UTC")
     Add("   lang    F3", "Switch interface language", "Сменить язык интерфейса")
     if "monitor" in panels:
         Add("   refresh", "Update quotes, pause / resume", "Обновить котировки, pause / resume")
     if "reports" in panels:
         Add("   reports", "show positions   show calendar", "show positions   show calendar")
+    Add("   Tab", "Next view or complete typed text", "Следующий экран или дополнение ввода")
+    Add("   Ctrl+R", "Search command history", "Поиск по истории команд")
     Add("   :", "Select a command, Enter to edit", "Выбрать команду, Enter для вставки")
     Add("   exit", "Leave the terminal", "Выйти из терминала")
     return tuple(lines)
+
+
+def _HelpRows(panels: tuple[str, ...], live: bool, ru: bool, width: int, budget: int) -> tuple[str, ...]:
+    """Use two columns on wide terminals when that removes the need to scroll."""
+
+    rows = _Help(panels, live, ru)
+    split = (len(rows) + 1) // 2
+    if width >= 123 and split <= budget < len(rows):
+        return tuple(f"{left:<59}  │  {rows[index + split] if index + split < len(rows) else ''}"
+                     for index, left in enumerate(rows[:split]))
+    return rows
 
 
 def HelpLimit(workspace: Workspace, width: int, height: int) -> int:
@@ -226,8 +284,10 @@ def HelpLimit(workspace: Workspace, width: int, height: int) -> int:
 
     budget = height - 8
     banner = _Banner(width - 5, budget)
-    count = len(_Help(workspace.Panels(), workspace.live, False))
-    return max(0, count - budget + (len(banner) + 1 if banner else 0))
+    if banner:
+        budget -= len(banner) + 1
+    count = len(_HelpRows(workspace.Panels(), workspace.live, False, width - 5, budget))
+    return max(0, count - budget)
 
 
 def _Box(rows: tuple[str, ...], width: int) -> tuple[str, ...]:
@@ -256,6 +316,7 @@ def Layout(
         return (), 0, 0
     limit = width - 1
     frame: list[str] = []
+    view = workspace.view
 
     def Paint(value: str, style: str) -> str:
         """Use only locally defined SGR codes. Preserve identical text in monochrome."""
@@ -277,13 +338,22 @@ def Layout(
             elif shown.lstrip(" │").startswith((">", "Spread", "Спред")):
                 style = _ACCENT
             bar = False
-            for part in _DECORATE.split(padded):
+            fragments = _DECORATE.split(padded)
+            if view in ("allocation", "account"):
+                fragments = [piece for part in fragments for piece in re.split(r"(█+|·{2,}|\[[^\]]+\])", part)]
+            for part in fragments:
                 if not part:
                     continue
                 if part.startswith(("Bid", "Ask", "Пок", "Прод")):
                     style = _NOTICE if stale or warning else _GREEN if part.startswith(("Bid", "Пок")) else _VIOLET
                 ink = style
-                if part[0] in _RULES:
+                if view in ("allocation", "account") and part.startswith("[") and part.endswith("]"):
+                    ink = _BRAND
+                elif view == "allocation" and part.startswith("█"):
+                    ink = _MUTED if stale else (_ACCENT, _VIOLET, _GREEN)[len(frame) % 3]
+                elif view == "allocation" and part.startswith("··"):
+                    ink = "38;5;240;48;5;234"
+                elif part[0] in _RULES:
                     ink = _ACCENT
                 elif not warning and not stale:
                     if bar and part.lstrip()[:1].isdigit() and style in (_GREEN, _VIOLET):
@@ -311,7 +381,6 @@ def Layout(
 
     panels = workspace.Panels()
     live = getattr(workspace, "live", False)
-    view = workspace.view
     budget = height - 8
     content = limit - 4
     boxed = not live and view in ("depth", "orders", "history", "reports") and budget >= 6
@@ -334,13 +403,17 @@ def Layout(
     Line("  " + navigation, _MUTED, highlight=active_tab)
     if not compact:
         Line("  " + "─" * content, _ACCENT)
-    title = _TABS[view][ru][2:] if view in _TABS else view.capitalize()
-    if view in _TITLES:
-        title = _TITLES[view][ru]
+    short_title = _TABS[view][ru][2:] if view in _TABS else view.capitalize()
+    title = _TITLES[view][ru] if view in _TITLES else short_title
     demo = identity.startswith("DEMO | SANDBOX |")
     if live:
         hint = _HINTS.get(view, ("", ""))[ru]
+        if view == "search" and text.lower().startswith("find "):
+            hint = "Тикер или название   Enter Найти" if ru else "Ticker or name   Enter Search"
+        elif text and view in ("monitor", "allocation", "account", "search", "overview"):
+            hint = "←→ Курсор   Enter Выполнить" if ru else "←→ Move cursor   Enter Run command"
     elif view == "monitor":
+        title = "Монитор котировок" if ru else "Quote monitor"
         hint = "refresh   pause   resume"
     else:
         hint = ("Автономное демо" if ru else "Offline demo") if demo else workspace.focus.capitalize() + " focus"
@@ -351,12 +424,14 @@ def Layout(
         banner = _Banner(content, budget)
         if banner:
             budget -= len(banner) + 1
-        rows = _Help(panels, live, ru)
+        rows = _HelpRows(panels, live, ru, content, budget)
         offset = max(0, min(workspace.selected, len(rows) - budget))
         hint = "Esc Назад" if ru else "Esc Back"
         if len(rows) > budget:
             hint = f"↑↓ {offset + 1}–{offset + budget}/{len(rows)}   {hint}"
         rows = rows[offset:offset + budget]
+    if len(title) + len(hint) + 2 > content:
+        title = short_title
     Line("  " + title + " " * max(1, content - len(title) - len(hint)) + hint, _ACCENT)
     if banner:
         for icon, left, right in banner:
@@ -383,10 +458,14 @@ def Layout(
         active = index == selected and view == "palette"
         Line(("  * " if active else "  ") + row, _BAR if active else _INK, data=not active and view != "help")
 
-    if view == "overview" and demo and len(frame) + 4 <= height - 4:
+    if view == "overview" and (demo or live) and len(frame) + 4 <= height - 4:
         Line()
-        Line("  Введите команду и нажмите Enter" if ru else "  Try a command and press Enter", _ACCENT)
-        actions = [(name, _EXAMPLES[name][ru]) for name in ("depth", *panels, "help") if name in _EXAMPLES]
+        if live:
+            Line("  С чего начать" if ru else "  Quick start", _ACCENT)
+            actions = [(key, label[ru]) for panel, (key, *label) in _LIVE_EXAMPLES.items() if panel in panels]
+        else:
+            Line("  Введите команду и нажмите Enter" if ru else "  Try a command and press Enter", _ACCENT)
+            actions = [(name, _EXAMPLES[name][ru]) for name in ("depth", *panels, "help") if name in _EXAMPLES]
         for key, action in actions[:height - 4 - len(frame)]:
             Line(f"    {key:<16}{action}", _MUTED, highlight=key)
 
@@ -396,13 +475,21 @@ def Layout(
         status = ("Пример   |   Без подключения к брокеру   |   Торги отключены"
                   if ru else "Sample data   |   No broker connection   |   Trading disabled")
     Line("  " + status, _NOTICE if stale else _MUTED)
-    Line("  " + message, _NOTICE)
+    if message:
+        Line("  " + message, _NOTICE)
+    elif live and view == "search" and text.lower().startswith("find "):
+        Line("  После поиска   ↑↓ Выбор   Enter В избранное и в монитор" if ru else
+             "  After search   ↑↓ Select   Enter Add favorite and monitor", _MUTED)
+    elif not text and (live or view == "help") and view in _TIPS:
+        Line("  " + _TIPS[view][ru], _MUTED)
+    else:
+        Line()
     tab = ("Tab Дополнить" if text else "Tab Далее") if ru else ("Tab Complete" if text else "Tab Next view")
     escape = ("Esc Очистить" if text else "Esc Назад") if ru else ("Esc Clear" if text else "Esc Back")
     zone = ("Мест." if ru else "Local") if getattr(workspace, "local_time", True) else "UTC"
     keys = ["F1 Справка" if ru else "F1 Help", f"F2 {zone}", "F3 RU" if ru else "F3 EN"]
     keys.extend([tab, escape, "Ctrl+C Выход" if ru else "Ctrl+C Exit"])
-    search = "Ctrl+R Поиск" if ru else "Ctrl+R Search"
+    search = "Ctrl+R История" if ru else "Ctrl+R History"
     if len("  ".join(keys)) + len(search) + 2 <= content:
         keys.insert(-2, search)
     if len(" ".join(keys)) > content:

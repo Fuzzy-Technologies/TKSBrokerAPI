@@ -92,3 +92,51 @@ def test_QuoteColors() -> None:
     ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "Пауза", rows)
     paused = "\n".join(Layout(ui, 80, 24, "", 0, color=True)[0])
     assert "38;5;84;" not in paused and "48;5;147m" not in paused
+
+
+def test_FirstUse() -> None:
+    """Offer shortcuts only when available and keep notices ahead of contextual tips."""
+
+    demo = "\n".join(Layout(DemoWorkspace(), 80, 24, "", 0, color=False)[0])
+    assert "Tab Next view" in demo and "find SBER" not in demo
+    ui = Mock(spec=Workspace, live=True, selected=0, language="en", local_time=True)
+    ui.Panels.return_value = ("monitor", "allocation", "account", "search", "calendar", "trade")
+    ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", ())
+    for language in ("en", "ru"):
+        ui.language = language
+        for view, expected in (
+            ("overview", ("find SBER", "Enter")),
+            ("monitor", ("Ins/+", "Del/-", "*")),
+            ("search", ("find SBER", "Enter")),
+            ("allocation", ("←→", "allocation sector")),
+            ("account", ("←→", "↑↓", "ID", "15", "mode", "token")),
+        ):
+            ui.view = view
+            plain = Layout(ui, 80, 24, "", 0, color=False)[0]
+            styled = Layout(ui, 80, 24, "", 0, color=True)[0]
+            assert tuple(re.sub(r"\x1b\[[0-9;]+m", "", line) for line in styled) == plain
+            assert all(label in "\n".join(plain) for label in expected)
+            assert len(plain) == 24 and all(len(line) == 79 for line in plain)
+        ui.view = "search"
+        pending = Layout(ui, 80, 24, "find ", 5, color=False)[0]
+        assert ("Тикер" if language == "ru" else "Ticker") in pending[3]
+        assert pending[-1].strip() == "tks> find"
+        notice = Layout(ui, 80, 24, "find ", 5, color=False, message="Fixture notice")[0]
+        assert notice[-3].strip() == "Fixture notice"
+
+
+def test_WideHelp() -> None:
+    """Fit the navigation guide on one wide page without losing commands after resizing."""
+
+    ui = Mock(spec=Workspace, live=True, view="help", selected=0, language="ru", local_time=True)
+    ui.Panels.return_value = ("monitor", "allocation", "account", "search", "calendar", "trade")
+    ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", ())
+    ui.selected = HelpLimit(ui, 80, 24)
+    assert ui.selected > 0 and HelpLimit(ui, 144, 38) == 0
+    for language in ("en", "ru"):
+        ui.language = language
+        screen = "\n".join(Layout(ui, 144, 38, "", 0, color=False)[0])
+        assert all(label in screen for label in ("overview", "Insert / +", "Delete / -", "account id",
+                                                "mode", "token", "exit"))
+        for group in ("type", "currency", "positions", "company", "sector", "country"):
+            assert f"allocation {group}" in screen

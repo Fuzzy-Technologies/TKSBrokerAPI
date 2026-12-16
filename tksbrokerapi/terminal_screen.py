@@ -17,11 +17,11 @@ _KEYS = {
 }
 _VT = {
     "[A": "up", "[B": "down", "[C": "right", "[D": "left", "[H": "home", "[F": "end",
-    "[1~": "home", "[4~": "end", "[3~": "delete", "OP": "help", "[11~": "help",
+    "[1~": "home", "[4~": "end", "[2~": "insert", "[3~": "delete", "OP": "help", "[11~": "help",
     "OQ": "time", "[12~": "time", "OR": "lang", "[13~": "lang",
     "[200~": "paste-start", "[201~": "paste-end",
 }
-_WINDOWS = {"H": "up", "P": "down", "M": "right", "K": "left", "S": "delete", "G": "home", "O": "end", ";": "help",
+_WINDOWS = {"H": "up", "P": "down", "M": "right", "K": "left", "R": "insert", "S": "delete", "G": "home", "O": "end", ";": "help",
             "<": "time", "=": "lang"}
 type ReadKey = Callable[[], str]
 

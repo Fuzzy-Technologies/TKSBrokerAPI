@@ -116,6 +116,7 @@ class Workspace:
         self.language = "en"
         self.local_time = True
         self.switch_profile = False
+        self.replace_token = False
         self.view = "overview"
         self.focus = "command"
         self.draft = ""
@@ -208,9 +209,11 @@ class Workspace:
         if not self.live or not command or not command.isprintable():
             return False
         verb = command.split(" ", 1)[0]
+        if verb == "export":
+            return True
         if verb in _ORDER_ACTIONS:
             return self.view == "trade" or verb in ("buy", "sell", "grid", "split", "revoke", "amend")
-        return verb in {"depth", "find", "search", "fav", "unfav", "sort", "allocation", "lang", "time"}
+        return verb in {"depth", "find", "search", "fav", "unfav", "sort", "allocation", "account", "lang", "time"}
 
     def LiveCommands(self) -> tuple[str, ...]:
         """Offer only current session tickers, never generic broker commands."""
@@ -282,6 +285,8 @@ class Workspace:
         """Handle submitted navigation words or adapter keys. False means leave the workspace."""
 
         command = key.strip().lower()
+        if command.startswith("export "):
+            command = "export " + key.strip()[7:]
         if command in ("exit", "quit", "q"):
             self._Reset()
             return False
@@ -298,9 +303,10 @@ class Workspace:
             if self._source:
                 self._source.Handle(self.view, "time local" if self.local_time else "time utc")
             return True
-        if command == "mode":
+        if command in ("mode", "token"):
             if self._source and not self._source.CanSwitch():
                 return True
+            self.replace_token = command == "token"
             self.switch_profile = True
             return False
         if self.view == "help" and command in ("up", "down"):
@@ -313,12 +319,12 @@ class Workspace:
             target = _SHORTCUTS.get(command, target)
             if (target not in _TITLES and target not in self.Panels()
                     and (command in self.LiveCommands() or self.Accepts(command)
-                         or (command in ("up", "down", "enter") and self.view != "palette"))):
+                         or (command in ("up", "down", "enter", "left", "right") and self.view != "palette"))):
                 result = self._source.Handle(self.view, command)
                 if not result:
                     return True
                 target = result
-            if self.view in ("trade", "orders") and target != self.view and (
+            if self.view in ("trade", "orders", "account") and target != self.view and (
                 target in _TITLES or target in self.Panels() or command in ("back", "esc")
             ):
                 self._source.Leave(self.view)
@@ -419,7 +425,9 @@ def RunDemo(*, line: bool = False) -> int:
 
             result = RunScreen(workspace)
             if result is not None:
-                return 75 if workspace.switch_profile else result
+                if workspace.switch_profile:
+                    return (77 if workspace.replace_token else 75) + int(workspace.language == "ru")
+                return result
         print("TKSBrokerAPI  |  Offline demo")
         print(workspace.TakeNotice())
         while True:
@@ -433,7 +441,7 @@ def RunDemo(*, line: bool = False) -> int:
                 return 2
             try:
                 if not workspace.Handle(command, *shutil.get_terminal_size()):
-                    return 75 if workspace.switch_profile else 0
+                    return (77 if workspace.replace_token else 75) if workspace.switch_profile else 0
             except ValueError:
                 print("Unavailable command. Type help.")
     except KeyboardInterrupt:

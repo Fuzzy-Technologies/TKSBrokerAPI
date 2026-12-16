@@ -46,7 +46,7 @@ class Editor:
 
         actions = self.workspace.LiveCommands() if self.workspace.live else _ACTIONS.get(self.workspace.view, ())
         return (*_VIEWS, *self.workspace.Panels(), "help", "palette", "back", "exit",
-                "mode", "time", "lang", *actions)
+                "mode", "token", "time", "lang", *actions)
 
     def Suggestion(self) -> str:
         """Return a provisional suffix only for a safe command used in this context."""
@@ -104,6 +104,8 @@ class Editor:
 
         token = self.text.strip().lower()
         command = _ALIASES.get(token, token)
+        if token.startswith("export "):
+            command = "export " + self.text.strip()[7:]
         if self.workspace.live:
             command = _SHORTCUTS.get(command, command)
             if not command and self.workspace.view in ("overview", "monitor", "search"):
@@ -158,7 +160,17 @@ class Editor:
             self.workspace.Handle("help", width, height)
         elif key == "complete":
             self._Complete(width, height)
-        elif not self.text and self.workspace.view == "chart" and key in ("left", "right", "home", "end", "+", "-"):
+        elif not self.text and self.workspace.live and self.workspace.view == "monitor" and key in ("insert", "+"):
+            self.workspace.Handle("search", width, height)
+            self._Replace("find ")
+        elif not self.text and self.workspace.live and self.workspace.view == "monitor" and key in ("delete", "-"):
+            self.workspace.Handle("unfav", width, height)
+        elif not self.text and self.workspace.live and self.workspace.view == "account" and key in ("i", "I"):
+            self.workspace.Handle("account id", width, height)
+        elif not self.text and (
+            (self.workspace.view in ("allocation", "account") and key in ("left", "right"))
+            or (self.workspace.view == "chart" and key in ("left", "right", "home", "end", "+", "-"))
+        ):
             self.workspace.Handle(key, width, height)
         elif key in ("up", "down"):
             if not self.text and (self.workspace.live or self.workspace.view in ("palette", "monitor", "reports", "help")):
