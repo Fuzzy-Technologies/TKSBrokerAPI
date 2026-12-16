@@ -42,7 +42,8 @@ token resolves only from `TKS_SANDBOX_TOKEN` in sandbox and only from
 `TKS_API_TOKEN` in live mode. An explicit valid value wins for that invocation.
 Both modes keep one public operation and argument set for shared capabilities.
 
-The following targets describe planned work on `TInvest` and the CLI in
+The Python facade implements listing and opening. Funding and closure are planned.
+New CLI actions belong to
 [#479](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/479).
 
 - `GetAccounts() -> AccountDirectory` and `--accounts` return scoped entries
@@ -77,8 +78,8 @@ normal bounded transport policy. A lost mutation reply is unresolved, not succes
 
 | RPC | Schema | Public Python / CLI coverage | Permission | Request → response | Effect / retry | Owner / offline test |
 | --- | --- | --- | --- | --- | --- | --- |
-| `OpenSandboxAccount` | `OpenSandboxAccountRequest` → `OpenSandboxAccountResponse` | Planned `TInvest.OpenSandboxAccount`, `--open-account --account-name` | Sandbox token, no bound account | optional `name` → `accountId` | Creates account, never replay | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
-| `GetSandboxAccounts` | `GetAccountsRequest` → `GetAccountsResponse` | Planned shared `TInvest.GetAccounts`, existing `--accounts` via `UsersService/GetAccounts` | Sandbox token, no bound account | account status filter → `accounts[]` | Read-only, bounded retry | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
+| `OpenSandboxAccount` | `OpenSandboxAccountRequest` → `OpenSandboxAccountResponse` | Adapter `TInvest.OpenSandboxAccount`, planned CLI `--open-account [--account-name NAME]` | Sandbox token, no bound account | optional `name` → `accountId` | Creates account, never replay | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
+| `GetSandboxAccounts` | `GetAccountsRequest` → `GetAccountsResponse` | Shared `TInvest.GetAccounts`, existing `--accounts` via `UsersService/GetAccounts` | Sandbox token, no bound account | account status filter → `accounts[]` | Read-only, bounded retry | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
 | `CloseSandboxAccount` | `CloseSandboxAccountRequest` → `CloseSandboxAccountResponse` | Planned `TInvest.CloseSandboxAccount`, `--close-account --confirm-close` | Explicit verified sandbox ID | `accountId` → empty response | Closes selected account, never replay | [#476](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/476) / `test_sandbox_close.py` |
 | `PostSandboxOrder` | `PostOrderRequest` → `PostOrderResponse` | Shared `Trade` / `Order`, `--trade` / `--order` via `OrdersService/PostOrder` | Bound sandbox account with trade access | instrument, lots, side, type, idempotency key, optional price → receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
 | `PostSandboxOrderAsync` | `PostOrderAsyncRequest` → `PostOrderAsyncResponse` | Planned shared async submission, no current CLI | Bound sandbox account with trade access | order fields and idempotency key → accepted async receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
