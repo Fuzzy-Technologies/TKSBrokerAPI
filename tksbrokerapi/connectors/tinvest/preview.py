@@ -139,6 +139,9 @@ def ReadOrderPrice(
         if not isinstance(bond, Mapping) or not isinstance(bond.get("aciValue"), Mapping):
             raise ValueError("a bond preview requires explicit extraBond.aciValue")
 
+        if "aciValue" in payload and payload["aciValue"] is None:
+            raise ValueError("conflicting T-Invest bond accrued interest")
+
     elif bond is not None or payload.get("aciValue") is not None:
         raise ValueError("unexpected bond accrued interest for a non-bond quote")
 

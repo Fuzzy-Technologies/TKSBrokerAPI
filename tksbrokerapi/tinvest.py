@@ -1,19 +1,23 @@
-"""Public T-Invest facade over the session-owned portfolio connector."""
+"""Public T-Invest facade for account discovery, sandbox setup and portfolio reads."""
 
 from collections.abc import Mapping
 from contextlib import ExitStack
-from datetime import UTC, datetime, timezone
+from datetime import datetime, timezone
+from decimal import Decimal
 from tempfile import TemporaryDirectory
 from types import TracebackType
-from typing import Self, cast
+from typing import Any, Final, Self, cast
+from zoneinfo import ZoneInfo
 
 from requests import Response
 
 from tksbrokerapi._certificates import WriteBankTrustBundle
 from tksbrokerapi.account_discovery import (
+    AccountDirectory,
     AccountSelection,
     AccountSelectionError,
     ResolveAccount,
+    SelectionStatus,
 )
 from tksbrokerapi.client import BrokerClient
 from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken
@@ -28,14 +32,47 @@ from tksbrokerapi.connectors.contract import (
     SessionConfig,
     UnsupportedOperation,
 )
-from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE, DecodeAccounts
+from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
 from tksbrokerapi.connectors.tinvest.preview import PreparePreviewRequest
+from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
+from tksbrokerapi.connectors.tinvest.reads import (
+    CursorRequest,
+    MaxLots,
+    MaxLotsRequest,
+    OperationHistory,
+    OperationsRequest,
+    PositionsSnapshot,
+    ReadMaxLots,
+    ReadOperations,
+    ReadOperationsByCursor,
+    ReadPositions,
+    ReadWithdrawLimits,
+    WithdrawalLimits,
+)
+from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
+    OPEN_ACCOUNT_ROUTE,
+    OpenAccount,
+    ReadDirectory,
+)
+from tksbrokerapi.connectors.tinvest.sandbox_close import (
+    CLOSE_ACCOUNT_ROUTE,
+    CloseAccount,
+)
+from tksbrokerapi.connectors.tinvest.sandbox_pay_in import (
+    PAY_IN_ROUTE,
+    POSITIONS_ROUTE,
+    PayIn,
+    PayInRequest,
+    SandboxPayInReceipt,
+)
 from tksbrokerapi.cost_evidence import (
     PREVIEW_ORDER_COST,
+    Evidence,
     OrderPricePreview,
     PreviewRequest,
 )
+from tksbrokerapi.domain.money import Quotation
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.portfolio_exit import ExitPlan, PortfolioExits, PreviewIssue
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
@@ -46,21 +83,133 @@ from tksbrokerapi.transport_errors import (
     TransportErrorKind,
 )
 
-_VERIFY_ACCOUNT = Operation[AccountRef, AccountRef]("verify_account", Capability.ACCOUNTS)
+_VERIFY_ACCOUNT: Final = Operation[AccountRef, AccountRef]("verify_account", Capability.ACCOUNTS)
+_GET_ACCOUNTS: Final[Operation[None, AccountDirectory]] = Operation("get_accounts", Capability.ACCOUNTS)
+_OPEN_ACCOUNT: Final[Operation[str | None, AccountRef]] = Operation("open_sandbox_account", Capability.SANDBOX)
+_PAY_IN: Final[Operation[PayInRequest, SandboxPayInReceipt]] = Operation("sandbox_pay_in", Capability.SANDBOX)
+_CLOSE_ACCOUNT: Final[Operation[str, None]] = Operation("close_sandbox_account", Capability.SANDBOX)
+_READ_POSITIONS: Final[Operation[None, Evidence[PositionsSnapshot]]] = Operation(
+    "read_positions", Capability.PORTFOLIO
+)
+_READ_OPERATIONS: Final[Operation[OperationsRequest, OperationHistory]] = Operation(
+    "read_operations", Capability.ORDERS
+)
+_READ_CURSOR: Final[Operation[CursorRequest, OperationHistory]] = Operation(
+    "read_operations_by_cursor", Capability.ORDERS
+)
+_READ_WITHDRAW: Final[Operation[None, WithdrawalLimits]] = Operation(
+    "read_withdraw_limits", Capability.PORTFOLIO
+)
+_READ_ORDER_PRICE: Final = PREVIEW_ORDER_COST
+_READ_MAX_LOTS: Final[Operation[MaxLotsRequest, MaxLots]] = Operation(
+    "read_max_lots", Capability.COSTS
+)
+
+
+def _ReadTime(value: object) -> datetime:
+    """Detach one aware request timestamp without retaining custom timezone callbacks."""
+
+    if type(value) is not datetime or type(value.tzinfo) not in (timezone, ZoneInfo):
+        raise TypeError("T-Invest read time requires an exact immutable timezone")
+    return datetime(
+        value.year,
+        value.month,
+        value.day,
+        value.hour,
+        value.minute,
+        value.second,
+        value.microsecond,
+        tzinfo=value.tzinfo,
+        fold=value.fold,
+    )
+
+
+def _ReadQuotation(value: object) -> Quotation:
+    """Detach one exact quotation used by a read-only request."""
+
+    if (
+        type(value) is not Quotation
+        or type(value.value) is not Decimal
+        or type(value.unit) is not str
+    ):
+        raise TypeError("T-Invest read quotation must contain exact scalar values")
+
+    quotation = Quotation(value.value, value.unit)
+    EncodeQuotation(quotation)
+
+    return quotation
+
+
+def _ReadRequest(operation: Operation[Any, Any], request: object) -> object:
+    """Revalidate and detach a read request before transport creation or discovery."""
+
+    if operation in {_READ_POSITIONS, _READ_WITHDRAW}:
+        if request is not None:
+            raise TypeError("Invalid T-Invest read request")
+        return None
+
+    if operation is _READ_OPERATIONS:
+        if type(request) is not OperationsRequest:
+            raise TypeError("Invalid T-Invest read request")
+        if type(request.state) is not str or (
+            request.instrument_id is not None
+            and type(request.instrument_id) is not str
+        ):
+            raise TypeError("Invalid T-Invest read request")
+        return OperationsRequest(
+            _ReadTime(request.from_time),
+            _ReadTime(request.to_time),
+            state=request.state,
+            instrument_id=request.instrument_id,
+        )
+
+    if operation is _READ_CURSOR:
+        if (
+            type(request) is not CursorRequest
+            or type(request.interval) is not OperationsRequest
+            or type(request.limit) is not int
+            or type(request.max_pages) is not int
+        ):
+            raise TypeError("Invalid T-Invest read request")
+        interval = cast(
+            OperationsRequest, _ReadRequest(_READ_OPERATIONS, request.interval)
+        )
+        return CursorRequest(interval, limit=request.limit, max_pages=request.max_pages)
+
+    if operation is _READ_MAX_LOTS:
+        if type(request) is not MaxLotsRequest or type(request.instrument_id) is not str:
+            raise TypeError("Invalid T-Invest read request")
+        price = None if request.price is None else _ReadQuotation(request.price)
+        return MaxLotsRequest(request.instrument_id, price)
+
+    raise TypeError("Invalid T-Invest read request")
 
 
 def _DecodePortfolio(response: Response) -> Mapping[str, object]:
     """Decode the original response bytes and expose only safe failure metadata."""
 
     url = response.url or ""
-    is_preview = url.endswith(("GetOrderPrice", "GetSandboxOrderPrice"))
-    operation = (
-        "get_accounts"
-        if url.endswith(ACCOUNTS_ROUTE)
-        else PREVIEW_ORDER_COST.name
-        if is_preview
-        else READ_PORTFOLIO.name
-    )
+
+    if url.endswith(ACCOUNTS_ROUTE):
+        operation = _GET_ACCOUNTS.name
+
+    elif url.endswith(OPEN_ACCOUNT_ROUTE):
+        operation = _OPEN_ACCOUNT.name
+
+    elif url.endswith(PAY_IN_ROUTE):
+        operation = _PAY_IN.name
+
+    elif url.endswith(POSITIONS_ROUTE):
+        operation = "get_sandbox_positions"
+
+    elif url.endswith(("GetOrderPrice", "GetSandboxOrderPrice")):
+        operation = PREVIEW_ORDER_COST.name
+
+    elif url.endswith(CLOSE_ACCOUNT_ROUTE):
+        operation = _CLOSE_ACCOUNT.name
+
+    else:
+        operation = READ_PORTFOLIO.name
 
     if 200 <= response.status_code < 300 and (response.status_code != 200 or "Content-Range" in response.headers):
         raise TransportError(TransportErrorKind.INVALID_PAYLOAD, status_code=response.status_code, operation=operation)
@@ -102,9 +251,9 @@ class _PortfolioTransport(HTTPTransport):
 
 
 class _PortfolioAccess:
-    """Own discovery until an account-bound session takes over the same transport.
+    """Share the context transport across directory operations and the bound portfolio.
 
-    BrokerClient serializes the first lookup, subsequent reads and teardown.
+    BrokerClient serializes directory operations, portfolio reads and teardown.
     A failed selection is final for this context, even if the caller retries.
     """
 
@@ -119,6 +268,10 @@ class _PortfolioAccess:
         self._transport: _PortfolioTransport | None = None
         self._session: ConnectorSession | None = None
         self.selection: AccountSelection | None = None
+        # Negative evidence only. A later directory can omit an ID we already know.
+        self._seen_ids: set[str] = set()
+        self._close_attempts: set[str] = set()
+        self._retirement_failed = False
 
     def Prepare(self) -> Self:
         """Validate the selected credential locally without opening files or HTTP."""
@@ -134,59 +287,157 @@ class _PortfolioAccess:
 
         return self
 
-    def _Discover(self, transport: _PortfolioTransport) -> AccountSelection:
-        """Read the whole token directory once. Never infer uniqueness from an error."""
-
-        try:
-            response = transport.Post(
-                f"{self._endpoint}/tinkoff.public.invest.api.contract.v1.{ACCOUNTS_ROUTE}",
-                {"status": "ACCOUNT_STATUS_ALL"},
-            )
-            directory = DecodeAccounts(response, environment=self._environment, observed_at=datetime.now(UTC))
-
-        except (TransportError, ValueError):
-            directory = None
-
-        return ResolveAccount(
-            directory, provider="t-invest", environment=self._environment, account_id=self._account_id,
-        )
-
-    def Invoke[Request, Result](self, operation: Operation[Request, Result], request: Request) -> Result:
-        """Verify explicit and inferred accounts before the first supported request."""
-
-        if operation is READ_PORTFOLIO:
-            if request is not None:
-                raise ValueError("Expected an empty portfolio request")
-
-        elif operation is PREVIEW_ORDER_COST:
-            if type(request) is not PreviewRequest:
-                raise TypeError("Expected an order preview request")
-
-        elif operation is _VERIFY_ACCOUNT:
-            if type(request) is not AccountRef:
-                raise TypeError("Expected an account reference")
-
-        else:
-            raise ValueError("Expected account verification, a portfolio read or order preview")
+    def _Transport(self) -> _PortfolioTransport:
+        """Create the scoped transport on first use, after local validation."""
 
         if self._transport is None:
             self._transport = _PortfolioTransport(self._endpoint, self._headers)
 
+        return self._transport
+
+    def _Discover(self, transport: _PortfolioTransport) -> AccountSelection:
+        """Select a portfolio account only from a fresh, verified directory."""
+
+        try:
+            directory = ReadDirectory(transport, self._environment, seen_ids=self._seen_ids)
+
+        except RuntimeError:
+            directory = None
+
+        selection = ResolveAccount(
+            directory, provider="t-invest", environment=self._environment, account_id=self._account_id,
+        )
+
+        if selection.account is not None and selection.account.account_id in self._close_attempts:
+            return AccountSelection(SelectionStatus.UNAVAILABLE)
+
+        return selection
+
+    def _RetireSelection(self) -> None:
+        """Invalidate a possibly closed binding without auto-selecting another account."""
+
+        if self.selection is None or self.selection.account is None:
+            return
+
+        if self.selection.account.account_id not in self._close_attempts:
+            return
+
+        self.selection = AccountSelection(SelectionStatus.UNAVAILABLE)
+        session, self._session = self._session, None
+
+        if session is not None:
+            # The bound session owns this transport. A later list gets a fresh one.
+            self._transport = None
+
+            try:
+                session.Close()
+
+            except Exception:  # noqa: BLE001 - Report local cleanup at exit without obscuring the broker outcome.
+                self._retirement_failed = True
+
+    def _Bound(self) -> tuple[SessionConfig, _PortfolioTransport]:
+        """Select one account and return its immutable scope and shared transport."""
+
+        transport = self._Transport()
+
         if self.selection is None:
-            self.selection = self._Discover(self._transport)
+            self.selection = self._Discover(transport)
 
         if self.selection.account is None:
             raise AccountSelectionError(self.selection)
 
+        return SessionConfig(self.selection.account, self._endpoint), transport
+
+    def Invoke(self, operation: Operation[Any, Any], request: object) -> object:
+        """Serialize account management and reads without switching portfolio bindings."""
+
+        if operation is _GET_ACCOUNTS and request is None:
+            try:
+                transport = self._Transport()
+
+            except Exception:  # noqa: BLE001 - Do not forward private transport setup details.
+                transport = None
+
+            if transport is None:
+                raise RuntimeError("Unable to prepare the T-Invest account directory request")
+
+            return ReadDirectory(transport, self._environment, seen_ids=self._seen_ids)
+
+        if operation is _PAY_IN and isinstance(request, PayInRequest):
+            if type(request.account_id) is str and request.account_id in self._close_attempts:
+                raise RuntimeError("A close was submitted for this account. Use GetAccounts() to reconcile its status.")
+
+            return PayIn(self._Transport, self._environment, request, seen_ids=self._seen_ids)
+
+        if operation is _OPEN_ACCOUNT and (request is None or isinstance(request, str)):
+            return OpenAccount(self._Transport, self._environment, request, seen_ids=self._seen_ids)
+
+        if operation is _CLOSE_ACCOUNT:
+            if type(request) is not str:
+                raise TypeError("Closing a sandbox account requires an explicit string ID")
+
+            try:
+                CloseAccount(
+                    self._Transport, self._environment, request,
+                    seen_ids=self._seen_ids, attempted_ids=self._close_attempts,
+                )
+
+            finally:
+                self._RetireSelection()
+
+            return None
+
+        if operation in {
+            _READ_POSITIONS,
+            _READ_OPERATIONS,
+            _READ_CURSOR,
+            _READ_WITHDRAW,
+            _READ_MAX_LOTS,
+        }:
+            prepared = _ReadRequest(operation, request)
+            config, transport = self._Bound()
+            if operation is _READ_POSITIONS:
+                return ReadPositions(config, transport.Post)
+            if operation is _READ_OPERATIONS:
+                return ReadOperations(
+                    config, cast(OperationsRequest, prepared), transport.Post
+                )
+            if operation is _READ_CURSOR:
+                return ReadOperationsByCursor(
+                    config, cast(CursorRequest, prepared), transport.Post
+                )
+            if operation is _READ_WITHDRAW:
+                return ReadWithdrawLimits(config, transport.Post)
+            if operation is _READ_MAX_LOTS:
+                return ReadMaxLots(
+                    config, cast(MaxLotsRequest, prepared), transport.Post
+                )
+
+            raise AssertionError("Validated T-Invest read request was not dispatched")
+
         if operation is _VERIFY_ACCOUNT:
-            if request != self.selection.account:
+            if type(request) is not AccountRef or not self.Accepts(request):
+                raise ValueError("session scope does not match the exit plan")
+
+            config, _ = self._Bound()
+
+            if request != config.account:
                 raise ValueError("selected account does not match the exit plan")
 
-            return cast("Result", self.selection.account)
+            return config.account
+
+        if operation is _READ_ORDER_PRICE:
+            if type(request) is not PreviewRequest:
+                raise TypeError("Invalid T-Invest read request")
+
+            request = PreparePreviewRequest(request)
+
+        elif operation is not READ_PORTFOLIO or request is not None:
+            raise ValueError("Unsupported T-Invest operation or request")
+
+        config, transport = self._Bound()
 
         if self._session is None:
-            config = SessionConfig(self.selection.account, self._endpoint)
-            transport = self._transport
             self._session = OpenTInvestPortfolio(config, lambda _: transport, enable_preview=True)
 
         return self._session.Invoke(operation, request)
@@ -216,6 +467,8 @@ class _PortfolioAccess:
         """Release either the bound session or the still-unbound discovery transport."""
 
         self._headers.clear()
+        self._seen_ids.clear()
+        self._close_attempts.clear()
         session, self._session = self._session, None
         transport, self._transport = self._transport, None
 
@@ -225,13 +478,16 @@ class _PortfolioAccess:
         elif transport is not None:
             transport.Close()
 
+        if self._retirement_failed:
+            raise RuntimeError("Unable to release the retired T-Invest session")
+
 
 class TInvest:
-    """Read normalized holdings from one verified T-Invest account.
+    """Manage sandbox accounts and read the holdings of one verified account in either mode.
 
     Use as a context manager. Select the sandbox with ``sandbox=True`` or the
     official live endpoint with ``sandbox=False``. Construction and context
-    entry do no I/O. The first read checks token access before binding.
+    entry do no I/O. The first account-scoped read binds the selected account.
     Inspect Selection for the chosen account or a safe automatic notice.
     """
 
@@ -267,7 +523,7 @@ class TInvest:
 
     @property
     def Selection(self) -> AccountSelection | None:
-        """Return the last typed selection or None before discovery, without I/O."""
+        """Return the selection or None before an account-scoped read, without I/O."""
 
         return self._access.selection
 
@@ -285,6 +541,56 @@ class TInvest:
 
         self._client.__exit__(exc_type, exc, traceback)
 
+    def GetAccounts(self) -> AccountDirectory:
+        """Read a fresh token-visible directory without changing the portfolio selection.
+
+        An empty entries tuple means that the provider returned no accounts.
+        An unavailable or inconsistent directory raises RuntimeError.
+        """
+
+        return cast(AccountDirectory, self._client.Invoke(_GET_ACCOUNTS, None))
+
+    def OpenSandboxAccount(self, name: str | None = None) -> AccountRef:
+        """Open one sandbox account and verify its new ID and access in a fresh directory.
+
+        Live mode and invalid names raise ValueError before I/O. A RuntimeError
+        reporting an unresolved outcome requires reconciliation via GetAccounts.
+        Never retry blindly. Exiting the client leaves the account open.
+        A previous portfolio selection, including a failed one, remains fixed.
+        Use a new context with the returned account ID to select this account.
+        """
+
+        return cast(AccountRef, self._client.Invoke(_OPEN_ACCOUNT, name))
+
+    def SandboxPayIn(
+        self, *, accountId: str, amount: Decimal, currency: str = "RUB",
+    ) -> SandboxPayInReceipt:
+        """Deposit exact virtual RUB into one explicitly identified sandbox account.
+
+        Each call requests a separate deposit of up to 30 million RUB, with
+        at most nine fractional digits. The selected portfolio is unchanged.
+        The receipt carries the broker's balance. Its delta_matches flag is
+        False on a discrepancy and None if the observations are incomplete.
+        An unresolved RuntimeError requires read-only reconciliation before
+        any further deposit. This method never retries a payment.
+        """
+
+        request = PayInRequest(account_id=accountId, amount=amount, currency=currency)
+
+        return cast(SandboxPayInReceipt, self._client.Invoke(_PAY_IN, request))
+
+    def CloseSandboxAccount(self, *, accountId: str) -> None:
+        """Close only the specified sandbox account and verify it in a fresh directory.
+
+        Return None on confirmation. Live mode or invalid input fails before
+        I/O. An unresolved RuntimeError requires read-only reconciliation with
+        GetAccounts(). Never repeat a close blindly. Closing the selected
+        account retires its binding. Use a new context to select another one.
+        Exiting a context alone never closes a broker account.
+        """
+
+        self._client.Invoke(_CLOSE_ACCOUNT, accountId)
+
     def ReadPortfolio(self) -> PortfolioSnapshot:
         """Read holdings for the bound account inside the open context.
 
@@ -294,6 +600,38 @@ class TInvest:
         """
 
         return cast(PortfolioSnapshot, self._client.Invoke(READ_PORTFOLIO, None))
+
+    def ReadPositions(self) -> Evidence[PositionsSnapshot]:
+        """Read exact cash and instrument balances without changing the account."""
+
+        return cast(
+            Evidence[PositionsSnapshot], self._client.Invoke(_READ_POSITIONS, None)
+        )
+
+    def ReadOperations(self, request: OperationsRequest) -> OperationHistory:
+        """Read the deprecated single-page range contract with explicit filters."""
+
+        return cast(OperationHistory, self._client.Invoke(_READ_OPERATIONS, request))
+
+    def ReadOperationsByCursor(self, request: CursorRequest) -> OperationHistory:
+        """Read a bounded complete cursor window, deduplicating identical overlaps."""
+
+        return cast(OperationHistory, self._client.Invoke(_READ_CURSOR, request))
+
+    def ReadWithdrawLimits(self) -> WithdrawalLimits:
+        """Read exact available, blocked and guarantee-blocked currency values."""
+
+        return cast(WithdrawalLimits, self._client.Invoke(_READ_WITHDRAW, None))
+
+    def ReadOrderPrice(self, request: PreviewRequest) -> OrderPricePreview:
+        """Estimate one explicit limit order without submitting it."""
+
+        return self.PreviewOrderCost(request)
+
+    def ReadMaxLots(self, request: MaxLotsRequest) -> MaxLots:
+        """Read provider buy and sell lot ceilings independently of order preview."""
+
+        return cast(MaxLots, self._client.Invoke(_READ_MAX_LOTS, request))
 
     def PreviewOrderCost(self, request: PreviewRequest) -> OrderPricePreview:
         """Read a provisional limit-order cost for either side. Never place an order."""

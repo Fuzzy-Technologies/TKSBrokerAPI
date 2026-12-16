@@ -125,6 +125,7 @@ if packageDir not in sys.path:
     sys.path.insert(0, packageDir)
 
 # Local application imports:
+from tksbrokerapi import _sandbox_cli
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
 from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
@@ -3169,7 +3170,7 @@ class TinkoffBrokerServer:
             infoText = "".join(info)
 
             if show and not onlyFiles:
-                uLogger.info(infoText)
+                uLog._ShowAccountReport(infoText)
 
             if details == "full" and self.overviewFile:
                 filename = self.overviewFile
@@ -5574,7 +5575,7 @@ class TinkoffBrokerServer:
             infoText = "".join(info)
 
             if show and not onlyFiles:
-                uLogger.info(infoText)
+                uLog._ShowAccountReport(infoText)
 
             if self.userAccountsFile and (show or onlyFiles):
                 with open(self.userAccountsFile, "w", encoding="UTF-8") as fH:
@@ -6344,7 +6345,13 @@ def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
 def ParseArgs() -> Namespace:
     """Parse command line keys and report malformed selected search patterns as usage errors."""
 
-    parser = _SearchArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
+    if _sandbox_cli.IsManagement(sys.argv[1:]):
+        return _sandbox_cli.ParseManagement(sys.argv[1:], _SingleArgument)
+
+    parser = _SearchArgumentParser(
+        epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]. "
+        + _sandbox_cli.HELP,
+    )
 
     parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
     parser.usage = "\n/as module/ python TKSBrokerAPI.py [some options] [one command]\n/as CLI tool/ tksbrokerapi [some options] [one command]"
@@ -6515,7 +6522,7 @@ def Main(**kwargs):
     if kwargs:
         return DebugWrapper(Args(**kwargs))
 
-    if sys.argv[1:2] == ["overview"]:
+    if sys.argv[1:2] == ["overview"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
         from tksbrokerapi.overview import _RunCommand
 
         raise SystemExit(_RunCommand(sys.argv[2:]))
@@ -6530,6 +6537,9 @@ def DebugWrapper(args: Args | Namespace) -> int:
     2 if logging cannot start. Release command-owned handlers on every exit and
     propagate interruptions without logging a successful completion.
     """
+
+    if _sandbox_cli.HasManagement(vars(args)):
+        return _sandbox_cli.RunManagement(vars(args), TInvest)
 
     if args.log_file is not None and not args.version:
         # Validate before opening a file. Forward the snapshot without mutating the caller's arguments.

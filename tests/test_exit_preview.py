@@ -150,7 +150,8 @@ def test_AutomaticSelectionScopesPreview(monkeypatch: pytest.MonkeyPatch) -> Non
     ]
 
 
-def test_PreviewDetachesBeforeAccountDiscovery(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("method", ["PreviewOrderCost", "ReadOrderPrice"])
+def test_PreviewDetachesBeforeAccountDiscovery(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
     """Account discovery cannot change the instrument, lot count or price sent later."""
 
     calls = _Record(monkeypatch)
@@ -172,7 +173,7 @@ def test_PreviewDetachesBeforeAccountDiscovery(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Discover)
 
     with TInvest(token="fixture-token", sandbox=True) as client:
-        value = client.PreviewOrderCost(original)
+        value = getattr(client, method)(original)
 
     assert len(calls) == 2 and original.lots == 3, "The discovery callback did not run exactly once"
     assert isinstance(calls[1].body, (bytes, str))
