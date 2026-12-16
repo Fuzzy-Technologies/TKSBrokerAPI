@@ -40,10 +40,12 @@ class _Terminal:
 
 
 @contextmanager
-def _Open(cli: Path, folder: Path, env: dict[str, str]) -> Iterator[_Terminal]:
+def _Open(cli: Path, folder: Path, env: dict[str, str], screen: bool) -> Iterator[_Terminal]:
     """Start an 80 by 24 terminal with the real executable and a sanitized environment."""
 
     command = [str(cli), "shell", "--demo"]
+    if not screen:
+        command.append("--line")
     if os.name == "nt":
         backend = import_module("winpty.enums").Backend.ConPTY
         process = import_module("winpty").PtyProcess
@@ -84,7 +86,7 @@ def _Open(cli: Path, folder: Path, env: dict[str, str]) -> Iterator[_Terminal]:
             pass
 
 
-def _Replay(terminal: _Terminal, action: str, panels: bool) -> None:
+def _Replay(terminal: _Terminal, action: str, panels: bool, screen: bool) -> None:
     """Check frames without saving a transcript or exposing terminal input in errors."""
 
     chunks: Queue[str | None] = Queue()
@@ -115,16 +117,47 @@ def _Replay(terminal: _Terminal, action: str, panels: bool) -> None:
                     return
                 break
             frame += part
-            if len(frame) > 65536 or _PRIVATE in frame or "Traceback (" in frame:
+            if len(frame) > 131072 or _PRIVATE in frame or "Traceback (" in frame:
                 raise RuntimeError("Unexpected terminal output")
             text = _CONTROL.sub("", frame)
-            if markers and "demo>" in text and all(key in text for key in markers):
+            if screen and ("Draft >" in text or "demo>" in text):
+                raise RuntimeError("Second command prompt")
+            if markers and (screen or "demo>" in text) and all(key in text for key in markers):
                 return
         raise RuntimeError(f"Missing terminal response for {markers}")
 
     threading.Thread(target=Pump, daemon=True).start()
-    Expect("DEMO", "SANDBOX", "READ ONLY", "AAA", "200 RUB")
-    if action == "exit":
+    if screen:
+        Expect("TKSBrokerAPI", "SANDBOX", "READ ONLY", "AAA", "tks>")
+    else:
+        Expect("DEMO", "SANDBOX", "READ ONLY", "AAA", "200 RUB")
+    if screen and action == "exit":
+        terminal.write("de\t")
+        Expect("depth")
+        terminal.write("\r")
+        Expect("Order book")
+        terminal.write("\x12")
+        Expect("Find [")
+        terminal.write("\r")
+        Expect("depth")
+        terminal.write("\x1b")
+        Expect("Tab Next view")
+        terminal.write("hel")
+        Expect("hel")
+        terminal.resize(36, 120)
+        terminal.write("p\r")
+        Expect("Commands")
+        if panels:
+            for key, check in (
+                ("chart", "SMA2"), ("home", "warm-up"), ("monitor", "Bid 99"),
+                ("pause", "PAUSED"), ("resume", "Monitoring"), ("refresh", "Bid 100"),
+                ("refresh", "STALE"), ("refresh", "Bid 102"), ("reports", "allocation"),
+                ("show calendar", "BBB"), ("show operations", "fee"), ("show positions", "reserved"),
+            ):
+                terminal.write(key + "\r")
+                Expect(check)
+        terminal.write("exit\r")
+    elif action == "exit":
         terminal.write("help\r")
         Expect("Commands", "overview")
         terminal.write("tab\r")
@@ -190,10 +223,12 @@ def Check(venv: Path, wheel: Path, folder: Path, *, panels: bool = False) -> Non
     )
     if redirected.returncode != 2 or redirected.stdout or b"TTY" not in redirected.stderr or _PRIVATE.encode() in redirected.stderr:
         raise RuntimeError("Redirected startup failed")
-    for action in ("exit", "interrupt", "eof"):
-        with _Open(cli, folder, env) as terminal:
-            _Replay(terminal, action, panels)
-        print(f"PASS {action}")
+    env["TERM"] = "xterm-256color"
+    for screen in (False, True):
+        for action in ("exit", "interrupt", "eof"):
+            with _Open(cli, folder, env, screen) as terminal:
+                _Replay(terminal, action, panels, screen)
+            print(f"PASS {'screen' if screen else 'line'} {action}", flush=True)
     if any(folder.iterdir()):
         raise RuntimeError("Unexpected files left in disposable working directory")
 
