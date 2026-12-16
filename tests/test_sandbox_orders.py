@@ -336,7 +336,10 @@ def test_SharedTradeAndStops(
     cache = tmp_path / "cache.json"
     cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
     monkeypatch.setattr(broker.TinkoffBrokerServer, "_TradeInstrument", lambda self: instrument)
-    fill = {"orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+    fill = {
+        "orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
+        "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+    }
     limit = {"orderId": "limit", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderRequestId": KEY}
     stop = {"stopOrderId": "stop"}
     calls = _Record(

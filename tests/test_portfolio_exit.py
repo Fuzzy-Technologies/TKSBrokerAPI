@@ -1,7 +1,7 @@
 """Exercise scoped, hypothetical exits on recorded portfolios and immutable offline snapshots."""
 
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from unittest.mock import Mock
 
@@ -24,6 +24,7 @@ from tksbrokerapi.exit_profit import (
     EstimateExitProfit,
     ExitBasis,
     ExitOrigin,
+    ExitReason,
     ExitReceipt,
     ExitSale,
     ExitStatus,
@@ -353,7 +354,7 @@ def test_StatefulTimezonesFailBeforeFinancialComparisons() -> None:
 
 
 def test_FixedOffsetEvidenceIsDetachedInUtc() -> None:
-    """Keep valid fixed-offset instants while retaining no caller timestamp object."""
+    """Keep observation clocks in UTC and the sale date in its supplied offset."""
 
     moscow = timezone(timedelta(hours=3))
     receipt = ExitReceipt(
@@ -367,13 +368,79 @@ def test_FixedOffsetEvidenceIsDetachedInUtc() -> None:
 
     assert item.basis is not None and item.basis.at.tzinfo is UTC
     assert item.basis.receipts is not None and item.basis.receipts[0].at.tzinfo is UTC
-    assert item.sale is not None and item.sale.at.tzinfo is UTC
+    assert item.sale is not None and item.sale.at.isoformat() == sale.at.isoformat(), "The sale offset changed"
     assert item.broker_mark is not None and item.broker_mark.at.tzinfo is UTC
 
     fixed_zero = timezone(timedelta(0), "fixed-zero")
     exits = plan.Estimate(replace(SNAPSHOT, observed_at=NOW.astimezone(fixed_zero)))
     assert exits.snapshot.observed_at.tzinfo is UTC
     assert exits.rows[0].status is ExitStatus.ESTIMATED
+
+
+@pytest.mark.parametrize(("sale_at", "active"), [
+    ("2026-09-16T00:00:00+03:00", True),
+    ("2026-09-17T00:00:00+03:00", False),
+    ("2026-09-15T23:59:59.999999-03:00", False),
+    ("2026-09-16T23:59:59.999999-03:00", True),
+])
+def test_TariffUsesSaleDateAtMidnight(monkeypatch: pytest.MonkeyPatch, sale_at: str, active: bool) -> None:
+    """Match the direct fee calculation when the sale date differs from its UTC date."""
+
+    at = datetime.fromisoformat(sale_at)
+    schedule = SaleFee(
+        "one day", Money(0, "RUB"), Decimal("0.01"), Decimal("0.01"), date(2026, 9, 16), date(2026, 9, 17),
+    )
+    sale = replace(SALE, at=at, fee_schedule=schedule)
+    item = replace(FIRST, sale=sale)
+    plan = ExitPlan(SCOPE, (item, item))
+    payload = {**ACCOUNT, "positions": [{
+        "instrumentUid": "A", "instrumentType": "share",
+        "quantity": {"units": "80", "nano": 0}, "quantityLots": {"units": "8", "nano": 0},
+    }]}
+    captured = Record(monkeypatch, payload, directory=AccountList(SCOPE.account_id))
+    clock = Mock()
+    clock.now.return_value = NOW
+    monkeypatch.setattr(portfolio, "datetime", clock)
+
+    with TInvest(token="fixture-token", accountId=SCOPE.account_id, sandbox=True) as trader:
+        exits = trader.EstimateExits(plan, preview_fees=active)
+
+    row, = exits.rows
+    assert row.result is not None, "A valid scenario lost its calculation"
+    assert row.result == EstimateExitProfit(BASIS, sale, broker_mark=MARK), "Fee evaluation diverged from the direct API"
+    assert row.result.sale_fee == (Money(55, "RUB") if active else None), "The tariff validity dates shifted"
+    assert row.result.net_proceeds == (Money(5445, "RUB") if active else None), "Wrong net proceeds"
+    assert (ExitReason.FEE_OUTSIDE_WINDOW in row.reasons) is (not active), "Tariff reason disagrees with validity"
+    assert row.preview is None, "A supplied fee triggered preview"
+    assert exits == plan.Estimate(exits.snapshot), "Offline replay changed the fee"
+    assert exits.Project().data["rows"][0]["price_at"].tzinfo is UTC, "The projected instant lost UTC"
+    assert sale.at is at and row.result.sale.at.isoformat() == sale_at, "The sale's evidence changed"
+    assert (captured.pop(0).url or "").endswith("UsersService/GetAccounts"), "Account discovery route changed"
+    AssertRequest(captured, "SandboxService/GetSandboxPortfolio", ACCOUNT)
+
+
+def test_ExitPlanKeysDistinguishCivilDates() -> None:
+    """Collapse equivalent same-day clocks while separating dates that can select another tariff."""
+
+    at = datetime.fromisoformat("2026-09-16T00:00:00+03:00")
+    local_sale = replace(SALE, at=at)
+    local = replace(FIRST, sale=local_sale)
+    same_day = replace(FIRST, sale=replace(SALE, at=at.astimezone(timezone(timedelta(hours=4)))))
+    previous_day = replace(FIRST, sale=replace(SALE, at=at.astimezone(UTC)))
+    local_plan = ExitPlan(SCOPE, (local, same_day))
+    previous_plan = ExitPlan(SCOPE, (previous_day,))
+
+    assert local_plan.selections == (local,), "Equivalent same-day evidence failed to deduplicate"
+    assert local_plan == ExitPlan(SCOPE, (same_day,)), "Equivalent clock representations split the plan key"
+    assert previous_plan not in {local_plan}, "Plans on different tariff dates share a key"
+
+    with pytest.raises(ValueError, match="conflicting scenarios"):
+        ExitPlan(SCOPE, (local, previous_day))
+
+    object.__setattr__(local_sale, "at", at.astimezone(UTC))
+
+    with pytest.raises(ValueError, match="changed after construction"):
+        local_plan.Estimate(SNAPSHOT)
 
 
 def test_OverviewClockIsDetachedWithoutCallbacks() -> None:

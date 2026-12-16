@@ -154,6 +154,12 @@ def Summarize(steps: Sequence[ExitCode]) -> ExitCode:
     return ExitCode.PLATFORM_PARTIAL
 
 
+def _UnfilledOrderDetailMatches(receipt: Mapping[str, object]) -> bool:
+    """Detect execution evidence inconsistent with an acknowledgement for zero filled lots."""
+
+    return receipt.get("stages", []) == [] and not any(field in receipt for field in ("executions", "trades", "orderTrades"))
+
+
 def _Rejected(receipt: object, request: Mapping[str, object]) -> bool:
     """Require a matching, zero-effect order refusal. A generic error envelope is inconclusive."""
 
@@ -167,11 +173,12 @@ def _Rejected(receipt: object, request: Mapping[str, object]) -> bool:
         or "error" in receipt or "code" in receipt or "stopOrderId" in receipt
         or str(receipt.get("lotsExecuted", "0")) != "0"
         or str(receipt.get("lotsRequested", request["quantity"])) != request["quantity"]
+        or not _UnfilledOrderDetailMatches(receipt)
     ):
         return False
 
     identity = {
-        "orderRequestId": request["orderId"], "accountId": request["accountId"],
+        "orderRequestId": request["orderId"], "accountId": request["accountId"], "brokerAccountId": request["accountId"],
         "figi": request["instrumentId"], "direction": request["direction"],
     }
 

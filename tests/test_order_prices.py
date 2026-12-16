@@ -46,10 +46,14 @@ def recorded_orders(monkeypatch, tmp_path):
         response.request = request
         response.url = request.url
         response.status_code = 200
-        receipt = {"orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": submitted[-1][1]["quantity"]}
+        quantity = submitted[-1][1]["quantity"]
+        receipt = {
+            "orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": quantity,
+            "stages": [{"tradeId": "trade-A", "quantity": quantity}],
+        }
 
         if method == "PostStopOrder":
-            receipt = {"stopOrderId": "protection"}
+            receipt = {"stopOrderId": f"protection-{len(submitted)}"}
 
         response._content = json.dumps(receipt).encode("utf-8")
         response._content_consumed = True

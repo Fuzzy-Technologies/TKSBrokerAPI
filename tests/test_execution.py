@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal, InvalidOperation, localcontext
+from inspect import Parameter, signature
 from threading import Event
 from unittest.mock import Mock, call
 
@@ -19,6 +20,7 @@ from tksbrokerapi.execution import (
     ExecutionBatch,
     FeeObservation,
     FeeStatus,
+    FillProtectionPolicy,
     FillStatus,
     InstrumentTerms,
     OrderIntent,
@@ -33,6 +35,7 @@ TERMS = InstrumentTerms("A", 10, Decimal("0.01"), LATER, True)
 ORDER = OrderIntent("entry", "A", 10, 3, "buy", "limit", Decimal("19.99"))
 STOP = OrderIntent("guard", "A", 10, 3, "sell", "stop", trigger=Decimal(18), expires_at=LATER)
 FILL = Receipt("entry", "A", True, "exchange", 3, "RUB", Decimal("0.21"), Decimal(0), 5)
+DETAILED_FILL = replace(FILL, executions=(("fill-A", 3),))
 
 
 class Clock:
@@ -145,6 +148,74 @@ def test_PartialFillStopsBatchBeforeNextInstrument(reply, protection, covered):
         batch.Execute(replace(ORDER, request_id="next", instrument_id="B"), replace(TERMS, instrument_id="B"))
 
     assert send.call_args_list == [call(ORDER), call(replace(STOP, lots=1))], "Unexpected retry, flatten or next order"
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("filled", [1, 3])
+@pytest.mark.parametrize(("options", "policy"), [
+    ({}, FillProtectionPolicy.PROTECT_THEN_PAUSE),
+    ({"fill_protection_policy": "strict_halt"}, FillProtectionPolicy.STRICT_HALT),
+])
+def test_MissingExecutionsAllowOnlyPolicyBoundProtection(side, filled, options, policy):
+    """Reconcile aggregate-only full and partial fills before allowing any further orders."""
+
+    order = replace(ORDER, side=side)
+    stop = replace(STOP, side="sell" if side == "buy" else "buy")
+    entry = replace(FILL, filled_lots=filled, side=side)
+    send = Mock(side_effect=[entry, Receipt("guard", "A", True, "stop", side=stop.side)])
+    gate = BuyingPowerGate("sandbox/account", Mock(return_value=Snapshot(1)))
+    batch = ExecutionBatch(send, Clock().Now, gate=gate, **options)
+    result = batch.Execute(order, TERMS, protection=stop)
+    covered = filled if policy is FillProtectionPolicy.PROTECT_THEN_PAUSE else 0
+    assert batch.FillProtectionPolicy is policy and batch.Paused and gate.Halted
+    assert gate.Generation == 1 and not gate.Current and not gate.Refresh()
+    assert result.entry == entry and result.fill is (FillStatus.FILLED if filled == order.lots else FillStatus.PARTIAL)
+    assert (result.FilledLots, result.ProtectedLots, result.ExposedLots) == (filled, covered, filled - covered)
+    assert result.protection is (ProtectionStatus.ACCEPTED if covered else ProtectionStatus.NOT_SENT)
+
+    for next_order in (order, replace(order, request_id="next", instrument_id="B")):
+        with pytest.raises(RuntimeError, match="paused"):
+            batch.Execute(next_order, replace(TERMS, instrument_id=next_order.instrument_id))
+
+    expected = [call(order), call(replace(stop, lots=filled))] if covered else [call(order)]
+    assert send.call_args_list == expected, "A paused batch retried, flattened or advanced"
+
+
+@pytest.mark.parametrize("policy", [None, "C", " strict_halt", [], False])
+def test_InvalidFillProtectionPolicyFailsBeforeCallbacks(policy):
+    """Reject invalid settings before reading account or instrument evidence."""
+
+    send, clock, read = Mock(), Mock(), Mock()
+    gate = BuyingPowerGate("sandbox/account", read)
+
+    with pytest.raises(ValueError):
+        ExecutionBatch(send, clock, gate=gate, fill_protection_policy=policy)
+
+    send.assert_not_called()
+    clock.assert_not_called()
+    read.assert_not_called()
+
+
+def test_ExecutionBatchFillProtectionPolicySupportsSignatureInspection():
+    """Publish the keyword option and its enum type through Python introspection."""
+
+    option = signature(ExecutionBatch).parameters["fill_protection_policy"]
+    assert option.kind is Parameter.KEYWORD_ONLY and option.annotation == (FillProtectionPolicy | str)
+    assert option.default is FillProtectionPolicy.PROTECT_THEN_PAUSE
+
+
+@pytest.mark.parametrize("change", [{"account": "other"}, {"order_id": "exchange"}, {"side": "buy"}])
+def test_ConflictingProtectionIdentityDoesNotCoverTheFill(change):
+    """Reject a protective reply that conflicts with the original order or account even without a gate."""
+
+    entry = replace(DETAILED_FILL, account="sandbox/account")
+    guard = replace(Receipt("guard", "A", True, "stop", account=entry.account), **change)
+    send = Mock(side_effect=[entry, guard])
+    batch = ExecutionBatch(send, Clock().Now)
+    result = batch.Execute(ORDER, TERMS, protection=STOP)
+    assert result.entry == entry and result.protection is ProtectionStatus.UNKNOWN
+    assert (result.FilledLots, result.ProtectedLots, result.ExposedLots) == (3, 0, 3)
+    assert batch.Paused and send.call_args_list == [call(ORDER), call(STOP)]
 
 
 @pytest.mark.parametrize("reply", [
@@ -550,12 +621,32 @@ def test_LegacyOverridesPreserveProtectionAfterPartialFill(stop_fill):
 
     reader = Mock()
     gate = LegacyGate("sandbox/account", reader)
-    send = Mock(side_effect=[replace(FILL, filled_lots=1), Receipt("guard", "A", True, "stop", stop_fill)])
+    entry = replace(FILL, filled_lots=1, executions=(("fill-A", 1),))
+    send = Mock(side_effect=[entry, Receipt("guard", "A", True, "stop", stop_fill)])
     result = ExecutionBatch(send, Clock().Now, gate=gate).Execute(ORDER, TERMS, protection=STOP)
     assert send.call_args_list == [call(ORDER), call(replace(STOP, lots=1))]
     assert result.fill is FillStatus.PARTIAL and result.ProtectedLots == 1 - stop_fill
     assert gate.Generation == 1 + stop_fill and gate.Halted == bool(stop_fill)
     reader.assert_not_called()
+
+
+def test_ReplayedExecutionCannotAuthorizeAStopAcrossLegacyBatches():
+    """Check shared execution identities independently of funding and stop reservations."""
+
+    gate = LegacyGate("sandbox/account", Mock())
+    order_a = replace(ORDER, side="sell")
+    order_b = replace(order_a, request_id="entry-b", instrument_id="B")
+    stop_b = replace(STOP, request_id="stop-b", instrument_id="B", side="buy")
+    fill_b = replace(DETAILED_FILL, request_id="entry-b", instrument_id="B", order_id="exchange-b")
+    send = Mock(side_effect=[DETAILED_FILL, fill_b])
+    first = ExecutionBatch(send, Clock().Now, gate=gate)
+    second = ExecutionBatch(send, Clock().Now, gate=gate)
+    assert first.Execute(order_a, TERMS).fill is FillStatus.FILLED and not gate.Halted
+    result = second.Execute(order_b, replace(TERMS, instrument_id="B"), protection=stop_b)
+    assert result.entry == fill_b and result.protection is ProtectionStatus.NOT_SENT and result.ExposedLots == 3
+    assert gate.Generation == 2 and gate.Halted and not gate.Refresh()
+    assert first.Paused and second.Paused
+    assert send.call_args_list == [call(order_a), call(order_b)]
 
 
 def test_LegacyCommitHonorsExplicitDeadlinesWithoutConsumingTheRequest():
@@ -585,7 +676,7 @@ def test_BurstFillsAndLaggingPositions():
         RateLimited(0.75), Snapshot(1), replace(Snapshot(3), reconciled=False), Snapshot(3),
     ])
     gate = BuyingPowerGate("sandbox/account", reader, clock=clock.Read, wait=clock.Wait)
-    send = Mock(side_effect=[FILL, Receipt("next", "B", False)])
+    send = Mock(side_effect=[DETAILED_FILL, Receipt("next", "B", False)])
     batch = ExecutionBatch(send, clock.Now, gate=gate)
     batch.Execute(ORDER, TERMS)
     gate.Invalidate()
@@ -610,12 +701,13 @@ def test_LostProtectionHaltsAllBatchesEvenAfterRefresh(decoder_error):
 
     clock = Clock()
     gate = BuyingPowerGate("sandbox/account", Mock(return_value=Snapshot(1)))
+    entry = replace(FILL, filled_lots=1, executions=(("fill-A", 1),))
 
     def Submit(order):
         """Check invalidation before the protective submission."""
 
         if order.request_id == "entry":
-            return replace(FILL, filled_lots=1)
+            return entry
 
         assert gate.Generation == 1 and not gate.Current
 
@@ -630,7 +722,7 @@ def test_LostProtectionHaltsAllBatchesEvenAfterRefresh(decoder_error):
     result = first.Execute(ORDER, TERMS, protection=STOP)
     expected = ProtectionStatus.UNKNOWN if decoder_error else ProtectionStatus.REJECTED
     assert result.protection is expected, "An ambiguous reply was confused with an explicit rejection"
-    assert result.entry == replace(FILL, filled_lots=1), "Losing a stop reply erased the primary fill"
+    assert result.entry == entry, "Losing a stop reply erased the primary fill"
     assert (result.FilledLots, result.ProtectedLots, result.ExposedLots) == (1, 0, 1)
     assert gate.Refresh() and gate.Current
     assert first.Paused and second.Paused
@@ -786,7 +878,7 @@ def test_StopAcceptanceRetiresEarlierReservations(change):
         """Read the pre-acknowledgement balance before the stop changes reservations."""
 
         if order == ORDER:
-            return FILL
+            return DETAILED_FILL
 
         if order == STOP:
             assert gate.Refresh(), "Read-only inspection must remain possible while the stop is pending"
@@ -830,7 +922,7 @@ def test_InFlightPositionsCannotCrossStopAcknowledgement():
         """Start a positions read while the stop is awaiting its acknowledgement."""
 
         if order == ORDER:
-            return FILL
+            return DETAILED_FILL
 
         pending.append(pool.submit(gate.Refresh))
         assert entered.wait(2), "The concurrent positions read did not start"
@@ -1056,7 +1148,7 @@ def test_InterruptedProtectionPropagatesAndHaltsTheAccount():
     """An interruption during dispatch must remain visible and forbid automatic continuation."""
 
     gate = BuyingPowerGate("sandbox/account", Mock(return_value=Snapshot(1)))
-    send = Mock(side_effect=[FILL, KeyboardInterrupt()])
+    send = Mock(side_effect=[DETAILED_FILL, KeyboardInterrupt()])
     batch = ExecutionBatch(send, Clock().Now, gate=gate)
 
     with pytest.raises(KeyboardInterrupt):

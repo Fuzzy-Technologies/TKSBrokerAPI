@@ -8,7 +8,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from tksbrokerapi.buying_power import BuyingPowerGate, OrderFunding, RateLimited
-from tksbrokerapi.execution import ExecutionBatch, FillStatus, InstrumentTerms, OrderIntent, ProtectionStatus, Receipt
+from tksbrokerapi.execution import ExecutionBatch, FillProtectionPolicy, FillStatus, InstrumentTerms, OrderIntent, ProtectionStatus, Receipt
 from tksbrokerapi.tinvest_buying_power import (
     CashLedger,
     CollateralEvidence,
@@ -54,7 +54,8 @@ def test_IncompleteOrConflictingPositions(change):
     source = Mock(return_value=replace(_OBSERVED, payload=_PAYLOAD | change))
     reader = TInvestPositionsReader(_ACCOUNT, "rub", lambda: _LEDGER, source)
     gate = BuyingPowerGate(_ACCOUNT, reader, attempts=1)
-    submit = Mock(side_effect=[Receipt("entry", "A", True, "broker", 1), Receipt("next", "B", False)])
+    entry = Receipt("entry", "A", True, "broker", 1, executions=(("fill-A", 1),))
+    submit = Mock(side_effect=[entry, Receipt("next", "B", False)])
     batch = ExecutionBatch(submit, lambda: _NOW, gate=gate)
     result = batch.Execute(_ORDER, _TERMS)
     assert result.FilledLots == 1 and batch.Paused, "A partial fill left the previous funds current"
@@ -111,7 +112,7 @@ def test_AcceptedProtectionNeedsFreshReservationEvidence():
     journal = Mock(return_value=_LEDGER)
     gate = BuyingPowerGate(_ACCOUNT, TInvestPositionsReader(_ACCOUNT, "RUB", journal, source), attempts=1)
     submit = Mock(side_effect=[
-        Receipt("entry", "A", True, "broker", 1), Receipt("guard", "A", True, "stop"),
+        Receipt("entry", "A", True, "broker", 1, executions=(("fill-A", 1),)), Receipt("guard", "A", True, "stop"),
         Receipt("next", "B", False),
     ])
     batch = ExecutionBatch(submit, lambda: _NOW, gate=gate)
@@ -438,7 +439,7 @@ def test_QuoteExpiresDuringSharedRateLimitWait():
     assert read.call_args_list == [call(_ACCOUNT, 3), call(_ACCOUNT, 2.25), call(_ACCOUNT, 2)]
 
 
-def _OpeningSession(*receipts):
+def _OpeningSession(*receipts, **policy):
     """Start from a reconciled zero-fill balance and injectable later observations."""
 
     opening = dict(_PAYLOAD, money=[dict(_CASH, units="100", nano=0)])
@@ -448,7 +449,7 @@ def _OpeningSession(*receipts):
     reader = TInvestPositionsReader(_ACCOUNT, "RUB", journal, read, settlement=posted)
     gate = BuyingPowerGate(_ACCOUNT, reader, require_funding=True, attempts=1)
     send = Mock(side_effect=receipts)
-    batch = ExecutionBatch(send, lambda: _NOW, gate=gate)
+    batch = ExecutionBatch(send, lambda: _NOW, gate=gate, **policy)
 
     return batch, gate, send, read, journal, posted
 
@@ -530,24 +531,64 @@ def test_SplitFillNeedsEachIdentityAndPostedFee(fault):
     assert send.call_args_list == [call(_ORDER), call(stop), call(_NEXT)], "A recovery replayed an earlier write"
 
 
+@pytest.mark.parametrize("policy", list(FillProtectionPolicy))
 @pytest.mark.parametrize("executions", [
-    None, (), (("a",),), (("a", True),), (("a", 1), ("a", 1)), (("a", 3),), (("a", 1),),
+    (), (("a",),), (("a", True),), (("a", 1), ("a", 1)), (("a", 3),), (("a", 1),),
     (("entry", 2),), (("broker", 2),), ((" ", 2),), (("a", 0), ("b", 2)),
 ])
-def test_UnresolvedBreakdownPreservesTheConfirmedFill(executions):
-    """Keep the original fill and its protective sale visible, then require external reconciliation."""
+def test_ContradictoryBreakdownPreservesFillWithoutProtection(executions, policy):
+    """Halt before protection and keep the original fill exposed under either policy."""
 
     entry = Receipt("entry", "A", True, "broker", 2, account=_ACCOUNT, executions=executions)
-    batch, gate, send, _, _, _ = _OpeningSession(entry, Receipt("guard", "A", True, "stop"))
+    batch, gate, send, _, _, _ = _OpeningSession(entry, fill_protection_policy=policy)
     stop = replace(_ORDER, request_id="guard", kind="stop", side="sell", trigger=Decimal(9))
     result = batch.Execute(_ORDER, _TERMS, protection=stop, funding=replace(_FUNDING, order=_ORDER, revision=0))
-    assert result.fill is FillStatus.FILLED and result.ProtectedLots == 2, "A breakdown error hid the aggregate fill"
-    assert gate.Halted and batch.Paused and not gate.Refresh(), "Reconciliation guessed missing IDs"
+    assert result.entry == entry and result.fill is FillStatus.FILLED, "A breakdown error hid the aggregate fill"
+    assert result.protection is ProtectionStatus.NOT_SENT and result.ExposedLots == 2
+    assert gate.Halted and batch.Paused and not gate.Refresh() and not gate.Current
 
     with pytest.raises(RuntimeError, match="paused"):
         batch.Execute(_NEXT, _NEXT_TERMS, funding=_FUNDING)
 
-    assert send.call_args_list == [call(_ORDER), call(stop)], "An unverified receipt caused a replay"
+    send.assert_called_once_with(_ORDER)
+
+
+def test_MissingDetailAllowsOneProtectiveSaleWithTheStrictFundingGate():
+    """Keep the aggregate fill and retire buying power while containment is in flight."""
+
+    entry = Receipt("entry", "A", True, "broker", 1, account=_ACCOUNT)
+    stop = replace(_ORDER, request_id="guard", kind="stop", side="sell", trigger=Decimal(9))
+    batch, gate, send, _, _, _ = _OpeningSession()
+
+    def Submit(order):
+        """Confirm that no positions read can cover the unknown executions before the stop."""
+
+        if order == _ORDER:
+            return entry
+
+        assert gate.Generation == 1 and not gate.Current and not gate.Refresh()
+
+        return Receipt("guard", "A", True, "stop")
+
+    send.side_effect = Submit
+    result = batch.Execute(_ORDER, _TERMS, protection=stop, funding=replace(_FUNDING, order=_ORDER, revision=0))
+    assert result.entry == entry and result.fill is FillStatus.PARTIAL
+    assert (result.FilledLots, result.ProtectedLots, result.ExposedLots, result.UnresolvedLots) == (1, 1, 0, 1)
+    assert batch.Paused and gate.Halted and not gate.Current
+    assert send.call_args_list == [call(_ORDER), call(replace(stop, lots=1))]
+
+
+@pytest.mark.parametrize("account", [None, "other"])
+def test_UnboundAggregateCannotAuthorizeProtection(account):
+    """Treat a strict receipt with missing or foreign account identity as unresolved exposure."""
+
+    entry = Receipt("entry", "A", True, "broker", 2, account=account)
+    batch, gate, send, _, _, _ = _OpeningSession(entry)
+    stop = replace(_ORDER, request_id="guard", kind="stop", side="sell", trigger=Decimal(9))
+    result = batch.Execute(_ORDER, _TERMS, protection=stop, funding=replace(_FUNDING, order=_ORDER, revision=0))
+    assert result.entry is None and result.fill is FillStatus.UNKNOWN and result.UnresolvedLots == 2
+    assert batch.Paused and gate.Halted
+    send.assert_called_once_with(_ORDER)
 
 
 def test_DuplicateAndForeignFillsHaltOnlyTheirOwnGate():

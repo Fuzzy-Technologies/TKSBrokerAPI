@@ -132,6 +132,8 @@ class ExitRow:
             if type(preview.scope.observed_at) is not datetime or type(preview.scope.observed_at.tzinfo) is not timezone:
                 return self.WithPreview(snapshot, PreviewIssue.INVALID)
 
+            sale_at = result.sale.at.astimezone(UTC)
+
             if (
                 preview.request != request or preview.scope.account != snapshot.account
                 or preview.clean_amount != result.clean_sale
@@ -143,8 +145,8 @@ class ExitRow:
                 preview = PreviewIssue.INVALID
 
             elif (
-                snapshot.observed_at.date() != result.sale.at.date()
-                or not snapshot.observed_at <= _CanonicalTimestamp(preview.scope.observed_at) <= result.sale.at
+                snapshot.observed_at.date() != sale_at.date()
+                or not snapshot.observed_at <= _CanonicalTimestamp(preview.scope.observed_at) <= sale_at
             ):
                 preview = PreviewIssue.STALE
 
@@ -181,7 +183,7 @@ class ExitRow:
             "sale_fee": result.sale_fee.amount if result and result.sale_fee else None,
             "sale_fee_origin": result.sale_fee_origin if result else None,
             "preview_at": self.preview.scope.observed_at if isinstance(self.preview, OrderPricePreview) else None,
-            "price_origin": sale.origin if sale else None, "price_at": sale.at if sale else None,
+            "price_origin": sale.origin if sale else None, "price_at": sale.at.astimezone(UTC) if sale else None,
             "assumed_price": quote.value if quote else None, "price_unit": quote.unit if quote else None,
             "broker_profit_loss": mark.profit_loss.amount if mark else None,
             "broker_currency": mark.profit_loss.currency if mark else None, "broker_at": mark.at if mark else None,
@@ -581,7 +583,7 @@ def _ValidateCharges(value: OrderCharges) -> None:
 
 
 def _ValidateEvidence(item: ExitSelection) -> ExitSelection:
-    """Validate immutable evidence and detach every accepted clock in UTC."""
+    """Validate immutable evidence and preserve the sale's civil date for tariffs."""
 
     basis = item.basis
     sale = item.sale
@@ -693,7 +695,8 @@ def _ValidateEvidence(item: ExitSelection) -> ExitSelection:
 
             _ValidateMoney(sale.fee_schedule.minimum)
 
-        if sale_at is not sale.at:
+        # A nonzero sale offset carries the civil date used by the tariff.
+        if sale_at is not sale.at and sale.at.utcoffset() == timedelta(0):
             sale = replace(sale, at=sale_at)
 
     if mark is not None:
@@ -789,13 +792,19 @@ def _PlanValue(value: object) -> object:
         return type(value), tuple(_PlanValue(getattr(value, item.name)) for item in fields(value))
 
     if type(value) is datetime:
-        # Equal instants can have different local dates. Preserve the canonical UTC offset.
+        # The retained signature includes the fixed offset even for equivalent instants.
         return value.isoformat()
 
     return value
 
 
-@dataclass(frozen=True)
+def _SelectionKey(item: ExitSelection) -> tuple[ExitSelection, date | None]:
+    """Add the sale's tariff date to the selection's instant-based equality."""
+
+    return item, item.sale.at.date() if item.sale is not None else None
+
+
+@dataclass(frozen=True, eq=False)
 class ExitPlan:
     """Bind all supplied evidence to one account, provider and environment before any read."""
 
@@ -823,6 +832,24 @@ class ExitPlan:
         self._CheckRetained()
 
         return type(self), (self.account, self.selections)
+
+    def __eq__(self, other: object) -> bool:
+        """Compare plans by their ordered evidence and sale dates."""
+
+        if not isinstance(other, ExitPlan) or type(other) is not type(self):
+            return NotImplemented
+
+        return self._Key() == other._Key()
+
+    def __hash__(self) -> int:
+        """Hash plans using the same evidence as equality."""
+
+        return hash(self._Key())
+
+    def _Key(self) -> tuple[AccountRef, tuple[tuple[ExitSelection, date | None], ...]]:
+        """Include tariff dates when a plan is used as a mapping key."""
+
+        return self.account, tuple(_SelectionKey(item) for item in self.selections)
 
     def _CheckRetained(self) -> None:
         """Reject even well-formed replacements before a read or an offline estimate."""
@@ -858,7 +885,9 @@ class ExitPlan:
             if prior != item.instrument:
                 raise ValueError("distinct native identifiers share an unnamespaced evidence ID")
 
-            if unique.setdefault(item.instrument, item) != item:
+            retained = unique.setdefault(item.instrument, item)
+
+            if retained is not item and _SelectionKey(retained) != _SelectionKey(item):
                 raise ValueError("conflicting scenarios for one instrument")
 
         return tuple(unique.values())

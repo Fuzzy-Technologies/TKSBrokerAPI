@@ -18,6 +18,7 @@ if not (HERE / "sandbox_trade_smoke.py").exists() and (HERE / "test_installed_or
 
 import sandbox_matrix as matrix
 import sandbox_trade_smoke as smoke
+from tksbrokerapi import TKSBrokerAPI as broker
 
 
 @pytest.mark.parametrize("flag", [None, "false", "1", "TRUE"])
@@ -796,10 +797,9 @@ def test_MarketableStopRejectionIsSingleUse(monkeypatch):
     assert transport.call_count == 2
 
 
-@pytest.mark.parametrize("side", ["Buy", "Sell"])
-@pytest.mark.parametrize("kind", ["", "Limit", "Stop"])
-def test_ActualOrderBuilderUsesFigiAndCorrectDirection(monkeypatch, tmp_path, side, kind):
-    """Exercise all package paths with a distinct UID, exchange ID and request key."""
+@pytest.fixture
+def actual_order_builder(monkeypatch, tmp_path):
+    """Run the classic client with a synthetic receipt below the smoke request guard."""
 
     monkeypatch.chdir(tmp_path)
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "uid": "different", "lot": 1, "currency": "rub", "step": 0.01}
@@ -809,37 +809,78 @@ def test_ActualOrderBuilderUsesFigiAndCorrectDirection(monkeypatch, tmp_path, si
     client.ticker = "DEMO"
     client._strict_order_receipts = True
     client.GetCurrentPrices = Mock(return_value={"closePrice": None, "lastPrice": None})
+    sent = []
+
+    def Build(receipt):
+        def Send(adapter, request, **kwargs):
+            """Return the provider fixture with the original client request ID."""
+
+            body = json.loads(request.body)
+            sent.append((request.url.rsplit("/", 1)[-1], body["instrumentId"], body["direction"]))
+            data = {
+                **receipt, "orderRequestId": body["orderId"], "accountId": "temporary",
+                "instrumentUid": instrument["uid"], "figi": instrument["figi"],
+            }
+            response = requests.Response()
+            response.request = request
+            response.url = request.url
+            response.status_code = 200
+            response._content = json.dumps(data).encode()
+            response._content_consumed = True
+
+            return response
+
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+
+        return client, instrument, sent
+
+    return Build
+
+
+@pytest.mark.parametrize("side", ["Buy", "Sell"])
+@pytest.mark.parametrize("kind", ["", "Limit", "Stop"])
+def test_ActualOrderBuilderUsesFigiAndCorrectDirection(actual_order_builder, side, kind):
+    """Exercise all package paths with a distinct UID, exchange ID and request key."""
+
     stop = kind == "Stop"
     expected = ("STOP_" if stop else "") + "ORDER_DIRECTION_" + side.upper()
     identifier = "stopOrderId" if stop else "orderId"
-    sent = []
+    receipt = {identifier: "exchange", "direction": expected}
 
-    def Send(adapter, request, **kwargs):
-        """Return a synthetic provider acknowledgement from below the real request guard."""
+    if not stop:
+        receipt.update(
+            executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsRequested="1", lotsExecuted="1",
+            stages=[{"tradeId": "execution", "quantity": "1", "price": {"currency": "rub", "units": "1", "nano": 0}}],
+        )
 
-        body = json.loads(request.body)
-        sent.append((request.url.rsplit("/", 1)[-1], body["instrumentId"], body["direction"]))
-        data = {
-            identifier: "exchange", "orderRequestId": body["orderId"], "accountId": "temporary",
-            "instrumentUid": "different", "figi": "SYNTHETIC", "direction": expected,
-        }
-
-        if not stop:
-            data.update(executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsExecuted="1")
-
-        response = requests.Response()
-        response.request = request
-        response.url = request.url
-        response.status_code = 200
-        response._content = json.dumps(data).encode()
-        response._content_consumed = True
-
-        return response
-
-    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    client, _, sent = actual_order_builder(receipt)
 
     with smoke.TradeScope("temporary", set()):
         result = getattr(client, side + kind)(lots=1, **({"targetPrice": 1} if kind else {}))
 
-    assert result[identifier] == "exchange" and not client._order_submission_failed
+    assert result[identifier] == "exchange"
+    assert not client.Paused and not client._order_submission_failed
     assert sent == [("PostStopOrder" if stop else "PostOrder", "SYNTHETIC", expected)]
+
+
+def test_MarketRoundTripStopsOnOmittedStages(monkeypatch, actual_order_builder):
+    """The default pauses a coherent aggregate-only fill before the smoke runner can sell."""
+
+    client, instrument, sent = actual_order_builder({
+        "orderId": "exchange", "direction": "ORDER_DIRECTION_BUY",
+        "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "1", "lotsExecuted": "1",
+    })
+    rpc = Mock(return_value={"marketOrderAvailableFlag": True})
+    monkeypatch.setattr(smoke, "rpc", rpc)
+
+    with smoke.TradeScope("temporary", set()):
+        with pytest.raises(RuntimeError, match="Market order rejected"):
+            smoke.market_round_trip(client, instrument)
+
+        assert client.Paused and client._order_submission_failed
+
+        with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+            client.Sell(lots=1)
+
+    rpc.assert_called_once_with(client, "MarketDataService/GetTradingStatus", instrumentId="SYNTHETIC")
+    assert sent == [("PostOrder", "SYNTHETIC", "ORDER_DIRECTION_BUY")]

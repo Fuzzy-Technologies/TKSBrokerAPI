@@ -38,16 +38,37 @@ to a common unit. The order builder leaves read-side interpretation to the calle
 
 ## Check both protective orders
 
-For confirmed fills, `Trade`, `Buy` and `Sell` submit take profit first when
-both stops are requested. A refusal or an uncertain result ends the sequence
-immediately. This includes an explicit invalid-argument refusal. The client
-does not send the remaining stop, repeat the entry or close the position.
+When the fill breakdown reconciles, `Trade`, `Buy` and `Sell` submit take profit
+first when both stops are requested. A refusal or an uncertain result ends the
+sequence immediately. This includes an explicit invalid-argument refusal. The
+client does not send the remaining stop, repeat the entry or close the position.
 The CLI returns a nonzero exit code.
 
-A returned primary receipt describes the entry only. Check the actual position
-and active stops before continuing. The strategy or operator decides how to
-recover. With `ExecutionBatch`, inspect `ExposedLots` and `Paused`. A balance
-refresh alone cannot resolve missing protection.
+### Choose how to handle missing fill details
+
+Pass the keyword-only `fill_protection_policy` to `TinkoffBrokerServer` for
+`Trade`, `Buy` and `Sell`, or to `ExecutionBatch` for `Execute`. Both constructors
+accept the strings below or a `FillProtectionPolicy` member from
+`tksbrokerapi.execution`. Both policies apply the normal protection rules when
+the breakdown reconciles.
+
+| Policy | Coherent aggregate fill with no breakdown |
+| --- | --- |
+| `protect_then_pause` (default) | Allows one already validated, requested protective order sized to the confirmed filled lots, then pauses. If both stops were requested, the client chooses take profit. |
+| `strict_halt` | Pauses before sending any protective order. |
+
+Both policies pause before protection when any supplied breakdown is invalid or
+contradictory. An empty breakdown accompanying a positive fill counts as
+invalid. A coherent aggregate fill remains confirmed. The pause also applies to
+entries submitted without protection. If the aggregate acknowledgement itself
+is invalid or conflicts with the request, the order outcome stays unresolved and
+the client or batch blocks further order submissions.
+
+Check `Paused` and reconcile the original order, fills and active stops before
+opening a fresh session. The `Trade` receipt describes the entry. When fill
+details are incomplete, the pause warning reports filled lots and lots without
+confirmed protection. With `ExecutionBatch`, inspect `FilledLots`, `ExposedLots`
+and `UnresolvedLots`. A balance refresh alone cannot reconcile the order.
 
 ## Verify the account before continuing
 
