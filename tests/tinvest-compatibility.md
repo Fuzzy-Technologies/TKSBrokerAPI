@@ -216,7 +216,9 @@ or supply an exchange ID with `id_type="exchange"`.
   qualification or tests, and unverified terms are unsupported under
   [#177](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177).
   The [asynchronous acknowledgement](https://developer.tbank.ru/invest/services/orders/async)
-  is separate from the observed order state. Only the latter establishes fills.
+  requires the exact request key and explicit status. The intent ID is optional.
+  Only the observed order state establishes fills. A best-price-only session
+  cannot authorize a market or limit order.
 - `CancelOrders` takes a fresh cancellation UUID, Buy or Sell, and an exact
   tuple of one to ten regular order IDs in one namespace. Optional instrument
   selectors (up to ten FIGIs or UIDs) must match the selected instruments.

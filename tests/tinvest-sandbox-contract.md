@@ -131,7 +131,14 @@ Supply the standard Google protobuf imports in the same root.
 Run `python -m tests.check_sandbox_proto /path/to/contracts` from the checkout.
 Pass `--protoc /path/to/protoc` to select the compiler (tested with libprotoc 35.1).
 The optional check verifies seven extracted file hashes, 21 service signatures,
-six lifecycle and two bulk message round trips, and four malformed controls.
+six lifecycle, two bulk and one asynchronous message round trips, and four malformed controls.
+The checker also inspects the asynchronous field annotations directly.
+The [archived schema](https://github.com/RussianInvestments/investAPI/blob/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts/orders.proto)
+requires `order_request_id` and `execution_report_status`, with optional
+`trade_intent_id`. The [current method table](https://developer.tbank.ru/invest/services/orders/methods)
+lists all three. The [sandbox REST example](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order-async)
+omits the status. Such a response remains unconfirmed and triggers only a state read.
+Run the optional checker against the pinned 1.55 files before claiming artifact-level parity.
 A changed snapshot requires review. This adds no CI dependency.
 
 [`sandbox_contract.py`](../tksbrokerapi/connectors/tinvest/sandbox_contract.py)

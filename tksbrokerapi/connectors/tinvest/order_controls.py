@@ -402,7 +402,8 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
 
     if (
         status.get("instrumentUid") != uid or status.get("figi") != figi or status.get("tradingStatus") != normal
-        or status.get("apiTradeAvailableFlag") is not True or "code" in status or "error" in status
+        or status.get("apiTradeAvailableFlag") is not True or status.get("onlyBestPrice") is not False
+        or "code" in status or "error" in status
         or status.get("limitOrderAvailableFlag" if limit else "marketOrderAvailableFlag") is not True
     ):
         raise OrderEvidenceError("Trading status does not authorize this order")
@@ -437,14 +438,19 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload,
 
     key = _Key(body["orderId"])
     intent = None
+    reported = ""
 
     try:
         receipt = post(submit, body)
-        intent = _Identifier(receipt.get("tradeIntentId"))
+        intent = _Identifier(receipt["tradeIntentId"]) if "tradeIntentId" in receipt else None
+        reported = _Identifier(receipt.get("executionReportStatus"))
         acknowledged = (
             set(receipt) <= {"orderRequestId", "tradeIntentId", "executionReportStatus"}
             and receipt.get("orderRequestId") == key
-            and receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW") == "EXECUTION_REPORT_STATUS_NEW"
+            and reported in {
+                "EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "EXECUTION_REPORT_STATUS_FILL",
+                "EXECUTION_REPORT_STATUS_REJECTED", "EXECUTION_REPORT_STATUS_CANCELLED",
+            }
             and intent != key
         )
 
@@ -466,6 +472,14 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload,
         or str(state.requested) != body["quantity"] or body["instrumentId"] not in (state.instrument_uid, state.figi)
     ):
         return OrderResult(acknowledged, (None,))
+
+    # A NEW receipt may progress to any exchange result. A terminal receipt cannot change.
+    if acknowledged and reported != "EXECUTION_REPORT_STATUS_NEW":
+        if reported == "EXECUTION_REPORT_STATUS_PARTIALLYFILL":
+            acknowledged = state.executed > 0 and state.status in ("PARTIALLYFILL", "FILL", "CANCELLED")
+
+        else:
+            acknowledged = reported == "EXECUTION_REPORT_STATUS_" + state.status
 
     return OrderResult(acknowledged, (state,))
 
