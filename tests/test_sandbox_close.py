@@ -496,3 +496,20 @@ def test_NewIntentAfterDefiniteRefusal(monkeypatch: pytest.MonkeyPatch) -> None:
         trader.CloseSandboxAccount(accountId=SECOND)
 
     assert _Calls(captured) == [LIST, CLOSE, LIST, LIST, CLOSE, LIST], "A refusal bypassed a fresh permissions check"
+
+
+def test_ClosedAccountCannotResumePositionReads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never rebind a shared read to the sole survivor after explicit closure."""
+
+    positions = {"accountId": FIRST, "limitsLoadingInProgress": False, "money": [], "blocked": []}
+    captured = _Record(monkeypatch, _Directory(FIRST), positions, _Directory(FIRST, SECOND), {}, _Directory(SECOND))
+
+    with TInvest(sandbox=True, token=TOKEN, accountId=FIRST) as client:
+        assert client.ReadPositions().value is not None, "A complete positions response was lost"
+        client.CloseSandboxAccount(accountId=FIRST)
+
+        with pytest.raises(AccountSelectionError):
+            client.ReadPositions()
+
+    read = ("SandboxService/GetSandboxPositions", {"accountId": FIRST})
+    assert _Calls(captured) == [LIST, read, LIST, CLOSE_FIRST, LIST], "A retired binding performed another read"

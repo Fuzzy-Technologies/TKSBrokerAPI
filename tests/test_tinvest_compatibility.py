@@ -106,6 +106,19 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/sandbox_accounts.py").is_file():
         expected.add("SandboxService/OpenSandboxAccount")
 
+    if (package / "connectors/tinvest/reads.py").is_file():
+        expected.update({
+            "OperationsService/GetOperationsByCursor",
+            "OrdersService/GetMaxLots",
+            "OrdersService/GetOrderPrice",
+            "SandboxService/GetSandboxMaxLots",
+            "SandboxService/GetSandboxOperations",
+            "SandboxService/GetSandboxOperationsByCursor",
+            "SandboxService/GetSandboxOrderPrice",
+            "SandboxService/GetSandboxPositions",
+            "SandboxService/GetSandboxWithdrawLimits",
+        })
+
     if (package / "connectors/tinvest/sandbox_pay_in.py").is_file():
         expected.update({"SandboxService/SandboxPayIn", "SandboxService/GetSandboxPositions"})
 
@@ -113,6 +126,11 @@ def test_CompatibilityInventory():
         expected.add("SandboxService/CloseSandboxAccount")
 
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
+    summary = re.findall(
+        r"for a total of (\d+) package RPCs\.",
+        MATRIX.read_text(encoding="utf-8"),
+    )
+    assert summary == [str(len(runtime))], f"Update the package RPC total in {MATRIX.name}"
 
 
 def test_SandboxHelperInventory():
