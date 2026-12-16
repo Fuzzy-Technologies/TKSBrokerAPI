@@ -17,6 +17,7 @@ from tksbrokerapi.account_discovery import (
     AccountSelection,
     AccountSelectionError,
     ResolveAccount,
+    SelectionStatus,
 )
 from tksbrokerapi.client import BrokerClient
 from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken
@@ -33,6 +34,7 @@ from tksbrokerapi.connectors.contract import (
 from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
 from tksbrokerapi.connectors.tinvest.preview import ReadOrderPrice as _ReadOrderPrice
+from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
 from tksbrokerapi.connectors.tinvest.reads import (
     CursorRequest,
     MaxLots,
@@ -52,6 +54,17 @@ from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
     OpenAccount,
     ReadDirectory,
 )
+from tksbrokerapi.connectors.tinvest.sandbox_close import (
+    CLOSE_ACCOUNT_ROUTE,
+    CloseAccount,
+)
+from tksbrokerapi.connectors.tinvest.sandbox_pay_in import (
+    PAY_IN_ROUTE,
+    POSITIONS_ROUTE,
+    PayIn,
+    PayInRequest,
+    SandboxPayInReceipt,
+)
 from tksbrokerapi.cost_evidence import (
     Evidence,
     OrderPricePreview,
@@ -68,12 +81,10 @@ from tksbrokerapi.transport_errors import (
     TransportErrorKind,
 )
 
-_GET_ACCOUNTS: Final[Operation[None, AccountDirectory]] = Operation(
-    "get_accounts", Capability.ACCOUNTS
-)
-_OPEN_ACCOUNT: Final[Operation[str | None, AccountRef]] = Operation(
-    "open_sandbox_account", Capability.SANDBOX
-)
+_GET_ACCOUNTS: Final[Operation[None, AccountDirectory]] = Operation("get_accounts", Capability.ACCOUNTS)
+_OPEN_ACCOUNT: Final[Operation[str | None, AccountRef]] = Operation("open_sandbox_account", Capability.SANDBOX)
+_PAY_IN: Final[Operation[PayInRequest, SandboxPayInReceipt]] = Operation("sandbox_pay_in", Capability.SANDBOX)
+_CLOSE_ACCOUNT: Final[Operation[str, None]] = Operation("close_sandbox_account", Capability.SANDBOX)
 _READ_POSITIONS: Final[Operation[None, Evidence[PositionsSnapshot]]] = Operation(
     "read_positions", Capability.PORTFOLIO
 )
@@ -121,7 +132,11 @@ def _ReadQuotation(value: object) -> Quotation:
         or type(value.unit) is not str
     ):
         raise TypeError("T-Invest read quotation must contain exact scalar values")
-    return Quotation(value.value, value.unit)
+
+    quotation = Quotation(value.value, value.unit)
+    EncodeQuotation(quotation)
+
+    return quotation
 
 
 def _ReadRequest(operation: Operation[Any, Any], request: object) -> object:
@@ -195,17 +210,20 @@ def _DecodePortfolio(response: Response) -> Mapping[str, object]:
     elif url.endswith(OPEN_ACCOUNT_ROUTE):
         operation = _OPEN_ACCOUNT.name
 
+    elif url.endswith(PAY_IN_ROUTE):
+        operation = _PAY_IN.name
+
+    elif url.endswith(POSITIONS_ROUTE):
+        operation = "get_sandbox_positions"
+
+    elif url.endswith(CLOSE_ACCOUNT_ROUTE):
+        operation = _CLOSE_ACCOUNT.name
+
     else:
         operation = READ_PORTFOLIO.name
 
-    if 200 <= response.status_code < 300 and (
-        response.status_code != 200 or "Content-Range" in response.headers
-    ):
-        raise TransportError(
-            TransportErrorKind.INVALID_PAYLOAD,
-            status_code=response.status_code,
-            operation=operation,
-        )
+    if 200 <= response.status_code < 300 and (response.status_code != 200 or "Content-Range" in response.headers):
+        raise TransportError(TransportErrorKind.INVALID_PAYLOAD, status_code=response.status_code, operation=operation)
 
     return ParseSuccessPayload(
         response.content,
@@ -222,13 +240,9 @@ class _PortfolioTransport(HTTPTransport):
         """Use one origin and bearer for discovery and all reads in this context."""
 
         with ExitStack() as resources:
-            directory = resources.enter_context(
-                TemporaryDirectory(prefix="tksbrokerapi-ca-")
-            )
+            directory = resources.enter_context(TemporaryDirectory(prefix="tksbrokerapi-ca-"))
             bundle = WriteBankTrustBundle(directory)
-            super().__init__(
-                endpoint, decode=_DecodePortfolio, headers=headers, ca_bundle=bundle
-            )
+            super().__init__(endpoint, decode=_DecodePortfolio, headers=headers, ca_bundle=bundle)
             self._resources = resources.pop_all()
 
     def Close(self) -> None:
@@ -254,17 +268,11 @@ class _PortfolioAccess:
     A failed selection is final for this context, even if the caller retries.
     """
 
-    def __init__(
-        self, environment: Environment, account_id: str | None, token: _TInvestToken
-    ) -> None:
+    def __init__(self, environment: Environment, account_id: str | None, token: _TInvestToken) -> None:
         """Fix the environment before any account or credential is inspected."""
 
         self._environment = environment
-        self._endpoint = (
-            TKS_SANDBOX_REST_URL
-            if environment is Environment.SANDBOX
-            else TKS_PRODUCTION_REST_URL
-        )
+        self._endpoint = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
         self._account_id = account_id
         self._token: _TInvestToken | None = token
         self._headers: dict[str, str] = {}
@@ -273,6 +281,8 @@ class _PortfolioAccess:
         self.selection: AccountSelection | None = None
         # Negative evidence only. A later directory can omit an ID we already know.
         self._seen_ids: set[str] = set()
+        self._close_attempts: set[str] = set()
+        self._retirement_failed = False
 
     def Prepare(self) -> Self:
         """Validate the selected credential locally without opening files or HTTP."""
@@ -300,32 +310,57 @@ class _PortfolioAccess:
         """Select a portfolio account only from a fresh, verified directory."""
 
         try:
-            directory = ReadDirectory(
-                transport, self._environment, seen_ids=self._seen_ids
-            )
+            directory = ReadDirectory(transport, self._environment, seen_ids=self._seen_ids)
 
         except RuntimeError:
             directory = None
 
-        return ResolveAccount(
-            directory,
-            provider="t-invest",
-            environment=self._environment,
-            account_id=self._account_id,
+        selection = ResolveAccount(
+            directory, provider="t-invest", environment=self._environment, account_id=self._account_id,
         )
+
+        if selection.account is not None and selection.account.account_id in self._close_attempts:
+            return AccountSelection(SelectionStatus.UNAVAILABLE)
+
+        return selection
+
+    def _RetireSelection(self) -> None:
+        """Invalidate a possibly closed binding without auto-selecting another account."""
+
+        if self.selection is None or self.selection.account is None:
+            return
+
+        if self.selection.account.account_id not in self._close_attempts:
+            return
+
+        self.selection = AccountSelection(SelectionStatus.UNAVAILABLE)
+        session, self._session = self._session, None
+
+        if session is not None:
+            # The bound session owns this transport. A later list gets a fresh one.
+            self._transport = None
+
+            try:
+                session.Close()
+
+            except Exception:  # noqa: BLE001 - Report local cleanup at exit without obscuring the broker outcome.
+                self._retirement_failed = True
 
     def _Bound(self) -> tuple[SessionConfig, _PortfolioTransport]:
         """Select one account and return its immutable scope and shared transport."""
 
         transport = self._Transport()
+
         if self.selection is None:
             self.selection = self._Discover(transport)
+
         if self.selection.account is None:
             raise AccountSelectionError(self.selection)
+
         return SessionConfig(self.selection.account, self._endpoint), transport
 
     def Invoke(self, operation: Operation[Any, Any], request: object) -> object:
-        """Serialize unbound operations without selecting or changing the portfolio account."""
+        """Serialize account management and reads without switching portfolio bindings."""
 
         if operation is _GET_ACCOUNTS and request is None:
             try:
@@ -335,19 +370,33 @@ class _PortfolioAccess:
                 transport = None
 
             if transport is None:
-                raise RuntimeError(
-                    "Unable to prepare the T-Invest account directory request"
-                )
+                raise RuntimeError("Unable to prepare the T-Invest account directory request")
 
             return ReadDirectory(transport, self._environment, seen_ids=self._seen_ids)
 
-        if operation is _OPEN_ACCOUNT:
-            return OpenAccount(
-                self._Transport,
-                self._environment,
-                cast(str | None, request),
-                seen_ids=self._seen_ids,
-            )
+        if operation is _PAY_IN and isinstance(request, PayInRequest):
+            if type(request.account_id) is str and request.account_id in self._close_attempts:
+                raise RuntimeError("A close was submitted for this account. Use GetAccounts() to reconcile its status.")
+
+            return PayIn(self._Transport, self._environment, request, seen_ids=self._seen_ids)
+
+        if operation is _OPEN_ACCOUNT and (request is None or isinstance(request, str)):
+            return OpenAccount(self._Transport, self._environment, request, seen_ids=self._seen_ids)
+
+        if operation is _CLOSE_ACCOUNT:
+            if type(request) is not str:
+                raise TypeError("Closing a sandbox account requires an explicit string ID")
+
+            try:
+                CloseAccount(
+                    self._Transport, self._environment, request,
+                    seen_ids=self._seen_ids, attempted_ids=self._close_attempts,
+                )
+
+            finally:
+                self._RetireSelection()
+
+            return None
 
         if operation in {
             _READ_POSITIONS,
@@ -397,6 +446,7 @@ class _PortfolioAccess:
 
         self._headers.clear()
         self._seen_ids.clear()
+        self._close_attempts.clear()
         session, self._session = self._session, None
         transport, self._transport = self._transport, None
 
@@ -406,9 +456,12 @@ class _PortfolioAccess:
         elif transport is not None:
             transport.Close()
 
+        if self._retirement_failed:
+            raise RuntimeError("Unable to release the retired T-Invest session")
+
 
 class TInvest:
-    """List accounts, open sandbox accounts and read holdings from one verified account.
+    """Manage sandbox accounts and read the holdings of one verified account in either mode.
 
     Use as a context manager. Select the sandbox with ``sandbox=True`` or the
     official live endpoint with ``sandbox=False``. Construction and context
@@ -419,11 +472,7 @@ class TInvest:
     __slots__ = ("_access", "_client")
 
     def __init__(
-        self,
-        *,
-        token: str | None = None,
-        sandbox: bool,
-        accountId: str | None = None,
+        self, *, token: str | None = None, sandbox: bool, accountId: str | None = None,
         environ: Mapping[str, str] | None = None,
     ) -> None:
         """Prefer accountId, then TKS_ACCOUNT_ID in an explicitly supplied mapping.
@@ -443,16 +492,11 @@ class TInvest:
             accountId = _ConfiguredAccountId(environ)
 
         if accountId is not None and (
-            type(accountId) is not str
-            or not accountId
-            or accountId != accountId.strip()
-            or not accountId.isprintable()
+            type(accountId) is not str or not accountId or accountId != accountId.strip() or not accountId.isprintable()
         ):
             raise ValueError("T-Invest account ID must be non-empty and unpadded")
 
-        self._access = _PortfolioAccess(
-            environment, accountId, _TInvestToken(sandbox, token, environ)
-        )
+        self._access = _PortfolioAccess(environment, accountId, _TInvestToken(sandbox, token, environ))
         self._client = BrokerClient(self._access.Prepare)
 
     @property
@@ -469,10 +513,7 @@ class TInvest:
         return self
 
     def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None,
     ) -> None:
         """Release the owned session after normal or exceptional use."""
 
@@ -498,6 +539,35 @@ class TInvest:
         """
 
         return cast(AccountRef, self._client.Invoke(_OPEN_ACCOUNT, name))
+
+    def SandboxPayIn(
+        self, *, accountId: str, amount: Decimal, currency: str = "RUB",
+    ) -> SandboxPayInReceipt:
+        """Deposit exact virtual RUB into one explicitly identified sandbox account.
+
+        Each call requests a separate deposit of up to 30 million RUB, with
+        at most nine fractional digits. The selected portfolio is unchanged.
+        The receipt carries the broker's balance. Its delta_matches flag is
+        False on a discrepancy and None if the observations are incomplete.
+        An unresolved RuntimeError requires read-only reconciliation before
+        any further deposit. This method never retries a payment.
+        """
+
+        request = PayInRequest(account_id=accountId, amount=amount, currency=currency)
+
+        return cast(SandboxPayInReceipt, self._client.Invoke(_PAY_IN, request))
+
+    def CloseSandboxAccount(self, *, accountId: str) -> None:
+        """Close only the specified sandbox account and verify it in a fresh directory.
+
+        Return None on confirmation. Live mode or invalid input fails before
+        I/O. An unresolved RuntimeError requires read-only reconciliation with
+        GetAccounts(). Never repeat a close blindly. Closing the selected
+        account retires its binding. Use a new context to select another one.
+        Exiting a context alone never closes a broker account.
+        """
+
+        self._client.Invoke(_CLOSE_ACCOUNT, accountId)
 
     def ReadPortfolio(self) -> PortfolioSnapshot:
         """Read holdings for the bound account inside the open context.

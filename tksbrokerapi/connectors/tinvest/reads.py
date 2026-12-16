@@ -135,7 +135,7 @@ def _MoneyRows(
         row = _Record(config, raw)
         money = DecodeMoney(row)
         if nonnegative and money.amount < 0:
-            raise ValueError("T-Invest withdrawal money must be nonnegative")
+            raise ValueError("T-Invest reserved or withdrawal money must be nonnegative")
         if money.currency in seen:
             raise ValueError("duplicate T-Invest currency")
         seen.add(money.currency)
@@ -190,7 +190,13 @@ class OperationsRequest:
         for value in (self.from_time, self.to_time):
             if not isinstance(value, datetime) or value.utcoffset() is None:
                 raise ValueError("operation interval requires timezone-aware datetimes")
-        if self.from_time >= self.to_time:
+
+            instant = value.astimezone(UTC)
+
+            if instant.astimezone(value.tzinfo).replace(tzinfo=None) != value.replace(tzinfo=None):
+                raise ValueError("operation interval includes a nonexistent local time")
+
+        if self.from_time.astimezone(UTC) >= self.to_time.astimezone(UTC):
             raise ValueError("operation interval must be increasing")
         if not isinstance(self.state, str) or not self.state.startswith(
             "OPERATION_STATE_"
@@ -317,7 +323,7 @@ def ReadPositions(config: SessionConfig, post: Post) -> Evidence[PositionsSnapsh
 
     value = PositionsSnapshot(
         _MoneyRows(config, payload.get("money", [])),
-        _MoneyRows(config, payload.get("blocked", [])),
+        _MoneyRows(config, payload.get("blocked", []), nonnegative=True),
         Holdings("securities"),
         Holdings("futures"),
         Holdings("options"),

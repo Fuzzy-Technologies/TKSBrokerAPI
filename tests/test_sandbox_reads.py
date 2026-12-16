@@ -4,6 +4,7 @@ import json
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 import requests
@@ -826,3 +827,66 @@ def test_MalformedFacadeReadFailsBeforeBinding(
                 client._access.Invoke(operation, payload)
 
     assert bound == []
+
+
+@pytest.mark.parametrize("wire", [_Money("-1"), _Money("0", -1)])
+def test_RejectNegativePositionReserves(monkeypatch: pytest.MonkeyPatch, wire: dict[str, object]) -> None:
+    """Reject negative cash reservations while preserving signed balances."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Negative(adapter: Any, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Replace only the reserved cash in a valid positions response."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith("GetSandboxPositions"):
+            payload = json.loads(response.content)
+            payload["blocked"] = [wire]
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Negative)
+
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        with pytest.raises(ValueError, match="nonnegative"):
+            client.ReadPositions()
+
+    assert len(calls) == 2, "A rejected position snapshot must not trigger more reads"
+
+
+def test_ReadPricePrecisionBeforeDiscovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject fractions of a nanounit before binding the account."""
+
+    calls = _Responses(monkeypatch)
+    price = Quotation("1.0000000001", "RUB")
+
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        with pytest.raises(ValueError, match="billionths"):
+            client.ReadMaxLots(MaxLotsRequest("instrument-A", price))
+
+        with pytest.raises(ValueError, match="billionths"):
+            client.ReadOrderPrice(PreviewRequest("instrument-A", TradeSide.BUY, 1, price))
+
+    assert not calls, "Unrepresentable prices must fail before discovery"
+
+
+def test_HistoryUsesAbsoluteTimeAcrossClockChanges() -> None:
+    """Compare actual instants during a fold and reject skipped local times."""
+
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 45, tzinfo=zone, fold=0)
+    second = datetime(2026, 11, 1, 1, 15, tzinfo=zone, fold=1)
+    interval = OperationsRequest(first, second)
+    assert interval.to_time.astimezone(UTC) - interval.from_time.astimezone(UTC) == timedelta(minutes=30)
+
+    with pytest.raises(ValueError, match="increasing"):
+        OperationsRequest(second, first)
+
+    for fold in (0, 1):
+        gap = datetime(2026, 3, 8, 2, 30, tzinfo=zone, fold=fold)
+
+        with pytest.raises(ValueError, match="nonexistent"):
+            OperationsRequest(gap, first)

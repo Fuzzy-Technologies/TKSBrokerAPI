@@ -5,6 +5,7 @@ import re
 import sys
 from collections import Counter
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 from xml.etree import ElementTree
@@ -146,15 +147,15 @@ def CheckReports(monkeypatch, client, view, expected):
 
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview-analytics", "--html", "--output", "check.md"])
-    output = Mock()
-    monkeypatch.setattr(broker.uLogger, "info", output)
+    output = StringIO()
+    monkeypatch.setattr(broker.uLog.streamHandler, "stream", output)
 
     with pytest.raises(SystemExit) as result:
         broker.Main()
 
     assert result.value.code == 0, "The analytics CLI exited unsuccessfully"
     reports = {
-        "CLI": "\n".join(str(call.args[0]) for call in output.call_args_list),
+        "CLI": output.getvalue(),
         "Markdown": Path("check.md").read_text(encoding="utf-8"),
     }
     document = ElementTree.parse("check.html")
@@ -872,3 +873,48 @@ def test_CashIdentityWithoutValidLot(tmp_path, monkeypatch, lot):
     client.Trade = Mock()
     client.CloseTrades([USD], portfolio=view)
     client.Trade.assert_not_called()
+
+
+@pytest.mark.parametrize("details", ["positions", "full"])
+@pytest.mark.parametrize(("ticker", "figi"), [
+    ("EUR_RUB__TOM_CETS", EUR), ("EUR", "LONG-FIGI-01234567890123456789"), ("EUR", EUR), ("", ""),
+])
+def test_PositionColumns(tmp_path, monkeypatch, details, ticker, figi):
+    """Keep Markdown delimiters aligned and preserve the complete identifier in rendered reports."""
+
+    cash = tuple((code, figi if code == "eur" else source, units, rate) for code, source, units, rate in MIXED)
+    client = Client(tmp_path, monkeypatch, cash if ticker else (), shares=3400)
+    client.useHTMLReports = True
+
+    if ticker:
+        client.iList["Currencies"]["EUR"]["ticker"] = ticker
+        client.RequestPositions.return_value["blocked"] = [Amount(1, "usd")]
+        client.RequestPortfolio.return_value["positions"][2].update(
+            averagePositionPriceFifo=Amount(40), expectedYield=Amount(1, "eur"),
+        )
+
+    client.Overview(details=details, onlyFiles=True)
+    path = Path(client.overviewPositionsFile if details == "positions" else client.overviewFile)
+    section = path.read_text(encoding="utf-8").split("Open positions\n", 1)[1].strip()
+    lines = section.split("\n\n", 1)[0].splitlines()
+    label = f"{ticker} [{figi}]" if ticker else "💵 **Currencies:** no trades"
+    assert any(label in line for line in lines[2:]), "Missing position or empty group"
+
+    # Each group icon occupies two display columns in a monospace terminal.
+    icons = str.maketrans({icon: "  " for icon in "💵📃🧾🏦⏳"})
+    expected = [match.start() for match in re.finditer(r"\|", lines[0])]
+    assert len(expected) == 8 and expected[1] == max(27, len(label.translate(icons))) + 3
+
+    for line in lines[1:]:
+        assert [match.start() for match in re.finditer(r"\|", line.translate(icons))] == expected, line
+
+    html = ElementTree.parse(path.with_suffix(".html"))
+    table = next(item for item in html.iter("table") if item.findtext("thead/tr/th") == "Ticker [FIGI]")
+    rows = table.findall("tbody/tr")
+    assert len(rows) == len(lines) - 2 and all(len(row) == 7 for row in rows)
+    values = {"".join(row[0].itertext()): [cell.text for cell in row[1:]] for row in rows}
+    assert "S [S]" in values and values["S [S]"][3] == "n/a", "Missing share or unknown average price"
+
+    if ticker:
+        assert values[label][-1] == "+1.00 eur (+2.50%)", "Lost the identifier or signed profit"
+        assert values[f"USD [{USD}]"][0] == "1.00 (1.00) usd", "Lost the blocked balance"
