@@ -5,9 +5,10 @@ The baseline has 23 package RPCs. The optional sandbox script adds five, includi
 order lookup also used by [#174] for recovery. The [#169] adapter adds a distinct sandbox
 portfolio RPC. With both changes the package calls 25 methods and the script adds four.
 The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds two routes
-on 2026-12-15 and reuses Bonds for a total of 27. The optional
-[option adapter](../tksbrokerapi/connectors/tinvest/options.py) adds one read
-on 2026-12-15, bringing the package total to 28. A configured rate entry, an
+on 2026-12-15 and reuses Bonds for a total of 27. The
+[option adapter](../tksbrokerapi/connectors/tinvest/options.py) adds `OptionBy` and the
+[schedule adapter](../tksbrokerapi/connectors/tinvest/calendar.py) adds
+`TradingSchedules`, bringing the package total to 29. A configured rate entry, an
 example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -61,6 +62,7 @@ No live or sandbox requests are required for this review.
 | [InstrumentsService/Futures](https://developer.tbank.ru/invest/api/instruments-service-futures) | Partial | Catalogue → expiry and tick. Points alone cannot determine cash value [#179]. |
 | [InstrumentsService/OptionBy](https://developer.tbank.ru/invest/api/instruments-service-option-by) | Adapter | `idType=INSTRUMENT_ID_TYPE_UID` and `id` → `instrument` with matching UID and any requested position UID. See [option terms](../docs/options.md#t-invest-mapping) for required fields and limits. |
 | [InstrumentsService/GetBondCoupons](https://developer.tbank.ru/invest/api/instruments-service-get-bond-coupons) | Matched | `instrumentId`, `from`, `to` → `events[]` with `couponDate`, `couponType` and `payOneBond`. |
+| [InstrumentsService/TradingSchedules](https://developer.tbank.ru/invest/api/instruments-service-trading-schedules) | Partial | Explicit `exchange`, `from` and `to` → the matching `exchanges[].days[]`. The typed adapter preserves venue dates, UTC session bounds and an unavailable missing venue. It rejects malformed, failed or incomplete responses and does not infer order eligibility [#90]. |
 | [MarketDataService/GetOrderBook](https://developer.tbank.ru/invest/api/market-data-service-get-order-book) | Partial | `instrumentId`, `depth` → `asks`, `bids`, `lastPrice`. Legacy `buy` maps to asks and `sell` to bids. Six-place rounding loses smaller ticks [#179]. |
 | [MarketDataService/GetTradingStatus](https://developer.tbank.ru/invest/api/market-data-service-get-trading-status) | Matched | `instrumentId` → `tradingStatus`, `apiTradeAvailableFlag` and market/limit flags. A trading session alone does not grant account permission. |
 | [MarketDataService/GetCandles](https://developer.tbank.ru/invest/api/market-data-service-get-candles) | Partial | `instrumentId`, `from`, `to`, `interval` → `candles[]`. Only 1/5/15 minutes, hour and day exposed. The provider also supports seconds and other intervals [#180]. |
