@@ -188,6 +188,29 @@ def test_MissingCredentialPrecedesFileLogging(
     assert not captured, "The command reached the broker before credential validation"
 
 
+def test_ParsedLogCommandResolvesCredential(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The real parser must not require the Python-only injected environment hook."""
+
+    path = tmp_path / "parsed.log"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["tksbrokerapi", "--sandbox", "--log-file", str(path), "--accounts"],
+    )
+    dispatch = Mock(return_value=0)
+    monkeypatch.setattr(broker, "_RunLegacyCommand", dispatch)
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 0, "A parsed command failed before dispatch"
+    assert path.is_file(), "The requested diagnostic log was not opened"
+    dispatch.assert_called_once()
+
+
 @pytest.mark.parametrize(("sandbox", "key", "origin"), _MODES)
 def test_EmptyMappingSuppressesProcess(sandbox: bool, key: str, origin: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """An explicitly empty mapping overrides a populated environment at every boundary."""
