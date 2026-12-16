@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from collections.abc import MutableMapping
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -250,14 +251,17 @@ def sandbox(monkeypatch):
     monkeypatch.setattr(smoke.runpy, "run_path", Mock(return_value={"RunMatrix": Mock(return_value=True)}))
     client = Mock(server=smoke.SANDBOX)
     client.history = []
-    previous = {"id": "previous", "status": "ACCOUNT_STATUS_OPEN"}
+    previous = {"id": "previous", "status": "ACCOUNT_STATUS_OPEN", "accessLevel": smoke.FULL_ACCESS}
     new = {
         "id": "temporary", "status": "ACCOUNT_STATUS_OPEN",
         "name": "TKSBrokerAPI test 123456789012", "accessLevel": "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS",
     }
     cash = {"currency": "rub", "units": "100000", "nano": 0}
+    verified = {"accounts": [previous, new]}
     client.replies = {
-        "GetAccounts": [{"accounts": [previous]}, {"accounts": [previous, new]}, {"accounts": [previous]}],
+        "GetAccounts": [
+            {"accounts": [previous]}, verified, deepcopy(verified), deepcopy(verified), {"accounts": [previous]},
+        ],
         "OpenSandboxAccount": [{"accountId": "temporary"}],
         "SandboxPayIn": [{"balance": cash}],
         "GetPortfolio": [{"accountId": "temporary", "totalAmountPortfolio": cash}],
@@ -304,8 +308,9 @@ def test_DisposableAccountRoundTrip(sandbox, monkeypatch, tmp_path, capsys):
     sandbox.replies["SandboxPayIn"][0]["balance"].update(brokerAccountId="temporary")
     sandbox.replies["GetOrders"][0].update(nextCursor="")
     accounts.insert(1, accounts[0])
-    accounts.insert(3, accounts[2])
-    accounts[-1] = {"accounts": [*accounts[-1]["accounts"], {"id": "temporary", "status": "ACCOUNT_STATUS_CLOSED"}]}
+    accounts.insert(-1, accounts[2])
+    closed = dict(accounts[2]["accounts"][1], status=smoke.CLOSED)
+    accounts[-1] = {"accounts": [*accounts[-1]["accounts"], closed]}
     folders = []
 
     def Report(client, rpc, *, expected_rejection):
@@ -330,6 +335,7 @@ def test_DisposableAccountRoundTrip(sandbox, monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("row", [
     {"name": "foreign"}, {"status": "ACCOUNT_STATUS_CLOSED"}, {"id": "previous"}, {"closedDate": "2026-01-01"},
     {"accountId": "previous"}, {"brokerAccountId": "previous"}, {"code": 7}, {"error": {}},
+    {"accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY"}, {"accessLevel": "ACCOUNT_ACCESS_LEVEL_NO_ACCESS"},
 ])
 def test_UnverifiedAccountNeverMutated(sandbox, row):
     """A forged open reply or an ambiguous inventory authorizes neither funding nor closure."""
@@ -379,7 +385,9 @@ def test_InterruptedTradeCancelsBothNamespacesAndVerifiesClosure(sandbox):
         ("CancelStopOrder", {"accountId": "temporary", "stopOrderId": "same"}),
         ("CancelOrder", {"accountId": "temporary", "orderId": "same"}),
     ]
-    assert [name for name, _ in sandbox.history][-4:] == ["GetOrders", "GetStopOrders", "CloseSandboxAccount", "GetAccounts"]
+    assert [name for name, _ in sandbox.history][-5:] == [
+        "GetOrders", "GetStopOrders", "GetAccounts", "CloseSandboxAccount", "GetAccounts",
+    ]
 
 
 @pytest.mark.parametrize("orders", [
@@ -413,7 +421,9 @@ def test_UnknownCancelCannotBeReplayed(sandbox, reply):
     with pytest.raises((RuntimeError, TimeoutError)):
         smoke.RunAcceptance(sandbox)
 
-    assert [name for name, _ in sandbox.history][-3:] == ["CancelOrder", "CloseSandboxAccount", "GetAccounts"]
+    assert [name for name, _ in sandbox.history][-4:] == [
+        "CancelOrder", "GetAccounts", "CloseSandboxAccount", "GetAccounts",
+    ]
 
 
 def test_StuckStopFailsEvenAfterAccountClosure(sandbox):
@@ -435,7 +445,7 @@ def test_ClosureReadbackBudget(sandbox, attempt):
     """Retry reads up to five times without repeating an account mutation."""
 
     accounts = sandbox.replies["GetAccounts"]
-    accounts[2:2] = [accounts[1]] * (attempt - 1)
+    accounts[-1:-1] = [accounts[1]] * (attempt - 1)
 
     if attempt <= 5:
         assert smoke.RunAcceptance(sandbox) == "PASS_SANDBOX"
@@ -449,7 +459,7 @@ def test_ClosureReadbackBudget(sandbox, attempt):
     assert smoke.time.sleep.call_count == min(attempt - 1, 4), "Unexpected wait before or after a read"
 
 
-@pytest.mark.parametrize("failure", ["timeout", "lost-previous", "closed-previous"])
+@pytest.mark.parametrize("failure", ["timeout", "lost-previous", "closed-previous", "reduced-access", "malformed-reply", "partial"])
 def test_UnconfirmedAccountClosureCannotPass(sandbox, failure):
     """Closing is single-shot. Readback must preserve the previous sandbox account."""
 
@@ -458,17 +468,95 @@ def test_UnconfirmedAccountClosureCannotPass(sandbox, failure):
     if failure == "timeout":
         sandbox.replies["CloseSandboxAccount"] = [TimeoutError()]
 
+    elif failure == "malformed-reply":
+        sandbox.replies["CloseSandboxAccount"] = [{"success": False}]
+
     elif failure == "lost-previous":
         accounts[-1] = {"accounts": []}
 
+    elif failure == "closed-previous":
+        accounts[-1]["accounts"][0] = dict(accounts[0]["accounts"][0], status=smoke.CLOSED)
+
+    elif failure == "reduced-access":
+        accounts[-1]["accounts"][0] = dict(accounts[0]["accounts"][0], accessLevel="ACCOUNT_ACCESS_LEVEL_READ_ONLY")
+
     else:
-        accounts[-1] = {"accounts": [{"id": "previous", "status": "ACCOUNT_STATUS_CLOSED"}]}
+        accounts[-1]["partial"] = True
 
     with pytest.raises((TimeoutError, RuntimeError)):
         smoke.RunAcceptance(sandbox)
 
     names = [name for name, _ in sandbox.history]
     assert names.count("CloseSandboxAccount") == 1 and names[-1] == "GetAccounts"
+
+
+@pytest.mark.parametrize("index", [2, 3])
+@pytest.mark.parametrize("change", ["lost-access", "wrong-name", "duplicate-name", "partial"])
+def test_CleanupRequiresFreshOwnership(sandbox, index, change):
+    """Neither stale ownership nor earlier permissions authorize cancellation or closure."""
+
+    inventory = sandbox.replies["GetAccounts"][index]
+    row = inventory["accounts"][1]
+
+    if change == "lost-access":
+        row["accessLevel"] = "ACCOUNT_ACCESS_LEVEL_READ_ONLY"
+
+    elif change == "wrong-name":
+        row["name"] = "Another sandbox account"
+
+    elif change == "duplicate-name":
+        inventory["accounts"].append(dict(row, id="another"))
+
+    else:
+        inventory["partial"] = True
+
+    sandbox.replies["GetOrders"][1] = {"orders": [{"orderId": "pending"}]}
+
+    with pytest.raises(RuntimeError):
+        smoke.RunAcceptance(sandbox)
+
+    names = [name for name, _ in sandbox.history]
+    assert "CloseSandboxAccount" not in names and names[-1] == "GetAccounts"
+    assert names.count("CancelOrder") == index - 2
+
+
+@pytest.mark.parametrize(("status", "partial", "raw"), [
+    (200, False, b"{}"), (200, False, b""), (200, True, b"{}"),
+    (201, False, b"{}"), (204, False, b"{}"), (206, False, b"{}"),
+])
+def test_CloseRequiresCompleteHttp200(monkeypatch, tmp_path, status, partial, raw):
+    """Exercise the strict package transport without contacting a broker."""
+
+    cache = tmp_path / "catalog.json"
+    cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    sent = []
+
+    def Send(adapter, request, **kwargs):
+        sent.append((request.url, json.loads(request.body)))
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = status
+        response._content = raw
+        response._content_consumed = True
+
+        if partial:
+            response.headers["Content-Range"] = "bytes 0-1/4"
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    client = smoke.TinkoffBrokerServer(token="synthetic", accountId="temporary", defaultCache=str(cache), sandbox=True)
+    route = "SandboxService/CloseSandboxAccount"
+
+    if status == 200 and not partial and raw == b"{}":
+        assert smoke.rpc(client, route, accountId="temporary") == {}
+
+    else:
+        with pytest.raises(RuntimeError):
+            smoke.rpc(client, route, accountId="temporary")
+
+    assert sent == [(smoke.PREFIX + route, {"accountId": "temporary"})]
 
 
 @pytest.mark.parametrize(("endpoint", "body"), [
@@ -516,7 +604,9 @@ def test_LostCancelFollowedByStaleListNeverReplaysTheRequest(sandbox, monkeypatc
 
     transport.assert_called_once()
     assert not any(name.startswith("Cancel") for name, _ in sandbox.history)
-    assert [name for name, _ in sandbox.history][-4:] == ["GetOrders", "GetStopOrders", "CloseSandboxAccount", "GetAccounts"]
+    assert [name for name, _ in sandbox.history][-5:] == [
+        "GetOrders", "GetStopOrders", "GetAccounts", "CloseSandboxAccount", "GetAccounts",
+    ]
 
 
 def test_ReportingCaseNeverAllowsOrders(monkeypatch, tmp_path):
@@ -545,6 +635,26 @@ def test_ReportingCaseNeverAllowsOrders(monkeypatch, tmp_path):
         matrix.RunMatrix(client, Mock())
 
     transport.assert_not_called()
+
+
+def test_MatrixChecksLotsAgainstCliStderr(monkeypatch):
+    """Use the real CLI and prove invalid lots fail before startup or HTTP."""
+
+    factory = Mock(side_effect=AssertionError("unexpected client construction"))
+    monkeypatch.setattr(matrix.api, "TinkoffBrokerServer", factory)
+
+    def Invoke(*args, expected):
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *args])
+
+        with pytest.raises(SystemExit) as result:
+            matrix.api.Main()
+
+        assert result.value.code == expected
+
+    positions = Mock(return_value=0)
+    matrix.RejectInvalidLots(Invoke, positions)
+    assert positions.call_count == 2
+    factory.assert_not_called()
 
 
 @pytest.mark.parametrize("response", [{"orderId": "foreign"}, {"accountId": "foreign", "orderId": "confirmed"}])

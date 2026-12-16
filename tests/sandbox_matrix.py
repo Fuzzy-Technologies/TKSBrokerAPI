@@ -35,6 +35,23 @@ def SingleAccount(client, rpc, account: str) -> bool:
     return len(ids) == 1
 
 
+def RejectInvalidLots(cli, positions) -> None:
+    """Require a usage error and no broker request for explicit nonpositive sizes."""
+
+    before = positions()
+
+    with patch.object(requests.Session, "send", side_effect=AssertionError("unexpected broker request")) as send:
+        for side in ("--buy", "--sell"):
+            for size in ("0", "-1"):
+                with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+                    cli("-t", "SBER", side, size, expected=2)
+
+                send.assert_not_called()
+                assert "invalid lots" in diagnostics.getvalue().lower(), "missing lots diagnostic"
+
+    assert positions() == before, "invalid size changed the position"
+
+
 def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool:
     """Stop on first failure. Skip only --user-info when it would query other accounts.
 
@@ -468,25 +485,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
         Check("buy-limit-price", lambda: Crossing("buy"))
         Check("sell-limit-price", lambda: Crossing("sell"))
 
-        def RejectInvalidLots():
-            """Reject explicit zero and negative sizes before any sandbox submission."""
-
-            before = Positions()
-
-            with (
-                patch.object(requests.Session, "send", side_effect=AssertionError("unexpected broker request")) as send_mock,
-                patch.object(api.uLogger, "warning") as warn,
-            ):
-                for side in ("--buy", "--sell"):
-                    for size in ("0", "-1"):
-                        warn.reset_mock()
-                        CLI("-t", "SBER", side, size, expected="failure")
-                        send_mock.assert_not_called()
-                        assert any("lots" in str(call.args[0]) for call in warn.call_args_list), "missing lots warning"
-
-            assert Positions() == before, "invalid size changed the position"
-
-        Check("invalid-lots-no-submission", RejectInvalidLots)
+        Check("invalid-lots-no-submission", partial(RejectInvalidLots, CLI, Positions))
         Check("omitted-lots-default-one", lambda: Change(["--buy"], 1))
 
         def Trigger():

@@ -148,6 +148,37 @@ def _CopyGuides(reference: Path) -> None:
 
         target.write_text(text.replace(f"]({source_link})", f"]({preview_link})"), encoding="utf-8")
 
+    _CopyTopics(reference / "docs")
+
+
+def _CopyTopics(destination: Path) -> None:
+    """Stage both editions of each linked 2.0 guide and check the language switch."""
+
+    guides = (Path(), Path("ru"))
+    navigation = [
+        ParseMarkdownNavigation((destination / folder / "migration.md").read_text(encoding="utf-8"))[0]
+        for folder in guides
+    ]
+
+    for name in ("exit-codes.md", "sandbox-lifecycle.md"):
+        sources = [DOCS / folder / name for folder in guides]
+        linked = [any(urlsplit(link).path == name for link in links) for links in navigation]
+
+        if not any(linked) and not any(source.exists() for source in sources):
+            continue
+
+        if not all(linked) or not all(source.is_file() for source in sources):
+            raise ValueError(f"Both migration guides must link to their edition of {name}")
+
+        for source, other in ((sources[0], sources[1]), (sources[1], sources[0])):
+            switch = other.relative_to(source.parent, walk_up=True).as_posix()
+            links, _ = ParseMarkdownNavigation(source.read_text(encoding="utf-8"))
+
+            if switch not in links:
+                raise ValueError(f"Missing language switch in {source.relative_to(DOCS)}")
+
+            copyfile(source, destination / source.relative_to(DOCS))
+
 
 def _CopyDesign(destination: Path) -> None:
     """Keep the design and its decisions connected to the generated module pages."""

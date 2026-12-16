@@ -8,8 +8,11 @@ The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds tw
 on 2026-12-15 and reuses Bonds for a total of 27. The
 [option adapter](../tksbrokerapi/connectors/tinvest/options.py) adds `OptionBy` and the
 [schedule adapter](../tksbrokerapi/connectors/tinvest/calendar.py) adds
-`TradingSchedules`, bringing the package total to 29. A configured rate entry, an
-example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
+`TradingSchedules`, bringing the package total to 29 before sandbox management.
+The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py) adds OpenSandboxAccount and reuses GetAccounts.
+The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds SandboxPayIn and GetSandboxPositions.
+The [close adapter](../tksbrokerapi/connectors/tinvest/sandbox_close.py) adds CloseSandboxAccount.
+A configured rate entry, an example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
 (1.55 at review) for current behavior. The [public proto snapshot](https://github.com/RussianInvestments/investAPI/tree/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts)
@@ -74,7 +77,7 @@ No live or sandbox requests are required for this review.
 | [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
 | [StopOrdersService/PostStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order) | Blocked | `instrumentId`, `accountId`, UUID `orderId`, lots, direction, `price`, `stopPrice`, `stopOrderType`, `expirationType` and dated `expireDate` → `stopOrderId`. Legacy supports TP/SL/stop-limit. Bond inputs need points [#179]. |
-| [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Blocked | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview compares returned bond cash to book points [#180]. |
+| [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Partial | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview converts bond book points to the reported stop currency only with matching nominal and settlement currencies [#180]. |
 | [StopOrdersService/CancelStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-cancel-stop-order) | Matched | `accountId`, `stopOrderId` → `time`. Keep stop and exchange IDs distinct [#174]. |
 | [UsersService/GetAccounts](https://developer.tbank.ru/invest/api/users-service-get-accounts) | Matched | List with `{}`. Discover with `status=ACCOUNT_STATUS_ALL` before binding. Verify `accounts[]` with `id`, `status` and `accessLevel`. Preserve the optional name. An open account may omit `closedDate`. |
 | [UsersService/GetInfo](https://developer.tbank.ru/invest/api/users-service-get-info) | Matched | `{}` → `tariff`, `qualStatus`, `qualifiedForWorkWith`. |
@@ -83,9 +86,10 @@ No live or sandbox requests are required for this review.
 | [OrdersService/GetOrderState](https://developer.tbank.ru/invest/api/orders-service-get-order-state) | Recovery | `accountId` and exchange `orderId` → `OrderState` including `stages`. To query by original key, send `orderIdType=ORDER_ID_TYPE_REQUEST` [#174]. |
 | [SandboxService/GetSandboxPortfolio](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-portfolio) | Adapter | [#169] sends `accountId` and reads `positions[]` through the sandbox-specific method. Legacy sandbox mode uses OperationsService/GetPortfolio on the sandbox host. |
 | [MarketDataService/GetTradingStatuses](https://developer.tbank.ru/invest/api/market-data-service-get-trading-statuses) | Smoke | Repeated `instrumentId` → `tradingStatuses[]` for sandbox instrument selection. |
-| [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Smoke | `name` → temporary `accountId`. |
-| [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Smoke | `accountId`, `amount` in currency → `balance`. |
-| [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Smoke | Temporary `accountId` → successful empty response. |
+| [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Adapter | Optional `name` → new `accountId`. The facade verifies full access against a second fresh directory without changing the selection. |
+| [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Adapter | Explicit `accountId` and exact RUB `amount` → reported `balance`. One submission per call, including on response loss. |
+| [SandboxService/GetSandboxPositions](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-positions) | Adapter | Check `accountId`, `money`, `blocked` and complete limits before and after a deposit. No inferred zero for absent RUB. |
+| [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Adapter | Explicit `accountId` → HTTP 200 and `{}`. Verify removal or closed status in a fresh directory. Never replay on uncertainty. |
 
 ## SandboxService contract
 
@@ -166,7 +170,10 @@ through the real order builders to a recording transport. It checks prepared JSO
 reads synthetic replies. It does not certify automatic price conversion. At the baseline
 the same number passed to both builders is forwarded unchanged. Also, a direct comparison
 of a book price of 97.5 with a listed stop of 780 gives −87.5% instead of 0%.
-Normalize before comparing [#180]. Keep accrued interest separate from clean price and
+The [Overview regression](test_portfolio_allocations.py) checks that the same ask
+and stop produce 780 and 0% for a buy. A bid of 96.525 gives 772.20 and −1% for
+a sell. An unavailable comparison keeps the stop and omits the percentage [#180].
+Keep accrued interest separate from clean price and
 fees [#179]. OrderStage quantity counts lots in the pinned schema, while stream
 OrderTrade quantity counts units. Do not use a later lot size to reconstruct a fill.
 

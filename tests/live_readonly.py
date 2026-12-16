@@ -224,7 +224,7 @@ def _ReadOnly(account: str, token: str, ca: Path) -> Read:
             )
             response = connection.getresponse()
 
-            if response.status != 200:
+            if response.status != 200 or response.getheader("Content-Range") is not None:
                 raise ValueError("Unexpected status")
 
             limit = 16 * 1024 * 1024
