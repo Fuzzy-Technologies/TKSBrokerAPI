@@ -5475,6 +5475,9 @@ class TinkoffBrokerServer:
                         mode="w",
                 ) as writer:
                     humanReadable = calendar.copy(deep=True)
+                    humanReadable["payOneBond"] = [
+                        _BondExcelValue("payOneBond", amount) for amount in calendar["payOneBond"]
+                    ]
                     humanReadable["couponDate"] = humanReadable["couponDate"].apply(lambda x: x.split("T")[0])
                     humanReadable["fixDate"] = humanReadable["fixDate"].apply(lambda x: x.split("T")[0])
                     humanReadable["couponStartDate"] = humanReadable["couponStartDate"].apply(lambda x: x.split("T")[0])

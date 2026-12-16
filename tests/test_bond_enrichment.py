@@ -295,6 +295,33 @@ def test_BondWorkbookNumericCells(bond_api, tmp_path):
         workbook.close()
 
 
+def test_BondCalendarWorkbookNumericCells(bond_api, tmp_path):
+    """Keep the separate calendar workbook numeric while preserving missing and exact SDK values."""
+
+    broker, responses = bond_api
+    broker.calendarFile = str(tmp_path / "calendar.md")
+    del responses[_LONG]["GetBondCoupons"]["events"][0]["payOneBond"]
+    frame = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    calendar = broker.CreateBondsCalendar(frame, xlsx=True)
+    amounts = calendar["payOneBond"]
+    assert amounts.isna().tolist() == [False, True, False], "Missing coupon changed"
+    assert amounts.dropna().tolist() == [Decimal("40.64"), Decimal("29.92")], "Calendar changed cash"
+
+    workbook = load_workbook(tmp_path / "calendar.xlsx", data_only=True)
+
+    try:
+        sheet = workbook["Bond payments calendar"]
+        column = next(cell.column for cell in sheet[1] if cell.value == "Value")
+        for index, expected in ((2, 40.64), (4, 29.92)):
+            cell = sheet.cell(index, column)
+            assert cell.data_type == "n" and cell.value == expected, "Coupon cannot be used in Excel calculations"
+
+        assert sheet.cell(3, column).value is None, "Missing coupon became a payment"
+
+    finally:
+        workbook.close()
+
+
 def test_BondCliExportsUnavailableReason(bond_api, monkeypatch, tmp_path):
     """Pass the original CLI alias through the facade and verify the actual workbook."""
 
