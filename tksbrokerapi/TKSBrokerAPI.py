@@ -1161,8 +1161,11 @@ class TinkoffBrokerServer:
             uLogger.debug("Broker response: HTTP %s", status)
 
         if 200 <= status < 300:
-            if strict_transport and rpc_method == "GetAccounts" and (status != 200 or "Content-Range" in response.headers):
-                # A partial directory cannot establish how many accounts the token can access.
+            if (
+                strict_transport and rpc_method in ("GetAccounts", "GetOperations", "GetWithdrawLimits")
+                and (status != 200 or "Content-Range" in response.headers)
+            ):
+                # Account discovery and reports need complete unary replies.
                 raise TransportError(
                     TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
                 )
@@ -3427,9 +3430,32 @@ class TinkoffBrokerServer:
             uLogger.debug("Requesting history of operations. Please wait...")
 
         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetOperations
-        dealsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
-        self.body = json.dumps({"accountId": self.accountId, "from": startDate, "to": endDate})
-        ops = _QueryRows(self.SendAPIRequest(dealsURL, reqType="POST"), "operations")
+        account_id, origin = self.accountId, self.server
+        dealsURL = origin + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
+        self.body = json.dumps({"accountId": account_id, "from": startDate, "to": endDate})
+
+        try:
+            payload = self.SendAPIRequest(dealsURL, reqType="POST", strict=True)
+
+        except TransportError as error:
+            if error.kind is not TransportErrorKind.INVALID_PAYLOAD:
+                raise
+
+            raise IncompleteQuery("The broker did not return complete operations") from None
+
+        if self.accountId != account_id or self.server != origin:
+            raise IncompleteQuery("The account report scope changed during the request")
+
+        _CheckAccountReportRecord(payload, account_id)
+        ops = _QueryRows(payload, "operations")
+
+        for item in ops:
+            _CheckAccountReportRecord(item, account_id)
+            payment = item.get("payment")
+
+            if isinstance(payment, dict):
+                _CheckAccountReportRecord(payment, account_id)
+
         customStat = {}  # custom statistics in additional to responseJSON
 
         # --- output report in human-readable format:
@@ -5087,6 +5113,7 @@ class TinkoffBrokerServer:
     def RequestLimits(self) -> dict:
         """
         Method for obtaining the available funds for withdrawal for current `accountId`.
+        Incomplete broker reports raise IncompleteQuery before any balances are reported.
 
         See also:
         - REST API for limits: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetWithdrawLimits
@@ -5104,9 +5131,27 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Requesting funds for withdrawal. Please wait...")
 
-        self.body = json.dumps({"accountId": self.accountId})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetWithdrawLimits"
-        rawLimits = self.SendAPIRequest(portfolioURL, reqType="POST")
+        account_id, origin = self.accountId, self.server
+        self.body = json.dumps({"accountId": account_id})
+        portfolioURL = origin + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetWithdrawLimits"
+
+        try:
+            rawLimits = self.SendAPIRequest(portfolioURL, reqType="POST", strict=True)
+
+        except TransportError as error:
+            if error.kind is not TransportErrorKind.INVALID_PAYLOAD:
+                raise
+
+            raise IncompleteQuery("The broker did not return complete withdrawal limits") from None
+
+        if self.accountId != account_id or self.server != origin:
+            raise IncompleteQuery("The account report scope changed during the request")
+
+        _CheckAccountReportRecord(rawLimits, account_id)
+
+        for field in ("money", "blocked", "blockedGuarantee"):
+            for item in _QueryRows(rawLimits, field):
+                _CheckAccountReportRecord(item, account_id)
 
         if self.moreDebug:
             uLogger.debug("Records about available funds for withdrawal successfully received")
@@ -6032,6 +6077,23 @@ def _QueryRows(payload: dict | None, key: str) -> list[dict]:
                     raise IncompleteQuery("candle quotation is missing")
 
     return payload[key]
+
+
+def _CheckAccountReportRecord(payload: object, account_id: str) -> None:
+    """Reject explicit errors, conflicting scopes and incomplete records before rendering."""
+
+    if not isinstance(payload, dict) or "code" in payload or "error" in payload:
+        raise IncompleteQuery("The broker did not return a successful account report")
+
+    if any(payload.get(field, account_id) != account_id for field in ("accountId", "brokerAccountId")):
+        raise IncompleteQuery("The broker report belongs to another account")
+
+    if (
+        payload.get("isPartial", False) is not False or payload.get("partial", False) is not False
+        or payload.get("isConsistent", True) is not True or payload.get("hasNext", False) is not False
+        or payload.get("nextPageToken", "") not in ("", None) or payload.get("nextCursor", "") not in ("", None)
+    ):
+        raise IncompleteQuery("The broker returned an incomplete account report")
 
 
 def _HistoryAutoUpdaterWrapper(task: dict, *, credential: _TInvestToken | None = None) -> str:
