@@ -1,7 +1,8 @@
 """Local read cancellation and navigation with no network or interactive UI."""
 
+from decimal import Decimal
 from pathlib import Path
-from threading import Event
+from threading import TIMEOUT_MAX, Event
 from time import monotonic, sleep
 
 import pytest
@@ -95,6 +96,30 @@ def test_RetainLastGoodView(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr() == ("", "")
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [KeyboardInterrupt("private-interrupt"), SystemExit("private-exit")],
+)
+def test_BaseExceptionsStayPrivate(
+    failure: BaseException,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A worker-only control exception must not reach the terminal's exception hook."""
+
+    jobs = ViewJobs[str]("private-scope")
+
+    def Fail(control: JobControl) -> str:
+        """Raise the supplied worker failure without touching the UI."""
+
+        raise failure
+
+    assert jobs.Start(Fail)
+    state = _Finished(jobs)
+    assert state.status == JobStatus.FAILED and state.view is None
+    assert jobs.Close()
+    assert capsys.readouterr() == ("", "")
+
+
 def test_StopBackoff(tmp_path: Path) -> None:
     """Closing interrupts a retry delay and discards an unpublished export."""
 
@@ -142,6 +167,51 @@ def test_CloseDuringRead() -> None:
         release.set()
         assert jobs.Close(5)
     assert not jobs.Inspect().busy
+
+
+@pytest.mark.parametrize(
+    "timeout",
+    [
+        Decimal("0.1"),
+        True,
+        "0.1",
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        10**400,
+        TIMEOUT_MAX + 1,
+    ],
+)
+def test_InvalidCloseTimeoutLeavesJobRunning(timeout: object) -> None:
+    """Reject unsupported timeout scalars before cancellation or state mutation."""
+
+    jobs = ViewJobs[bool]("history")
+    entered, release = Event(), Event()
+
+    def Block(control: JobControl) -> bool:
+        """Remain active until cleanup after the rejected close attempt."""
+
+        entered.set()
+        return release.wait(5)
+
+    try:
+        assert jobs.Start(Block)
+        assert entered.wait(5)
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            jobs.Close(timeout)  # type: ignore[arg-type]
+        state = jobs.Inspect()
+        assert state.status == JobStatus.RUNNING and state.busy
+    finally:
+        release.set()
+        assert jobs.Close(5)
+
+
+def test_MaximumCloseTimeoutIsAccepted() -> None:
+    """Accept the platform boundary when no worker needs to be joined."""
+
+    jobs = ViewJobs[bool]("history")
+    assert jobs.Close(TIMEOUT_MAX)
+    assert jobs.Inspect().status == JobStatus.CLOSED
 
 
 def test_MeasuredProgress(monkeypatch: pytest.MonkeyPatch) -> None:

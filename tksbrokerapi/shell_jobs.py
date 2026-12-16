@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from math import isfinite
-from threading import Event, Lock, Thread, current_thread
+from threading import TIMEOUT_MAX, Event, Lock, Thread, current_thread
 from time import monotonic
 
 
@@ -107,7 +107,7 @@ class _Read[T]:
                 return
             try:
                 self.result = operation(self.control)
-            except Exception:
+            except BaseException:
                 return
             self.failed = False
 
@@ -201,8 +201,13 @@ class ViewJobs[T]:
         """
 
         self._Owner()
-        if not isfinite(timeout) or timeout < 0:
-            raise ValueError("timeout must be finite and non-negative")
+        if (
+            type(timeout) not in (int, float)
+            or timeout < 0
+            or timeout > TIMEOUT_MAX
+            or not isfinite(timeout)
+        ):
+            raise ValueError("timeout must be finite and non-negative, and no greater than TIMEOUT_MAX")
         self.Cancel()
         self._status, self._view = JobStatus.CLOSED, None
         if self._active is not None:
