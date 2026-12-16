@@ -1,0 +1,265 @@
+"""Keyboard workspace for the optional, read-only line terminal (ADR 0013).
+
+The host owns discovery and I/O. Only detached, sanitized display rows enter
+the workspace. Redrawing cannot dispatch a command or change account scope.
+"""
+
+import re
+import shutil
+import sys
+import unicodedata
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Protocol
+
+from tksbrokerapi.account_discovery import (
+    AccountAccess,
+    AccountDirectory,
+    DirectoryEntry,
+    ResolveAccount,
+)
+from tksbrokerapi.connectors.contract import AccountRef, Environment
+
+
+class CommandDescription(Protocol):
+    """The subset of shared registry metadata used for the palette."""
+
+    @property
+    def name(self) -> str:
+        """Return the canonical command name."""
+        ...
+
+    @property
+    def help(self) -> str:
+        """Return the short, static description."""
+        ...
+
+
+class Panel(Protocol):
+    """A local view with its own keyboard controls."""
+
+    def Handle(self, key: str) -> None:
+        """Apply a navigation key without changing the session."""
+        ...
+
+    def Render(self, width: int, height: int) -> tuple[str, ...]:
+        """Return plain text for the current snapshot."""
+        ...
+
+
+def _Fit(text: str, width: int) -> str:
+    """Clamp printable text to a conservative terminal cell budget."""
+
+    chars = []
+    for char in text:
+        if not char.isprintable():
+            char = "?"
+        width -= 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        if width < 0:
+            break
+        chars.append(char)
+    return "".join(chars)
+
+
+_TITLES = {
+    "overview": "Portfolio", "depth": "Order book", "orders": "Orders",
+    "history": "History", "help": "Commands", "palette": "Command palette",
+}
+_KEYS = {"1": "overview", "2": "depth", "3": "orders", "4": "history", "?": "help", ":": "palette"}
+
+
+class Workspace:
+    """Maintain focus, draft and selection across sizes. Use one UI thread."""
+
+    def __init__(self, commands: Iterable[CommandDescription] = ()) -> None:
+        """Detach the host's read-only command metadata without invoking handlers."""
+
+        self._commands = tuple(f"{spec.name}  {spec.help}" for spec in commands) or tuple(
+            f"{name}  {title}" for name, title in _TITLES.items() if name not in ("help", "palette")
+        )
+        self._Reset()
+
+    def _Reset(self) -> None:
+        """Retire all previous views and outstanding publication tickets."""
+
+        self.ticket = object()
+        self._account: AccountRef | None = None
+        self._identity = ""
+        self._notice = ""
+        self._views: dict[str, tuple[str, ...]] = {}
+        self._panels: dict[str, Panel] = {}
+        self._stack: list[tuple[str, int]] = []
+        self._status = "Disconnected | No feed | Age unknown"
+        self.view = "overview"
+        self.focus = "command"
+        self.draft = ""
+        self.selected = 0
+
+    def Select(self, directory: AccountDirectory, *, row: int | None = None) -> None:
+        """Bind a one-based accessible row from this snapshot, or its only open account."""
+
+        self._Reset()
+        if type(directory) is not AccountDirectory or type(directory.provider) is not str or not re.fullmatch(
+            r"[a-zA-Z0-9._-]{1,24}", directory.provider
+        ):
+            raise ValueError("Invalid directory")
+        selection = ResolveAccount(directory, provider=directory.provider, environment=directory.environment)
+        if selection.directory is None:
+            raise ValueError("Account unavailable")
+        entries = tuple(entry for entry in directory.entries if entry.is_open and entry.access is not AccountAccess.NONE)
+        if row is None:
+            if selection.account is None:
+                raise ValueError("Select an account")
+            row_number = 1
+        elif type(row) is int and 1 <= row <= len(entries):
+            row_number = row
+        else:
+            raise ValueError("Invalid account row")
+        entry = entries[row_number - 1]
+        self._account = entry.account
+        identifier = entry.account.account_id
+        suffix = identifier[-3:] if len(identifier) > 3 and identifier[-3:].isascii() and identifier[-3:].isalnum() else ""
+        self._identity = (
+            f"{directory.provider} | {directory.environment.name} | Account {row_number} ***{suffix} | READ ONLY"
+            f" | token {entry.access.value}"
+        )
+        self._notice = "Auto-selected the only accessible account." if row is None else "Operator selected the account."
+
+    def TakeNotice(self) -> str:
+        """Consume the selection message once, independently of repainting."""
+
+        notice, self._notice = self._notice, ""
+        return notice
+
+    def Publish(self, ticket: object, view: str, lines: tuple[str, ...]) -> bool:
+        """Apply prepared rows only to the same selection, even after reselecting it."""
+
+        if ticket is not self.ticket or self._account is None or view not in _TITLES or view in ("help", "palette"):
+            return False
+        self._views[view] = tuple(lines)
+        return True
+
+    def Attach(self, ticket: object, name: str, panel: Panel) -> None:
+        """Register a local, session-scoped panel with a single-word command."""
+
+        reserved = {"back", "esc", "exit", "quit", "enter", "up", "down", "tab"}
+        if (ticket is not self.ticket or self._account is None or not re.fullmatch("[a-z]{2,16}", name)
+                or name in _TITLES or name in reserved):
+            raise ValueError("Invalid panel or expired selection")
+        self._panels[name] = panel
+
+    def Status(self, ticket: object, *, connected: bool, streaming: bool, age_seconds: int | None) -> None:
+        """Keep connectivity, delivery mode and data age independent of the brokerage environment."""
+
+        if ticket is not self.ticket:
+            return
+        if age_seconds is not None and (type(age_seconds) is not int or age_seconds < 0):
+            raise ValueError("Invalid observation age")
+        age = "unknown" if age_seconds is None else f"{age_seconds}s"
+        self._status = " | ".join(("Connected" if connected else "Disconnected",
+                                   "Streaming" if streaming else "No stream", f"Age {age}"))
+
+    def _Enabled(self, width: int, height: int) -> bool:
+        """Never enable account controls with a clipped identity banner."""
+
+        return bool(self._identity) and width >= max(60, len(self._identity)) and height >= 8
+
+    def Handle(self, key: str, width: int, height: int) -> bool:
+        """Handle submitted navigation words or adapter keys. False means leave the workspace."""
+
+        command = key.strip().lower()
+        if command in ("exit", "quit", "q"):
+            self._Reset()
+            return False
+        if not self._Enabled(width, height):
+            return True
+        target = _KEYS.get(command, command)
+        if target in _TITLES or target in self._panels:
+            if target != self.view:
+                self._stack = [*self._stack[-15:], (self.view, self.selected)]
+                self.view, self.selected = target, 0
+        elif command in ("back", "esc"):
+            if self._stack:
+                self.view, self.selected = self._stack.pop()
+        elif command == "tab":
+            self.focus = "view" if self.focus == "command" else "command"
+        elif self.view in self._panels:
+            self._panels[self.view].Handle(command)
+        elif command in ("up", "down"):
+            count = len(self._Rows())
+            self.selected = max(0, min(count - 1, self.selected + (1 if command == "down" else -1)))
+        elif command == "enter" and self.view == "palette" and self._commands:
+            self.draft = self._commands[self.selected].split()[0]
+            self.focus = "command"
+        else:
+            raise ValueError("Unknown command. Type help.")
+        return True
+
+    def _Rows(self) -> tuple[str, ...]:
+        """Provide help or rows for the current snapshot, without fetching anything."""
+
+        if self.view == "help":
+            return ("1 overview   2 depth   3 orders   4 history",
+                    "tab focus   up/down select   back return   exit quit",
+                    ": palette   enter copy command to draft", *self._panels)
+        if self.view == "palette":
+            return self._commands
+        return self._views.get(self.view, ("Unavailable",))
+
+    def Render(self, width: int, height: int) -> tuple[str, ...]:
+        """Render a bounded monochrome frame without touching focus, selection or draft."""
+
+        if width < 1 or height < 1:
+            return ()
+        if not self._Enabled(width, height):
+            return (_Fit("Disabled. Select an account or enlarge terminal.", width),)
+        title = _TITLES.get(self.view, self.view)
+        head = (self._identity, self._status, f"[{title}]   Focus {self.focus}")
+        budget = height - len(head) - 2
+        if self.view in self._panels:
+            rows = self._panels[self.view].Render(width, budget)[:budget]
+        else:
+            lines = self._Rows()
+            first = max(0, min(self.selected, len(lines) - 1) - budget + 1)
+            rows = tuple(("> " if index == self.selected else "  ") + line
+                         for index, line in enumerate(lines[first:first + budget], first))
+        return tuple(_Fit(line, width) for line in (*head, *rows, "? help   back   exit", f"Draft > {self.draft}"))
+
+
+def DemoWorkspace() -> Workspace:
+    """Build a synthetic, in-memory sandbox without reading configuration or credentials."""
+
+    workspace = Workspace()
+    account = AccountRef("DEMO", Environment.SANDBOX, "synthetic-001")
+    entry = DirectoryEntry(account, True, AccountAccess.FULL)
+    workspace.Select(AccountDirectory("DEMO", Environment.SANDBOX, (entry,), datetime.now(UTC), True, "fixture"))
+    for name, line in (("overview", "AAA  2 units  200 RUB"), ("depth", "AAA  Bid 99 RUB  Ask 101 RUB"),
+                       ("orders", "No open orders"), ("history", "AAA  BUY  2 units at 100 RUB")):
+        workspace.Publish(workspace.ticket, name, (line,))
+    return workspace
+
+
+def RunDemo() -> int:
+    """Run line mode only on an explicit terminal. Leave all terminal modes untouched."""
+
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return 2
+    workspace = DemoWorkspace()
+    print(workspace.TakeNotice())
+    try:
+        while True:
+            print(*workspace.Render(*shutil.get_terminal_size()), sep="\n")
+            print("demo> ", end="", flush=True)
+            line = sys.stdin.readline(257)
+            if not line:
+                return 0
+            if len(line) > 256 or not line.endswith("\n"):
+                print("Input too long or incomplete.")
+                return 2
+            try:
+                if not workspace.Handle(line, *shutil.get_terminal_size()):
+                    return 0
+            except ValueError:
+                print("Unavailable command. Type help.")
+    except KeyboardInterrupt:
+        return 130
