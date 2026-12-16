@@ -284,7 +284,7 @@ def ValidateSandboxLifecycleMessage(
     SandboxContract(method)
 
     if method == "CancelSandboxOrders":
-        raise ValueError("Sandbox bulk cancellation is blocked pending order integration")
+        raise ValueError("Sandbox bulk cancellation is blocked in account lifecycle messages. Use TInvest.CancelOrders")
 
     if method == "OpenSandboxAccount":
         if response:

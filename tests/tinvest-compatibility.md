@@ -8,7 +8,8 @@ The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds tw
 on 2026-12-15 and reuses Bonds for a total of 27. The
 [option adapter](../tksbrokerapi/connectors/tinvest/options.py) adds `OptionBy` and the
 [schedule adapter](../tksbrokerapi/connectors/tinvest/calendar.py) adds
-`TradingSchedules`, bringing the package total to 29. A configured rate entry, an
+`TradingSchedules`, bringing the package total to 29. [Order controls](test_sandbox_orders.py)
+add six live and sandbox routes for a total of 35. A configured rate entry, an
 example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -70,6 +71,12 @@ No live or sandbox requests are required for this review.
 | [OperationsService/GetPositions](https://developer.tbank.ru/invest/api/operations-service-get-positions) | Partial | `accountId` → `money`, `blocked`, `securities`, `limitsLoadingInProgress`. Guard reservations and incomplete snapshots [#180]. |
 | [OperationsService/GetWithdrawLimits](https://developer.tbank.ru/invest/api/operations-service-get-withdraw-limits) | Matched | `accountId` → `money`, `blocked`, `blockedGuarantee` by currency. |
 | [OperationsService/GetOperations](https://developer.tbank.ru/invest/api/operations-service-get-operations) | Deprecated | `accountId`, `from`, `to` → `operations[]`. Migrate Deals to [GetOperationsByCursor](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor) with `items`, `hasNext`, `nextCursor` and replay checks [#180]. |
+| [OrdersService/PostOrderAsync](https://developer.tbank.ru/invest/api/orders-service-post-order-async) | Partial | Submit once, then check state by the original UUID. |
+| [OrdersService/CancelOrders](https://developer.tbank.ru/invest/api/orders-service-cancel-orders) | Partial | Send exact IDs once and check each state, including on an uncertain receipt. |
+| [SandboxService/GetSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-orders) | Partial | Preflight the regular order ID set, direction and instruments. |
+| [SandboxService/GetSandboxOrderState](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-order-state) | Partial | Recover by request or exchange ID. Require consistent lots and status. |
+| [SandboxService/PostSandboxOrderAsync](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order-async) | Partial | Submit once with a UUID. A trade intent is not a fill. |
+| [SandboxService/CancelSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-orders) | Partial | One native batch, up to ten exact regular IDs. Check each resulting state. |
 | [OrdersService/PostOrder](https://developer.tbank.ru/invest/api/orders-service-post-order) | Blocked | `instrumentId`, `accountId`, lot `quantity`, BUY/SELL `direction`, MARKET/LIMIT `orderType`, UUID `orderId`, limit `price` → exchange `orderId`, `executionReportStatus`, `lotsExecuted`. Guard price units and precision [#179], ambiguous fills [#174]. |
 | [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
@@ -96,7 +103,7 @@ every provider method, message types, public Python and CLI coverage, selected
 host, permissions, side effects, retry policy, owner and offline test. The [1.55 contract artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
 (`ru.tinkoff.piapi:java-sdk-grpc-contract:1.55`) includes all 21 signatures.
 Its `sandbox.proto` SHA-256 is `533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3`.
-Native `CancelSandboxOrders` remains blocked pending the order integration in
+The shared order controls implement scoped `CancelSandboxOrders` for
 [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).
 
 ## Bond observations
@@ -176,7 +183,46 @@ operation pages [#180] in the [connector suite](test_TInvestREST.py) and [#173].
 The [provider warns](https://developer.tbank.ru/invest/services/operations/operations_problems)
 that operation IDs may change. The legacy method cannot be replaced by a URL edit.
 Release 1.55 adds optional client information, stop retention on position close and
-bulk cancellation. These are outside this client subset.
+bulk cancellation. The first two remain outside this subset.
+
+## Shared order controls
+
+Use `TInvest(sandbox=..., accountId=...)` with an explicit ID. Each control
+requests fresh account evidence. Both write operations require full access and
+a fresh canonical UUID. Persist that UUID before sending. Never submit again
+after a timeout. Reconcile with `ReconcileOrder(order_id, id_type="request")`
+or supply an exchange ID with `id_type="exchange"`.
+
+- `PostOrderAsync` takes a request UUID, Buy or Sell, a FIGI or UID, lots and
+  an optional Decimal limit in settlement currency per instrument. It does
+  no tick rounding. The [asynchronous acknowledgement](https://developer.tbank.ru/invest/services/orders/async)
+  is separate from the observed order state. Only the latter establishes fills.
+- `CancelOrders` takes a fresh cancellation UUID, Buy or Sell, and an exact
+  tuple of one to ten regular order IDs in one namespace. Optional instrument
+  selectors (up to ten FIGIs or UIDs) must match the selected instruments.
+  The client checks instruments locally because the provider leaves the
+  combination of filter arrays unspecified. The native request sends only
+  the verified order ID array and direction. No account-wide, instrument-only
+  or stop cancellation is available through this command.
+- Each result keeps the acknowledgement separate from observed states in
+  input order. Missing or conflicting states remain unresolved. Check executed
+  lots even on cancelled orders. A late fill can change the position.
+- Existing `Trade`, `Order`, listing and single cancellation commands retain
+  their shared routes. Native replacement stays unavailable in both modes
+  until [#109](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/109)
+  and [#236](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/236)
+  establish DAY eligibility, final-fill accounting and stale-state guards.
+  No implicit cancel and repost.
+
+Use `tksbrokerapi orders --help` for the shared CLI. The following syntax
+uses placeholders. The submit and cancel commands change sandbox orders.
+Omitting `--sandbox` selects live mode. Use `state` for read-only recovery.
+
+```text
+tksbrokerapi orders --sandbox --account-id ID submit UUID Buy FIGI 1 --limit PRICE
+tksbrokerapi orders --sandbox --account-id ID state request UUID
+tksbrokerapi orders --sandbox --account-id ID cancel NEW_UUID Buy exchange ID1 ID2
+```
 
 ## Updating this review
 
