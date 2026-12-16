@@ -73,10 +73,14 @@ def _Freeze(value: object) -> JSONValue:
 
 
 def _Scope(config: SessionConfig, route: str) -> EvidenceScope:
+    """Record the exact account, route and observation time for one read."""
+
     return EvidenceScope(config.account, route, datetime.now(UTC))
 
 
 def _URL(config: SessionConfig, route: str) -> str:
+    """Build one provider REST URL from the immutable session endpoint."""
+
     return f"{config.endpoint.rstrip('/')}{_PREFIX}{route}"
 
 
@@ -181,6 +185,8 @@ class OperationsRequest:
     instrument_id: str | None = None
 
     def __post_init__(self) -> None:
+        """Require an increasing aware interval and valid provider filters."""
+
         for value in (self.from_time, self.to_time):
             if not isinstance(value, datetime) or value.utcoffset() is None:
                 raise ValueError("operation interval requires timezone-aware datetimes")
@@ -207,6 +213,8 @@ class CursorRequest:
     max_pages: int = 100
 
     def __post_init__(self) -> None:
+        """Require a typed interval and bounded positive page controls."""
+
         if not isinstance(self.interval, OperationsRequest):
             raise TypeError("cursor query requires an operations interval")
         OperationsRequest.__post_init__(self.interval)
@@ -228,10 +236,14 @@ class WithdrawalLimits:
 
 @dataclass(frozen=True, slots=True)
 class MaxLotsRequest:
+    """Request provider lot ceilings for one instrument and optional price."""
+
     instrument_id: str
     price: Quotation | None = None
 
     def __post_init__(self) -> None:
+        """Require an unpadded instrument ID and an optional positive price."""
+
         if (
             not isinstance(self.instrument_id, str)
             or not self.instrument_id
@@ -260,6 +272,8 @@ class MaxLots:
 
 
 def ReadPositions(config: SessionConfig, post: Post) -> Evidence[PositionsSnapshot]:
+    """Read exact cash and signed instrument balances for the bound account."""
+
     route = _ROUTES["positions"][config.account.environment]
     payload = _Record(
         config,
@@ -277,6 +291,8 @@ def ReadPositions(config: SessionConfig, post: Post) -> Evidence[PositionsSnapsh
         )
 
     def Holdings(field: str) -> tuple[PositionBalance, ...]:
+        """Decode one identity-unique provider position collection."""
+
         values = payload.get(field, [])
         if not isinstance(values, list):
             raise TypeError(f"T-Invest {field} must be a list")
@@ -310,6 +326,8 @@ def ReadPositions(config: SessionConfig, post: Post) -> Evidence[PositionsSnapsh
 
 
 def _Interval(request: OperationsRequest, *, cursor: bool) -> dict[str, object]:
+    """Encode a validated UTC operation interval for either provider method."""
+
     OperationsRequest.__post_init__(request)
     body: dict[str, object] = {
         "from": request.from_time.astimezone(UTC).isoformat().replace("+00:00", "Z"),
@@ -324,6 +342,8 @@ def _Interval(request: OperationsRequest, *, cursor: bool) -> dict[str, object]:
 def _OperationItem(
     config: SessionConfig, value: object
 ) -> tuple[str, Mapping[str, JSONValue]]:
+    """Validate and freeze one account-scoped operation with an identity."""
+
     row = _Record(config, value, required_scope="brokerAccountId")
     identity = _Text(row, "id")
     if identity is None:
@@ -336,6 +356,8 @@ def _OperationItem(
 def ReadOperations(
     config: SessionConfig, request: OperationsRequest, post: Post
 ) -> OperationHistory:
+    """Read one complete legacy range response without duplicate identities."""
+
     route = _ROUTES["operations"][config.account.environment]
     body = {"accountId": config.account.account_id, **_Interval(request, cursor=False)}
     payload = _Record(config, post(_URL(config, route), body))
@@ -356,6 +378,8 @@ def ReadOperations(
 def ReadOperationsByCursor(
     config: SessionConfig, request: CursorRequest, post: Post
 ) -> OperationHistory:
+    """Read bounded cursor pages and deduplicate only identical overlaps."""
+
     CursorRequest.__post_init__(request)
     route = _ROUTES["cursor"][config.account.environment]
     base = {
@@ -406,6 +430,8 @@ def ReadOperationsByCursor(
 
 
 def ReadWithdrawLimits(config: SessionConfig, post: Post) -> WithdrawalLimits:
+    """Read exact nonnegative available and reserved currency balances."""
+
     route = _ROUTES["withdraw"][config.account.environment]
     payload = _Record(
         config, post(_URL(config, route), {"accountId": config.account.account_id})
@@ -419,6 +445,8 @@ def ReadWithdrawLimits(config: SessionConfig, post: Post) -> WithdrawalLimits:
 
 
 def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> MaxLots:
+    """Read distinct regular and margin lot ceilings without placing an order."""
+
     MaxLotsRequest.__post_init__(request)
     route = _ROUTES["max_lots"][config.account.environment]
     body: dict[str, object] = {
