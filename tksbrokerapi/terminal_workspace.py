@@ -180,11 +180,13 @@ class Workspace:
         self._source = source
         self._cleanup.callback(source.Close)
         identifier = directory.entries[0].account.account_id
-        suffix = identifier[-3:] if len(identifier) > 3 and identifier.isascii() and identifier.isalnum() else ""
-        self._identity = f"T-Invest | LIVE | READ ONLY | ***{suffix}"
-        self._notice = "Only account verified.  Up/Down select   Enter order book   monitor quotes"
+        suffix = identifier[-3:] if len(identifier) > 3 and identifier[-3:].isascii() and identifier[-3:].isalnum() else ""
+        self._identity = f"T-Invest | LIVE | READ ONLY | ***{suffix} | Acct 1 | token read-only"
+        self._notice = "Configured account verified.   7 Account   F1 Help"
 
-    def BindProfile(self, directory: AccountDirectory, source: LiveViews, mode: str) -> None:
+    def BindProfile(
+        self, directory: AccountDirectory, source: LiveViews, mode: str, *, auto_selected: bool = False,
+    ) -> None:
         """Keep sandbox and live trading distinct from the original read-only entry."""
 
         if mode == "readonly":
@@ -198,10 +200,11 @@ class Workspace:
         self._source = source
         self._cleanup.callback(source.Close)
         account = directory.entries[0].account.account_id
-        suffix = account[-3:] if len(account) > 3 and account[-3:].isalnum() else ""
+        suffix = account[-3:] if len(account) > 3 and account[-3:].isascii() and account[-3:].isalnum() else ""
         name = "SANDBOX | VIRTUAL" if mode == "sandbox" else "LIVE | REAL ORDERS"
-        self._identity = f"T-Invest | {name} | ***{suffix}"
-        self._notice = "Each submission requires a separate review and confirmation."
+        self._identity = f"T-Invest | {name} | ***{suffix} | Acct 1 | token full"
+        selection = "Auto-selected sandbox." if mode == "sandbox" and auto_selected else "Configured account verified."
+        self._notice = selection + " Confirm each order separately."
 
     def Accepts(self, command: str) -> bool:
         """Limit dynamic commands to known verbs and reject controls."""

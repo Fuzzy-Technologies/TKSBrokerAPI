@@ -1,8 +1,12 @@
 """Check the same read-only frame with and without SGR decoration."""
 
 import re
+from datetime import UTC, datetime
 from unittest.mock import Mock
 
+from tksbrokerapi.account_discovery import AccountAccess, AccountDirectory, DirectoryEntry
+from tksbrokerapi.connectors.contract import AccountRef, Environment
+from tksbrokerapi.terminal_editor import Editor
 from tksbrokerapi.terminal_layout import HelpLimit, Layout
 from tksbrokerapi.terminal_workspace import DemoWorkspace, Workspace
 
@@ -21,6 +25,36 @@ def test_Layout() -> None:
         assert all(label in screen for label in ("TKSBrokerAPI", "SANDBOX", "***001", "READ ONLY", "AAA", "F1"))
         assert row == height - 1 and plain[row][column] == "t"
     assert "Auto-selected" in ui.TakeNotice()
+
+
+def test_profile_scope() -> None:
+    """Keep the effective mode and grant separate during navigation without repeating discovery."""
+
+    for mode, environment, grant, label in (
+        ("readonly", Environment.LIVE, AccountAccess.READ_ONLY, "READ ONLY"),
+        ("sandbox", Environment.SANDBOX, AccountAccess.FULL, "VIRTUAL"),
+        ("live", Environment.LIVE, AccountAccess.FULL, "REAL ORDERS"),
+    ):
+        entry = DirectoryEntry(AccountRef("T-Invest", environment, "fictional-321"), True, grant)
+        directory = AccountDirectory("T-Invest", environment, (entry,), datetime.now(UTC), True, "fixture")
+        source = Mock(spec=["Frame", "Handle", "Commands", "Leave", "Close"])
+        source.Frame.return_value = ("current", ("ABC",))
+        source.Commands.return_value = ()
+        source.Handle.return_value = None
+        ui = Workspace()
+        ui.BindProfile(directory, source, mode, auto_selected=mode == "sandbox")
+        editor = Editor(ui)
+        assert ("Auto-selected" if mode == "sandbox" else "Configured") in editor.message
+        assert not ui.TakeNotice()
+        for key in ("tab", "help", "escape"):
+            editor.Key(key, 80, 24)
+            assert not editor.message
+            for width in (64, 80, 120):
+                frame = "\n".join(Layout(ui, width, 24, "", 0, color=False)[0])
+                for item in ("T-Invest", environment.name, label, "***321", "Acct 1", "token " + grant.value.replace("_", "-")):
+                    assert item in frame
+                assert "fictional" not in frame
+        ui.Close()
 
 
 def test_LayoutClipping() -> None:
