@@ -3,10 +3,10 @@
 [Run the offline example](examples/portfolio_exits.py) from a checkout with the package installed.
 
 ```bash
-python docs/examples/portfolio_exits.py
+python docs/examples/portfolio_exits.py --en
 ```
 
-The example replaces the transport before opening the sandbox facade. It needs no credentials or network. The output is `scenario 50 500 495`. Five lots of ten shares use 50 of the 80 observed units. The supplied broker P&L is 500 RUB. At an assumed 110 RUB per share, proceeds after a 3 RUB fee are 5,497 RUB. Subtract the allocated purchase cost of 5,000 RUB and its 2 RUB fee to obtain 495 RUB before tax.
+The example replaces the transport before opening the sandbox facade. It needs no credentials or network. Without a language flag the compact output is `scenario 50 500 495`. Five lots of ten shares use 50 of the 80 observed units. The supplied broker P&L is 500 RUB. At an assumed 110 RUB per share, proceeds after a 3 RUB fee are 5,497 RUB. Subtract the allocated purchase cost of 5,000 RUB and its 2 RUB fee to obtain 495 RUB before tax.
 
 ## Contracts
 
@@ -37,15 +37,27 @@ order-wide accrual separately. Project the retained result again offline
 with `exits.Project()`. A fresh `plan.Estimate(snapshot)` uses only the
 original plan and snapshot, without copying a prior preview into a new scenario.
 
+## Reproduce the read counts
+
+```bash
+python -m pytest -q --disable-socket tests/test_exit_preview.py -k ExitReadTrace
+```
+
+The test prints `ExitReadTrace` with the ordered calls, elapsed nanoseconds and peak
+additional Python allocations in bytes. It uses 200 synthetic holdings, selects two
+instruments and repeats one selection. Compare default holdings, estimates without
+fees, opt-in previews and two offline projections. Timing and allocation figures vary
+with the runner. Only request counts, selection and financial results are assertions.
+
 ## Пример на русском
 
 В установленной рабочей копии запусти тот же [пример с тестовым транспортом](examples/portfolio_exits.py).
 
 ```bash
-python docs/examples/portfolio_exits.py
+python docs/examples/portfolio_exits.py --ru
 ```
 
-В портфеле 80 акций. Для расчёта выбраны 5 лотов по 10 акций с условной ценой 110 ₽ за штуку. Строка `scenario 50 500 495` показывает объём в штуках, переданный результат брокера 500 ₽ и отдельную оценку до налогов 495 ₽. В ней учтены обе комиссии, 2 ₽ за покупку и 3 ₽ за продажу.
+В портфеле 80 акций. Для расчёта выбраны 5 лотов по 10 акций с условной ценой 110 ₽ за штуку. Без языкового флага строка `scenario 50 500 495` показывает объём в штуках, переданный результат брокера 500 ₽ и отдельную оценку до налогов 495 ₽. В ней учтены обе комиссии, 2 ₽ за покупку и 3 ₽ за продажу.
 
 Метод `trader.EstimateExits(plan)` читает портфель один раз. Чтобы проверить другую цену, передай новый план в `new_plan.Estimate(exits.snapshot)`. Сеть для повторного расчёта не нужна. Поле `row.reasons` объясняет, почему результат или отдельный показатель недоступен. Цена сценария не гарантирует исполнение.
 

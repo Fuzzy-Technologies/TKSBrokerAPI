@@ -1,0 +1,716 @@
+"""Public bond table, calendar and CLI regression tests using the dated #370 exercise.
+
+The purchase amounts stand in for clean market quotes on the chosen settlement
+date. Coupon sequence numbers are synthetic and record dates are unavailable.
+"""
+
+import json
+import sys
+from copy import deepcopy
+from datetime import date
+from decimal import Decimal, ROUND_DOWN, localcontext
+from functools import partial
+from itertools import pairwise
+from unittest.mock import Mock, call
+
+import pytest
+from openpyxl import load_workbook
+
+from tksbrokerapi import TKSBrokerAPI
+
+_SETTLEMENT = date(2026, 12, 15)
+_SHORT = "BBG002PD3452"
+_LONG = "BBG00R0Z4YW8"
+
+
+def _Quote(value):
+    """Encode the positive decimal test inputs as REST quotations."""
+
+    amount = Decimal(value)
+
+    return {"units": str(int(amount)), "nano": int(amount % 1 * 10**9)}
+
+
+def _Bond(figi, ticker, isin, price, accrued, coupon, dates):
+    """Prepare a listing and the two independent API replies for a single OFZ."""
+
+    stamps = [day + "T00:00:00Z" for day in dates]
+    listing = {
+        "type": "Bonds", "name": ticker, "ticker": ticker, "figi": figi, "isin": isin, "lot": 1,
+        "currency": "rub", "nominal": {"currency": "rub", **_Quote("1000")},
+        "aciValue": {"currency": "rub", **_Quote(accrued)}, "maturityDate": stamps[-1],
+        "riskLevel": "RISK_LEVEL_LOW", "ratings": [], "couponQuantityPerYear": 2,
+        "floatingCouponFlag": False, "indexedNominalFlag": False, "amortizationFlag": False, "perpetualFlag": False,
+    }
+    events = [
+        {
+            "figi": figi, "couponNumber": str(number), "couponPeriod": 182, "couponType": "COUPON_TYPE_CONSTANT",
+            "couponStartDate": start, "couponEndDate": end, "couponDate": end,
+            "payOneBond": {"currency": "rub", **_Quote(coupon)},
+        }
+        for number, (start, end) in enumerate(pairwise(stamps), 1)
+    ]
+
+    return {
+        "listing": listing,
+        "GetOrderBook": {"figi": figi, "lastPrice": _Quote(price), "bids": [], "asks": []},
+        "GetBondCoupons": {"events": events},
+    }
+
+
+@pytest.fixture
+def bond_api():
+    """Exercise the real request and report paths with no initialization, credentials or network."""
+
+    responses = {
+        _SHORT: _Bond(_SHORT, "SU26207RMFS9", "RU000A0JS3W6", "99.220", "29.48", "40.64",
+                      ["2026-08-05", "2027-02-03"]),
+        _LONG: _Bond(_LONG, "SU26232RMFS7", "RU000A1014N4", "94.277", "11.34", "29.92",
+                     ["2026-10-07", "2027-04-07", "2027-10-06"]),
+    }
+    broker = object.__new__(TKSBrokerAPI.TinkoffBrokerServer)
+    broker.figi = broker.ticker = ""
+    broker.moreDebug = False
+    broker.depth = 1
+    broker.server = "https://example.invalid"
+
+    def Respond(url, reqType):
+        """Route each POST by its requested identifier without copying the response."""
+
+        assert reqType == "POST", "Bond collection must use REST POST requests"
+        figi = json.loads(broker.body)["instrumentId"]
+
+        return responses[figi][url.rsplit("/", 1)[-1]]
+
+    broker.SendAPIRequest = Mock(side_effect=Respond)
+    broker.GetUniqueFIGIs = Mock(side_effect=lambda instruments: list(dict.fromkeys(instruments)))
+    broker.SearchByFIGI = Mock(side_effect=lambda **kwargs: responses[broker.figi]["listing"])
+
+    return broker, responses
+
+
+def test_ExtendedOfzBatchAndCalendar(bond_api):
+    """Check exact per-bond values in the indexed table and reuse the priced schedule offline."""
+
+    broker, responses = bond_api
+    original = deepcopy(responses)
+    table = broker.ExtendBondsData([_SHORT, _LONG, _SHORT], False, settlement=_SETTLEMENT, assume_entitled=True)
+    assert len(table) == 2, "Repeated identifiers must not duplicate rows"
+    assert {"currentYield", "couponsYield"}.isdisjoint(table.columns), "Ambiguous ratios must be opt-in"
+
+    for ticker, clean, dirty, days, maturity, expected in (
+        ("SU26207RMFS9", "992.20", "1021.68", 50, 50, "14.3655045950"),
+        ("SU26232RMFS7", "942.77", "954.11", 113, 295, "14.1580453087"),
+    ):
+        row = table.loc[ticker]
+        assert row["riskLevel"] == "RISK_LEVEL_LOW" and row["ratings"] == [], "Raw risk or absent ratings changed"
+        assert row["clean_price"] == Decimal(clean) and row["dirty_price"] == Decimal(dirty), "Price units crossed"
+        assert row["days_to_next_coupon"] == days, "First future payment shifted"
+        assert row["days_to_maturity"] == row["daysToMaturity"] == maturity, "Settlement basis changed"
+        assert row["yield_to_maturity_pct_status"] == "available", "Complete fixed schedule should be priceable"
+        assert abs(row["yield_to_maturity_pct"] - Decimal(expected)) <= Decimal("1e-8"), "OFZ yield drifted"
+        assert abs(row["repricing_error"]) <= Decimal("1e-8"), "OFZ repricing exceeded the RUB tolerance"
+        assert row["coupon_rate_pct_reason"] == "unknown_contractual_rate", "Coupon cash cannot prove a rate"
+
+    calendar = broker.CreateBondsCalendar(table)
+    assert calendar["payOneBond"].tolist() == [Decimal("40.64"), Decimal("29.92"), Decimal("29.92")], "Coupons changed"
+    assert responses == original, "Enrichment mutated the raw catalog, quotes or events"
+    assert broker.SearchByFIGI.call_args_list == [call(requestPrice=False)] * 2, "Unexpected display-price lookup"
+    assert broker.SendAPIRequest.call_count == 4, "Expected one book and one coupon request per distinct bond"
+
+
+def test_RawQuotePrecisionAndLotSize(bond_api):
+    """Guard against routing the valuation through display rounding or multiplying by lot size."""
+
+    broker, responses = bond_api
+    responses[_SHORT]["listing"]["lot"] = 10
+    responses[_SHORT]["GetOrderBook"]["lastPrice"] = _Quote("99.220123457")
+    row = broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT).iloc[0]
+    assert row["clean_price"] == Decimal("992.20123457"), "Wire precision lost or lot size applied"
+    assert row["dirty_price"] == Decimal("1021.68123457"), "Accrual must be added once per bond"
+    assert row["yield_to_maturity_pct_reason"] == "unconfirmed_entitlement", "Unverified entitlement must be explicit"
+
+
+def test_PublicBondProjectionExcludesScopedFields(bond_api, tmp_path):
+    """Keep client terms, provider extensions and stale calculated fields out of unscoped exports."""
+
+    broker, responses = bond_api
+    listing = responses[_SHORT]["listing"]
+    listing.update(
+        requiredTests=["private-test"], dlongClient=_Quote("0.4"), dshortClient=_Quote("0.45"),
+        extension={"note": "private-extension"}, currentYield=70, couponsYield=80,
+        ratings=[{"agencyName": "Agency", "ratingLevel": "A", "isUnderWatch": False, "extension": "private-note"}],
+        issueSize="9007199254740993", placementPrice={"currency": "usd", **_Quote("971")},
+        klong=_Quote("2"), kshort=_Quote("1"), dlong=_Quote("0.49"),
+    )
+    original = deepcopy(responses)
+    broker.bondsXLSXFile = str(tmp_path / "public.xlsx")
+    table = broker.ExtendBondsData(_SHORT, xlsx=True, settlement=_SETTLEMENT, assume_entitled=True)
+    excluded = {"requiredTests", "dlongClient", "dshortClient", "extension", "currentYield", "couponsYield"}
+    assert excluded.isdisjoint(table.columns), "Scoped or stale fields escaped into the public table"
+    row = table.iloc[0]
+    assert row["ratings"] == [
+        {"agencyName": "Agency", "ratingLevel": "A", "isUnderWatch": False},
+    ], "The public agency observation changed or retained scoped extensions"
+    assert row["issueSize"] == 9007199254740993, "The catalogue count passed through a float"
+    assert row["placement_currency"] == "usd" and row["nominalCurrency"] == "rub", "Money currencies were conflated"
+    assert row["klong"] is row["kshort"] is None, "A client risk class escaped into the public table"
+    assert row["client_terms_reason"] == "requires_scoped_snapshot", "Redacted client data needs a reason"
+    assert row["dlong"] == 0.49, "Standard margin terms were scaled or discarded"
+    assert row["clean_price"] == Decimal("992.20"), "Placement terms displaced the current mark"
+    row["ratings"][0]["agencyName"] = "Changed locally"
+    assert responses == original, "Editing a table row modified cached broker evidence"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True, read_only=True)
+
+    try:
+        headers, values = workbook["Extended bonds data"].values
+        exported = dict(zip(headers, values, strict=True))
+        assert excluded.isdisjoint(headers), "The workbook exported unscoped client or stale columns"
+        assert "private-" not in str(values), "An extension leaked into a nested spreadsheet cell"
+        assert exported["klong"] is exported["kshort"] is None, "A client coefficient escaped into the workbook"
+        assert exported["issueSize"] == "9007199254740993", "Excel altered an int64 count"
+
+    finally:
+        workbook.close()
+
+
+def test_CouponKeepsItsOwnCurrencyAndMalformedFlagsStayUnknown(bond_api, tmp_path):
+    """The coupon has independent units even when missing nominal and accrual prevent a valuation."""
+
+    broker, responses = bond_api
+    listing = responses[_SHORT]["listing"]
+    listing.update(
+        nominal=None, aciValue=None, currency="usd", buyAvailableFlag="false", sellAvailableFlag=0,
+        apiTradeAvailableFlag=True, liquidityFlag=1, otcFlag="true", ratings=[{"isUnderWatch": "false"}],
+    )
+    broker.bondsXLSXFile = str(tmp_path / "coupon.xlsx")
+    row = broker.ExtendBondsData(_SHORT, xlsx=True, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert row["next_coupon_amount"] == Decimal("40.64"), "Independent known coupon disappeared"
+    assert row["next_coupon_currency"] == "rub" and row["currency"] == "usd", "Coupon inherited settlement units"
+    assert row["ratings"] == [{"isUnderWatch": None}], "A malformed watch flag implied an agency observation"
+    assert row["apiTradeAvailableFlag"] is True, "Known availability became unknown"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True, read_only=True)
+
+    try:
+        headers, values = workbook["Extended bonds data"].values
+        exported = dict(zip(headers, values, strict=True))
+        assert exported["next_coupon_currency"] == "rub", "Coupon units disappeared in the workbook"
+
+        for field in ("buyAvailableFlag", "sellAvailableFlag", "liquidityFlag", "otcFlag"):
+            assert row[field] is exported[field] is None, f"Malformed {field} became a permission or restriction"
+
+    finally:
+        workbook.close()
+
+
+def test_PartialBatchKeepsIndependentObservations(bond_api):
+    """A missing schedule and a missing price should leave different metrics usable."""
+
+    broker, responses = bond_api
+    responses[_SHORT]["GetBondCoupons"]["events"] = []
+    del responses[_LONG]["GetOrderBook"]["lastPrice"]
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    short, long = table.loc["SU26207RMFS9"], table.loc["SU26232RMFS7"]
+    assert table["yield_to_maturity_pct"].isna().all(), "Missing cash flows or prices cannot produce YTM"
+    assert (table["yield_to_maturity_pct_status"] == "unavailable").all(), "Missing YTM lost its status"
+    assert short["yield_to_maturity_pct_reason"] == "missing_coupon_schedule", "Empty events imply unknown coupons"
+    assert short["clean_price"] == Decimal("992.20"), "Independent clean quote lost"
+    assert long["yield_to_maturity_pct_reason"] == "missing_quote", "Absent last price became a zero"
+    assert long["next_coupon_amount"] == Decimal("29.92"), "A missing quote should preserve the coupon"
+
+
+@pytest.mark.parametrize(("terms", "reason"), [
+    ({"amortizationFlag": True}, "amortizing"),
+    ({"callDate": "2027-01-15T00:00:00Z"}, "unresolved_option"),
+    ({"perpetualFlag": True}, "perpetual"),
+    ({"indexedNominalFlag": None}, "unconfirmed_bond_terms"),
+    ({"floatingCouponFlag": True}, "uncertain_flows"),
+    ({"aciValue": {"currency": "usd", **_Quote("29.48")}}, "currency_mismatch"),
+])
+def test_BrokerTermsRestrictYield(bond_api, terms, reason):
+    """A fixed-looking calendar cannot override uncertain terms or incompatible currencies."""
+
+    broker, responses = bond_api
+    responses[_SHORT]["listing"].update(terms)
+    row = broker.ExtendBondsData([_SHORT], settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert row["yield_to_maturity_pct"] is None, "Unsupported issue received a bullet yield"
+    assert row["yield_to_maturity_pct_reason"] == reason, "Broker terms failed to reach the valuation"
+    assert row["clean_price"] == Decimal("992.20"), "Independent clean price was dropped"
+
+
+def test_LegacyEstimatesRequireOptIn(bond_api):
+    """Freeze the old coupon-only formula separately from dated principal-inclusive YTM."""
+
+    broker, _ = bond_api
+
+    with pytest.warns(DeprecationWarning):
+        row = broker.ExtendBondsData([_SHORT], settlement=_SETTLEMENT, assume_entitled=True, legacy_estimates=True).iloc[0]
+
+    assert row["legacy_estimates"], "Legacy columns require an explicit marker"
+    assert row["couponsYield"] == pytest.approx(36500 * 40.64 / 1000 / 182), "Old coupon ratio was repurposed"
+    assert row["currentYield"] == pytest.approx(36500 * (40.64 - 29.48) / 992.20 / 50), "Old estimate changed"
+    assert abs(row["yield_to_maturity_pct"] - Decimal("14.3655045950")) <= Decimal("1e-8"), "Opt-in changed YTM"
+
+
+@pytest.mark.parametrize(("amount", "expected"), [
+    ("0", 0.0), ("-0.12345678901234567", -0.123456789012346), ("1E+320", "1E+320"),
+    ("1E-320", "1E-320"), ("NaN", None), ("Infinity", None),
+])
+def test_BondExcelRange(amount: str, expected: float | str | None) -> None:
+    """Keep negative yields, true zeros, non-finite and unrepresentable amounts distinct."""
+
+    with localcontext(rounding=ROUND_DOWN):
+        result = TKSBrokerAPI._BondExcelValue("yield_to_maturity_pct", Decimal(amount))
+    assert type(result) is type(expected) and result == expected, "Workbook conversion changed the metric"
+
+
+def test_BondWorkbookNumericCells(bond_api, tmp_path):
+    """Make Excel sorting and arithmetic independent of pandas Decimal conversion."""
+
+    broker, responses = bond_api
+    broker.bondsXLSXFile = str(tmp_path / "typed.xlsx")
+    responses[_SHORT]["listing"].update(issueSize="9007199254740993", issueSizePlan="1500")
+    frame = broker.ExtendBondsData([_SHORT, _LONG], xlsx=True, settlement=_SETTLEMENT, assume_entitled=True)
+    reference = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    assert frame.drop(columns="actualDateTime").equals(reference.drop(columns="actualDateTime")), "Export changed Python values"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True)
+
+    try:
+        sheet = workbook["Extended bonds data"]
+        columns = {cell.value: cell.column for cell in sheet[1]}
+        large = sheet.cell(2, columns["issueSize"])
+        planned = sheet.cell(2, columns["issueSizePlan"])
+        assert large.data_type == "s" and large.value == "9007199254740993", "Issue size lost digits"
+        assert planned.data_type == "n" and planned.value == 1500, "Small issue size became text"
+
+        for i, (_, row) in enumerate(frame.iterrows(), start=2):
+            for name in ("clean_price", "yield_to_maturity_pct"):
+                value = row[name]
+                cell = sheet.cell(i, columns[name])
+                assert isinstance(value, Decimal), f"Python lost Decimal precision for {name}"
+                assert cell.data_type == "n", f"Excel cannot calculate with text in {name}"
+                assert cell.value == float(format(value, ".15g")), f"Wrong precision for {name}"
+
+    finally:
+        workbook.close()
+
+
+def test_BondCalendarWorkbookNumericCells(bond_api, tmp_path):
+    """Keep the separate calendar workbook numeric while preserving missing and exact SDK values."""
+
+    broker, responses = bond_api
+    broker.calendarFile = str(tmp_path / "calendar.md")
+    del responses[_LONG]["GetBondCoupons"]["events"][0]["payOneBond"]
+    frame = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    calendar = broker.CreateBondsCalendar(frame, xlsx=True)
+    amounts = calendar["payOneBond"]
+    assert amounts.isna().tolist() == [False, True, False], "Missing coupon changed"
+    assert amounts.dropna().tolist() == [Decimal("40.64"), Decimal("29.92")], "Calendar changed cash"
+
+    workbook = load_workbook(tmp_path / "calendar.xlsx", data_only=True)
+
+    try:
+        sheet = workbook["Bond payments calendar"]
+        column = next(cell.column for cell in sheet[1] if cell.value == "Value")
+        for index, expected in ((2, 40.64), (4, 29.92)):
+            cell = sheet.cell(index, column)
+            assert cell.data_type == "n" and cell.value == expected, "Coupon cannot be used in Excel calculations"
+
+        assert sheet.cell(3, column).value is None, "Missing coupon became a payment"
+
+    finally:
+        workbook.close()
+
+
+def test_BondCliExportsUnavailableReason(bond_api, monkeypatch, tmp_path):
+    """Pass the original CLI alias through the facade and verify the actual workbook."""
+
+    broker, _ = bond_api
+    broker.ExtendBondsData = partial(broker.ExtendBondsData, settlement=_SETTLEMENT)
+    path = tmp_path / "bonds.xlsx"
+    monkeypatch.setattr(TKSBrokerAPI, "TinkoffBrokerServer", Mock(return_value=broker))
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "-b", _SHORT, "--output", str(path)])
+
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+
+    assert result.value.code == 0, "CLI export failed"
+    workbook = load_workbook(path, data_only=True, read_only=True)
+
+    try:
+        headers, values = workbook["Extended bonds data"].values
+        row = dict(zip(headers, values, strict=True))
+        assert row["ticker"] == "SU26207RMFS9", "The requested bond is missing"
+        assert "currentYield" not in row and "couponsYield" not in row, "XLSX must omit legacy ratios by default"
+        assert row["yield_to_maturity_pct"] is None, "An unavailable yield must export as a blank cell"
+        assert row["yield_to_maturity_pct_reason"] == "unconfirmed_entitlement", "XLSX lost the unavailable reason"
+
+    finally:
+        workbook.close()
+
+
+def _InstrumentCard(bond_api):
+    """Render a supplied card with independently recorded listing and market evidence."""
+
+    broker, responses = bond_api
+    broker.infoFile = broker.calendarFile = None
+    broker._CollectBond = partial(broker._CollectBond, settlement=_SETTLEMENT, assume_entitled=True)
+    broker.RequestTradingStatus = Mock(return_value={
+        "limitOrderAvailableFlag": True, "marketOrderAvailableFlag": True, "apiTradeAvailableFlag": True,
+    })
+    instrument = {
+        **responses[_SHORT]["listing"], "realExchange": "REAL_EXCHANGE_MOEX", "exchange": "MOEX",
+        "tradingStatus": "SECURITY_TRADING_STATUS_NORMAL_TRADING", "buyAvailableFlag": True,
+        "sellAvailableFlag": True, "shortEnabledFlag": False, "issueSize": "100", "issueSizePlan": "100",
+        "currentPrice": {
+            "buy": [], "sell": [], "lastPrice": 99.22, "closePrice": None, "limitDown": None, "limitUp": None, "changes": 0,
+        },
+    }
+
+    return broker, instrument
+
+
+def test_CardUsesOneSuppliedPrincipalAndAccrual(bond_api):
+    """A later catalogue revision cannot silently replace the terms shown in a supplied card."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(nominal={"currency": "rub", **_Quote("700")}, aciValue={"currency": "rub", **_Quote("0")})
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    expected = 100 * ((Decimal("740.64") / Decimal("694.54")) ** (Decimal(365) / 50) - 1)
+    assert "694.54 rub" in text and f"{expected:.4f}%" in text, "Cash conversion and YTM used different terms"
+    assert broker.SendAPIRequest.call_count == 2, "A supplied listing needs only the price and coupons"
+    broker.SearchByFIGI.assert_not_called()
+    instrument["nominal"]["currency"] = "usd"
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "Unavailable (currency_mismatch)" in text and "694.54 usd" not in text, "USD par valued a RUB quote"
+
+
+@pytest.mark.parametrize("status", [
+    {}, None, {"error": "failed", "limitOrderAvailableFlag": True}, {"code": 13, "apiTradeAvailableFlag": True},
+    {"hasNext": True, "marketOrderAvailableFlag": True}, {"nextCursor": "more", "limitOrderAvailableFlag": True},
+    {"nextPageToken": "more", "apiTradeAvailableFlag": True}, {"limitOrderAvailableFlag": "true"},
+])
+def test_InvalidStatusCannotRestoreStalePermissions(bond_api, status):
+    """Only explicit booleans from a successful, complete status read may describe order access."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(
+        limitOrderAvailableFlag=True, marketOrderAvailableFlag=True, apiTradeAvailableFlag=True,
+        perpetualFlag="false", otcFlag="false",
+    )
+    broker.RequestTradingStatus.return_value = status
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    fields = {
+        parts[1].strip(): parts[2].strip() for line in text.splitlines()
+        if len(parts := line.split("|")) == 4
+    }
+
+    for field in (
+        "Limit orders allowed:", "Market orders allowed:", "API trade allowed:",
+        "Perpetual bond:", "Over-the-counter (OTC) securities:",
+    ):
+        assert fields[field] == "N/A", f"Invalid or stale {field} reached the card"
+
+
+def test_InstrumentReportDistinguishesRatesAndMissingTerms(bond_api):
+    """Keep the rendered effective yield, unknown contractual rate and calendar distinct."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "Effective annual yield to maturity" in text and "14.3655%" in text, "Dated YTM did not reach the report"
+    assert "Unavailable (unknown_contractual_rate)" in text, "Rounded coupons must not imply a contractual rate"
+    assert "992.20 rub" in text, "A missing close must not erase the available last price"
+    instrument["currentPrice"].update(closePrice=90, lastPrice=100)
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "90% of nominal price (900.00 rub)" in text, "The supplied close was lost"
+    assert "99.22% of nominal price (992.20 rub)" in text, "A second mark displaced the YTM price"
+    assert "40.64 rub" in text and "2027-02-03" in text, "The payment calendar was lost"
+
+
+@pytest.mark.parametrize(("field", "payload", "reason"), [
+    ("nominal", None, "missing_principal"),
+    ("nominal", {"error": "failed", "currency": "rub", **_Quote("1000")}, "missing_principal"),
+    ("aciValue", {"error": "failed"}, "missing_accrual"),
+])
+def test_IncompleteBondCardKeepsUnavailableReason(bond_api, field, payload, reason):
+    """Render absent and failed money observations without supplying a zero or trusting an error."""
+
+    bond_api[1][_SHORT]["listing"][field] = payload
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(tradingStatus=8, realExchange=2)
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert f"Unavailable ({reason})" in text, "The unavailable valuation did not reach the report"
+    assert "99.22% of nominal price" in text, "Missing money erased an independent percentage"
+    assert ("992.20 rub" in text) == (field != "nominal"), "A failed nominal was used to convert a quote"
+
+
+def test_AccountBoundCardCannotReadMarkets(bond_api):
+    """Reject account-specific display inputs before any public read or output."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument["brand"] = {"brokerAccountId": "other"}
+
+    with pytest.raises(ValueError, match="account-scoped"):
+        broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+
+    broker.RequestTradingStatus.assert_not_called()
+    broker.SendAPIRequest.assert_not_called()
+
+
+def test_BondStepAndFallbackKeepPercentageUnits(bond_api):
+    """A ticket increment is in points. A display quote cannot provide an exchange rate."""
+
+    bond_api[1][_SHORT]["listing"].update(step=0.001, currency="usd")
+    broker, instrument = _InstrumentCard(bond_api)
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "0.001% of nominal price" in text, "A percentage tick received a currency label"
+    assert "99.22% of nominal price" in text and "992.20 rub" not in text, "An incompatible mark became cash"
+    assert "Unavailable (currency_mismatch)" in text, "Unexplained currency mismatch"
+
+
+def test_UnknownInstrumentFlagsAndEmptyDisplayBook(bond_api):
+    """Missing or malformed flags cannot determine access, and an empty display book carries no prices."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument.update(floatingCouponFlag=None, currentPrice={}, buyAvailableFlag="false")
+    broker.RequestTradingStatus.return_value = {}
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    fields = {
+        parts[1].strip(): parts[2].strip() for line in text.splitlines()
+        if len(parts := line.split("|")) == 4
+    }
+    assert fields["Buy operations allowed:"] == fields["Limit orders allowed:"] == "N/A", "Unknown access was inferred"
+    assert fields["Floating coupon:"] == "N/A", "An unknown coupon type became a negative flag"
+    assert fields["Amortization:"] == "No" and fields["Sale operations allowed:"] == "Yes", "Known flags changed"
+
+
+@pytest.mark.parametrize("status", [
+    {"figi": _LONG}, {"instrumentUid": "different"}, {"uid": "correct", "instrumentUid": "different"},
+    {"extension": {"accountId": "other"}},
+])
+def test_TradingStatusCannotRedirectBondLookup(bond_api, status):
+    """Keep a reference to one bond even if the status response supplies another identity."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument["uid"] = "correct"
+    broker.RequestTradingStatus.return_value.update(status)
+
+    with pytest.raises(ValueError, match="different listing|account-scoped"):
+        broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+
+    broker.SendAPIRequest.assert_not_called()
+
+
+@pytest.mark.parametrize("aliases", [
+    {"uid": "other"}, {"uid": "expected", "instrumentUid": "other"}, {"instrumentUid": None},
+])
+def test_OrderBookCannotSwitchAliases(bond_api, aliases):
+    """An alternate or conflicting UID cannot validate a quote merely because its FIGI matches."""
+
+    broker, responses = bond_api
+    responses[_SHORT]["listing"]["instrumentUid"] = "expected"
+    responses[_SHORT]["GetOrderBook"].update(aliases)
+    row = broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert row["clean_price"] is None and row["yield_to_maturity_pct"] is None, "Conflicting UID price was used"
+    assert row["next_coupon_amount"] == Decimal("40.64"), "Rejection of a quote erased independent evidence"
+
+
+@pytest.mark.parametrize("source, marker, reason", [
+    ("GetOrderBook", {"hasNext": True}, "missing_quote"),
+    ("GetOrderBook", {"nextCursor": "more"}, "missing_quote"),
+    ("GetOrderBook", {"isConsistent": False}, "missing_quote"),
+    ("GetOrderBook", {"partial": True}, "missing_quote"),
+    ("GetOrderBook", {"lastPriceTs": "invalid"}, "missing_quote"),
+    ("GetOrderBook", {"orderbookTs": "2026-12-14T24:00:00Z"}, "missing_quote"),
+    ("GetBondCoupons", {"isPartial": True}, "incomplete_coupon_schedule"),
+    ("listing", {"maturityDate": "2027-02-02T24:00:00Z"}, "unknown_maturity"),
+    ("listing", {"maturityDate": "2027-02-03X00:00:00Z"}, "unknown_maturity"),
+    ("listing", {"maturityDate": "2027-02-03T00:00:00.1234567890Z"}, "unknown_maturity"),
+])
+def test_IncompleteEvidenceCannotYield(bond_api, source, marker, reason):
+    """Keep independent observations without pricing partial pages or malformed redemption dates."""
+
+    broker, responses = bond_api
+    responses[_SHORT][source].update(marker)
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+
+    assert row["yield_to_maturity_pct"] is None and row["yield_to_maturity_pct_reason"] == reason, (
+        "A partial observation or malformed maturity supplied a usable YTM"
+    )
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available", "Sibling bond was lost"
+
+    if source == "GetOrderBook":
+        assert row["clean_price"] is None and row["next_coupon_amount"] == Decimal("40.64"), "Wrong price scope"
+
+    elif source == "GetBondCoupons":
+        assert row["clean_price"] == Decimal("992.20") and row["calendar"], "Independent observations were lost"
+        assert row["sumCoupons"] is None and row["sumLastCoupons"] is None, "A partial page supplied full totals"
+
+    else:
+        assert row["days_to_maturity"] is None, "Malformed maturity became a valid date"
+
+
+@pytest.mark.parametrize("defect", ["conflicting_uid", "cash_as_quote", "invalid_maturity", "missing_principal"])
+def test_UnusableEvidenceIsIsolatedToOneBond(bond_api, defect):
+    """Reject inconsistent broker data without aborting another listing in the batch."""
+
+    broker, responses = bond_api
+    source = responses[_SHORT]
+    instrument = source["listing"]
+
+    if defect == "conflicting_uid":
+        instrument["uid"] = "expected-uid"
+        source["GetOrderBook"]["instrumentUid"] = "other-uid"
+
+    elif defect == "cash_as_quote":
+        source["GetOrderBook"]["lastPrice"] = {"currency": "rub", **_Quote("992.20")}
+
+    elif defect == "invalid_maturity":
+        instrument["maturityDate"] = "2027-02-30T00:00:00Z"
+
+    else:
+        del instrument["nominal"]
+        instrument["aciValue"]["currency"] = "usd"
+
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+    assert row["yield_to_maturity_pct"] is None and row["yield_to_maturity_pct_reason"], "Unsupported YTM went unmarked"
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available", "A sibling bond was lost"
+
+    if defect == "invalid_maturity":
+        assert row["days_to_maturity"] is None, "A final coupon must not substitute for missing maturity"
+
+    else:
+        assert row["clean_price"] is None and row["dirty_price"] is None, "A conflicting amount became usable cash"
+
+
+def test_CalendarDueDateDoesNotProvePayment(bond_api):
+    """Retain a scheduled date without inventing a paid amount or settlement confirmation."""
+
+    broker, responses = bond_api
+    broker.calendarFile = None
+    del responses[_SHORT]["GetBondCoupons"]["events"][0]["payOneBond"]
+    table = broker.ExtendBondsData([_SHORT], settlement=_SETTLEMENT, assume_entitled=True)
+    assert table.iloc[0]["yield_to_maturity_pct_reason"] == "unknown_coupon_amount", "Missing cash became a zero coupon"
+    text = broker.ShowBondsCalendar(table, show=False)
+    assert "| Due " in text and "| Paid " not in text, "Calendar dates cannot establish payment"
+    assert "2027-02-03" in text and "N/A" in text, "Calendar lost the due date or fabricated a coupon amount"
+
+
+def test_BondQuoteLabelsPreserveWholePercentagePoints():
+    """Never use percentage points verbatim as cash or truncate a whole-number quote."""
+
+    nominal = TKSBrokerAPI.DecodeMoney({"currency": "rub", **_Quote("1000")})
+    assert TKSBrokerAPI._BondQuoteLabel(90, nominal) == "90% (900.00 rub)", "Discounted quote lost its units"
+    assert TKSBrokerAPI._BondQuoteLabel(100, nominal) == "100% (1000.00 rub)", "Par was truncated"
+    assert TKSBrokerAPI._BondQuoteLabel(105.75, None) == "105.75%", "Missing principal supplied phantom cash"
+    assert TKSBrokerAPI._BondQuoteLabel(None, nominal) == "N/A", "Missing market became zero"
+
+
+@pytest.mark.parametrize("defect", ["account", "nested_account", "foreign_listing"])
+def test_ForeignBondSourceRejectedBeforeMarketReads(bond_api, defect):
+    """The legacy public table must never export account-tagged terms or price another listing."""
+
+    broker, responses = bond_api
+    row = responses[_SHORT]["listing"]
+
+    if defect == "account":
+        row.update(accountId="other", requiredTests=["private"])
+
+    elif defect == "nested_account":
+        row["extension"] = [{"brokerAccountId": "other"}]
+
+    else:
+        row["figi"] = _LONG
+
+    with pytest.raises(ValueError, match="account-scoped|different listing"):
+        broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT)
+
+    broker.SendAPIRequest.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["nominal", "aciValue", "lastPrice"])
+def test_AmountErrorsAreNotPrices(bond_api, field):
+    """An error cannot accompany an otherwise valid price or amount."""
+
+    broker, responses = bond_api
+    source = "GetOrderBook" if field == "lastPrice" else "listing"
+    responses[_SHORT][source][field]["error"] = "unavailable"
+    row = broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert row["yield_to_maturity_pct"] is None, "A failed monetary read contributed to YTM"
+
+
+def test_AnonymousBookCannotSupplyAnotherBondsPrice(bond_api, tmp_path):
+    """Reject an unbound mark in the table and workbook while keeping eligible coupons."""
+
+    broker, responses = bond_api
+    broker.bondsXLSXFile = str(tmp_path / "unbound.xlsx")
+    book = responses[_SHORT]["GetOrderBook"]
+    del book["figi"]
+    book["lastPrice"] = responses[_LONG]["GetOrderBook"]["lastPrice"]
+    table = broker.ExtendBondsData([_SHORT, _LONG], xlsx=True, settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+    assert row["clean_price"] is None and row["yield_to_maturity_pct"] is None, "Anonymous mark supplied a yield"
+    assert row["yield_to_maturity_pct_reason"] == "missing_quote", "Unbound mark lost its unavailable reason"
+    assert row["next_coupon_amount"] == Decimal("40.64"), "Independent coupon disappeared"
+    assert table.loc["SU26232RMFS7", "clean_price"] == Decimal("942.77"), "The valid sibling mark disappeared"
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True, read_only=True)
+
+    try:
+        headers, first, second = workbook["Extended bonds data"].values
+        assert first[headers.index("yield_to_maturity_pct")] is None, "Workbook exposed an unsupported YTM"
+        assert second[headers.index("yield_to_maturity_pct_status")] == "available", "Sibling lost its yield"
+
+    finally:
+        workbook.close()
+
+
+def test_UidOnlyBookCanConfirmTheSelectedBond(bond_api):
+    """A trusted catalogue alias can still bind the mark when the book omits FIGI."""
+
+    broker, responses = bond_api
+    source = responses[_SHORT]
+    source["listing"]["uid"] = "bond-A"
+    del source["GetOrderBook"]["figi"]
+    source["GetOrderBook"]["instrumentUid"] = "bond-A"
+    source["GetBondCoupons"]["events"][0]["instrumentUid"] = "bond-A"
+    row = broker.ExtendBondsData(_SHORT, settlement=_SETTLEMENT, assume_entitled=True).iloc[0]
+    assert abs(row["yield_to_maturity_pct"] - Decimal("14.3655045950")) <= Decimal("1e-8"), "Matching UID was lost"
+
+
+@pytest.mark.parametrize("scope, aliases", [
+    ("page", {"figi": _LONG}),
+    ("page", {"instrumentUid": "different"}),
+    ("event", {"uid": "different"}),
+    ("event", {"uid": "expected", "instrumentUid": "different"}),
+    ("event", {"instrumentUid": None}),
+    ("book", {"instrumentUid": "different"}),
+    ("listing", {"instrumentUid": "different"}),
+])
+def test_ConflictingCouponIdentityCannotSupplyIncome(bond_api, scope, aliases):
+    """Reject an entire mixed calendar instead of moving a coupon to the wrong listing."""
+
+    broker, responses = bond_api
+    source = responses[_SHORT]
+    page = source["GetBondCoupons"]
+
+    if scope == "book":
+        source["GetOrderBook"]["instrumentUid"] = "expected"
+        page["events"][0].update(aliases)
+
+    elif scope == "listing":
+        source["listing"].update(uid="expected", **aliases)
+
+    else:
+        source["listing"]["uid"] = "expected"
+        target = page if scope == "page" else page["events"][0]
+        target.update(aliases)
+
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+    assert row["yield_to_maturity_pct"] is None, "A foreign coupon supplied the yield"
+    assert row["yield_to_maturity_pct_reason"] == "invalid_coupon_schedule", "No reason for the rejected coupon"
+    assert row["current_coupon_yield_pct"] is None and not row["calendar"], "Mixed cash appeared under one ticker"
+    assert row["clean_price"] == (None if scope == "listing" else Decimal("992.20")), "Wrong price scope"
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available", "Sibling lost its yield"

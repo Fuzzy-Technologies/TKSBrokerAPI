@@ -119,6 +119,18 @@ def test_PortfolioExitsExample(capsys: pytest.CaptureFixture[str]) -> None:
     requests.Session.send.assert_not_called()
 
 
+@pytest.mark.parametrize(("language", "label"), [("--en", "Pre-tax estimate"), ("--ru", "Оценка до налога")])
+def test_LocalizedPortfolioExits(language: str, label: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run both localized examples with the installed client and disabled network."""
+
+    path = str(EXAMPLES / PORTFOLIO_EXITS)
+    monkeypatch.setattr(sys, "argv", [path, language])
+    runpy.run_path(path, run_name="__main__")
+    output = capsys.readouterr().out
+    assert "500 RUB" in output and f"{label} 495 RUB" in output
+    requests.Session.send.assert_not_called()
+
+
 @pytest.mark.parametrize("script", ["scenario1.py", "scenario1a.py", GRID, DETECTOR])
 def test_TradingExamples(script, monkeypatch):
     """Run actual entry points with one synthetic book and recorded operations."""

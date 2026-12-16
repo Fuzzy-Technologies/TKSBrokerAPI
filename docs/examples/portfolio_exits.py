@@ -1,5 +1,6 @@
 """Estimate a five-lot exit with a synthetic, read-only T-Invest portfolio."""
 
+import sys
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
@@ -56,7 +57,16 @@ def Main() -> None:
         assert read.call_args_list[1].args[0].endswith("SandboxService/GetSandboxPortfolio"), "Unexpected operation"
 
     row = offline.rows[0].Fields()
-    print(row["price_origin"], row["units"], row["broker_profit_loss"], row["estimated_pretax_profit_loss"])
+    if sys.argv[1:] == ["--ru"]:
+        print(f"Сценарий продажи {row['units']} акций по {row['assumed_price']} RUB")
+        print(f"Результат брокера {row['broker_profit_loss']} RUB")
+        print(f"Оценка до налога {row['estimated_pretax_profit_loss']} RUB")
+    elif sys.argv[1:] == ["--en"]:
+        print(f"Hypothetical sale of {row['units']} shares at {row['assumed_price']} RUB")
+        print(f"Broker P&L {row['broker_profit_loss']} RUB")
+        print(f"Pre-tax estimate {row['estimated_pretax_profit_loss']} RUB")
+    else:
+        print(row["price_origin"], row["units"], row["broker_profit_loss"], row["estimated_pretax_profit_loss"])
 
 
 if __name__ == "__main__":
