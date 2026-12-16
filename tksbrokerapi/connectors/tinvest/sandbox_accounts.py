@@ -1,0 +1,109 @@
+"""List token-visible T-Invest accounts and verify a single sandbox account creation.
+
+The caller owns the unbound transport and a set of IDs observed in this
+context. Prior observations can disprove novelty but never authorize a write
+or select an account.
+"""
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Final, cast
+
+from tksbrokerapi.account_discovery import AccountAccess, AccountDirectory
+from tksbrokerapi.connectors.contract import AccountRef, Environment
+from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE, DecodeAccounts
+from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+    ValidateSandboxLifecycleMessage,
+)
+from tksbrokerapi.http_transport import HTTPTransport
+from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
+from tksbrokerapi.transport_errors import TransportError
+
+OPEN_ACCOUNT_ROUTE: Final = "SandboxService/OpenSandboxAccount"
+_CONTRACT: Final = "tinkoff.public.invest.api.contract.v1"
+
+
+def ReadDirectory(transport: HTTPTransport, environment: Environment, *, seen_ids: set[str]) -> AccountDirectory:
+    """Read every status on the selected origin. Only an explicit empty array proves zero accounts."""
+
+    if type(environment) is not Environment:
+        raise ValueError("Expected a T-Invest environment")
+
+    endpoint = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
+
+    try:
+        response = transport.Post(f"{endpoint}/{_CONTRACT}.{ACCOUNTS_ROUTE}", {"status": "ACCOUNT_STATUS_ALL"})
+        directory = DecodeAccounts(response, environment=environment, observed_at=datetime.now(UTC))
+
+    except Exception:  # noqa: BLE001 - Drop private transport and provider details before raising.
+        directory = None
+
+    if directory is not None and directory.complete:
+        identifiers = {entry.account.account_id for entry in directory.entries}
+
+        if len(identifiers) == len(directory.entries):
+            seen_ids.update(identifiers)
+
+            return directory
+
+    raise RuntimeError("Unable to verify the T-Invest account directory")
+
+
+def _OpenPayload(environment: Environment, name: str | None) -> dict[str, str]:
+    """Check the sandbox boundary and optional display name before acquiring a transport."""
+
+    if environment is not Environment.SANDBOX:
+        raise ValueError("Opening an account requires sandbox mode")
+
+    payload = {} if name is None else {"name": name}
+    ValidateSandboxLifecycleMessage("OpenSandboxAccount", payload)
+
+    return payload
+
+
+def OpenAccount(
+    get_transport: Callable[[], HTTPTransport], environment: Environment, name: str | None, *, seen_ids: set[str],
+) -> AccountRef:
+    """Submit once and require the acknowledged ID to be new, open and fully accessible."""
+
+    payload = _OpenPayload(environment, name)
+
+    try:
+        transport = get_transport()
+
+    except Exception:  # noqa: BLE001 - Local transport setup can expose private file paths.
+        transport = None
+
+    if transport is None:
+        raise RuntimeError("Unable to prepare the sandbox account request")
+
+    ReadDirectory(transport, environment, seen_ids=seen_ids)
+    rejected = False
+
+    try:
+        response = transport.Post(f"{TKS_SANDBOX_REST_URL}/{_CONTRACT}.{OPEN_ACCOUNT_ROUTE}", payload)
+        ValidateSandboxLifecycleMessage("OpenSandboxAccount", response, response=True)
+        account_id = cast(str, response["accountId"])
+        is_new = account_id not in seen_ids
+
+        # Even an unconfirmed receipt rules out treating this ID as new on a later attempt.
+        seen_ids.add(account_id)
+        after = ReadDirectory(transport, environment, seen_ids=seen_ids)
+
+        for entry in after.entries:
+            if (
+                is_new and entry.account.account_id == account_id
+                and entry.is_open and entry.access is AccountAccess.FULL
+                and (name is None or entry.name is None or entry.name == name)
+            ):
+                return entry.account
+
+    except Exception as error:  # noqa: BLE001 - Drop private failures before raising a safe diagnostic.
+        # Only a definite client rejection can rule out creation. A timeout leaves the outcome unknown.
+        status = error.status_code if type(error) is TransportError else None
+        rejected = type(status) is int and 400 <= status < 500 and status not in (408, 499)
+
+    if rejected:
+        raise RuntimeError("The broker rejected the sandbox account request")
+
+    raise RuntimeError("Sandbox account creation unresolved. Check the account directory before taking further action.")
