@@ -104,7 +104,7 @@ from argparse import Action, ArgumentParser, ArgumentTypeError, Namespace
 from datetime import date as CalendarDate
 from warnings import warn
 from collections.abc import Mapping, Sequence
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
@@ -143,6 +143,7 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi.projections import Projection as _Projection
 from tksbrokerapi._bank_trust import BankTrustDirectory as _BankTrustDirectory
 from tksbrokerapi.http_transport import _CaptureLegacyResponse
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
@@ -171,6 +172,32 @@ uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerA
 
 CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
+
+
+def _PreserveBondContext(method):
+    """Keep transient legacy lookups local to the bond operation, including on failure."""
+
+    @wraps(method)
+    def Wrapped(self, *args, **kwargs):
+        """Restore the selected listing and the caller's pending request."""
+
+        if method.__name__ == "ShowInstrumentInfo":
+            source = args[0] if args else kwargs.get("iJSON")
+            if not isinstance(source, dict) or source.get("type") != "Bonds":
+                return method(self, *args, **kwargs)
+
+        missing = object()
+        original = {key: vars(self).get(key, missing) for key in ("_figi", "_ticker", "body")}
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            for key, value in original.items():
+                if value is missing:
+                    vars(self).pop(key, None)
+                else:
+                    vars(self)[key] = value
+
+    return Wrapped
 
 
 def _BondExcelValue(column: str, value: object) -> object:
@@ -1350,7 +1377,8 @@ class TinkoffBrokerServer:
 
         return instrument
 
-    def ShowInstrumentInfo(self, iJSON: dict, show: bool = True, onlyFiles=False) -> str:
+    @_PreserveBondContext
+    def ShowInstrumentInfo(self, iJSON: dict | _Projection, show: bool = True, onlyFiles=False) -> str:
         """
         Show information about one instrument defined by json data and prints it in Markdown format.
 
@@ -1363,6 +1391,21 @@ class TinkoffBrokerServer:
         """
         splitLine = "|                                                             |                                                        |\n"
         infoText = ""
+
+        if isinstance(iJSON, _Projection):
+            from tksbrokerapi.bond_reports import RenderBondReport
+
+            if len(iJSON.data.get("rows", ())) != 1:
+                raise ValueError("expected one recorded bond")
+            infoText = RenderBondReport(iJSON)
+            if show and not onlyFiles:
+                uLogger.info(infoText)
+            if (show or onlyFiles) and self.infoFile is not None:
+                path = Path(self.infoFile)
+                path.write_text(infoText, encoding="utf-8")
+                if self.useHTMLReports:
+                    path.with_suffix(".html").write_text(RenderBondReport(iJSON, "html"), encoding="utf-8")
+            return infoText
 
         if iJSON is not None and iJSON and isinstance(iJSON, dict):
             if iJSON.get("type") == "Bonds":
@@ -5263,6 +5306,7 @@ class TinkoffBrokerServer:
 
         return rawTariffLimits
 
+    @_PreserveBondContext
     def RequestBondCoupons(self, iJSON: dict) -> dict:
         """
         Requesting bond payment calendar from official placement date to maturity date. If these dates are unknown
@@ -5326,14 +5370,15 @@ class TinkoffBrokerServer:
         )
 
     # noinspection PyTypeChecker
+    @_PreserveBondContext
     def ExtendBondsData(
-        self, instruments: list[str] | str, xlsx: bool = False, *, settlement: CalendarDate | None = None,
+        self, instruments: list[str] | str | _Projection, xlsx: bool = False, *, settlement: CalendarDate | None = None,
         legacy_estimates: bool = False, assume_entitled: bool = False,
     ) -> pd.DataFrame:
         """
         Read one order book and coupon calendar per unique bond. Return one row per listing.
 
-        :param instruments: One ticker or FIGI, or a list of identifiers.
+        :param instruments: One ticker or FIGI, a list of identifiers, or a public bond projection for offline replay.
         :param xlsx: Write the same columns to the configured workbook. Decimal metrics use
             numeric cells at 15 significant digits. The returned table keeps full precision.
         :param settlement: Valuation date for the supplied marks and accruals. The default uses
@@ -5344,6 +5389,16 @@ class TinkoffBrokerServer:
             and per-metric status and reason. Missing cash flows cannot imply zero coupons.
             Client tests and client-specific margin terms require a scoped snapshot.
         """
+
+        if isinstance(instruments, _Projection):
+            from tksbrokerapi.bond_reports import BondTable, RenderBondReport
+
+            if settlement is not None or legacy_estimates or assume_entitled:
+                raise ValueError("a saved bond report cannot be repriced")
+            table = BondTable(instruments)
+            if xlsx and self.bondsXLSXFile:
+                Path(self.bondsXLSXFile).write_bytes(RenderBondReport(instruments, "xlsx"))
+            return table
 
         if not instruments:
             raise ValueError("Ticker or FIGI required")
@@ -5426,7 +5481,7 @@ class TinkoffBrokerServer:
                      for further used by data scientists or stock analytics.
         :return: Pandas DataFrame with only bond payments calendar data. Fields mean: https://tinkoff.github.io/investAPI/instruments/#coupon
         """
-        if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
+        if extBonds is None:
             extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=False)
 
         if self.moreDebug:
@@ -5439,7 +5494,7 @@ class TinkoffBrokerServer:
         observed = datetime.now(tzutc())
 
         for bond in extBonds.iterrows():
-            for item in bond[1]["calendar"]:
+            for item in bond[1].get("calendar", ()) or ():
                 cData = {
                     "paid": observed >= datetime.strptime(item["couponDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()),
                     "couponDate": item["couponDate"],
@@ -5514,7 +5569,7 @@ class TinkoffBrokerServer:
         :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
         :return: multilines text in Markdown format with bonds payment calendar as a table.
         """
-        if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
+        if extBonds is None:
             extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=show or onlyFiles)
 
         infoText = "# 📅 Bond payments calendar\n\n"
@@ -6580,6 +6635,11 @@ def Main(**kwargs):
 
     if kwargs:
         return DebugWrapper(Args(**kwargs))
+
+    if sys.argv[1:2] == ["bonds"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
+        from tksbrokerapi.bond_reports import Main as BondReportCommand
+
+        raise SystemExit(BondReportCommand(sys.argv[2:]))
 
     if sys.argv[1:2] == ["overview"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
         from tksbrokerapi.overview import _RunCommand

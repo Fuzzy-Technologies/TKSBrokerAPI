@@ -16,7 +16,12 @@ from unittest.mock import Mock, call
 import pytest
 from openpyxl import load_workbook
 
+from test_bond_terms import Recorder, _CAPTURE, _CONFIG, _Listing
 from tksbrokerapi import TKSBrokerAPI
+from tksbrokerapi.bond_reports import BondTable, LoadBondReport, RenderBondReport
+from tksbrokerapi.connectors.bonds import BondCatalogue
+from tksbrokerapi.connectors.tinvest.bond_report import ReadBondReport
+from tksbrokerapi.connectors.tinvest.bonds import DecodeBonds
 
 _SETTLEMENT = date(2026, 12, 15)
 _SHORT = "BBG002PD3452"
@@ -714,3 +719,157 @@ def test_ConflictingCouponIdentityCannotSupplyIncome(bond_api, scope, aliases):
     assert row["current_coupon_yield_pct"] is None and not row["calendar"], "Mixed cash appeared under one ticker"
     assert row["clean_price"] == (None if scope == "listing" else Decimal("992.20")), "Wrong price scope"
     assert table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available", "Sibling lost its yield"
+
+
+def test_OfflineBondReportSelectionAndScope(bond_api):
+    """Reuse a full capture without touching a transport, including the no-match case."""
+
+    broker, _ = bond_api
+    row = _Listing()
+    row["ratings"].append({**row["ratings"][0], "agencyName": "Another"})
+    row["extra"] = "private extension"
+    original = deepcopy(row)
+    other = {"uid": "other", "ticker": "BND", "perpetualFlag": True, "ratings": []}
+    catalogue = DecodeBonds(
+        _CONFIG, BondCatalogue(include_all=True), {"instruments": [row, other, row]}, observed_at=_CAPTURE,
+    )
+    factory = Mock(side_effect=AssertionError("warm catalogue unexpectedly opened a transport"))
+    report = ReadBondReport(_CONFIG, factory, catalogue=catalogue, predicate=lambda terms: terms.ticker == "BND")
+    first, second = report.data["rows"]
+    assert row == original and report.data["observed_at"] == _CAPTURE
+    assert first["issueSize"] == 9007199254740993 and first["nominal"] == Decimal("800.000000001")
+    assert len(first["ratings"]) == 2 and first["ratings"][1]["agencyName"] == "Another"
+    assert first["apiTradeAvailableFlag"] is True and first["sellAvailableFlag"] is False
+    assert second["riskLevel"] == "Unknown" and second["risk_quality"] == "missing" and second["ratings"] == ()
+    assert second["perpetualFlag"] and second["maturityDate"] is None
+    table = BondTable(report)
+    assert list(table.index) == [("instrument_uid", "uid-A"), ("instrument_uid", "other")]
+    table.iloc[0]["ratings"].clear()
+    assert len(first["ratings"]) == 2
+    for format in ("json", "yaml", "xml"):
+        encoded = RenderBondReport(report, format)
+        assert not any(name in encoded for name in ("test-for-A", "dlongClient", "private extension", "client-A"))
+        assert LoadBondReport(encoded, format=format) == report
+
+    private = ReadBondReport(_CONFIG, catalogue=catalogue, client_scope=_CONFIG.account, instruments="figi-A")
+    scoped, = private.data["rows"]
+    assert row.keys() - {"extra"} <= scoped.keys()
+    assert scoped["requiredTests"] == ("test-for-A",) and scoped["dlongClient"] == Decimal("0.4")
+    with pytest.raises(ValueError):
+        RenderBondReport(private, "json")
+    with pytest.raises(ValueError):
+        ReadBondReport(_CONFIG, factory, catalogue=catalogue, client_scope=object())
+    empty = ReadBondReport(_CONFIG, factory, catalogue=catalogue, groups=("detail",), instruments=())
+    assert broker.CreateBondsCalendar(broker.ExtendBondsData(empty)) is None
+    broker.SendAPIRequest.assert_not_called()
+    factory.assert_not_called()
+
+
+def test_OnlySelectedBondDetailsAndSharedAsset():
+    """Read ALL once, collect each selected UID once and retain good siblings after bad replies."""
+
+    first = _Listing()
+    second = {**first, "uid": "uid-B", "figi": "figi-B"}
+    recorder = Recorder(
+        {"instruments": [first, {}, second, first, {"uid": "skip"}]},
+        {"instrument": second}, {"asset": {"uid": "asset", "security": {"bond": {"borrowName": "Issuer"}}}},
+        {"instrument": {**second, "name": "Detail B"}},
+    )
+    report = ReadBondReport(
+        _CONFIG, lambda _: recorder, selection=BondCatalogue(include_all=True), groups=("detail", "asset"),
+        instruments=["uid-A", "figi-A", "uid-B", "uid-B"], predicate=lambda bond: bond.ticker == "BND",
+    )
+    a, b = report.data["rows"]
+    assert a["errors"]["detail"] == "unavailable_detail" and a["uid"] == "uid-A"
+    assert b["name"] == "Detail B" and b["asset"] is not None and b["asset"] == a["asset"]
+    assert report.data["issues"][0]["index"] == 1
+    assert [url.split("/")[-1] for url, _ in recorder.calls] == ["Bonds", "BondBy", "GetAssetBy", "BondBy"]
+    assert recorder.calls[0][1] == {"instrumentStatus": "INSTRUMENT_STATUS_ALL"}
+    assert [body["id"] for _, body in recorder.calls[1:]] == ["uid-A", "asset", "uid-B"]
+    assert recorder.closed == 1
+
+
+def test_ExactBondBookAndUnavailableQuotes():
+    """No clean cash is inferred for an empty side, a missing quote or a foreign nominal."""
+
+    listing = {"figi": "a", "nominal": {"currency": "rub", **_Quote("750")}, "currency": "rub"}
+    book = {
+        "figi": "a", "bids": [{"price": _Quote("98.2")}], "asks": [{"price": _Quote("98.8")}],
+        "lastPrice": _Quote("98.7"), "closePrice": _Quote("97"), "limitDown": _Quote("90"), "limitUp": _Quote("110"),
+    }
+    recorder = Recorder(
+        {"instruments": [listing, {**listing, "figi": "b", "currency": "usd"}, {**listing, "figi": "c"}]},
+        book, {**book, "figi": "b"}, {"figi": "c", "asks": [], "bids": []},
+    )
+    report = ReadBondReport(_CONFIG, lambda _: recorder, groups=("market",))
+    a, b, c = report.data["rows"]
+    for field, points in (
+        ("bid", "98.2"), ("ask", "98.8"), ("lastPrice", "98.7"), ("closePrice", "97"),
+        ("limitDown", "90"), ("limitUp", "110"),
+    ):
+        assert a[field + "Percent"] == Decimal(points) and a[field] == Decimal(points) * Decimal("7.5")
+        assert a[field + "Currency"] == "RUB" and a[field + "_reason"] is None
+        assert b[field + "Currency"] is None and b[field] is None and b[field + "_reason"] == "currency_mismatch"
+        assert c[field] is None and c[field + "_reason"] == "missing_quote"
+    assert len(recorder.calls) == 4 and recorder.closed == 1
+
+
+def test_PublicBondReplayParity(bond_api, tmp_path, monkeypatch):
+    """Render one capture in every supported format and replay it through the public CLI."""
+
+    broker, records = bond_api
+    before = deepcopy(records)
+    recorder = Recorder(
+        {"instruments": [records[_SHORT]["listing"], records[_LONG]["listing"]]},
+        records[_SHORT]["GetOrderBook"], records[_SHORT]["GetBondCoupons"],
+        records[_LONG]["GetOrderBook"], records[_LONG]["GetBondCoupons"],
+    )
+    report = ReadBondReport(
+        _CONFIG, lambda _: recorder, groups=("pricing",), settlement=_SETTLEMENT, assume_entitled=True,
+    )
+    assert [url.split("/")[-1] for url, _ in recorder.calls] == ["Bonds", "GetOrderBook", "GetBondCoupons",
+                                                               "GetOrderBook", "GetBondCoupons"]
+    broker.bondsXLSXFile = str(tmp_path / "report.xlsx")
+    table = broker.ExtendBondsData(report, xlsx=True)
+    assert len(broker.CreateBondsCalendar(table)) == 3
+    for figi, clean, expected in ((_SHORT, "992.20", "14.3655045950"), (_LONG, "942.77", "14.1580453087")):
+        row = table.loc[("figi", figi)]
+        assert row["clean_price"] == Decimal(clean) and row["lastPrice"] == row["clean_price"]
+        assert abs(row["yield_to_maturity_pct"] - Decimal(expected)) <= Decimal("1e-8")
+    workbook = load_workbook(broker.bondsXLSXFile, read_only=True)
+    try:
+        cells = dict(workbook["Report"].values)
+        assert cells["rows[0].clean_price"] == str(report.data["rows"][0]["clean_price"])
+    finally:
+        workbook.close()
+
+    for format in ("console", "markdown", "html", "csv", "xlsx", "json", "yaml", "xml"):
+        rendered = RenderBondReport(report, format)
+        assert rendered == RenderBondReport(report, format)
+        if format in ("json", "yaml", "xml"):
+            assert LoadBondReport(rendered, format=format) == report
+    source, target = tmp_path / "capture.json", tmp_path / "one.json"
+    source.write_text(RenderBondReport(report, "json"), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "bonds", str(source), "--instrument-id", _SHORT,
+                                      "--format", "json", "--output", str(target)])
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+    assert result.value.code == 0
+    one = LoadBondReport(target.read_text(encoding="utf-8"))
+    assert one.data["rows"] == (report.data["rows"][0],)
+    assert broker.ShowInstrumentInfo(one, show=False) == RenderBondReport(one, "markdown")
+    assert len(recorder.calls) == 5 and recorder.closed == 1 and before == records
+    broker.SendAPIRequest.assert_not_called()
+
+
+def test_LegacyBondSelectionRestored(bond_api):
+    """Preserve the current search and request context on success and a failed lookup."""
+
+    broker, records = bond_api
+    broker.figi, broker.ticker, broker.body = "ORIGINAL", "CHOSEN", "pending"
+    broker.ExtendBondsData(_SHORT)
+    assert (broker.figi, broker.ticker, broker.body) == ("ORIGINAL", "CHOSEN", "pending")
+    records[_SHORT]["listing"]["accountId"] = "other"
+    with pytest.raises(ValueError):
+        broker.ExtendBondsData(_SHORT)
+    assert (broker.figi, broker.ticker, broker.body) == ("ORIGINAL", "CHOSEN", "pending")
