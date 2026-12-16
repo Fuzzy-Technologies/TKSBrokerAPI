@@ -21,6 +21,7 @@ DIRECTORY = {"accounts": [{
 }]}
 KEY = "70232c66-d570-4bf8-ac09-00aa7f753c39"
 ACK = {"orderRequestId": KEY}
+ASYNC_ACK = {"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}
 TIME = {"time": "2026-01-05T12:00:00Z"}
 PREFIX = "/tinkoff.public.invest.api.contract.v1."
 UID = str(UUID(int=101))
@@ -34,7 +35,7 @@ SHARE = {
 }
 STATUS = {
     "instrumentUid": UID, "figi": FIGI, "tradingStatus": NORMAL, "apiTradeAvailableFlag": True,
-    "marketOrderAvailableFlag": True, "limitOrderAvailableFlag": True,
+    "marketOrderAvailableFlag": True, "limitOrderAvailableFlag": True, "onlyBestPrice": False,
 }
 LIMITS = {
     "currency": "rub", "buyLimits": {"buyMaxLots": "3", "buyMaxMarketLots": "3"},
@@ -208,7 +209,7 @@ def test_AsyncStateAfterSubmit(
     kind = "ORDER_TYPE_MARKET" if limit is None else "ORDER_TYPE_LIMIT"
     row = _Row(0, orderRequestId=KEY, direction=side, orderType=kind)
     final = dict(row, executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsExecuted="3")
-    ack = None if lost else {**ACK, "tradeIntentId": "intent"}
+    ack = None if lost else ASYNC_ACK
     calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, ack, row, DIRECTORY, final)
 
     with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
@@ -248,7 +249,7 @@ def test_AsyncStateAfterSubmit(
 def test_AckCannotEstablishFill(monkeypatch: pytest.MonkeyPatch, reply: object) -> None:
     """Reject missing or foreign execution evidence despite a well-formed intent."""
 
-    calls = _Record(monkeypatch, True, DIRECTORY, *PREFLIGHT, {**ACK, "tradeIntentId": "intent"}, reply)
+    calls = _Record(monkeypatch, True, DIRECTORY, *PREFLIGHT, {**ASYNC_ACK, "tradeIntentId": "intent"}, reply)
 
     with broker.TInvest(token="fixture", sandbox=True, accountId=ACCOUNT) as client:
         result = client.PostOrderAsync(
@@ -300,7 +301,7 @@ def test_OrderCommands(
 
     if action == "submit":
         argv += [KEY, "Buy", FIGI, "3"]
-        calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, {**ACK, "tradeIntentId": "intent"}, row)
+        calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, {**ASYNC_ACK, "tradeIntentId": "intent"}, row)
 
     elif action == "cancel":
         argv += [KEY, "Buy", "exchange", "ex-0", "--instrument", UID]
@@ -653,3 +654,50 @@ def test_PreserveWriteAfterLocalFailure(
     diagnostic = capsys.readouterr().err
     assert exit_info.value.code == expected and "without repeating the write" in diagnostic
     assert len(calls) == 4 and "private" not in diagnostic
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("receipt", "accepted"), [
+    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
+    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "tradeIntentId": "intent"}, True),
+    ({"orderRequestId": KEY, "tradeIntentId": "intent"}, False),
+    ({"executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, False),
+    ({"orderRequestId": "other", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, False),
+    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_UNSPECIFIED"}, False),
+    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
+    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, False),
+    ({"orderRequestId": KEY, "executionReportStatus": "UNKNOWN"}, False),
+    ({"orderRequestId": KEY, "executionReportStatus": True}, False),
+    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "tradeIntentId": ""}, False),
+    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "tradeIntentId": KEY}, False),
+])
+def test_IndependentAsyncReceipts(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, receipt: dict[str, object], accepted: bool,
+) -> None:
+    """Require a request key and status independently of optional broker intent and later evidence."""
+
+    state = _Row(0, orderRequestId=KEY, orderType="ORDER_TYPE_MARKET")
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, receipt, state)
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3)
+
+    assert result.acknowledged is accepted
+    assert result.states[0] is not None and result.states[0].status == "NEW"
+    assert len(calls) == 6 and calls[-1][0] == _Route(sandbox, "GetOrderState")
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("price", [None, Decimal("10")])
+@pytest.mark.parametrize("flag", [True, None, 0])
+def test_RefuseBestPriceOnly(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, price: Decimal | None, flag: object,
+) -> None:
+    """Positive API, market and limit flags cannot override best-price-only restrictions."""
+
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, {"instrument": SHARE}, dict(STATUS, onlyBestPrice=flag))
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client, pytest.raises(ValueError):
+        client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3, limit_price=price)
+
+    assert len(calls) == 3 and calls[-1][0] == "MarketDataService/GetTradingStatus"

@@ -125,8 +125,8 @@ def test_PartialFillAndRejectedProtection(sandbox_cli):
 
 @pytest.mark.parametrize("stop", [False, True])
 @pytest.mark.parametrize(("scenario", "expected", "sent"), [
-    ("confirmed", 0, ["a", "b"]), ("duplicate", 2, []), ("ambiguous", 6, []),
-    ("missing", 6, []), ("absent", 64, ["a"]), ("conflict", 64, ["a"]), ("wrong-kind", 64, ["a"]),
+    ("confirmed", 0, ["a", "b", "c"]), ("duplicate", 2, []), ("ambiguous", 6, []),
+    ("missing", 6, []), ("late-missing", 10, ["a"]), ("absent", 64, ["a"]), ("conflict", 64, ["a"]), ("wrong-kind", 64, ["a"]),
     ("foreign", 64, ["a"]), ("late-conflict", 64, ["a", "b"]),
 ])
 def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, capsys, stop, scenario, expected, sent):
@@ -146,7 +146,9 @@ def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, capsys, stop, sc
         "foreign": {**timestamp, "accountId": "foreign"},
     }.get(scenario, {**timestamp, field: "a"})
     responses.extend([first, {**timestamp, field: "c" if scenario == "late-conflict" else "b"}, timestamp])
-    arguments = {"duplicate": ["a", "b", "a"], "missing": ["missing", "a"]}.get(scenario, targets)
+    arguments = {
+        "duplicate": ["a", "b", "a"], "missing": ["missing", "a"], "late-missing": ["a", "missing", "b"],
+    }.get(scenario, targets)
     assert run("--close-orders", *arguments) == expected
     assert [body[field] for _, body in submitted] == sent, "Unexpected cancellation after failed validation or receipt"
 

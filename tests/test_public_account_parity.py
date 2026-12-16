@@ -9,7 +9,8 @@ from unittest.mock import Mock
 import pytest
 from tinvest_fixtures import ACCOUNT, AccountList, Payload, Record
 
-from tksbrokerapi.account_discovery import AccountSelectionError
+from tksbrokerapi.account_discovery import AccountSelectionError, SelectionStatus
+from tksbrokerapi.domain.money import Money
 from tksbrokerapi.TKSBrokerAPI import Main, TinkoffBrokerServer, TInvest
 
 _SELECTED = ACCOUNT["accountId"]
@@ -30,17 +31,17 @@ class _Strategy(TinkoffBrokerServer):
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
-@pytest.mark.parametrize(("visible", "requested", "allowed"), [
-    ((), None, False),
-    ((_SELECTED,), None, True),
-    ((_SELECTED,), _OTHER, False),
-    ((_SELECTED, _OTHER), None, False),
-    ((_OTHER, _SELECTED), _SELECTED, True),
-    ((_SELECTED, _SELECTED), None, False),
+@pytest.mark.parametrize(("visible", "requested", "selection", "code"), [
+    ((), None, SelectionStatus.UNAVAILABLE, 6),
+    ((_SELECTED,), None, SelectionStatus.SELECTED_AUTOMATIC, 0),
+    ((_SELECTED,), _OTHER, SelectionStatus.UNAVAILABLE, 6),
+    ((_SELECTED, _OTHER), None, SelectionStatus.SELECTION_REQUIRED, 6),
+    ((_OTHER, _SELECTED), _SELECTED, SelectionStatus.SELECTED_EXPLICIT, 0),
+    ((_SELECTED, _SELECTED), None, SelectionStatus.UNVERIFIED, 68),
 ])
 def test_OneDirectoryAcrossPublicClients(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: bool,
-    visible: tuple[str, ...], requested: str | None, allowed: bool,
+    visible: tuple[str, ...], requested: str | None, selection: SelectionStatus, code: int,
 ) -> None:
     """Compare the facade, legacy subclass and one-shot CLI without prompting or contacting a broker."""
 
@@ -54,24 +55,30 @@ def test_OneDirectoryAcrossPublicClients(
     for cache in ("dump.json", "dump.sandbox.json"):
         Path(cache).write_text('{"Shares":{"DEMO":{"ticker":"DEMO","figi":"FIXTURE","lot":1}}}', encoding="utf-8")
 
+    allowed = code == 0
     directory = AccountList(*visible)
     reads = Record(monkeypatch, Payload("GetPortfolio"), directory=directory)
+
+    limits = {"money": [{"currency": "rub", "units": "88", "nano": 250000000}], "blocked": [], "blockedGuarantee": []}
+    withdrawals = []
 
     with TInvest(sandbox=sandbox, accountId=requested) as client:
         if allowed:
             snapshot = client.ReadPortfolio()
             assert snapshot.account.account_id == _SELECTED, "The facade selected a different account"
             assert snapshot.positions[0].quantity == Decimal(30), "Expected share units"
+            strategy = _Strategy(accountId=_SELECTED, sandbox=sandbox)
+            assert strategy.Units() == snapshot.positions[0].quantity, "The legacy robot lost share units"
+            withdrawals = Record(monkeypatch, limits, directory=directory)
+            available = client.ReadWithdrawLimits().available
+            assert available == (Money("88.25", "RUB"),), "The facade changed the available amount"
 
         else:
             with pytest.raises(AccountSelectionError):
                 client.ReadPortfolio()
 
-    if allowed:
-        strategy = _Strategy(accountId=_SELECTED, sandbox=sandbox)
-        assert strategy.Units() == snapshot.positions[0].quantity, "The legacy robot lost share units"
+        assert client.Selection is not None and client.Selection.status is selection, "Unexpected selection"
 
-    limits = {"money": [{"currency": "rub", "units": "88", "nano": 250000000}], "blocked": [], "blockedGuarantee": []}
     cli = Record(monkeypatch, limits, directory=directory)
     args = ["tksbrokerapi", "--limits", "--output", "check.md"]
 
@@ -86,23 +93,28 @@ def test_OneDirectoryAcrossPublicClients(
     with pytest.raises(SystemExit) as result:
         Main()
 
-    assert (result.value.code == 0) is allowed, "CLI and Python disagreed on account eligibility"
-    assert len(reads) == (3 if allowed else 1), "Unexpected portfolio or legacy request"
-    assert len(cli) == (2 if allowed else 1), "Unexpected limits request"
+    assert result.value.code == code, "Unexpected account selection exit code"
+    directory_rpc = "UsersService/GetAccounts"
+    portfolio_rpc = "SandboxService/GetSandboxPortfolio" if sandbox else "OperationsService/GetPortfolio"
+    limits_rpc = "SandboxService/GetSandboxWithdrawLimits" if sandbox else "OperationsService/GetWithdrawLimits"
+    expected_reads = [directory_rpc, portfolio_rpc, "OperationsService/GetPortfolio"] if allowed else [directory_rpc]
+    expected_cli = [directory_rpc, "OperationsService/GetWithdrawLimits"] if allowed else [directory_rpc]
+    routes = expected_reads + ([limits_rpc] if allowed else []) + expected_cli
     assert Path("check.md").exists() is allowed, "The export must follow the selection decision"
     expected_token = "fixture-sandbox" if sandbox else "fixture-live"
     host = "sandbox-invest-public-api.tbank.ru" if sandbox else "invest-public-api.tbank.ru"
 
-    for request in [*reads, *cli]:
-        assert (request.url or "").startswith(f"https://{host}/rest/"), "Selected environment changed"
+    for request, route in zip([*reads, *withdrawals, *cli], routes, strict=True):
+        assert request.method == "POST", "Unexpected HTTP method"
+        assert request.url == f"https://{host}/rest/tinkoff.public.invest.api.contract.v1.{route}", "Unexpected RPC"
         assert request.headers["Authorization"] == f"Bearer {expected_token}", "Cross-mode token lookup"
-        discovery = (request.url or "").endswith("UsersService/GetAccounts")
+        discovery = route == directory_rpc
         expected = {"status": "ACCOUNT_STATUS_ALL"} if discovery else ACCOUNT
         assert json.loads(request.body or b"{}") == expected, "Unexpected discovery filter or account ID"
 
     if allowed:
         report = Path("check.md").read_text(encoding="utf-8")
-        assert _SELECTED in report and _OTHER not in report and "88.25" in report, "Wrong limits export"
+        assert _SELECTED in report and _OTHER not in report and f"{available[0].amount:.2f}" in report, "Wrong limits export"
 
     stdin.read.assert_not_called()
     stdin.readline.assert_not_called()

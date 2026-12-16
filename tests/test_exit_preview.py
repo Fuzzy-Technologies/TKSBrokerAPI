@@ -1,9 +1,11 @@
 """Verify opt-in limit previews at the HTTP boundary and during offline replay."""
 
 import json
+import tracemalloc
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import perf_counter_ns
 from typing import Any
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
@@ -500,3 +502,77 @@ def test_UnboundAndInvalidOperationsDoNotRead(monkeypatch: pytest.MonkeyPatch) -
                 client.PreviewOrderCost(bad)
 
     assert not calls, "Invalid requests must fail before account discovery"
+
+
+def test_ExitReadTrace(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Report one fixed batch without treating machine-dependent timings as assertions."""
+
+    calls = _Record(monkeypatch)
+    send = requests.adapters.HTTPAdapter.send
+    portfolio = json.dumps({
+        "accountId": _SCOPE.account_id,
+        "positions": [
+            {
+                "instrumentUid": uid, "instrumentType": "share",
+                "quantity": {"units": "20", "nano": 0}, "quantityLots": {"units": "2", "nano": 0},
+            }
+            for uid in ("A", "B", *(f"unselected-{i}" for i in range(198)))
+        ],
+    }).encode()
+
+    def Batch(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any,
+    ) -> requests.Response:
+        """Supply the same 200 holdings in every mode."""
+
+        response = send(adapter, request, **options)
+        if (request.url or "").endswith("GetSandboxPortfolio"):
+            response._content = portfolio
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Batch)
+    second = replace(
+        _ITEM, instrument=NativeIdentifier("instrument_uid", "B"),
+        basis=replace(_BASIS, instrument_id="B"), sale=replace(_SALE, instrument_id="B"),
+    )
+    plan = ExitPlan(_SCOPE, (_ITEM, second, _ITEM))
+    expected = ["GetAccounts", "GetSandboxPortfolio"]
+    results = []
+
+    snapshot = exits = None
+    for mode in ("default", "exits", "preview", "replay"):
+        calls.clear()
+        tracing = tracemalloc.is_tracing()
+        if not tracing:
+            tracemalloc.start()
+
+        try:
+            baseline, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            start = perf_counter_ns()
+
+            if mode == "replay":
+                assert exits is not None and exits.Project() == exits.Project()
+            else:
+                with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+                    if mode == "default":
+                        snapshot = client.ReadPortfolio()
+                    else:
+                        exits = client.EstimateExits(plan, preview_fees=mode == "preview")
+                        assert exits.snapshot == snapshot and len(exits.rows) == 2
+
+            elapsed = perf_counter_ns() - start
+            peak = tracemalloc.get_traced_memory()[1] - baseline
+        finally:
+            if not tracing:
+                tracemalloc.stop()
+
+        trace = [(item.url or "").rsplit("/", 1)[-1] for item in calls]
+        assert trace == ([] if mode == "replay" else expected + (["GetSandboxOrderPrice"] * 2 if mode == "preview" else []))
+        if mode == "preview":
+            assert [json.loads(item.body)["instrumentId"] for item in calls[2:]] == ["A", "B"]
+            assert all(row.result and row.result.net_proceeds == Money(2202, "RUB") for row in exits.rows)
+        results.append({"mode": mode, "calls": trace, "elapsed_ns": elapsed, "peak_bytes": peak})
+
+    with capsys.disabled():
+        print("\nExitReadTrace " + json.dumps({"holdings": 200, "selected": 2, "runs": results}))
