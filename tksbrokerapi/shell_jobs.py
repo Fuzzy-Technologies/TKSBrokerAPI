@@ -89,6 +89,20 @@ class JobControl:
             return Progress(monotonic() - self._start, self._completed, self._total, self._remaining)
 
 
+class _ViewWorker(Thread):
+    """Carry one prompt update until the owner accepts its corresponding view."""
+
+    _pending: tuple[object, Callable[[], bool]] | None = None
+
+    def _StageShellView(self, result: object, publish: Callable[[], bool]) -> None:
+        """Bind the update to this worker and the exact command result it returns."""
+
+        if current_thread() is not self or self._pending is not None:
+            raise RuntimeError("expected one shell view per worker")
+
+        self._pending = result, publish
+
+
 class _Read[T]:
     """Keep the worker result private until the owner observes thread termination."""
 
@@ -107,11 +121,11 @@ class _Read[T]:
                 return
             try:
                 self.result = operation(self.control)
-            except BaseException:
+            except BaseException:  # noqa: BLE001 - Keep worker interruptions local, including SystemExit.
                 return
             self.failed = False
 
-        self.thread = Thread(target=Run, name="tks-shell-read")
+        self.thread = _ViewWorker(target=Run, name="tks-shell-read")
 
 
 class ViewJobs[T]:
@@ -140,17 +154,38 @@ class ViewJobs[T]:
         if job is None or job.thread.is_alive():
             return
         job.thread.join()
+        pending, job.thread._pending = job.thread._pending, None
         self._active = None
+
         if self._status != JobStatus.RUNNING or job.revision != self._revision:
             return
         if job.failed:
             self._status = JobStatus.FAILED
-        else:
-            self._view = job.result
-            self._status = JobStatus.READY
+            return
+
+        if pending is not None:
+            expected, publish = pending
+
+            try:
+                accepted = expected is job.result and publish()
+
+            except Exception:  # noqa: BLE001 - Keep presentation failures private.
+                self._status = JobStatus.FAILED
+                return
+
+            if not accepted:
+                self._status = JobStatus.CANCELLED
+                return
+
+        self._view = job.result
+        self._status = JobStatus.READY
 
     def Start(self, operation: Callable[[JobControl], T]) -> bool:
-        """Admit one background job. Return False immediately when busy or closed."""
+        """Admit one background job. Return False immediately when busy or closed.
+
+        For an instrument read, return the original ShellSession.Execute outcome.
+        A cancelled, retired or substituted outcome cannot select an instrument.
+        """
 
         self._Owner()
         self._Collect()

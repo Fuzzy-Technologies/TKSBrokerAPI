@@ -229,3 +229,72 @@ def test_MeasuredProgress(monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(ValueError):
             control.Report(completed, total)
     assert control._Snapshot() == Progress(4, 2, 10, 16)
+
+
+@pytest.mark.parametrize("action", ["accept", "cancel", "late", "select", "close", "failed", "retired", "different", "error"])
+def test_AcceptShellViewOnOwner(action: str) -> None:
+    """Publish a staged effect only when the owner accepts the exact returned result."""
+
+    jobs = ViewJobs[object]("paper")
+    previous, candidate = object(), object()
+    entered, release = Event(), Event()
+    calls = []
+
+    def Publish() -> bool:
+        """Reject a retired session even if the jobs controller is still current."""
+
+        calls.append(shell_jobs.current_thread())
+        if action == "error":
+            raise ValueError("private")
+
+        return action != "retired"
+
+    def Read(control: JobControl) -> object:
+        """Stage a change, then hold the operation before returning to the controller."""
+
+        worker = shell_jobs.current_thread()
+        assert isinstance(worker, shell_jobs._ViewWorker)
+        worker._StageShellView(candidate, Publish)
+        entered.set()
+        assert release.wait(5)
+
+        if action == "failed":
+            raise ValueError("private")
+
+        return object() if action == "different" else candidate
+
+    try:
+        assert jobs.Start(lambda _: previous)
+        assert _Finished(jobs).view is previous
+        assert jobs.Start(Read)
+        assert entered.wait(5)
+        assert not calls and jobs.Inspect().view is previous
+
+        if action == "late":
+            release.set()
+            assert jobs._active is not None
+            jobs._active.thread.join(5)
+            assert not jobs._active.thread.is_alive() and not calls
+            jobs.Cancel()
+        elif action == "cancel":
+            jobs.Cancel()
+        elif action == "select":
+            jobs.Select("paper")
+        elif action == "close":
+            assert not jobs.Close()
+
+        release.set()
+        state = _Finished(jobs)
+        assert calls == ([shell_jobs.current_thread()] if action in ("accept", "retired", "error") else [])
+
+        if action == "accept":
+            assert state.status == JobStatus.READY and state.view is candidate
+        elif action in ("select", "close"):
+            assert state.status in (JobStatus.IDLE, JobStatus.CLOSED) and state.view is None
+        else:
+            expected = JobStatus.FAILED if action in ("failed", "error") else JobStatus.CANCELLED
+            assert state.status == expected and state.view is previous
+
+    finally:
+        release.set()
+        assert jobs.Close(5)
