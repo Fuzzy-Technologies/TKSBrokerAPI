@@ -1,8 +1,15 @@
-# Owner review for a future terminal trading proposal
+# Owner decision on terminal trading and independent live acceptance
 
-**Decision for 2.3 — NO_GO.** Live accounts remain read-only in the terminal.
-The owner has not authorized a separate acceptance session. Even a complete
-review permits only a new proposal. No decision here enables an order.
+**Implementation approved.** The owner has authorized development of
+sandbox and live order controls for the terminal. The earlier 2.3 decision
+kept all live accounts read-only. This update changes the development scope.
+The explicit read-only profile still prohibits writes.
+
+**Independent live acceptance — unverified (NO_GO).** No live submission,
+replacement or cancellation is authorized by this decision. Use synthetic
+adapters for tests. Never run a real-money check automatically or through
+CI. A separate, explicit decision from the owner is required for any manual
+live acceptance on the owner's workstation.
 
 ## Review record
 
@@ -16,7 +23,7 @@ Publish only the outcome and the fixed blocker codes below.
 | Evidence | Offline sandbox replay requested in [#336](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/336) |
 | Open risks | Identity drift, uncertain acknowledgements, stale buying power and uncovered fills |
 | Outstanding actions | Attach sanitized evidence, check every gate and obtain a dated owner decision |
-| Decision | NO_GO until all gates pass |
+| Live acceptance | NO_GO pending evidence and separate owner authorization |
 
 ## Required evidence
 
@@ -30,12 +37,12 @@ open gate means `NO_GO`. Report every open code. If all pass, record
 | REVISION | Installed package, reviewed code and acceptance record identify the same revision. |
 | ACCOUNT_COUNT | Discovery returns exactly one permitted open account and no other account. |
 | IDENTITY | Provider, live environment, verified owner and stable account identity match the explicit authorization. A matching alias alone is insufficient. |
-| ACCESS | Effective permissions match the approved scope. Full token access cannot unlock live writes in the terminal. |
+| ACCESS | Effective permissions match the approved scope. A full-access token alone cannot authorize an acceptance run. The read-only profile rejects it. |
 | UNRESOLVED | All requests, cancellations, executions and fees reconcile with current broker evidence. |
 | RECOVERY | Restart before send and after a lost reply preserves the request key. Recovery uses reads only. |
 | FUNDING | Every fill retires earlier buying power. Available funds, reservations and any required collateral cover all current fills. |
 | EXPOSURE | No protection failure or unresolved exposure remains. A balance refresh cannot clear this gate. |
-| OWNER | The owner explicitly approves considering a separate proposal for this candidate. |
+| OWNER | The owner explicitly approves considering a separate manual acceptance plan for this candidate. |
 
 ## Stop and reconcile
 
