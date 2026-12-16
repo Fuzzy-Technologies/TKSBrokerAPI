@@ -199,6 +199,28 @@ def test_ExplicitOffsetsAndIndexPreservation() -> None:
     assert [row["occurred_at"] for row in data["executions"]] == [AT, AT + timedelta(hours=1)], "Wrong UTC instant"
 
 
+@pytest.mark.parametrize("fold", [0, 1])
+def test_RejectSkippedDealIntervalBoundary(fold: int) -> None:
+    """Neither offset makes a skipped local hour valid at either interval boundary."""
+
+    zone = ZoneInfo("Europe/Berlin")
+    skipped = datetime(2026, 3, 29, 2, 15, tzinfo=zone, fold=fold)
+
+    with pytest.raises(ValueError, match="nonexistent local Deals time"):
+        DealInterval(1, skipped, datetime(2026, 3, 29, 3, 45, tzinfo=zone))
+
+    with pytest.raises(ValueError, match="nonexistent local Deals time"):
+        DealInterval(1, datetime(2026, 3, 29, 1, tzinfo=zone), skipped)
+
+
+def test_RepeatedDealIntervalBoundaryKeepsBothInstants() -> None:
+    """The two real occurrences of a repeated local time bound a valid interval."""
+
+    first = datetime(2026, 10, 25, 2, 15, tzinfo=ZoneInfo("Europe/Berlin"))
+    bar = DealInterval(1, first, first.replace(fold=1))
+    assert bar.end - bar.start == timedelta(hours=1), "The two autumn offsets collapsed"
+
+
 def test_EquivalentUtcMarkDuringRepeatedHour() -> None:
     """Compare the second London hour with the same absolute UTC instant."""
 
