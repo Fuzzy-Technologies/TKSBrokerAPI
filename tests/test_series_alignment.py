@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import fields, replace
+from dataclasses import fields, make_dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal
 from typing import Any, cast
@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+import tksbrokerapi.series_alignment as alignment
 from tksbrokerapi.connectors.contract import (
     AccountRef,
     Environment,
@@ -17,7 +18,12 @@ from tksbrokerapi.connectors.contract import (
     NativeIdentifier,
 )
 from tksbrokerapi.cost_evidence import Evidence, EvidenceScope, EvidenceStatus
-from tksbrokerapi.deals_series import DealInterval, DealsMark, DealsSeriesInput, QueryDealsSeries
+from tksbrokerapi.deals_series import (
+    DealInterval,
+    DealsMark,
+    DealsSeriesInput,
+    QueryDealsSeries,
+)
 from tksbrokerapi.domain.money import Money, Quotation
 from tksbrokerapi.domain.records import (
     SessionKind,
@@ -247,12 +253,73 @@ def test_AlignedSeriesRejectsCallerOwnedMutableTimezone() -> None:
         def tzname(self, value: datetime | None) -> str:
             return "mutable"
 
-    calendar = replace(CALENDAR, zone=MutableZone())
+    calendar = object.__new__(TradingCalendar)
+
+    for field in fields(TradingCalendar):
+        object.__setattr__(
+            calendar,
+            field.name,
+            MutableZone() if field.name == "zone" else getattr(CALENDAR, field.name),
+        )
 
     with pytest.raises(TypeError, match="immutable standard timezone"):
         AlignCandles(
             INSTRUMENT, calendar, (),
             interval=MINUTE, quote_unit="RUB", volume_unit="instrument_units",
+        )
+
+
+@pytest.mark.parametrize("offset", [0, 2])
+def test_QueryScopedCalendarBoundsAreRetainedAndEnforced(monkeypatch: pytest.MonkeyPatch, offset: int) -> None:
+    """Never detach a bar from the exact schedule query that supports it."""
+
+    # Exercise the same public boundary before and after the calendar extension lands.
+    calendar_type: Callable[..., TradingCalendar] = TradingCalendar
+
+    if not hasattr(TradingCalendar, "starts_at"):
+        calendar_type = make_dataclass(
+            "ScopedCalendar",
+            [("starts_at", datetime), ("ends_at", datetime)],
+            bases=(TradingCalendar,), frozen=True, slots=True,
+        )
+        monkeypatch.setattr(alignment, "TradingCalendar", calendar_type)
+
+    scoped = calendar_type(
+        CALENDAR.provider, CALENDAR.venue, CALENDAR.zone, CALENDAR.days,
+        starts_at=AT + MINUTE, ends_at=AT + 2 * MINUTE,
+    )
+    inside = Bar(2, AT + MINUTE, AT + 2 * MINUTE)
+    series = AlignCandles(
+        INSTRUMENT,
+        scoped,
+        (inside,),
+        interval=MINUTE,
+        quote_unit="RUB",
+        volume_unit="instrument_units",
+    )
+
+    assert series.calendar == scoped and series.calendar is not scoped
+
+    outside = Bar(1, AT + offset * MINUTE, AT + (offset + 1) * MINUTE)
+
+    with pytest.raises(ValueError, match="calendar query interval"):
+        AlignCandles(
+            INSTRUMENT,
+            scoped,
+            (outside,),
+            interval=MINUTE,
+            quote_unit="RUB",
+            volume_unit="instrument_units",
+        )
+
+    with pytest.raises(ValueError, match="calendar query interval"):
+        AlignedCandleSeries(
+            INSTRUMENT,
+            scoped,
+            MINUTE,
+            "RUB",
+            "instrument_units",
+            (outside,),
         )
 
 
@@ -439,7 +506,14 @@ def test_RejectLowLevelQuotationAndClosedDayContradiction() -> None:
         object.__setattr__(closed, field.name, getattr(DAY, field.name))
 
     object.__setattr__(closed, "trading", False)
-    forged_calendar = replace(CALENDAR, days=(closed,))
+    forged_calendar = object.__new__(TradingCalendar)
+
+    for field in fields(TradingCalendar):
+        object.__setattr__(
+            forged_calendar,
+            field.name,
+            (closed,) if field.name == "days" else getattr(CALENDAR, field.name),
+        )
 
     with pytest.raises(ValueError, match="closed day"):
         AlignCandles(

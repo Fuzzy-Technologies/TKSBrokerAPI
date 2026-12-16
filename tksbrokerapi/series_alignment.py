@@ -1,6 +1,6 @@
 """Validate complete candle intervals against exchange sessions without I/O."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from itertools import pairwise
@@ -132,7 +132,21 @@ def _CopyCalendar(value: object, provider: str) -> TradingCalendar:
         for day in calendar.days
     )
 
-    return TradingCalendar(calendar.provider, calendar.venue, calendar.zone, days)
+    # Preserve query provenance when detaching an interval-scoped calendar.
+    return replace(calendar, days=days)
+
+
+def _CalendarCovers(calendar: TradingCalendar, bar: CandleBar) -> None:
+    """Require coverage of the entire bar when the calendar carries query bounds."""
+
+    start = getattr(calendar, "starts_at", None)
+    end = getattr(calendar, "ends_at", None)
+
+    if start is None and end is None:
+        return
+
+    if start is None or end is None or bar.start < start or bar.end > end:
+        raise ValueError("candle interval falls outside the calendar query interval")
 
 
 def _Quote(value: object, unit: str) -> Quotation:
@@ -320,6 +334,8 @@ class AlignedCandleSeries:
             ):
                 raise ValueError("aligned series contains foreign candle evidence")
 
+            _CalendarCovers(calendar, bar)
+
             if bar.index in indexes or (bar.start, bar.end) in bounds:
                 raise ValueError("aligned series contains duplicate candle evidence")
 
@@ -436,6 +452,8 @@ def AlignCandles(
 
         if bar.open.unit != quote_unit or bar.volume_unit != volume_unit:
             raise ValueError("candle evidence crosses quotation or volume units")
+
+        _CalendarCovers(calendar, bar)
 
         prior_index = by_index.get(bar.index)
         prior_bounds = by_bounds.get((bar.start, bar.end))
