@@ -5,7 +5,7 @@ package tinkoff.public.invest.api.contract.v1;
 option go_package = "./;investapi";
 option java_package = "ru.tinkoff.piapi.contract.v1";
 option java_multiple_files = true;
-option csharp_namespace = "Tinkoff.InvestApi.V1";
+option csharp_namespace = "TTech.InvestApi.V1";
 option objc_class_prefix = "TIAPI";
 option php_namespace = "Tinkoff\\Invest\\V1";
 
@@ -16,7 +16,7 @@ import "stoporders.proto";
 import "users.proto";
 import "google/api/field_behavior.proto";
 
-service SandboxService { // Методы для работы с песочницей T-Invest API
+service SandboxService { // Методы для работы с песочницей API для Т-Банк Инвестиций
 
   //OpenSandboxAccount — зарегистрировать счет
   rpc OpenSandboxAccount(OpenSandboxAccountRequest) returns (OpenSandboxAccountResponse);
@@ -42,6 +42,9 @@ service SandboxService { // Методы для работы с песочниц
 
   //CancelSandboxOrder — отменить заявку
   rpc CancelSandboxOrder(CancelOrderRequest) returns (CancelOrderResponse);
+
+  //CancelSandboxOrders — массовая отмена заявок
+  rpc CancelSandboxOrders(CancelOrdersRequest) returns (CancelOrdersResponse);
 
   //GetSandboxOrderState — получить статус торгового поручения
   rpc GetSandboxOrderState(GetOrderStateRequest) returns (OrderState);

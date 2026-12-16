@@ -88,11 +88,11 @@ Reviewed 2026-12-16 for [#473]. The package inventory above continues to show
 only routes that the current client or its isolated smoke helper actually uses.
 The separate [21-row SandboxService contract](tinvest-sandbox-contract.md) records
 every provider method, message types, public Python and CLI coverage, selected
-host, permissions, side effects, retry policy, owner and offline test. Its pinned
-`sandbox.proto` revision is `3eaf23a25f598fe483c913184acdbd9132bc68d2`
-(SHA-256 `361cb39aae58cc2e7d5349f39b9ff57a1151d71b9c3b9cbf344f17b058deb404`).
-It explicitly blocks the portal-only `CancelSandboxOrders` discrepancy instead
-of treating a local cancellation loop as native bulk semantics.
+host, permissions, side effects, retry policy, owner and offline test. The [1.55 contract artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
+(`ru.tinkoff.piapi:java-sdk-grpc-contract:1.55`) includes all 21 signatures.
+Its `sandbox.proto` SHA-256 is `533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3`.
+Native `CancelSandboxOrders` remains blocked pending the order integration in
+[#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).
 
 ## Bond observations
 
