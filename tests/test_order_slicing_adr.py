@@ -5,7 +5,12 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-ADR = ROOT / "docs" / "adr" / "0012-order-slicing-policy.md"
+ADR_ROOT = ROOT / "docs" / "adr"
+
+if not ADR_ROOT.is_dir():
+    ADR_ROOT = Path(__file__).with_name("_adr")
+
+ADR = ADR_ROOT / "0012-order-slicing-policy.md"
 FIXTURE = Path(__file__).with_name("fixtures") / "order_slicing_policy.json"
 
 
@@ -36,7 +41,7 @@ def test_ProposedDecisionIsIndexed() -> None:
     """Keep the new proposal discoverable without marking it accepted."""
 
     text = ADR.read_text(encoding="utf-8")
-    index = (ADR.parent / "README.md").read_text(encoding="utf-8")
+    index = (ADR_ROOT / "README.md").read_text(encoding="utf-8")
 
     assert text.startswith("# ADR 0012") and "**Proposed**" in text
     assert (

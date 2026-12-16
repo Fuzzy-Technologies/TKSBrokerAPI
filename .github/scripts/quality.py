@@ -107,8 +107,10 @@ def Check() -> None:
             cwd=ROOT, check=True,
         )
 
-        for folder in ("tksbrokerapi", "tests", "docs"):
+        for folder in ("tksbrokerapi", "tests"):
             shutil.copytree(ROOT / folder, work / folder, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+
+        shutil.copytree(ROOT / "docs" / "adr", work / "tests" / "_adr")
 
         subprocess.run(
             [*python, "coverage", "run", "--branch", "--include", CORE,
