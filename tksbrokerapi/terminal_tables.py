@@ -1,47 +1,70 @@
-"""Format T-Invest portfolio, last-price and order-book observations without I/O.
-
-Return plain monochrome text. Hosts may style the leading Ask, Bid and >
-markers after layout. No prices or totals are reconstructed from screen text.
-"""
+"""Format multilingual terminal views from immutable observations without any broker calls."""
 
 from datetime import UTC, datetime
-from typing import Any
-from unicodedata import combining, east_asian_width
+from fractions import Fraction
 
-from tksbrokerapi._portfolio import NANOS_PER_UNIT, _CashNanos, _CurrencyCode
+from tksbrokerapi._portfolio import NANOS_PER_UNIT as N
+from tksbrokerapi._portfolio import _CashNanos
+from tksbrokerapi.terminal_positions import MISSING as _MISSING
+from tksbrokerapi.terminal_positions import (
+    Allocation,
+    Instrument,
+    Position,
+    Positions,
+    Row,
+    Scoped,
+)
+from tksbrokerapi.terminal_positions import Rows as _Rows
+from tksbrokerapi.terminal_positions import Text as _Text
+from tksbrokerapi.terminal_positions import Unit as _Unit
 
-type Row = dict[str, Any]
 type Level = tuple[int, int]
-_MISSING = "—"
+_RU = {
+    "Ticker": "Тикер", "Qty": "Кол-во", "Price": "Цена", "Unit": "Вал.", "Type": "Тип",
+    "P/L": "Рез-т", "P/L%": "Дох.%", "Value": "Сумма", "Name": "Имя", "Last": "Сделка",
+    "Lots": "Лоты", "Local": "Местн.", "Time": "Время", "Total": "Итого", "Cash": "Валюты",
+    "Day": "День", "Cash delta": "Разница валют",
+    "share": "Акции", "bond": "Облигации", "etf": "Фонды", "currency": "Валюта",
+    "option": "Опционы", "futures": "Фьючерсы", "sp": "Структ. продукты", "points": "пункты",
+    "positions": "Позиции", "position": "Позиции", "type": "Категории", "quote": "котир.",
+    "Ask": "Прод", "Bid": "Пок", "Spread": "Спред", "Order book": "Стакан", "Side": "Тип",
+    "Size": "Объём", "Clean value": "Сумма без НКД", "Enlarge terminal": "Увеличьте окно",
+    "No rows available": "Нет данных", "Order book unavailable": "Стакан недоступен",
+    "Allocation unavailable": "Нет надёжной оценки долей", "Depth": "Стакан",
+}
 
 
-def _Text(value: object) -> str:
-    """Keep printable single-cell labels and reject control sequences."""
+def _Label(key: str, ru: bool) -> str:
+    """Translate display labels only. Provider identifiers remain unchanged."""
 
-    if type(value) is not str or not value.strip() or not value.isprintable():
-        return _MISSING
-    return "".join(c if not combining(c) and east_asian_width(c) not in ("W", "F") else "?" for c in value)
+    return _RU.get(key, key) if ru else key
 
 
-def _Rows(value: object) -> list[Row]:
-    """Only treat an array of objects as observations."""
-
-    return [item for item in value if isinstance(item, dict)] if isinstance(value, (list, tuple)) else []
-
-
-def _Number(value: int | None) -> str:
-    """Display integer billionths exactly, including a negative fractional unit."""
+def _Number(value: int | Fraction | None, signed: bool = False) -> str:
+    """Print exact money, including fractional billionths from quantity and nominal conversions."""
 
     if value is None:
         return _MISSING
-    units, nano = divmod(abs(value), NANOS_PER_UNIT)
-    return (("-" if value < 0 else "") + f"{units}.{nano:09}").rstrip("0").rstrip(".")
+    sign = "-" if value < 0 else "+" if signed and value > 0 else ""
+    if isinstance(value, int):
+        units, nano = divmod(abs(value), N)
+        return (sign + f"{units}.{nano:09}").rstrip("0").rstrip(".")
+    scaled = abs(Fraction(value)) * 10**18
+    if scaled.denominator != 1:
+        return _MISSING
+    units, nano = divmod(int(scaled), 10**27)
+    return (sign + f"{units}.{nano:027}").rstrip("0").rstrip(".")
 
 
-def _Unit(money: object) -> str:
-    """Do not infer a currency from the account or the portfolio total."""
+def _Percent(value: Fraction | None, signed: bool = True) -> str:
+    """Round only the displayed percentage, never the input to a sort or reconciliation."""
 
-    return _CurrencyCode(money.get("currency", "")).upper() if isinstance(money, dict) else ""
+    if value is None:
+        return _MISSING
+    rounded = round(value * 100)
+    units, part = divmod(abs(rounded), 100)
+    sign = "-" if rounded < 0 else "+" if signed and rounded > 0 else ""
+    return f"{sign}{units}.{part:02}%"
 
 
 def _Money(money: object) -> str:
@@ -50,17 +73,25 @@ def _Money(money: object) -> str:
     return f"{_Number(_CashNanos(money))} {_Unit(money) or _MISSING}"
 
 
-def _Time(value: object) -> str:
-    """Normalize offset-aware last-price times to UTC to the second."""
+def _Time(value: object, local: bool, width: int) -> str:
+    """Display an offset-aware last trade or book time in the selected zone."""
 
     try:
         if isinstance(value, str):
             stamp = datetime.fromisoformat(value)
             if stamp.utcoffset() is not None:
-                return stamp.astimezone(UTC).strftime("%m-%d %H:%M:%S")
-    except (ValueError, OverflowError):
+                return stamp.astimezone(None if local else UTC).strftime("%d.%m.%y %H:%M:%S" if width >= 76 else "%d.%m %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
         pass
     return _MISSING
+
+
+def _Count(value: object) -> int | None:
+    """Parse nonnegative wire integers while rejecting booleans and out-of-range values."""
+
+    if type(value) is str and value.isascii() and value.isdecimal() and len(value) <= 19:
+        value = int(value)
+    return value if type(value) is int and 0 <= value < 2**63 else None
 
 
 def _Levels(entries: object, *, bids: bool) -> list[Level]:
@@ -68,21 +99,46 @@ def _Levels(entries: object, *, bids: bool) -> list[Level]:
 
     levels = []
     for row in _Rows(entries):
-        price, lots = _CashNanos(row.get("price")), row.get("quantity")
-        if type(lots) is str and lots.isascii() and lots.isdecimal() and len(lots) <= 19:
-            lots = int(lots)
-        if price is not None and type(lots) is int and 0 < lots < 2**63:
+        price, lots = _CashNanos(row.get("price")), _Count(row.get("quantity"))
+        if price is not None and lots:
             levels.append((price, lots))
     return sorted(levels, reverse=bids)
 
 
+def _Notional(kind: str, info: Row, unit: str, level: Level) -> str:
+    """Value shares and ETFs by lot. Bond prices are clean percentages of the current nominal."""
+
+    price, lots = level
+    lot = _Count(info.get("lot"))
+    currency = _Unit(info)
+    if not lot or not currency or price < 0:
+        return _MISSING
+    amount = Fraction(price * lots * lot)
+    if kind == "bond":
+        nominal = info.get("nominal")
+        face = _CashNanos(nominal)
+        if face is None or face <= 0 or _Unit(nominal) != currency:
+            return _MISSING
+        amount *= Fraction(face, 100 * N)
+    elif kind not in ("share", "etf") or unit != currency:
+        return _MISSING
+    return f"{_Number(amount)} {currency}"
+
+
 def _Depth(
-    label: str, unit: str, timestamp: str, bids: list[Level], asks: list[Level], width: int, height: int, offset: int,
+    label: str, uid: str, book: Row, held: Row, info: Row, width: int, height: int,
+    offset: int, local: bool, ru: bool,
 ) -> list[str]:
     """Center the true spread between the nearest visible asks and bids."""
 
+    if not uid or book.get("instrumentUid", uid) != uid or book.get("isConsistent") is False:
+        book = {}
+    bids, asks = _Levels(book.get("bids"), bids=True), _Levels(book.get("asks"), bids=False)
     if not asks and not bids:
-        return [f"> {label}   Order book unavailable"]
+        return [f"> {label}   " + _Label("Order book unavailable", ru)]
+    kind = Instrument(held.get("instrumentType") or info.get("instrumentType") or info.get("instrumentKind"))
+    unit = "points" if kind in ("bond", "futures") else _Unit(held.get("currentPrice")) or _Unit(info) or "quote"
+    stamp = _Time(book.get("time") or book.get("orderbookTs"), local, width)
     slots = max(0, height - 4)
     start = min(offset, max(len(asks), len(bids)) - 1)
     above = min(len(asks[start:]), slots // 2)
@@ -90,85 +146,187 @@ def _Depth(
     sell = asks[start:start + slots - below]
     buy = bids[start:start + below]
     levels = sell + buy
-    price_width = max([12, *(len(_Number(p)) for p, _ in levels)])
-    lot_width = max([6, *(len(str(q)) for _, q in levels)])
+    price_width = max([8, *(len(_Number(p)) for p, _ in levels)])
+    lot_width = max([5, *(len(str(q)) for _, q in levels)])
     peak = max((q for _, q in levels), default=1)
-    bar = max(0, width - price_width - lot_width - 10)
+    values = {level: _Notional(kind, info, unit, level) for level in levels}
+    room = width - price_width - lot_width - 10
+    if room < 1:
+        return [_Label("Enlarge terminal", ru)]
+    bar = max(0, room - max(map(len, values.values()), default=1) - 1)
 
     def Line(side: str, level: Level) -> str:
-        """Scale horizontal bars against the largest visible size in lots."""
+        """Fit each bar and its complete monetary label in the same fixed-width cell."""
 
         price, lots = level
-        size = (lots * bar + peak - 1) // peak
-        return f"{side:<4} {_Number(price):>{price_width}} │ {lots:>{lot_width}}  " + "█" * size
+        amount = values[level] if len(values[level]) <= room else _MISSING
+        cells = "█" * ((lots * bar + peak - 1) // peak)
+        return f"{_Label(side, ru):<4} {_Number(price):>{price_width}} │ {lots:>{lot_width}}  " + (cells + " " + amount).strip()
 
     difference = _Number(asks[0][0] - bids[0][0]) if asks and bids else _MISSING
-    title = f"> {label}   Order book  ·  {unit}"
-    if timestamp != _MISSING:
-        title += (" " + timestamp + " UTC").rjust(max(0, width - len(title)))
+    title = f"> {label}   {_Label('Order book', ru)}  ·  {_Label(unit, ru)}"
+    if stamp != _MISSING:
+        title += (" " + stamp + " " + _Label("Local" if local else "UTC", ru)).rjust(max(0, width - len(title)))
+    amount_title = _Label("Clean value" if kind == "bond" else "Size", ru)
     return [
         title,
-        f"Side {'Price':>{price_width}} │ {'Lots':>{lot_width}}  Size",
+        f"{_Label('Side', ru):<4} {_Label('Price', ru):>{price_width}} │ {_Label('Lots', ru):>{lot_width}}  {amount_title}",
         "─" * width,
         *(Line("Ask", level) for level in reversed(sell)),
-        f"Spread   {difference} {unit}  ".ljust(width, "─"),
+        f"{_Label('Spread', ru)}   {difference} {_Label(unit, ru)}  ".ljust(width, "─"),
         *(Line("Bid", level) for level in buy),
     ]
 
 
+def _Fit(value: str, width: int) -> str:
+    """Truncate labels without displacing adjacent numbers."""
+
+    return value if len(value) <= width else value[:max(0, width - 1)] + "…"
+
+
+def OrderedRows(
+    view: str, *, portfolio: Row, symbols: dict[str, str], prices: dict[str, Row] | None = None,
+    instruments: dict[str, Row] | None = None, daily: dict[str, Row] | None = None,
+    grouped: bool = False, sort: str = "",
+) -> tuple[tuple[str, str], ...]:
+    """Return selectable ticker and UID pairs in the displayed order, excluding group headings."""
+
+    rows = Positions(view, portfolio, symbols, prices or {}, instruments or {}, grouped, sort)
+    return tuple((row.ticker, row.uid) for row in rows if row.uid and symbols.get(row.ticker) == row.uid)
+
+
+def _Cells(
+    row: Position, monitor: bool, prices: dict[str, Row], daily: dict[str, Row], ru: bool, local: bool, width: int,
+) -> dict[str, str]:
+    """Compare native quotes to native prior closes, distinguishing zero volume from missing data."""
+
+    cells = {
+        "Ticker": row.ticker + ("*" if row.favorite else ""), "Name": row.name, "FIGI": row.figi,
+        "Type": _Label(row.kind, ru), "Unit": _Label(row.unit, ru) or _MISSING,
+    }
+    if monitor:
+        quote = Scoped(prices, row.uid)
+        day = Scoped(daily, row.uid)
+        close = _CashNanos(day.get("closePrice"))
+        volume = _Count(day.get("volume"))
+        change = None
+        if row.price is not None and close and close > 0 and _Unit(day.get("closePrice")) in ("", row.unit):
+            change = Fraction((row.price - close) * 100, close)
+        cells.update({
+            "Last": _Number(row.price), "Δ%": _Percent(change), "Lots": str(volume) if volume is not None else _MISSING,
+            "Time": _Time(quote.get("time"), local, width),
+            "Day": _Time(day.get("time"), False, 76).split(" ")[0],
+        })
+    else:
+        cells.update({
+            "Qty": _Number(row.qty), "Price": _Number(row.price), "Value": _Number(row.value),
+            "P/L": _Number(row.pnl, True), "P/L%": _Percent(row.pct),
+        })
+    return cells
+
+
 def _Table(
-    rows: list[tuple[str, ...]], labels: tuple[str, ...], symbol: str, width: int, height: int, offset: int,
+    rows: list[Position], monitor: bool, symbol: str, width: int, height: int, offset: int,
+    prices: dict[str, Row], daily: dict[str, Row], grouped: bool, figi: bool, ru: bool, local: bool,
 ) -> list[str]:
-    """Scroll to the selected ticker and reserve space for exact numeric cells."""
+    """Keep the selected row visible and drop optional columns before clipping numbers."""
 
     if not rows:
-        return ["No rows available"]
+        return [_Label("No rows available", ru)]
+    lines: list[Position | str] = []
+    previous = ""
+    for item in rows:
+        if grouped and previous != item.kind:
+            previous = item.kind
+            lines.append(_Label(item.kind, ru))
+        lines.append(item)
     count = max(1, height - 2)
-    selected = next((i for i, row in enumerate(rows) if row[0] == symbol), None)
-    if selected is not None:
-        offset = min(selected, max(offset, selected - count + 1))
-    start = min(offset, max(0, len(rows) - count))
-    visible = rows[start:start + count]
-    sizes = [max(map(len, column)) for column in zip(labels, *visible, strict=True)]
-    left = width - 2 * len(labels) - sum(sizes[1:])
-    if left < 6 and labels[-1] == "Type":
-        # Preserve numeric cells first when a quantity and price are both very wide.
-        return _Table([row[:-1] for row in rows], labels[:-1], symbol, width, height, offset)
-    if left < 6 and labels[1] == "Qty":
-        # Even two signed 64-bit nano values must stay readable at 60 columns.
-        return _Table([(name, price, unit) for name, _, price, unit in rows],
-                      ("Ticker", "Price", "Unit"), symbol, width, height, offset)
-    sizes[0] = max(1, min(left, max(10, sizes[0])))
-    space = max(0, width - 2 * len(labels) - sum(sizes))
-    gap = " " * (2 + min(8, space // (len(labels) - 1)))
+    if not offset:
+        index = next((i for i, row in enumerate(lines) if isinstance(row, Position) and row.ticker == symbol), 0)
+        offset = max(0, index - count + 1)
+    start = min(offset, max(0, len(lines) - count))
+    visible = lines[start:start + count]
+    data = [_Cells(row, monitor, prices, daily, ru, local, width) if isinstance(row, Position) else row for row in visible]
+    fields = ["Ticker", *(["FIGI"] if figi else [])]
+    fields += ["Last", "Unit", "Δ%", "Lots", "Day", "Time"] if monitor else ["Qty", "Price", "Unit", "P/L", "P/L%", "Value"]
+    if not grouped and not monitor:
+        fields.append("Type")
+    fields.append("Name")
+    labels = {key: _Label(key, ru) for key in fields}
+    if monitor:
+        labels["Time"] += " " + _Label("Local" if local else "UTC", ru)
+    sizes = {key: max([len(labels[key]), *(len(c[key]) for c in data if isinstance(c, dict))]) for key in fields}
+    sizes["Ticker"] = min(sizes["Ticker"], max(10, width // 4))
+    sizes["Name"] = 6
+    for key in ("Name", "Type", "Value", "Day", "Lots", "Qty", "P/L%", "FIGI", "Δ%", "Time", "P/L", "Unit", "Price", "Last"):
+        if sum(sizes[k] + 1 for k in fields) + 1 <= width:
+            break
+        if key in fields:
+            fields.remove(key)
+    extra = max(0, width - sum(sizes[k] + 1 for k in fields) - 1)
+    gap = "  " if extra >= len(fields) - 1 else " "
+    if "Name" in fields:
+        sizes["Name"] += extra - (len(gap) - 1) * (len(fields) - 1)
 
-    def Line(row: tuple[str, ...], marker: str) -> str:
-        """Abbreviate long names only. Numeric strings are never rounded."""
+    def Line(values: dict[str, str], marker: str) -> str:
+        """Right-align quantities and preserve optional ticker and company labels."""
 
-        name = row[0] if len(row[0]) <= sizes[0] else row[0][:sizes[0] - 1] + "…"
-        cells = [name.ljust(sizes[0])]
-        for field, value, size in zip(labels[1:], row[1:], sizes[1:], strict=True):
-            cells.append(value.rjust(size) if field in ("Qty", "Price", "Last") else value.ljust(size))
+        cells = []
+        for field in fields:
+            size, value = sizes[field], values[field]
+            if field in ("Ticker", "Type", "Unit", "Name", "FIGI"):
+                cells.append(_Fit(value, size).ljust(size))
+            else:
+                cells.append(value.rjust(size))
         return marker + " " + gap.join(cells).rstrip()
 
-    return [
-        Line(labels, " "), "─" * width,
-        *(Line(row, ">" if row[0] == symbol else " ") for row in visible),
-    ]
+    result = [Line(labels, " "), "─" * width]
+    for entry, record in zip(visible, data, strict=True):
+        if isinstance(record, str):
+            result.append(f"  {record} ".ljust(width, "─"))
+        else:
+            result.append(Line(record, ">" if isinstance(entry, Position) and entry.ticker == symbol else " "))
+    return result
 
 
-def _NativeUnit(position: Row, price: object = None) -> str:
-    """Keep order-book and trade points separate from portfolio money."""
+def _Weights(
+    portfolio: Row, rows: list[Position], breakdown: str, width: int, height: int, offset: int, ru: bool,
+) -> list[str]:
+    """Show broker or reconciled position weights using the actual reported NAV denominator."""
 
-    if position.get("instrumentType") in ("bond", "futures", "future"):
-        return "points"
-    return _Unit(price) or _Unit(position.get("currentPrice")) or "quote"
+    groups = Allocation(portfolio, rows, breakdown)
+    total = portfolio.get("totalAmountPortfolio")
+    nav = _CashNanos(total)
+    title = f"{_Label(breakdown, ru)}   │   {_Label('Total', ru)}  {_Money(total)}"
+    if not groups or not nav:
+        return [title, _Label("Allocation unavailable", ru)]
+    groups = dict(sorted(groups.items(), key=lambda pair: pair[1], reverse=True))
+    names = [_Label(key, ru) if breakdown == "type" else
+             "Разница валют" if key == "Cash delta" and ru else key for key in groups]
+    size = min(max(map(len, names)), max(10, width // 3))
+    values = [_Number(value) + " " + _Unit(total) for value in groups.values()]
+    amounts = max(map(len, values))
+    weights = [_Percent(value * 100 / nav, False) for value in groups.values()]
+    pct = max(map(len, weights))
+    bar = width - size - amounts - pct - 6
+    if bar < 0:
+        return [title, _Label("Enlarge terminal", ru)]
+    result = [title, "─" * width]
+    for name, value, weight, amount in zip(names, values, weights, groups.values(), strict=True):
+        length = max(0, min(bar, round(bar * amount / nav)))
+        result.append(f"{_Fit(name, size):<{size}}  {value:>{amounts}}  {weight:>{pct}}  " + "█" * length)
+    start = min(offset, max(0, len(result) - height))
+    return result[:2] + result[2 + start:]
 
 
-def _Frame(lines: list[str], width: int, depth: bool) -> tuple[str, ...]:
+def _Frame(lines: list[str], width: int, view: str, ru: bool) -> tuple[str, ...]:
     """Keep the viewport edges continuous even when the quote feed is empty."""
 
-    hint = " ↑ ↓  Ticker " if depth else " ↑ ↓  Ticker   ·   Enter  Depth "
+    hint = " ↑ ↓  " + _Label("Ticker", ru) + " "
+    if view == "allocation":
+        hint = " ↑ ↓ "
+    elif view != "depth":
+        hint += "  ·   Enter  " + _Label("Depth", ru) + " "
     top = "┌" + "─" * (width + 2) + "┐"
     bottom = "└─" + hint.ljust(width + 1, "─") + "┘"
     body = []
@@ -182,64 +340,39 @@ def _Frame(lines: list[str], width: int, depth: bool) -> tuple[str, ...]:
 
 def RenderTable(
     view: str, width: int, height: int, *, portfolio: Row, prices: dict[str, Row], book: Row,
-    symbol: str, symbols: dict[str, str], offset: int = 0,
+    symbol: str, symbols: dict[str, str], offset: int = 0, lang: str = "en", local: bool = True,
+    instruments: dict[str, Row] | None = None, daily: dict[str, Row] | None = None,
+    grouped: bool = False, sort: str = "", figi: bool = False, breakdown: str = "type",
 ) -> tuple[str, ...]:
     """Render a bounded frame from the host's current snapshots without making requests."""
 
-    if width <= 0 or height <= 0:
+    if width <= 0 or height <= 0 or view not in ("depth", "overview", "monitor", "allocation"):
         return ()
     framed = width >= 60 and height >= 10
     if framed:
         width -= 4
         height -= 2
+    ru = lang == "ru"
+    if width < 30:
+        return (_Fit(_Label("Enlarge terminal", ru), width),)
     offset = max(0, offset)
-    positions = _Rows(portfolio.get("positions"))
-    names = {uid: _Text(ticker) for ticker, uid in symbols.items()}
-    held = {row["instrumentUid"]: row for row in positions if type(row.get("instrumentUid")) is str}
-    label, uid = _Text(symbol), symbols.get(symbol)
-    selected = held.get(uid or "", {})
-    unit = _NativeUnit(selected)
-    if not uid or book.get("instrumentUid", uid) != uid:
-        book = {}
-    bids = _Levels(book.get("bids"), bids=True)
-    asks = _Levels(book.get("asks"), bids=False)
-    lines: list[str] = []
-    rows: list[tuple[str, ...]] = []
-
+    instruments = instruments or {}
+    label, uid = _Text(symbol), symbols.get(symbol, "")
     if view == "depth":
-        stamp = _Time(book.get("time") or book.get("orderbookTs"))
-        lines = _Depth(label, unit, stamp, bids, asks, width, height, offset)
-    elif view == "overview":
-        total = "Total  " + _Money(portfolio.get("totalAmountPortfolio"))
-        cash = "Cash  " + _Money(portfolio.get("totalAmountCurrencies"))
-        lines.extend([f"{total}   │   {cash}"] if len(total) + len(cash) + 7 <= width else [total, cash])
-        for item in positions:
-            price = item.get("currentPrice")
-            ticker = names.get(_Text(item.get("instrumentUid"))) or _Text(item.get("ticker") or item.get("figi"))
-            rows.append((
-                ticker, _Number(_CashNanos(item.get("quantity"))), _Number(_CashNanos(price)),
-                _Unit(price) or _MISSING, _Text(item.get("instrumentType")),
-            ))
-        lines.extend(_Table(rows, ("Ticker", "Qty", "Price", "Unit", "Type"), label, width, height - len(lines), offset))
-    elif view == "monitor":
-        bid, ask = (_Number(levels[0][0]) if levels else _MISSING for levels in (bids, asks))
-        pair = f"{label}   Bid {bid}  │  Ask {ask}  {unit}"
-        if len(pair) <= width:
-            lines.append(pair)
-        else:
-            lines.extend((f"Bid {bid} {unit}", f"Ask {ask} {unit}"))
-        for ticker, key in symbols.items():
-            entry = prices.get(key, {})
-            if not isinstance(entry, dict) or entry.get("instrumentUid", key) != key:
-                entry = {}
-            position = held.get(key, {})
-            price = entry.get("price")
-            rows.append((
-                _Text(ticker), _Number(_CashNanos(price)), _NativeUnit(position, price), _Time(entry.get("time")),
-            ))
-        lines.extend(_Table(rows, ("Ticker", "Last", "Unit", "Time UTC"), label, width, height - len(lines), offset))
+        held = next((row for row in _Rows(portfolio.get("positions")) if row.get("instrumentUid") == uid), {})
+        lines = _Depth(label, uid, book, held, Scoped(instruments, uid), width, height, offset, local, ru)
     else:
-        return ()
+        rows = Positions(view, portfolio, symbols, prices, instruments, grouped, sort)
+        if view == "allocation":
+            lines = _Weights(portfolio, rows, breakdown, width, height, offset, ru)
+        else:
+            lines = []
+            if view == "overview":
+                total = _Label("Total", ru) + "  " + _Money(portfolio.get("totalAmountPortfolio"))
+                cash = _Label("Cash", ru) + "  " + _Money(portfolio.get("totalAmountCurrencies"))
+                lines.extend([f"{total}   │   {cash}"] if len(total) + len(cash) + 7 <= width else [total, cash])
+            lines.extend(_Table(rows, view == "monitor", label, width, height - len(lines), offset,
+                                prices, daily or {}, grouped, figi, ru, local))
     if framed:
-        return _Frame(lines[:height], width, view == "depth")
+        return _Frame(lines[:height], width, view, ru)
     return tuple(line[:width] for line in lines[:height])

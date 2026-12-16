@@ -53,3 +53,30 @@ def test_stream_selection() -> None:
     live._Receive(event, ids, set())
     assert "PAUSED" in live.Frame("depth", 86, 20)[0] and not live._books
     assert "buy" not in live.Commands()
+
+
+def test_favorite_venue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep exact listings ahead of derivatives and never add another venue silently."""
+
+    market = ReadOnlyMarket("synthetic", "1001")
+    live = LiveSession(market)
+    desired = {"uid": "a", "ticker": "AAA", "classCode": "BASE"}
+    other = dict(desired, uid="b", classCode="ALT")
+
+    def Read(route: str, body: dict[str, Any]) -> dict[str, Any]:
+        if route.endswith("/FindInstrument"):
+            return {"instruments": [other, *[dict(other, ticker=f"AAA{i}") for i in range(120)], desired]}
+        assert route.endswith("/GetInstrumentBy") and body["id"] == "AAA"
+        return {"instrument": desired}
+
+    monkeypatch.setattr(market, "_Read", Read)
+    assert market.Find("aaa")[:2] == [other, desired]
+    assert not market.Find("AAA:ALT")
+    live.Handle("monitor", "fav aaa")
+    live._Enrich()
+    assert not live._favorites
+    live.Handle("monitor", "fav aaa:base")
+    live._Enrich()
+    assert live._favorites == {"AAA": "a"}
+    live.Handle("monitor", "unfav aaa")
+    assert not live._favorites and not live._symbols
