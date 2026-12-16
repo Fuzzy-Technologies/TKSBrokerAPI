@@ -136,19 +136,6 @@ def _CopyCalendar(value: object, provider: str) -> TradingCalendar:
     return replace(calendar, days=days)
 
 
-def _CalendarCovers(calendar: TradingCalendar, bar: CandleBar) -> None:
-    """Require coverage of the entire bar when the calendar carries query bounds."""
-
-    start = getattr(calendar, "starts_at", None)
-    end = getattr(calendar, "ends_at", None)
-
-    if start is None and end is None:
-        return
-
-    if start is None or end is None or bar.start < start or bar.end > end:
-        raise ValueError("candle interval falls outside the calendar query interval")
-
-
 def _Quote(value: object, unit: str) -> Quotation:
     """Require an exact finite quotation in the selected native unit."""
 
@@ -234,6 +221,19 @@ class CandleBar:
         object.__setattr__(self, "start", start)
         object.__setattr__(self, "end", end)
         object.__setattr__(self, "source_at", source_at)
+
+
+def _CalendarCovers(calendar: TradingCalendar, bar: CandleBar) -> None:
+    """Require coverage of the entire bar when the calendar carries query bounds."""
+
+    start = getattr(calendar, "starts_at", None)
+    end = getattr(calendar, "ends_at", None)
+
+    if start is None and end is None:
+        return
+
+    if start is None or end is None or bar.start < start or bar.end > end:
+        raise ValueError("candle interval falls outside the calendar query interval")
 
 
 def _Bar(value: object) -> CandleBar:
