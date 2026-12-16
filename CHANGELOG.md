@@ -17,6 +17,16 @@
 
 ### TKSBrokerAPI 2.0 development preview
 
+#### Digest
+
+A single portfolio snapshot can supply several reports. The [migration guide](docs/migration.md) shows how to move from a raw 1.6 response to typed positions, check instrument units and export the same observation without another broker request.
+
+#### Migration and validation
+
+Before switching a CLI wrapper, [test its argument parsing offline](docs/migration.md#check-a-cli-wrapper-offline). For a price of `12.50`, verify that the wrapper keeps both decimal places. The [offline connector example](docs/migration.md#try-the-connector-offline) uses synthetic holdings and needs no token.
+
+#### Changes
+
 * **Breaking** · [Bond yields](docs/migration.md#bond-yields) now distinguish the next coupon from effective return through maturity. **Deprecated** · Request `legacy_estimates=True` to read `couponsYield` and `currentYield` during migration.
 * **Breaking** · Public bond tables and workbooks exclude client-specific tests, margin coefficients and rates. Read these terms from a scoped bond snapshot.
 * **Breaking** · [Update CLI wrappers](docs/exit-codes.md) for separate platform and integration statuses. Reconcile a possible write on `64`.
