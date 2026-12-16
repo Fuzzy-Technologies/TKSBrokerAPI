@@ -7,7 +7,8 @@ operator-confirmed submission per read, with automatic history disabled.
 import re
 import shlex
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from secrets import token_hex
 from threading import Lock, RLock, current_thread
 from typing import Protocol, runtime_checkable
 
@@ -47,7 +48,12 @@ class ShellBackend(Protocol):
         ...
 
     def Read(self, command: str, arguments: Mapping[str, object], account: AccountRef | None) -> Projection:
-        """Return one normalized public projection without credentials or raw account IDs."""
+        """Return one normalized projection without credentials or raw account IDs.
+
+        Orders and stops carry a rows tuple. Each open order and single
+        order-state result supplies its exact opaque order_id to this boundary.
+        The shell replaces that ID with a temporary operator reference.
+        """
 
         ...
 
@@ -71,6 +77,7 @@ class _Scope:
     selected: DirectoryEntry | None = None
     symbol: str | None = None
     symbol_revision: int = 0
+    order_ids: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Require an explicit route and at most one exact account selector."""
@@ -151,7 +158,43 @@ def _Choose(rows: tuple[DirectoryEntry, ...], choose: Callable[[str], str] | Non
     raise _SelectionFailure("Account selection cancelled.")
 
 
-_ACCOUNT_READS = frozenset(("overview", "deals", "calendar"))
+_ACCOUNT_READS = frozenset(("overview", "deals", "calendar", "orders", "stops", "order-state"))
+
+
+def _Orders(scope: _Scope, result: Projection) -> Projection:
+    """Issue display handles only for a complete, unambiguous set of order rows."""
+
+    rows = result.data.get("rows")
+
+    if result.name != "orders" or type(rows) is not tuple:
+        raise UnavailableCommand("Missing orders.")
+
+    references: dict[str, str] = {}
+    visible = []
+    seen = set()
+
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise UnavailableCommand("Invalid order.")
+
+        fields = dict(row)
+        key = fields.pop("order_id", None)
+        ref = "o-" + token_hex(6)
+
+        if (
+            type(key) is not str or not key or not key.isprintable() or key != key.strip()
+            or key in seen or ref in references or "order_ref" in fields
+        ):
+            raise UnavailableCommand("Ambiguous order.")
+
+        seen.add(key)
+        references[ref] = key
+        visible.append(dict(fields, order_ref=ref))
+
+    public = Projection("orders", dict(result.data, rows=visible))
+    scope.order_ids = references
+
+    return public
 
 
 @runtime_checkable
@@ -183,12 +226,12 @@ class ShellSession:
         symbol = ParameterSpec("symbol", ParameterType.SYMBOL, True, "Exact instrument symbol.")
 
         def Entry(
-            name: str, capability: Capability, help_text: str,
+            name: str, capability: Capability, help_text: str, aliases: tuple[str, ...] = (),
+            parameters: tuple[ParameterSpec, ...] = (),
         ) -> tuple[CommandSpec, Callable[[Mapping[str, object]], Projection]]:
             """Bind a fixed query name to this host without dynamic method lookup."""
 
-            parameters = () if name == "calendar" else (symbol,)
-            spec = CommandSpec(name, (), parameters, capability, CommandAccess.READ, help_text, name)
+            spec = CommandSpec(name, aliases, parameters, capability, CommandAccess.READ, help_text, name)
 
             return spec, lambda arguments: self._Read(name, arguments)
 
@@ -196,10 +239,16 @@ class ShellSession:
             lambda: self._Read("overview", {}),
             lambda days: self._Read("deals", {"days": days}),
             extra_reads=(
-                Entry("search", Capability.INSTRUMENTS, "Search for a symbol."),
-                Entry("info", Capability.INSTRUMENTS, "Inspect an instrument."),
-                Entry("depth", Capability.MARKET_DATA, "Read market depth."),
+                Entry("search", Capability.INSTRUMENTS, "Search for a symbol.", parameters=(symbol,)),
+                Entry("info", Capability.INSTRUMENTS, "Inspect an instrument.", parameters=(symbol,)),
+                Entry("depth", Capability.MARKET_DATA, "Read market depth.", parameters=(symbol,)),
                 Entry("calendar", Capability.PORTFOLIO, "Read the portfolio calendar."),
+                Entry("orders", Capability.ORDERS, "List open orders and temporary references.", ("open-orders",)),
+                Entry("stops", Capability.ORDERS, "List active stop orders.", ("stop-orders",)),
+                Entry(
+                    "order-state", Capability.ORDERS, "Inspect a reference from the latest orders view.",
+                    ("state",), (ParameterSpec("ref", ParameterType.ORDER_REFERENCE, True, "Order reference."),),
+                ),
             ),
         )
 
@@ -278,12 +327,39 @@ class ShellSession:
         account = None
 
         if name in _ACCOUNT_READS:
-            if scope.selected is None:
+            if (
+                scope.selected is None or not scope.selected.is_open
+                or scope.selected.access not in (AccountAccess.READ_ONLY, AccountAccess.FULL)
+            ):
                 raise UnavailableCommand("An account is required.")
 
             account = AccountRef(scope.provider, scope.environment, scope.selected.account.account_id)
 
-        return self._Check(scope, name).Read(name, arguments, account)
+        if name == "order-state":
+            ref = arguments["ref"]
+            key = scope.order_ids.get(ref) if isinstance(ref, str) else None
+
+            if key is None:
+                raise UnavailableCommand("Expired reference.")
+
+            result = self._Check(scope, name).Read(name, {"order_id": key}, account)
+            fields = dict(result.data)
+
+            if result.name != name or fields.pop("order_id", None) != key or "order_ref" in fields:
+                raise UnavailableCommand("Order identity mismatch.")
+
+            return Projection(name, dict(fields, order_ref=ref))
+
+        if name == "orders":
+            scope.order_ids.clear()
+            return _Orders(scope, self._Check(scope, name).Read(name, arguments, account))
+
+        result = self._Check(scope, name).Read(name, arguments, account)
+
+        if name == "stops" and type(result.data.get("rows")) is not tuple:
+            raise UnavailableCommand("Missing stop orders.")
+
+        return result
 
     def _Bind(
         self, scope: _Scope, name: str, choose: Callable[[str], str] | None,
@@ -421,6 +497,9 @@ class ShellSession:
                         scope.client = self._factory(scope.provider, scope.environment)
 
                 self._Check(scope, name)
+
+                if name == "order-state" and request.arguments["ref"] not in scope.order_ids:
+                    raise UnavailableCommand("Expired reference.")
 
                 if name in _ACCOUNT_READS:
                     self._Bind(scope, name, choose, notify)
