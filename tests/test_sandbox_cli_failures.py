@@ -212,6 +212,39 @@ def test_KeywordValidation(run_failure: RunFailure, options: dict[str, Any]) -> 
     run_failure({"sandbox": True, **options}, 2)
 
 
+@pytest.mark.parametrize("defaults", [
+    {"open_account": False},
+    {"open_account": None},
+    {"account_name": None, "pay_in": None},
+    {"close_account": False, "confirm_close": False},
+    {
+        "open_account": False,
+        "account_name": None,
+        "pay_in": None,
+        "close_account": False,
+        "confirm_close": False,
+    },
+])
+def test_InactiveKeywordDefaultsRemainLegacy(
+    defaults: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Generic keyword option maps must not opt in to sandbox management."""
+
+    calls = []
+
+    def Dispatch(args: object) -> int:
+        """Record the ordinary legacy dispatch without starting a client."""
+
+        calls.append(args)
+
+        return 0
+
+    monkeypatch.setattr(broker, "_RunLegacyCommand", Dispatch)
+    assert broker.Main(account=True, **defaults) == 0
+    assert len(calls) == 1, "Inactive defaults selected the sandbox manager"
+
+
 @pytest.mark.parametrize("credential", [None, "", "  ", "invalid-secret\nheader"])
 @pytest.mark.parametrize("action", [_OPEN, _PAY, _CLOSE])
 def test_RejectMissingSandboxToken(
