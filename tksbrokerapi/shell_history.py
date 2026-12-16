@@ -19,8 +19,10 @@ class Draft:
     cursor: int
 
     def __post_init__(self) -> None:
-        """Reject positions outside the buffer without exposing its contents."""
+        """Require exact text and reject invalid positions without exposing contents."""
 
+        if type(self.text) is not str or type(self.cursor) is not int:
+            raise TypeError("draft requires text and an integer cursor")
         if not 0 <= self.cursor <= len(self.text):
             raise ValueError("cursor outside draft")
 

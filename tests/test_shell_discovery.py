@@ -1,6 +1,7 @@
 """Offline shell completion and history against an in-memory registry snapshot."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 import pytest
 
@@ -141,3 +142,27 @@ def test_InlinePreview() -> None:
     assert disabled.Preview(draft, color=True) == ""
     with pytest.raises(ValueError):
         SessionHistory(_Local(), limit=-1)
+
+
+def test_DraftContract() -> None:
+    """Keep cursor state exact while accepting Unicode and empty boundaries."""
+
+    assert Draft("", 0) == Draft("", 0)
+    assert Draft("A界́", 0).cursor == 0
+    assert Draft("A界́", 3).cursor == 3
+
+    class Text(str):
+        """A forged text subtype must not cross the editor boundary."""
+
+    class Cursor(int):
+        """A forged integer subtype must not cross the editor boundary."""
+
+    for text in (b"abc", Text("abc")):
+        with pytest.raises(TypeError, match="draft requires text"):
+            Draft(text, 0)  # type: ignore[arg-type]
+    for cursor in (True, 1.0, Decimal("1"), "1", Cursor(1)):
+        with pytest.raises(TypeError, match="integer cursor"):
+            Draft("abc", cursor)  # type: ignore[arg-type]
+    for cursor in (-1, 4):
+        with pytest.raises(ValueError, match="cursor outside draft"):
+            Draft("abc", cursor)
