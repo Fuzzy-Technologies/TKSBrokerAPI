@@ -114,6 +114,11 @@ def test_CompatibilityInventory():
         })
 
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
+    summary = re.findall(
+        r"for a total of (\d+) package RPCs\.",
+        MATRIX.read_text(encoding="utf-8"),
+    )
+    assert summary == [str(len(runtime))], f"Update the package RPC total in {MATRIX.name}"
 
 
 def test_SandboxHelperInventory():

@@ -7,7 +7,9 @@ portfolio RPC. With both changes the package calls 25 methods and the script add
 The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds two routes
 on 2026-12-15 and reuses Bonds for a total of 27. The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py)
 adds OpenSandboxAccount on 2026-12-16 and reuses GetAccounts for a total of 28. A configured rate entry, an example
-or a user-supplied URL passed to `SendAPIRequest` does not establish support.
+or a user-supplied URL passed to `SendAPIRequest` does not establish support. The
+provider-shared read adapter reuses existing live position, range and withdrawal
+routes and adds nine live/sandbox routes for a total of 37 package RPCs.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
 (1.55 at review) for current behavior. The [public proto snapshot](https://github.com/RussianInvestments/investAPI/tree/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts)
