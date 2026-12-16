@@ -84,7 +84,7 @@ def _Open(cli: Path, folder: Path, env: dict[str, str]) -> Iterator[_Terminal]:
             pass
 
 
-def _Replay(terminal: _Terminal, action: str) -> None:
+def _Replay(terminal: _Terminal, action: str, panels: bool) -> None:
     """Check frames without saving a transcript or exposing terminal input in errors."""
 
     chunks: Queue[str | None] = Queue()
@@ -136,6 +136,16 @@ def _Replay(terminal: _Terminal, action: str) -> None:
         Expect("Unavailable command")
         terminal.write("overview\r")
         Expect("Portfolio", "200 RUB")
+        if panels:
+            for key, check in (
+                ("chart", "SMA2"), ("home", "2026-01-12"), ("i", "AAA"),
+                ("monitor", "Bid 99"), ("pause", "PAUSED"), ("refresh", "PAUSED"), ("resume", "Bid 100"),
+                ("refresh", "STALE"), ("refresh", "Bid 102"), ("reports", "orders"),
+                ("show calendar", "BBB"), ("show operations", "fee"), ("show positions", "reserved"),
+                ("overview", "200 RUB"),
+            ):
+                terminal.write(key + "\r")
+                Expect(check)
         terminal.write("exit\r")
     elif action == "interrupt":
         terminal.write("\x03")
@@ -146,7 +156,7 @@ def _Replay(terminal: _Terminal, action: str) -> None:
         raise RuntimeError(f"Unexpected {action} status")
 
 
-def Check(venv: Path, wheel: Path, folder: Path) -> None:
+def Check(venv: Path, wheel: Path, folder: Path, *, panels: bool = False) -> None:
     """Verify installed package bytes, redirected behavior and native keyboard input."""
 
     windows = os.name == "nt"
@@ -157,9 +167,11 @@ def Check(venv: Path, wheel: Path, folder: Path) -> None:
     env.update(HOME=str(folder), USERPROFILE=str(folder), NO_COLOR="1", PYTHONUTF8="1", TKS_API_TOKEN=_PRIVATE)
     metadata = subprocess.check_output([
         python, "-IB", "-X", "utf8", "-c",
-        "import json, sys, sysconfig\n"
-        "from tksbrokerapi.terminal_workspace import DemoWorkspace\n"
-        "print(json.dumps([sys.version, sys.stdout.encoding, sysconfig.get_path('purelib'), DemoWorkspace().Render(80, 24)]))",
+        (
+            "import json, sys, sysconfig\n"
+            "from tksbrokerapi.terminal_workspace import DemoWorkspace\n"
+            "print(json.dumps([sys.version, sys.stdout.encoding, sysconfig.get_path('purelib'), DemoWorkspace().Render(80, 24)]))"
+        ),
     ], cwd=folder, env=env, timeout=30)
     version, encoding, site, frame = json.loads(metadata)
     if not any("AAA  2 units  200 RUB" in line for line in frame):
@@ -173,12 +185,14 @@ def Check(venv: Path, wheel: Path, folder: Path) -> None:
                 raise RuntimeError("Candidate and installed demo differ")
     print(platform.platform(), "ConPTY" if windows else "PTY", version, encoding, hashlib.sha256(wheel.read_bytes()).hexdigest())
     print("NO_COLOR, 80x24 help tab, 120x36 history Unicode overview exit, interrupt, EOF")
-    redirected = subprocess.run([cli, "shell", "--demo"], cwd=folder, input=b"", env=env, capture_output=True, timeout=45)
+    redirected = subprocess.run(
+        [cli, "shell", "--demo"], cwd=folder, input=b"", env=env, capture_output=True, timeout=45, check=False,
+    )
     if redirected.returncode != 2 or redirected.stdout or b"TTY" not in redirected.stderr or _PRIVATE.encode() in redirected.stderr:
         raise RuntimeError("Redirected startup failed")
     for action in ("exit", "interrupt", "eof"):
         with _Open(cli, folder, env) as terminal:
-            _Replay(terminal, action)
+            _Replay(terminal, action, panels)
         print(f"PASS {action}")
     if any(folder.iterdir()):
         raise RuntimeError("Unexpected files left in disposable working directory")
@@ -190,10 +204,11 @@ def Main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("venv", type=Path)
     parser.add_argument("wheel", type=Path)
+    parser.add_argument("--panels", action="store_true", help="Require charts, monitoring and report navigation.")
     args = parser.parse_args()
     try:
         with TemporaryDirectory() as work:
-            Check(args.venv.resolve(), args.wheel.resolve(), Path(work))
+            Check(args.venv.resolve(), args.wheel.resolve(), Path(work), panels=args.panels)
     except ImportError:
         print("UNVERIFIED: native terminal backend missing", file=sys.stderr)
         raise SystemExit(77) from None
