@@ -6,6 +6,7 @@ import re
 import runpy
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from decimal import Decimal
 from importlib import import_module
@@ -315,6 +316,25 @@ def CheckWrite(route: str, body: dict, response: requests.Response, *, allow_rej
 
 
 @contextmanager
+def SandboxAccountId(account: str) -> Iterator[None]:
+    """Scope the account for the CLI and examples without reading or restoring unrelated variables."""
+
+    key = "TKS_ACCOUNT_ID"
+    previous = os.environ.get(key)
+    os.environ[key] = account
+
+    try:
+        yield
+
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+
+        else:
+            os.environ[key] = previous
+
+
+@contextmanager
 def TradeScope(account: str, attempts: set[tuple[str, str]]):
     """Constrain the package, its CLI and examples to one disposable account and sandbox route."""
 
@@ -384,7 +404,7 @@ def TradeScope(account: str, attempts: set[tuple[str, str]]):
 
             raise
 
-    with patch.object(requests.Session, "send", BoundSend), patch.dict(os.environ, {"TKS_ACCOUNT_ID": account}):
+    with patch.object(requests.Session, "send", BoundSend), SandboxAccountId(account):
         yield ExpectedRejection
 
     if failed:
@@ -677,7 +697,7 @@ def main():
         with (
             TemporaryDirectory(prefix="tks-sandbox-") as work, chdir(work),
             open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink),
-            patch.dict(os.environ, {"TKS_ACCOUNT_ID": ""}),
+            SandboxAccountId(""),
         ):
             return RunAcceptance(TinkoffBrokerServer(token=None, sandbox=True))
 

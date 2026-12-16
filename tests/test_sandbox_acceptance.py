@@ -3,7 +3,9 @@
 import json
 import os
 import sys
+from collections.abc import MutableMapping
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -35,6 +37,88 @@ def test_RequireExplicitTradeFlag(monkeypatch, flag):
         smoke.main()
 
     factory.assert_not_called()
+
+
+@pytest.mark.parametrize("original", [None, "", "ambient"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_AccountScopeIsolation(monkeypatch, original, interrupted):
+    """Both account overrides must leave credentials and unrelated host updates alone, even on interruption."""
+
+    values = {"SANDBOX_TRADE": "true", "TKS_API_TOKEN": "synthetic-live", "TKS_SANDBOX_TOKEN": "synthetic-sandbox"}
+    accesses = []
+
+    if original is not None:
+        values["TKS_ACCOUNT_ID"] = original
+
+    class Environment(MutableMapping):
+        """Observe the runner's operations independently from the host's backing store."""
+
+        def __getitem__(self, key):
+            """Record names only, including reads made by a full environment snapshot."""
+
+            accesses.append(("read", key))
+
+            return values[key]
+
+        def __setitem__(self, key, value):
+            """Detect writes even when they put an unchanged value back."""
+
+            accesses.append(("write", key))
+            values[key] = value
+
+        def __delitem__(self, key):
+            """Detect temporary removal of unrelated settings."""
+
+            accesses.append(("delete", key))
+            del values[key]
+
+        def __iter__(self):
+            """Expose the same keys as the synthetic host."""
+
+            return iter(values)
+
+        def __len__(self):
+            """Report the current size of the synthetic environment."""
+
+            return len(values)
+
+    def Rehearse(client):
+        """Simulate host changes during the inner scope without running the acceptance matrix."""
+
+        assert not values.get("TKS_ACCOUNT_ID"), "Startup inherited the caller's account"
+
+        try:
+            with smoke.TradeScope("temporary", set()):
+                assert values.get("TKS_ACCOUNT_ID") == "temporary", "Trade scope lost its own account"
+                values["TKS_SANDBOX_TOKEN"] = "rotated"
+                values["OTHER_SETTING"] = "concurrent"
+
+                if interrupted:
+                    raise KeyboardInterrupt
+
+        finally:
+            assert not values.get("TKS_ACCOUNT_ID"), "Trade scope failed to restore the outer selection"
+
+        return "PASS_SANDBOX"
+
+    monkeypatch.setattr(smoke, "os", SimpleNamespace(environ=Environment(), devnull=os.devnull))
+    monkeypatch.setattr(smoke, "import_module", Mock())
+    monkeypatch.setattr(smoke, "TinkoffBrokerServer", Mock())
+    monkeypatch.setattr(smoke, "RunAcceptance", Rehearse)
+
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            smoke.main()
+
+    else:
+        assert smoke.main() == "PASS_SANDBOX", "The simulated acceptance status was lost"
+
+    unexpected = [(op, key) for op, key in accesses if key not in {"SANDBOX_TRADE", "TKS_ACCOUNT_ID"}]
+    assert not unexpected, f"Account overrides accessed unrelated variables: {unexpected}"
+    assert values.get("TKS_ACCOUNT_ID") == original, "The caller's account was not restored"
+    assert ("TKS_ACCOUNT_ID" in values) == (original is not None), "A missing account became an explicit setting"
+    assert values.get("TKS_SANDBOX_TOKEN") == "rotated", "The runner undid a host credential rotation"
+    assert values.get("OTHER_SETTING") == "concurrent", "The runner undid an unrelated host update"
 
 
 def test_UncertainStopEndsSmokeBeforeNextBuy():
