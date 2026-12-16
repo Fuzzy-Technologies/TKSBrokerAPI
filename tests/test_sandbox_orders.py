@@ -208,6 +208,10 @@ def test_AsyncStateAfterSubmit(
     side = "ORDER_DIRECTION_" + direction.upper()
     kind = "ORDER_TYPE_MARKET" if limit is None else "ORDER_TYPE_LIMIT"
     row = _Row(0, orderRequestId=KEY, direction=side, orderType=kind)
+
+    if limit is not None:
+        row["initialSecurityPrice"] = {"currency": "rub", "units": "10", "nano": 1}
+
     final = dict(row, executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsExecuted="3")
     ack = None if lost else ASYNC_ACK
     calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, ack, row, DIRECTORY, final)
@@ -257,6 +261,41 @@ def test_AckCannotEstablishFill(monkeypatch: pytest.MonkeyPatch, reply: object) 
         )
 
     assert result.acknowledged and result.states == (None,) and len(calls) == 6
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("limit", [None, Decimal(10)])
+@pytest.mark.parametrize(("currency", "resolved"), [("RUB", True), ("usd", False), (None, False)])
+def test_BindAsyncFillCurrency(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, limit: Decimal | None, currency: object, resolved: bool,
+) -> None:
+    """A matching order key cannot confirm a fill with contradictory settlement currency."""
+
+    row = _Row(0, "FILL", 3, orderRequestId=KEY, orderType="ORDER_TYPE_MARKET", currency=currency)
+
+    if limit is not None:
+        row.update(orderType="ORDER_TYPE_LIMIT", initialSecurityPrice={"currency": "rub", "units": "10", "nano": 0})
+
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, ASYNC_ACK, row)
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3, limit_price=limit)
+
+    assert result.acknowledged and (result.states[0] is not None) is resolved, "The fill must match the verified currency"
+    assert calls[-1][0] == _Route(sandbox, "GetOrderState") and len(calls) == 6
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_BindBatchReadbackCurrency(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> None:
+    """An exchange-ID match cannot confirm a cancellation with a different currency."""
+
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, {"orders": [_Row(0, currency="rub")]}, ACK, _Row(0, "CANCELLED", currency="usd"))
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = _Cancel(client)
+
+    assert result.acknowledged and result.states == (None,), "A conflicting readback must leave the order unresolved"
+    assert not result.AllCancelled and len(calls) == 4
 
 
 @pytest.mark.parametrize("sandbox", [True, False])

@@ -95,7 +95,7 @@ import json
 import traceback as tb
 import threading
 import unicodedata
-from copy import copy as _copy
+from copy import copy as _copy, deepcopy as _deepcopy
 from datetime import UTC, datetime as _datetime
 from typing import cast
 from time import sleep, monotonic
@@ -2243,6 +2243,14 @@ class TinkoffBrokerServer:
         :param instruments: list of strings with tickers or FIGIs.
         :return: list with unique instrument FIGIs only.
         """
+
+        figis, _ = self._ResolveUniqueFIGIs(instruments)
+
+        return figis
+
+    def _ResolveUniqueFIGIs(self, instruments: list[str]) -> tuple[list[str], int]:
+        """Resolve unique instruments and count requested targets that cannot be used."""
+
         requestedInstruments = []
         for iName in instruments:
             if iName not in self.aliases.keys():
@@ -2258,8 +2266,12 @@ class TinkoffBrokerServer:
             uLogger.debug("Requested instruments without duplicates of tickers or FIGIs: {}".format(requestedInstruments))
 
         onlyUniqueFIGIs = []
+        missing_targets = 0
+
         for iName in requestedInstruments:
             if iName in TKS_TICKERS_OR_FIGI_EXCLUDED:
+                missing_targets += 1
+
                 continue
 
             self._ticker = iName
@@ -2273,6 +2285,7 @@ class TinkoffBrokerServer:
 
                 if not iData:
                     self._figi = ""
+                    missing_targets += 1
                     uLogger.debug("🚫 Instrument [{}] not in list of available instruments for current token!".format(iName))
 
             if iData and iData["figi"] not in onlyUniqueFIGIs:
@@ -2281,7 +2294,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Unique list of FIGIs: {}".format(onlyUniqueFIGIs))
 
-        return onlyUniqueFIGIs
+        return onlyUniqueFIGIs, missing_targets
 
     def GetListOfPrices(self, instruments: list[str], show: bool = False, onlyFiles=False) -> list[dict]:
         """
@@ -4137,6 +4150,7 @@ class TinkoffBrokerServer:
             or not _OrderRecordMatches(receipt, request["accountId"])
             or receipt.get("figi", request["instrumentId"]) != request["instrumentId"]
             or receipt.get("direction", request["direction"]) != request["direction"]
+            or (id_field == "orderId" and receipt.get("orderType", request["orderType"]) != request["orderType"])
             or (id_field == "stopOrderId" and receipt.get("stopOrderType", request["stopOrderType"]) != request["stopOrderType"])
         ):
             raise UnresolvedOrder("Order acknowledgement does not match the submission. Reconcile before continuing.")
@@ -4241,9 +4255,11 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        instrument = self._TradeInstrument()
+        # A quote refresh can mutate the same catalogue row while the parent order is in flight.
+        instrument = _deepcopy(self._TradeInstrument())
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
+        entry_server = self.server
 
         # Validate protection before the entry and check expiration again at stop submission.
         if tp > 0 or sl > 0:
@@ -4260,7 +4276,7 @@ class TinkoffBrokerServer:
             f"expiration date of TP/SL orders [{expDate}]. Please wait..."
         )
 
-        openTradeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
+        openTradeURL = entry_server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
         body = {
             "instrumentId": self._figi,
             "orderId": request_id or str(uuid4()),
@@ -4322,11 +4338,25 @@ class TinkoffBrokerServer:
 
             try:
                 for stop_type, price in stops if filled else ():
+                    if str(self.accountId) != body["accountId"] or self.server != entry_server:
+                        raise UnresolvedOrder("Account or endpoint changed while preparing protective orders.")
+
                     # The same ticker can identify a share and an ETF. Pin protection to the fill.
-                    self._ticker, self._figi = "", instrument["figi"]
-                    stop_reply = self.Order(
-                        operation="Sell" if operation == "Buy" else "Buy", orderType="Stop",
-                        lots=filled, targetPrice=price, limitPrice=price, stopType=stop_type, expDate=expDate,
+                    self._ticker, self._figi = "", body["instrumentId"]
+                    stop_instrument = self._TradeInstrument()
+                    fields = ("figi", "uid", "lot", "currency", "step", "minPriceIncrement")
+
+                    if (
+                        self.server != entry_server or _IsBond(stop_instrument) != _IsBond(instrument)
+                        or (_IsBond(instrument) and stop_instrument.get("nominal") != instrument.get("nominal"))
+                        or any(stop_instrument.get(key) != instrument.get(key) for key in fields)
+                    ):
+                        raise UnresolvedOrder("Endpoint or instrument terms changed while preparing protection.")
+
+                    stop_reply = self._PostStopOrder(
+                        instrument, body["accountId"], entry_server, operation="Sell" if operation == "Buy" else "Buy",
+                        lots=filled, target_price=price, limit_price=price, stop_type=stop_type,
+                        expires_at=_StopExpiry(expDate),
                     )
 
                     if _OrderUnconfirmed(stop_reply, "stopOrderId"):
@@ -4414,19 +4444,42 @@ class TinkoffBrokerServer:
             instruments = [instruments]
 
         self._RefreshInstrumentCatalogue()
-        uniqueInstruments = self.GetUniqueFIGIs(instruments)
+
+        if self._cli_writes is None:
+            uniqueInstruments = self.GetUniqueFIGIs(instruments)
+
+        else:
+            uniqueInstruments, missing_targets = self._ResolveUniqueFIGIs(instruments)
+
+            for _ in range(missing_targets):
+                self._cli_writes.MissingTarget()
+
         if uniqueInstruments:
             if portfolio is None or not portfolio:
                 portfolio = self.Overview(show=False)
 
             positions = [item for iType in TKS_INSTRUMENTS for item in portfolio["stat"][iType]]
-            for figi in uniqueInstruments:
+
+            if self._cli_writes is not None:
+                position_figis = {position["figi"] for position in positions}
+
+                for figi in uniqueInstruments:
+                    if figi not in position_figis:
+                        self._cli_writes.MissingTarget()
+
+                uniqueInstruments = [figi for figi in uniqueInstruments if figi in position_figis]
+
+            for index, figi in enumerate(uniqueInstruments):
                 # The same FIGI can have a separate, depository-blocked portfolio row.
                 matches = [item for item in positions if item["figi"] == figi]
                 if matches:
                     # Only legacy rows may omit availableLots. Never promote a fractional close to one lot.
                     if any(type(row.get("availableLots", 0)) is not int or row.get("availableLots", 0) < 0 for row in matches):
                         uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
+
+                        if self._cli_writes is not None:
+                            self._cli_writes.MissingTarget()
+
                         continue
 
                     instrument = max(matches, key=lambda item: item.get("availableLots", 0))
@@ -4439,6 +4492,10 @@ class TinkoffBrokerServer:
                                     or lots < 0 and volume < 0 and instrument.get("direction") == "Short")
                             or instrument.get("availableLots", 0) > abs(lots)):
                         uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
+
+                        if self._cli_writes is not None:
+                            self._cli_writes.MissingTarget()
+
                         continue
 
                     self._ticker = instrument["ticker"]
@@ -4479,11 +4536,18 @@ class TinkoffBrokerServer:
                             or receipt.get("executionReportStatus") != "EXECUTION_REPORT_STATUS_FILL"
                         ):
                             self._HaltClose()
+
+                            if self._cli_writes is not None and index + 1 < len(uniqueInstruments):
+                                self._cli_writes.IncompleteSequence()
+
                             uLogger.warning("Position close incomplete. Reconcile fills and remaining lots before continuing.")
 
                             return
 
                     else:
+                        if self._cli_writes is not None:
+                            self._cli_writes.MissingTarget()
+
                         uLogger.warning(f"⚠️ No available not blocked lots to close position for ticker [{self._ticker}]. All lots may be reserved by pending orders. Try again later or cancel some orders manually.")
 
     def CloseAllTrades(self, iType: str, portfolio: dict = None) -> None:
@@ -4592,12 +4656,17 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        response = {}
         instrument = self._TradeInstrument()
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
 
-        target_payload = _OrderPrice(targetPrice, instrument, limit_order=orderType == "Limit")
+        if orderType == "Stop":
+            return self._PostStopOrder(
+                instrument, str(self.accountId), self.server, operation=operation, lots=lots, target_price=targetPrice,
+                limit_price=limitPrice, stop_type=stopType, expires_at=expDateUTC,
+            )
+
+        target_payload = _OrderPrice(targetPrice, instrument, limit_order=True)
 
         if orderType == "Limit":
             uLogger.debug(
@@ -4628,50 +4697,61 @@ class TinkoffBrokerServer:
             elif self._cli_writes is None:
                 uLogger.warning("⚠️ Limit order lacks confirmation. Reconcile before further action.")
 
-        if orderType == "Stop":
-            quote_unit = "points" if _IsBond(instrument) else instrument["currency"]
-            uLogger.debug(
-                f"🔔 Creating stop-order: "
-                f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                f"target price [{targetPrice} {quote_unit}], "
-                f"limit price [{limitPrice} {quote_unit}], "
-                f"stop-order type [{stopType}] and local expiration date [{expDate}]. Please wait..."
+        return response
+
+    def _PostStopOrder(
+        self, instrument: dict, account_id: str, server: str, *, operation: str, lots: int, target_price: Decimal,
+        limit_price: Decimal, stop_type: str, expires_at: str,
+    ) -> dict:
+        """Submit a stop using the supplied account and instrument scope."""
+
+        quote_unit = "points" if _IsBond(instrument) else instrument["currency"]
+        uLogger.debug(
+            f"🔔 Creating stop-order: ticker [{instrument['ticker']}], FIGI [{instrument['figi']}], "
+            f"action [{operation}], lots [{lots}], target price [{target_price} {quote_unit}], "
+            f"limit price [{limit_price} {quote_unit}], stop-order type [{stop_type}]. Please wait..."
+        )
+
+        url = server + "/tinkoff.public.invest.api.contract.v1.StopOrdersService/PostStopOrder"
+        stop_order_type = {
+            "SL": "STOP_ORDER_TYPE_STOP_LOSS", "TP": "STOP_ORDER_TYPE_TAKE_PROFIT", "Limit": "STOP_ORDER_TYPE_STOP_LIMIT",
+        }[stop_type]
+        body = {
+            "instrumentId": instrument["figi"],
+            "orderId": str(uuid4()),
+            "quantity": str(lots),
+            "price": _OrderPrice(limit_price, instrument),
+            "stopPrice": _OrderPrice(target_price, instrument),
+            "direction": "STOP_ORDER_DIRECTION_BUY" if operation == "Buy" else "STOP_ORDER_DIRECTION_SELL",
+            "accountId": account_id,
+            "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE" if expires_at else "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",
+            "stopOrderType": stop_order_type,
+        }
+
+        if expires_at:
+            body["expireDate"] = expires_at
+
+        self._RequireTradeReady()
+
+        if str(self.accountId) != account_id or self.server != server:
+            raise UnresolvedOrder("Account or endpoint changed while preparing a stop order.")
+
+        response, accepted = self._DispatchOrder(url, body, instrument, "stopOrderId")
+
+        if accepted:
+            expiry_label = (
+                datetime.strptime(expires_at, TKS_DATE_TIME_FORMAT_EXT).strftime(TKS_PRINT_DATE_TIME_FORMAT)
+                if expires_at else TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED"]
+            )
+            uLogger.info(
+                f"🔔 Stop-order [{response['stopOrderId']}] was created: "
+                f"ticker [{instrument['ticker']}], FIGI [{instrument['figi']}], action [{operation}], lots [{lots}], "
+                f"target price [{target_price} {quote_unit}], limit price [{limit_price} {quote_unit}], "
+                f"stop-order type [{TKS_STOP_ORDER_TYPES[stop_order_type]}] and expiration date [{expiry_label}] UTC"
             )
 
-            openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/PostStopOrder"
-            stopOrderType = "STOP_ORDER_TYPE_STOP_LOSS" if stopType == "SL" else "STOP_ORDER_TYPE_TAKE_PROFIT" if stopType == "TP" else "STOP_ORDER_TYPE_STOP_LIMIT"
-
-            body = {
-                "instrumentId": self._figi,
-                "orderId": str(uuid4()),
-                "quantity": str(lots),
-                "price": _OrderPrice(limitPrice, instrument),
-                "stopPrice": target_payload,
-                "direction": "STOP_ORDER_DIRECTION_BUY" if operation == "Buy" else "STOP_ORDER_DIRECTION_SELL",  # see: TKS_STOP_ORDER_DIRECTIONS
-                "accountId": str(self.accountId),
-                "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE" if expDateUTC else "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",  # see: TKS_STOP_ORDER_EXPIRATION_TYPES
-                "stopOrderType": stopOrderType,  # see: TKS_STOP_ORDER_TYPES
-            }
-
-            if expDateUTC:
-                body["expireDate"] = expDateUTC
-
-            response, accepted = self._DispatchOrder(openOrderURL, body, instrument, "stopOrderId")
-
-            if accepted:
-                uLogger.info(
-                    f"🔔 Stop-order [{response['stopOrderId']}] was created: "
-                    f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                    f"target price [{targetPrice} {quote_unit}], "
-                    f"limit price [{limitPrice} {quote_unit}], "
-                    f"stop-order type [{TKS_STOP_ORDER_TYPES[stopOrderType]}] and "
-                    f"expiration date [{datetime.strptime(expDateUTC, TKS_DATE_TIME_FORMAT_EXT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if expDateUTC else TKS_STOP_ORDER_EXPIRATION_TYPES['STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED']}] UTC"
-                )
-
-            elif self._cli_writes is None:
-                uLogger.warning(
-                    "⚠️ Stop order lacks confirmation. Reconcile before further action."
-                )
+        elif self._cli_writes is None:
+            uLogger.warning("⚠️ Stop order lacks confirmation. Reconcile before further action.")
 
         return response
 
@@ -6610,6 +6690,14 @@ def _CommandLots(args: Args | Namespace) -> int | None:
     ):
         raise ValueError("Specify distinct order IDs for cancellation.")
 
+    if args.close_all is not None:
+        allowed = {"orders", *(kind.lower() for kind in TKS_INSTRUMENTS if kind != "Currencies")}
+
+        if not isinstance(args.close_all, (tuple, list)) or any(
+            not isinstance(scope, str) or scope.lower() not in allowed for scope in args.close_all
+        ):
+            raise ValueError("Invalid --close-all scope. Specify orders, shares, bonds, etfs or futures.")
+
     if not selected:
         return None
 
@@ -7001,7 +7089,7 @@ def DebugWrapper(args: Args | Namespace) -> int:
 
     if args.log_file is not None and not args.version:
         # Validate before opening a file. Forward the snapshot without mutating the caller's arguments.
-        args = Args(**vars(args))
+        args = type(args)(**vars(args))
 
         try:
             args.token = _TInvestToken(
@@ -7145,7 +7233,10 @@ def _OverviewCommand(args: Args | Namespace) -> tuple[str, str] | None:
 
 
 def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
-    """Check selected report arguments before the client downloads its first catalogue."""
+    """Check selected command arguments before the client downloads its first catalogue."""
+
+    if isinstance(args, Namespace) and args.depth < 1:
+        raise ValueError("Supply a market depth of at least one.")
 
     if (
         args.version or getattr(args, "connectors", False) or args.history_auto_updater is not None
@@ -7181,12 +7272,17 @@ def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
         except (ValueError, OverflowError):
             raise ValueError("Invalid date range or interval.") from None
 
+        if args.deals is None and isinstance(args, Namespace) and not (args.ticker or args.figi):
+            raise ValueError("Supply --ticker or --figi.")
+
         return
 
     if not isinstance(args, Namespace):
         return
 
-    if args.close_trade and not (args.ticker or args.figi):
+    if not (args.ticker or args.figi) and (args.close_trade or any(
+        getattr(args, action) is not None for action in ("trade", "buy", "sell", "order", "buy_limit", "sell_limit", "buy_stop", "sell_stop")
+    )):
         raise ValueError("Supply --ticker or --figi.")
 
     if not any((args.account, args.user_info, args.limits, args.close_trade)) and all(
@@ -7244,11 +7340,26 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
         else:
             sandbox = vars(args).get("sandbox", False)
             environ = getattr(args, "environ", None)
+            account_id = args.account_id
+
+            if isinstance(args, Namespace) and (
+                command_lots is not None or args.close_trade or any(
+                    getattr(args, action) is not None for action in ("close_order", "close_orders", "close_trades", "close_all")
+                )
+            ):
+                # Mutations require a configured account. Only read commands may discover a default.
+                if account_id is None:
+                    account_id = _ConfiguredAccountId(os.environ if environ is None else environ)
+
+                if not account_id or account_id != account_id.strip() or not account_id.isprintable():
+                    _TInvestToken(sandbox, args.token, environ).Value()
+
+                    return _ExitCode.PLATFORM_CONTEXT_INVALID
 
             with _cli_status.STARTING_CLIENT.set(writes):
                 trader = TinkoffBrokerServer(
                     token=args.token,
-                    accountId=args.account_id,
+                    accountId=account_id,
                     useCache=not args.no_cache,
                     sandbox=sandbox,
                     environ=environ,

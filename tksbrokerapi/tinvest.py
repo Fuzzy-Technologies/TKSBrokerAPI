@@ -44,6 +44,7 @@ from tksbrokerapi.connectors.tinvest.order_controls import (
     _RunOrder,
 )
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
+from tksbrokerapi.connectors.tinvest.preview import PreparePreviewRequest
 from tksbrokerapi.connectors.tinvest.preview import ReadOrderPrice as _ReadOrderPrice
 from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
 from tksbrokerapi.connectors.tinvest.reads import (
@@ -80,7 +81,6 @@ from tksbrokerapi.cost_evidence import (
     Evidence,
     OrderPricePreview,
     PreviewRequest,
-    TradeSide,
 )
 from tksbrokerapi.domain.money import Quotation
 from tksbrokerapi.http_transport import HTTPTransport
@@ -187,19 +187,10 @@ def _ReadRequest(operation: Operation[Any, Any], request: object) -> object:
         return CursorRequest(interval, limit=request.limit, max_pages=request.max_pages)
 
     if operation is _READ_ORDER_PRICE:
-        if (
-            type(request) is not PreviewRequest
-            or type(request.instrument_id) is not str
-            or type(request.side) is not TradeSide
-            or type(request.lots) is not int
-        ):
+        if type(request) is not PreviewRequest:
             raise TypeError("Invalid T-Invest read request")
-        return PreviewRequest(
-            request.instrument_id,
-            request.side,
-            request.lots,
-            _ReadQuotation(request.limit_price),
-        )
+
+        return PreparePreviewRequest(request)
 
     if operation is _READ_MAX_LOTS:
         if type(request) is not MaxLotsRequest or type(request.instrument_id) is not str:
@@ -365,15 +356,13 @@ class _PortfolioAccess:
     def _Bound(self) -> tuple[SessionConfig, _PortfolioTransport]:
         """Select one account and return its immutable scope and shared transport."""
 
-        transport = self._Transport()
-
         if self.selection is None:
-            self.selection = self._Discover(transport)
+            self.selection = self._Discover(self._Transport())
 
         if self.selection.account is None:
             raise AccountSelectionError(self.selection)
 
-        return SessionConfig(self.selection.account, self._endpoint), transport
+        return SessionConfig(self.selection.account, self._endpoint), self._Transport()
 
     def Invoke(self, operation: Operation[Any, Any], request: object) -> object:
         """Serialize account management, orders and reads without switching portfolio bindings."""

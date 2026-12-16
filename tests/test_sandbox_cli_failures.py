@@ -371,3 +371,54 @@ def test_SandboxTimeoutByDispatchPhase(
     error = run_failure(["--sandbox", *_OPEN], status)
     assert ("CONNECTOR_TIMEOUT" if timeout_at == 1 else "CONNECTOR_WRITE_UNRESOLVED") in error
     assert _Calls(attempts) == [LIST, OPEN, LIST][:timeout_at]
+
+
+@pytest.mark.parametrize("cleanup", ["client", "log"])
+@pytest.mark.parametrize(("reply", "status"), [({}, 0), (403, 65), (None, 64)])
+def test_LocalCleanupPreservesCloseOutcome(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cleanup: str, reply: object, status: int,
+) -> None:
+    """Keep the verified outcome and report only safe diagnostics if local teardown fails."""
+
+    responses = [_Directory(FIRST), reply]
+
+    if status != 65:
+        responses.append(_Directory())
+
+    captured = _Record(monkeypatch, *responses)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *_CLOSE, "--token", TOKEN])
+
+    if cleanup == "client":
+        release = requests.Session.close
+
+        def Release(session: requests.Session) -> None:
+            """Raise a local failure after the real HTTP session closes."""
+
+            release(session)
+
+            raise OSError(DETAIL)
+
+        monkeypatch.setattr(requests.Session, "close", Release)
+
+    else:
+        end_command = UniLogger._EndCommand
+
+        def EndCommand(token: Any) -> None:
+            """Fail only after the command has restored its logging state."""
+
+            end_command(token)
+
+            raise OSError(DETAIL)
+
+        monkeypatch.setattr(UniLogger, "_EndCommand", EndCommand)
+
+    with pytest.raises(SystemExit) as stopped:
+        broker.Main()
+
+    output = capsys.readouterr()
+    assert stopped.value.code == status
+    assert output.out == (f"Closed sandbox account {FIRST}\n" if status == 0 else "")
+    diagnostic = {0: "cleanup failed", 65: "BROKER_ACCESS_DENIED", 64: "CONNECTOR_WRITE_UNRESOLVED"}[status]
+    assert diagnostic in output.err
+    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL))
+    assert _Calls(captured) == [LIST, _CLOSURE, *([LIST] if status != 65 else [])]
