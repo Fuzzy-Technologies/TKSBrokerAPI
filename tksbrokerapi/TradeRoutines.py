@@ -1610,7 +1610,7 @@ def FastDfa(series: np.ndarray, scale: int = 12) -> float:
     :param scale: Box size for detrending.
 
     :return: Scaling exponent alpha. A series no longer than one box returns 0.5.
-        For exactly zero mean fluctuation, the logarithmic limit is negative
+        For constant finite input or exactly zero mean fluctuation, the limit is negative
         infinity and the corresponding DFA confidence is zero.
     """
 
@@ -1618,6 +1618,10 @@ def FastDfa(series: np.ndarray, scale: int = 12) -> float:
 
     if n <= scale:
         return 0.5  # Not enough data to compute DFA.
+
+    # A rounded mean can introduce a tiny trend even when every input is identical.
+    if np.isfinite(series[0]) and np.all(series == series[0]):
+        return np.float64(-np.inf)
 
     cumdev = np.cumsum(series - np.mean(series))  # Integrated (profile) series with zero mean.
     num = n // scale  # Number of segments of size `scale`.

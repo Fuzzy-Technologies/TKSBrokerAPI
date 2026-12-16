@@ -60,11 +60,11 @@ def test_UnusedDfaCannotWarn(model: str, expected: float) -> None:
     assert result == expected, f"Unexpected result on constant prices for {model}."
 
 
-@pytest.mark.parametrize("price", [0.0, 1.0, 125.25])
+@pytest.mark.parametrize("price", [0.0, 1.0, 100.0, 125.25, 99.99, 0.1, 127.38])
 def test_ZeroDfaFluctuationPreservesConfidence(price: float) -> None:
     """An exactly flat profile retains the existing log limit and zero confidence."""
 
-    prices = np.full(120, price)
+    prices = np.full(240, price)
 
     with np.errstate(divide="raise", invalid="raise"):
         direct = TradeRoutines.FastDfa(prices)
@@ -85,3 +85,16 @@ def test_PositiveDfaFluctuationKeepsItsScale(amplitude: float) -> None:
     assert TradeRoutines.FastDfa(prices, scale=4) == pytest.approx(expected, rel=1e-13), (
         "A positive fluctuation was rounded away or the scaling formula changed."
     )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_ExactDfaBoundaryAndSmallChange(dtype: type[np.floating]) -> None:
+    """Distinguish a constant sample from a one-step change without an epsilon."""
+
+    prices = np.full(240, 0.1, dtype=dtype)
+
+    with np.errstate(divide="raise", invalid="raise"):
+        assert TradeRoutines.FastDfa(prices[:24], scale=24) == 0.5, "a single box stays neutral"
+        assert TradeRoutines.FastDfa(prices[:25], scale=24) == -np.inf, "the constant limit starts after one box"
+        prices[5] = np.nextafter(prices[5], dtype(1.0))
+        assert np.isfinite(TradeRoutines.FastDfa(prices)), "a representable change was discarded"
