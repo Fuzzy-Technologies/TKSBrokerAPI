@@ -42,7 +42,7 @@ token resolves only from `TKS_SANDBOX_TOKEN` in sandbox and only from
 `TKS_API_TOKEN` in live mode. An explicit valid value wins for that invocation.
 Both modes keep one public operation and argument set for shared capabilities.
 
-The Python facade implements listing, opening and funding. Closure is planned.
+The Python facade implements listing, opening, funding and explicit closure.
 New CLI actions belong to
 [#479](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/479).
 
@@ -61,7 +61,12 @@ New CLI actions belong to
   is unknown. A matching delta alone cannot prove who changed the balance.
 - `CloseSandboxAccount(*, accountId: str)` and
   `--account-id ID --close-account --confirm-close` confirm the selected ID
-  is no longer open after a successful empty response. Invalidate affected state.
+  is no longer open after HTTP 200 and an empty JSON object. Up to three
+  read-only directory checks verify closure and the other open accounts.
+  A lost acknowledgment stays unresolved even after removal. A successful
+  or uncertain close retires the affected binding and blocks further deposits
+  and close attempts for that ID in the same context. Use `GetAccounts()`
+  for reconciliation. Ending the context only releases local resources.
 
 All three mutations require explicit sandbox mode. Funding and closure require
 a caller-supplied ID and a fresh check of provider, environment, open state and
@@ -84,7 +89,7 @@ normal bounded transport policy. A lost mutation reply is unresolved, not succes
 | --- | --- | --- | --- | --- | --- | --- |
 | `OpenSandboxAccount` | `OpenSandboxAccountRequest` → `OpenSandboxAccountResponse` | Adapter `TInvest.OpenSandboxAccount`, planned CLI `--open-account [--account-name NAME]` | Sandbox token, no bound account | optional `name` → `accountId` | Creates account, never replay | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
 | `GetSandboxAccounts` | `GetAccountsRequest` → `GetAccountsResponse` | Shared `TInvest.GetAccounts`, existing `--accounts` via `UsersService/GetAccounts` | Sandbox token, no bound account | account status filter → `accounts[]` | Read-only, bounded retry | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
-| `CloseSandboxAccount` | `CloseSandboxAccountRequest` → `CloseSandboxAccountResponse` | Planned `TInvest.CloseSandboxAccount`, `--close-account --confirm-close` | Explicit verified sandbox ID | `accountId` → empty response | Closes selected account, never replay | [#476](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/476) / `test_sandbox_close.py` |
+| `CloseSandboxAccount` | `CloseSandboxAccountRequest` → `CloseSandboxAccountResponse` | Adapter `TInvest.CloseSandboxAccount`, planned CLI `--close-account --confirm-close` | Explicit verified sandbox ID | `accountId` → empty response and verified directory | Closes selected account, never replay | [#476](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/476) / `test_sandbox_close.py` |
 | `PostSandboxOrder` | `PostOrderRequest` → `PostOrderResponse` | Shared `Trade` / `Order`, `--trade` / `--order` via `OrdersService/PostOrder` | Bound sandbox account with trade access | instrument, lots, side, type, idempotency key, optional price → receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
 | `PostSandboxOrderAsync` | `PostOrderAsyncRequest` → `PostOrderAsyncResponse` | Planned shared async submission, no current CLI | Bound sandbox account with trade access | order fields and idempotency key → accepted async receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
 | `ReplaceSandboxOrder` | `ReplaceOrderRequest` → `PostOrderResponse` | Planned native replacement, no current CLI | Explicit bound account and original order | account/order IDs, new idempotency key, lots and price → replacement receipt | Replaces order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |

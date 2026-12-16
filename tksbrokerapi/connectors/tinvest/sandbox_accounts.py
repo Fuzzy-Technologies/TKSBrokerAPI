@@ -26,6 +26,16 @@ _CONTRACT: Final = "tinkoff.public.invest.api.contract.v1"
 def ReadDirectory(transport: HTTPTransport, environment: Environment, *, seen_ids: set[str]) -> AccountDirectory:
     """Read every status on the selected origin. Only an explicit empty array proves zero accounts."""
 
+    directory, _ = ReadDirectoryWithStatuses(transport, environment, seen_ids=seen_ids)
+
+    return directory
+
+
+def ReadDirectoryWithStatuses(
+    transport: HTTPTransport, environment: Environment, *, seen_ids: set[str],
+) -> tuple[AccountDirectory, frozenset[str]]:
+    """Keep explicit CLOSED evidence from the same verified response. NEW also maps to is_open=False."""
+
     if type(environment) is not Environment:
         raise ValueError("Expected a T-Invest environment")
 
@@ -34,6 +44,8 @@ def ReadDirectory(transport: HTTPTransport, environment: Environment, *, seen_id
     try:
         response = transport.Post(f"{endpoint}/{_CONTRACT}.{ACCOUNTS_ROUTE}", {"status": "ACCOUNT_STATUS_ALL"})
         directory = DecodeAccounts(response, environment=environment, observed_at=datetime.now(UTC))
+        rows = cast(list[dict[str, str]], response["accounts"])
+        closed_ids = frozenset(row["id"] for row in rows if row["status"] == "ACCOUNT_STATUS_CLOSED")
 
     except Exception:  # noqa: BLE001 - Drop private transport and provider details before raising.
         directory = None
@@ -44,7 +56,7 @@ def ReadDirectory(transport: HTTPTransport, environment: Environment, *, seen_id
         if len(identifiers) == len(directory.entries):
             seen_ids.update(identifiers)
 
-            return directory
+            return directory, closed_ids
 
     raise RuntimeError("Unable to verify the T-Invest account directory")
 
