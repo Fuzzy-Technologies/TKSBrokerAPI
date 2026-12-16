@@ -29,6 +29,7 @@ class ParameterType(StrEnum):
     """Stable argument kinds that every command host can validate equally."""
 
     POSITIVE_INTEGER = "positive_integer"
+    SYMBOL = "symbol"
 
 
 class OutcomeStatus(StrEnum):
@@ -40,6 +41,7 @@ class OutcomeStatus(StrEnum):
     FAILED = "failed"
 
 
+_SYMBOL: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._-]{0,31}")
 _NAME: Final = re.compile(r"[a-z][a-z0-9._-]*")
 _ALIAS: Final = re.compile(r"(?:[a-z][a-z0-9._-]*|-[a-z]|--[a-z][a-z0-9-]*)")
 
@@ -111,6 +113,12 @@ class ParameterSpec:
 
             return parsed
 
+        if self.kind is ParameterType.SYMBOL:
+            if _SYMBOL.fullmatch(value) is None:
+                raise InvalidCommand(f"{self.name} requires one instrument symbol")
+
+            return value
+
         raise InvalidCommand(f"unsupported parameter kind: {self.kind}")
 
     def Validate(self, value: object) -> None:
@@ -120,6 +128,9 @@ class ParameterSpec:
             type(value) is not int or not 1 <= value <= 3650
         ):
             raise ValueError(f"{self.name} requires a normalized positive integer")
+
+        if self.kind is ParameterType.SYMBOL and (type(value) is not str or _SYMBOL.fullmatch(value) is None):
+            raise ValueError(f"{self.name} requires one instrument symbol")
 
 
 @dataclass(frozen=True, slots=True)
@@ -498,6 +509,8 @@ class CommandRegistry:
 def QueryCommandRegistry(
     overview: Callable[[], Projection],
     deals: Callable[[int], Projection],
+    *,
+    extra_reads: Iterable[tuple[CommandSpec, Callable[[Mapping[str, object]], Projection]]] = (),
 ) -> CommandRegistry:
     """Build the shared read-only overview and deal-history command descriptions."""
 
@@ -541,4 +554,9 @@ def QueryCommandRegistry(
 
         return deals(days)
 
-    return CommandRegistry(((overview_spec, Overview), (deals_spec, Deals)))
+    registry = CommandRegistry(((overview_spec, Overview), (deals_spec, Deals), *extra_reads))
+
+    if any(spec.access is not CommandAccess.READ for spec in registry.Commands()):
+        raise ValueError("the query registry only accepts read commands")
+
+    return registry
