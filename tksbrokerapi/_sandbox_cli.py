@@ -190,6 +190,7 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
         return _cli_status.Report(ExitCode.PLATFORM_IO_ERROR, "Check the requested log.")
 
     status = ExitCode.OK
+    reported = False
 
     try:
         # Keep confirmed outcomes even if the client or logger fails during cleanup.
@@ -211,9 +212,13 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
 
             else:
                 print(result)
+                reported = True
 
     except Exception as error:  # noqa: BLE001 - Keep raw provider and setup diagnostics private.
-        if status == ExitCode.OK:
+        if reported:
+            print("Sandbox action confirmed. Local client cleanup failed.", file=sys.stderr)
+
+        elif status == ExitCode.OK:
             status = _cli_status.Failure(error)
 
     finally:
@@ -221,7 +226,6 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
             uLog._EndCommand(logging)
 
         except OSError:
-            if status == ExitCode.OK:
-                status = ExitCode.PLATFORM_IO_ERROR
+            print("Sandbox command log cleanup failed.", file=sys.stderr)
 
     return _cli_status.Report(status)

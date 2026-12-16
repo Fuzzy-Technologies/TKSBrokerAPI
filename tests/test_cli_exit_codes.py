@@ -133,6 +133,7 @@ def test_CliReadTimeout(
 @pytest.mark.parametrize("args", [
     ["--unknown", "private-input"], ["--depth", "private-input"], ["--token", "private-input", "--buy", "0"],
     ["overview", "--unknown", "private-input"], [], ["--sandbox"], ["--close-trade"],
+    ["--buy"], ["--history"], ["--price", "--ticker", "private-input", "--depth", "0"],
 ])
 def test_NoInputEcho(
     args: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
@@ -150,6 +151,32 @@ def test_NoInputEcho(
     streams = capsys.readouterr()
     assert result.value.code == 2 and "2 PLATFORM_USAGE" in streams.err
     assert not streams.out and "private-input" not in streams.err
+
+
+@pytest.mark.parametrize("account", [None, "", " private-input "])
+@pytest.mark.parametrize("with_log", [False, True])
+def test_WriteNeedsConfiguredAccount(
+    account: str | None, with_log: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reject an absent or invalid account before discovering accounts or creating an order."""
+
+    client = Mock()
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", client)
+    monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "fixture")
+    selector = [] if account is None else ["--account-id", account]
+    logging = ["--log-file", str(tmp_path / "command.log")] if with_log else []
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--ticker", "DEMO", "--buy", *selector, *logging])
+
+    with pytest.raises(SystemExit) as result:
+        _Invoke()
+
+    assert result.value.code == 6, "A write without a valid explicit account escaped local validation"
+    client.assert_not_called()
+    streams = capsys.readouterr()
+    assert not streams.out and streams.err.startswith("6 PLATFORM_CONTEXT_INVALID ")
+    assert "private-input" not in streams.err, "The diagnostic exposed an account selector"
 
 
 def test_DisabledMarginResponse(

@@ -253,13 +253,14 @@ def test_SelectedUserInfoOnly(monkeypatch: pytest.MonkeyPatch, streams: tuple[St
     assert _READ["id"] in report and all(row["id"] not in report for row in (_FULL, _CLOSED, _DENIED))
 
 
-@pytest.mark.parametrize(("args", "method"), [
-    (("--list", "--overview"), "ShowInstrumentsInfo"),
-    (("--buy",), "Buy"),
-    (("--sell",), "Sell"),
+@pytest.mark.parametrize(("args", "method", "account"), [
+    (("--list", "--overview"), "ShowInstrumentsInfo", None),
+    (("--buy", "--ticker", "DEMO"), "Buy", "configured"),
+    (("--sell", "--ticker", "DEMO", "--account-id", "selected"), "Sell", "selected"),
 ])
 def test_NoImplicitTradingOrDiscovery(
-    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...], method: str,
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...],
+    method: str, account: str | None,
 ) -> None:
     """Neither an unselected report nor a trading action may acquire a discovered account."""
 
@@ -273,9 +274,13 @@ def test_NoImplicitTradingOrDiscovery(
 
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker.TinkoffBrokerServer, method, Record)
+
+    if account is not None:
+        monkeypatch.setenv("TKS_ACCOUNT_ID", "configured")
+
     assert _Run(monkeypatch, streams, *args) == 0, "A supported command was not dispatched"
     send.assert_not_called()
-    assert seen == [(None, False)], "An unrelated action acquired a read-only account binding"
+    assert seen == [(account, False)], "The action acquired an unexpected account binding"
 
 
 
