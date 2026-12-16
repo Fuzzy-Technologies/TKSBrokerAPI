@@ -390,100 +390,89 @@ class RateLimiter:
         self.methodLimits = methodLimits
         """Per-method RPM limits."""
 
-        self.counters = defaultdict(int)
+        self.counters: defaultdict[str, int] = defaultdict(int)
         """Number of requests sent per method in the current window."""
 
-        self.timestamps = defaultdict(float)
+        self.timestamps: defaultdict[str, float] = defaultdict(float)
         """Timestamp (monotonic) of the start of current window per method."""
 
-        self.events = defaultdict(threading.Event)
-        """Synchronization event for each method to coordinate waiting."""
+        self.events: defaultdict[str, threading.Event] = defaultdict(threading.Event)
+        """Retained for clients inspecting the legacy limiter state."""
+
+        self._window_lock = threading.Lock()
+        self._blocked_until: dict[str, float] = {}
 
         self.moreDebug = False
         """Enables more debug information in this class. `False` by default."""
 
-    def CheckRateLimit(self, methodName: str) -> None:
-        """
-        Check if the request for the method can proceed. Wait if needed.
+    def _ServerDelay(self, method_name: str, now: float) -> float:
+        """Consume a completed cooldown exactly once while holding the window lock."""
 
-        :param methodName: str with the method name.
-        """
-        now = monotonic()
+        deadline = self._blocked_until.get(method_name)
+
+        if deadline is None:
+            return 0.0
+
+        if deadline > now:
+            return deadline - now
+
+        del self._blocked_until[method_name]
+        self.timestamps[method_name] = now
+        self.counters[method_name] = 0
+
+        return 0.0
+
+    def CheckRateLimit(self, methodName: str) -> None:
+        """Reserve one slot atomically, rechecking after any local or server wait."""
+
         limit = self.methodLimits.get(methodName, self.methodLimits["default"])
 
-        if self.timestamps[methodName] == 0.0:
-            self.timestamps[methodName] = now
-            elapsed = 0.0
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("Requests per minute must be a positive integer")
 
-        else:
-            elapsed = now - self.timestamps[methodName]
+        while True:
+            with self._window_lock:
+                now = monotonic()
+                delay = self._ServerDelay(methodName, now)
 
-        if self.moreDebug:
-            uLogger.debug(f"[RateLimiter] Checking method='{_DiagnosticMethod(methodName)}': counter={self.counters[methodName]}, elapsed={elapsed:.2f}s, limit={limit}")
+                if not delay:
+                    start = self.timestamps.get(methodName)
 
-        # Reset counters if the time window has passed:
-        if elapsed > 60.0:
+                    # Looking up a public defaultdict entry before first use inserts zero.
+                    if not self.counters.get(methodName) or start is None or now >= start + 60:
+                        self.timestamps[methodName] = now
+                        self.counters[methodName] = 0
+
+                    if self.counters[methodName] < limit:
+                        self.counters[methodName] += 1
+
+                        return
+
+                    delay = self.timestamps[methodName] + 60 - now
+
             if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Resetting window for method='{_DiagnosticMethod(methodName)}' after {elapsed:.2f}s.")
+                uLogger.debug(f"[RateLimiter] Waiting {delay:.2f}s for method='{_DiagnosticMethod(methodName)}'.")
 
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = now
-            self.events[methodName].set()
-            self.events[methodName].clear()
-
-        # If the limit is exceeded, wait cooperatively:
-        if self.counters[methodName] >= limit:
-            event = self.events[methodName]
-
-            if event.is_set():
-                if self.moreDebug:
-                    uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' is waiting on event from another thread...")
-
-                event.wait()
-
-            else:
-                waitTime = max(0.0, 60.0 - elapsed)
-
-                uLogger.debug(f"[RateLimiter] 🔥 Limit reached for method='{_DiagnosticMethod(methodName)}'. Waiting {waitTime:.2f}s...")
-
-                sleep(waitTime)
-
-                self.counters[methodName] = 0
-                self.timestamps[methodName] = monotonic()
-
-                event.set()
-                event.clear()
-
-        self.counters[methodName] += 1
+            sleep(delay)
 
     def HandleServerRateLimit(self, methodName: str, waitTime: int) -> None:
-        """
-        Handle server-enforced rate limit using cooperative waiting.
+        """Share the longest server cooldown without holding a lock across sleep."""
 
-        :param methodName: str with the method name.
-        :param waitTime: int time in seconds to wait before retrying the request.
-        """
-        uLogger.debug(f"[RateLimiter] 🔥 Server-enforced limit for method='{_DiagnosticMethod(methodName)}', waitTime={waitTime}s.")
+        if type(waitTime) is not int or not 0 <= waitTime <= threading.TIMEOUT_MAX:
+            raise ValueError("Server delay must be a nonnegative integer within the supported timeout")
 
-        event = self.events[methodName]
+        with self._window_lock:
+            deadline = monotonic() + waitTime
+            self._blocked_until[methodName] = max(deadline, self._blocked_until.get(methodName, deadline))
 
-        if event.is_set():
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' waiting on event triggered by server limit...")
+        while True:
+            with self._window_lock:
+                delay = self._ServerDelay(methodName, monotonic())
 
-            event.wait()
+            if not delay:
+                return
 
-        else:
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Sleeping {waitTime}s due to server rate limit for method='{_DiagnosticMethod(methodName)}'.")
-
-            sleep(waitTime)
-
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = monotonic()
-
-            event.set()
-            event.clear()
+            sleep(delay)
 
 
 def _ReportError(method: str, payload: dict) -> RuntimeError:
