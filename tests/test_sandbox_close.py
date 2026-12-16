@@ -513,3 +513,24 @@ def test_ClosedAccountCannotResumePositionReads(monkeypatch: pytest.MonkeyPatch)
 
     read = ("SandboxService/GetSandboxPositions", {"accountId": FIRST})
     assert _Calls(captured) == [LIST, read, LIST, CLOSE_FIRST, LIST], "A retired binding performed another read"
+
+
+def test_RetiredPortfolioDoesNotRecreateTransport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject reads before recreating the HTTP session and trust bundle."""
+
+    captured = _Record(
+        monkeypatch, _Directory(FIRST), {"positions": []}, _Directory(FIRST), {}, _Directory(),
+    )
+
+    with TInvest(sandbox=True, token=TOKEN, accountId=FIRST) as client:
+        client.ReadPortfolio()
+        client.CloseSandboxAccount(accountId=FIRST)
+        transport = Mock(side_effect=AssertionError("Retired account reopened its transport"))
+        monkeypatch.setattr("tksbrokerapi.tinvest._PortfolioTransport", transport)
+
+        for read in (client.ReadPortfolio, client.ReadPositions):
+            with pytest.raises(AccountSelectionError):
+                read()
+
+    transport.assert_not_called()
+    assert _Calls(captured) == [LIST, PORTFOLIO, LIST, CLOSE_FIRST, LIST], "A retired account dispatched a read"

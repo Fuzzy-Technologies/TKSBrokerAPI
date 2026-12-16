@@ -27,6 +27,10 @@ WRITES = {
     "OrdersService/PostOrder", "OrdersService/CancelOrder",
     "StopOrdersService/PostStopOrder", "StopOrdersService/CancelStopOrder",
 }
+FULL_ACCESS = "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS"
+OPEN = "ACCOUNT_STATUS_OPEN"
+CLOSED = "ACCOUNT_STATUS_CLOSED"
+ACCOUNT_STATUSES = (OPEN, CLOSED, "ACCOUNT_STATUS_NEW")
 
 
 def CheckLots(reply: dict, quantity: str, *, readback: bool = False) -> None:
@@ -74,7 +78,11 @@ def _CheckEvidence(method: str, response: dict, body: dict) -> None:
     if method == "UsersService/GetAccounts":
         rows = response.get("accounts")
 
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        if (
+            set(response) - {"accounts", "hasNext", "nextPageToken", "nextCursor"}
+            or not isinstance(rows, list)
+            or any(not isinstance(row, dict) or row.get("status") not in ACCOUNT_STATUSES for row in rows)
+        ):
             raise RuntimeError("Incomplete sandbox account inventory")
 
         for row in rows:
@@ -132,6 +140,9 @@ def rpc(client, method, *, expected_figi: str = "", expected_side: str = "", exp
 
     _CheckEvidence(method, response, body)
 
+    if method == "SandboxService/CloseSandboxAccount" and response:
+        raise RuntimeError("Invalid sandbox account close acknowledgement")
+
     if method == "OrdersService/GetOrderState":
         if response.get("orderId") != body["orderId"]:
             raise RuntimeError("Unexpected sandbox order in response")
@@ -182,9 +193,28 @@ def Accounts(client) -> dict:
 def CheckExisting(previous: dict, current: dict) -> None:
     """Do not fund or certify cleanup against an inconsistent inventory."""
 
-    if any(key not in current or current[key].get("status") != row.get("status")
-           for key, row in previous.items()):
+    if any(
+        key not in current or any(current[key].get(field) != row.get(field) for field in ("status", "accessLevel"))
+        for key, row in previous.items()
+    ):
         raise RuntimeError("Existing sandbox accounts changed during acceptance")
+
+
+def CheckTemporary(current: dict, account: str, name: str) -> None:
+    """Require the originally identified temporary account to be open and writable now."""
+
+    named = [key for key, row in current.items() if row.get("name") == name]
+
+    if named != [account]:
+        raise RuntimeError("Unverified sandbox account ownership")
+
+    row = current[account]
+
+    if row.get("status") != OPEN or row.get("closedDate") not in (None, "1970-01-01T00:00:00Z"):
+        raise RuntimeError("Unverified sandbox account ownership")
+
+    if row.get("accessLevel") != FULL_ACCESS:
+        raise RuntimeError("Unexpected sandbox account access")
 
 
 def ActiveOrders(client, account: str) -> tuple[set[str], set[str]]:
@@ -224,8 +254,12 @@ def CheckCancellation(receipt: dict, field: str, order_id: str) -> None:
         raise RuntimeError("Unconfirmed sandbox cancellation")
 
 
-def Cleanup(client, account: str, previous: dict, attempts: set[tuple[str, str]]) -> None:
+def Cleanup(client, account: str, name: str, previous: dict, attempts: set[tuple[str, str]]) -> None:
     """Cancel remaining orders once, then verify closure even when a preceding check failed."""
+
+    current = Accounts(client)
+    CheckExisting(previous, current)
+    CheckTemporary(current, account, name)
 
     try:
         regular, stops = ActiveOrders(client, account)
@@ -255,6 +289,11 @@ def Cleanup(client, account: str, previous: dict, attempts: set[tuple[str, str]]
             raise RuntimeError("Sandbox orders remain active")
 
     finally:
+        current = Accounts(client)
+        CheckExisting(previous, current)
+        CheckTemporary(current, account, name)
+        survivors = {key: row for key, row in current.items() if key != account}
+
         try:
             rpc(client, "SandboxService/CloseSandboxAccount", accountId=account)
 
@@ -263,9 +302,13 @@ def Cleanup(client, account: str, previous: dict, attempts: set[tuple[str, str]]
             for attempt in range(5):
                 current = Accounts(client)
 
-                CheckExisting(previous, current)
+                CheckExisting(survivors, current)
 
-                if account not in current or current[account].get("status") == "ACCOUNT_STATUS_CLOSED":
+                row = current.get(account)
+
+                if row is None or (
+                    row.get("status") == CLOSED and row.get("name") == name and row.get("accessLevel") == FULL_ACCESS
+                ):
                     break
 
                 if attempt < 4:
@@ -650,20 +693,12 @@ def RunAcceptance(client) -> str:
         if attempt < 4:
             time.sleep(0.5)
 
-    if (
-        not row or row.get("name") != name or row.get("status") != "ACCOUNT_STATUS_OPEN"
-        or row.get("closedDate") not in (None, "1970-01-01T00:00:00Z")
-    ):
-        raise RuntimeError("Unverified sandbox account ownership")
+    CheckTemporary(current, account, name)
+    CheckExisting(existing, current)
 
     attempts = set()
 
     try:
-        CheckExisting(existing, current)
-
-        if row.get("accessLevel") != "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS":
-            raise RuntimeError("Unexpected sandbox account access")
-
         client.accountId = account
         amount = {"currency": "rub", "units": "100000", "nano": 0}
         balance = rpc(client, "SandboxService/SandboxPayIn", accountId=account, amount=amount)["balance"]
@@ -686,7 +721,7 @@ def RunAcceptance(client) -> str:
             user_info = run(client, rpc, expected_rejection=expected_rejection)
 
     finally:
-        Cleanup(client, account, existing, attempts)
+        Cleanup(client, account, name, existing, attempts)
 
     if type(user_info) is not bool:
         raise RuntimeError("Missing sandbox matrix result")

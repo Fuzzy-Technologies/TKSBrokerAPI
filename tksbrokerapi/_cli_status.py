@@ -97,7 +97,7 @@ class CommandParser(ArgumentParser):
 
 
 def Failure(error: Exception) -> ExitCode:
-    """Classify a failed read or local operation. Outstanding writes take priority separately."""
+    """Classify a failure category. Outstanding writes take priority separately."""
 
     if isinstance(error, TransportError):
         match error.kind:
@@ -179,7 +179,7 @@ def _Rejected(receipt: object, request: Mapping[str, object]) -> bool:
 
     identity = {
         "orderRequestId": request["orderId"], "accountId": request["accountId"], "brokerAccountId": request["accountId"],
-        "figi": request["instrumentId"], "direction": request["direction"],
+        "figi": request["instrumentId"], "direction": request["direction"], "orderType": request["orderType"],
     }
 
     return all(receipt.get(key, expected) == expected for key, expected in identity.items())
@@ -198,6 +198,12 @@ class WriteEvidence:
 
         self.steps.append(ExitCode.CONNECTOR_WRITE_UNRESOLVED)
 
+    def DefiniteFailure(self, error: TransportError | TimeoutError) -> None:
+        """Record proof that the current mutation failed without affecting any earlier outcome."""
+
+        if self.steps and self.steps[-1] == ExitCode.CONNECTOR_WRITE_UNRESOLVED:
+            self.steps[-1] = Failure(error)
+
     def Order(self, accepted: bool, receipt: object, request: Mapping[str, object]) -> None:
         """Keep mismatched rejections, lost replies and invalid receipts unresolved."""
 
@@ -213,9 +219,15 @@ class WriteEvidence:
         self.steps[-1] = ExitCode.OK
 
     def MissingTarget(self) -> None:
-        """No matching order was found for a requested cancellation."""
+        """The requested order or position could not be closed in the current context."""
 
         self.steps.append(ExitCode.PLATFORM_CONTEXT_INVALID)
+
+    def IncompleteSequence(self) -> None:
+        """Record a required close skipped after a previous submission halted the batch."""
+
+        if self.steps and self.steps[-1] == ExitCode.OK:
+            self.steps.append(ExitCode.CONNECTOR_PARTIAL)
 
     def IncompleteProtection(self) -> None:
         """A protection request could cover only the confirmed portion of an entry."""

@@ -3,6 +3,7 @@
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, tzinfo
+from decimal import localcontext
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -542,6 +543,16 @@ def test_MissingAccountScopeFailsClosed(
     {"lotsRequested": None},
     {"lotsRequested": True},
     {"lotsRequested": "3"},
+    {"quantity": 2.0},
+    {"isPartial": True},
+    {"partial": True},
+    {"isConsistent": False},
+    {"provider": "elsewhere"},
+    {"environment": "live"},
+    {"extraBond": {"aciValue": {**_Money("0"), "accountId": "other-account"}}},
+    {"extraBond": {"aciValue": _Money("0"), "code": 3}},
+    {"executedCommissionRub": _Money("2")},
+    {"totalOrderAmount": _Money(str(2**63))},
     {"extraBond": False},
     {"aciValue": None, "extraBond": {"aciValue": _Money("2")}},
     {
@@ -577,10 +588,83 @@ def test_InvalidOrderPreviewFailsClosed(
     )
     with (
         TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
-        pytest.raises((TypeError, ValueError)),
+        pytest.raises((TypeError, ValueError, RuntimeError)),
     ):
         client.ReadOrderPrice(request)
     assert len(calls) == 2
+
+
+def test_PreviewRejectsBooleanQuantity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A true flag cannot corroborate one requested lot."""
+
+    reply = {
+        "initialOrderAmount": _Money("2000"),
+        "totalOrderAmount": _Money("2003"),
+        "executedCommission": _Money("3"),
+        "lotsRequested": "1",
+        "quantity": True,
+    }
+    calls = _Responses(monkeypatch, preview_reply=reply)
+    request = PreviewRequest("instrument-A", TradeSide.BUY, 1, Quotation("10", "RUB"))
+
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="quantity"),
+    ):
+        client.ReadOrderPrice(request)
+
+    assert len(calls) == 2, "The rejected preview dispatched an extra request"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_PreviewMoneyIgnoresCallerDecimalContext(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> None:
+    """Decode the exact int64/nano pair for each returned MoneyValue."""
+
+    reply = {
+        "initialOrderAmount": _Money("2000", 1),
+        "totalOrderAmount": _Money("2003", 3),
+        "executedCommission": _Money("3", 1),
+        "serviceCommission": _Money("1", 1),
+        "extraBond": {"aciValue": _Money("0", 1)},
+        "lotsRequested": "2",
+    }
+    calls = _Responses(monkeypatch, preview_reply=reply)
+    request = PreviewRequest("instrument-A", TradeSide.BUY, 2, Quotation("10", "percent"))
+
+    with localcontext(prec=4), TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.ReadOrderPrice(request)
+
+    assert result.clean_amount == Money("2000.000000001", "RUB"), "The clean amount lost a nanounit"
+    assert result.total_amount == Money("2003.000000003", "RUB"), "The total amount lost precision"
+    assert result.estimated_fee == Money("3.000000001", "RUB"), "The aggregate fee lost a nanounit"
+    assert result.components[0].amount == Money("1.000000001", "RUB"), "A fee component lost a nanounit"
+    assert result.accrued_interest == Money("0.000000001", "RUB"), "The bond accrual lost a nanounit"
+    assert len(calls) == 2, "A single preview dispatched an extra request"
+
+
+@pytest.mark.parametrize(("instrument", "lots", "unit"), [
+    (" instrument-A", 1, "RUB"),
+    ("instrument-A", 2**63, "RUB"),
+    ("instrument-A", 1, "rub"),
+])
+def test_InvalidPreviewFieldsFailBeforeDiscovery(
+    monkeypatch: pytest.MonkeyPatch, instrument: str, lots: int, unit: str,
+) -> None:
+    """Reject noncanonical identifiers, quantities and units before creating a transport."""
+
+    def Bound(access: object) -> None:
+        """Fail if an invalid preview reaches the discovery boundary."""
+
+        pytest.fail("Invalid preview attempted account discovery")
+
+    monkeypatch.setattr(tinvest_facade._PortfolioAccess, "_Bound", Bound)
+    request = PreviewRequest(instrument, TradeSide.BUY, lots, Quotation("10", unit))
+
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="invalid T-Invest preview quantity or instrument|canonical price unit"),
+    ):
+        client.ReadOrderPrice(request)
 
 
 def _ReadPreview(
@@ -683,6 +767,13 @@ def test_CashPreviewHasNoBondAccrual(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _ReadPreview(monkeypatch, False, {}, unit="RUB") is None, "a cash quote acquired synthetic ACI"
 
 
+def test_CashPreviewRejectsFuturesEvidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Futures evidence belongs to a points quote."""
+
+    with pytest.raises(ValueError, match="futures extension"):
+        _ReadPreview(monkeypatch, False, {"extraFuture": {}}, unit="RUB")
+
+
 @pytest.mark.parametrize("unit", ["RUB", "points"])
 def test_OtherQuoteConventionsRejectBondEvidence(monkeypatch: pytest.MonkeyPatch, unit: str) -> None:
     """Bond evidence cannot be attached to a cash or futures quote."""
@@ -734,6 +825,69 @@ def test_RequestValidationPerformsNoIO(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="positive"):
         MaxLotsRequest("instrument-A", Quotation(0, "RUB"))
     assert calls == []
+
+
+def test_HistoryRejectsUnknownStateBeforeBinding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject unsupported provider enum names before attempting discovery."""
+
+    calls = _Responses(monkeypatch)
+    interval = OperationsRequest(START, START + timedelta(days=1))
+    object.__setattr__(interval, "state", "OPERATION_STATE_UNKNOWN")
+
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="operation state"),
+    ):
+        client.ReadOperations(interval)
+
+    assert calls == [], "An unknown provider enum triggered account discovery"
+
+
+@pytest.mark.parametrize(("mode", "extra"), [
+    ("range", {"hasNext": True, "nextCursor": "another-page"}),
+    ("cursor", {"nextPageToken": "another-page"}),
+    ("cursor", {"isPartial": True}),
+    ("oversized", {}),
+])
+def test_RejectIncompleteHistoryBeforeContinuing(
+    monkeypatch: pytest.MonkeyPatch, mode: str, extra: dict[str, object],
+) -> None:
+    """A response must respect the selected history contract and requested batch limit."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Invalid(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any,
+    ) -> requests.Response:
+        """Change the first history envelope without adding extra transport calls."""
+
+        response = original(adapter, request, **options)
+        body = json.loads(request.body or b"{}")
+
+        if "GetSandboxOperations" in (request.url or "") and not body.get("cursor"):
+            payload = json.loads(response.content) | extra
+
+            if mode == "oversized":
+                payload["items"].append({"id": "operation-C", "brokerAccountId": ACCOUNT})
+
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Invalid)
+
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="incomplete|page limit"),
+    ):
+        if mode == "range":
+            client.ReadOperations(INTERVAL)
+
+        else:
+            client.ReadOperationsByCursor(CursorRequest(INTERVAL, limit=1))
+
+    assert len(calls) == 2, "Invalid history caused another provider request"
 
 
 @pytest.mark.parametrize(

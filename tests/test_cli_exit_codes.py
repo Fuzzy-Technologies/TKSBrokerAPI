@@ -1,5 +1,6 @@
 """Verify the documented command boundary without external systems or user credentials."""
 
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -130,9 +131,103 @@ def test_CliReadTimeout(
     assert "67 CONNECTOR_TIMEOUT" in captured.err and "private-input" not in captured.err
 
 
+@pytest.mark.parametrize(("event", "expected"), [
+    ("authentication", 65), ("permission", 65), ("rate-limit", 69), ("empty-denial", 65), ("connect-timeout", 67),
+    ("read-timeout", 64), ("broken-connection", 64), ("unavailable", 64), ("generic-refusal", 64),
+    ("interrupted-refusal", 64), ("contradictory-refusal", 64), ("malformed-refusal", 64), ("timeout-after-headers", 64),
+    ("partial-denial", 64), ("duplicate-denial", 64), ("nested-receipt", 64), ("stage-denial", 64),
+])
+def test_ClassicPostOrderFailureEvidence(
+    event: str, expected: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Use a real CLI request and separate pre-dispatch failure and explicit denial from uncertainty."""
+
+    monkeypatch.chdir(tmp_path)
+    catalogue = {kind: {} for kind in broker.TKS_INSTRUMENTS}
+    catalogue["Shares"]["DEMO"] = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub"}
+    (tmp_path / "dump.sandbox.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "tksbrokerapi", "--sandbox", "--token", "private-token", "--account-id", "private-account",
+        "--ticker", "DEMO", "--buy", "2",
+    ])
+    calls = []
+
+    def Send(adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **kwargs: object) -> requests.Response:
+        """Provide market data and then exactly one transport event for the prepared mutation."""
+
+        assert request.method == "POST" and request.url.startswith(broker.TKS_SANDBOX_REST_URL + "/")
+        assert request.headers["Authorization"] == "Bearer private-token", "The provider scope changed"
+        operation = request.url.rsplit("/", 1)[-1]
+        calls.append(operation)
+        payload = json.loads(request.body)
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.headers["Content-Type"] = "application/json"
+        response.status_code = 200
+        response._content_consumed = True
+
+        if operation == "GetOrderBook":
+            assert payload == {"depth": 1, "instrumentId": "TEST-FIGI"}
+            response._content = b'{"asks":[],"bids":[],"lastPrice":{"units":"125","nano":0}}'
+
+            return response
+
+        assert operation == "PostOrder" and calls == ["GetOrderBook", "PostOrder"], "Unexpected mutation or replay"
+        assert payload["accountId"] == "private-account" and payload["instrumentId"] == "TEST-FIGI"
+        assert payload["direction"] == "ORDER_DIRECTION_BUY" and payload["quantity"] == "2"
+
+        if event == "connect-timeout":
+            raise requests.ConnectTimeout("private-input")
+
+        if event == "read-timeout":
+            raise requests.ReadTimeout("private-input")
+
+        if event == "broken-connection":
+            raise requests.ConnectionError("private-input")
+
+        response.status_code = {
+            "authentication": 401, "permission": 403, "rate-limit": 429, "empty-denial": 401, "unavailable": 503,
+            "generic-refusal": 400, "interrupted-refusal": 403, "contradictory-refusal": 429, "malformed-refusal": 403,
+            "timeout-after-headers": 200, "partial-denial": 403, "duplicate-denial": 401, "nested-receipt": 429, "stage-denial": 403,
+        }[event]
+        response._content = {
+            "duplicate-denial": b'{"code":7,"code":8}', "nested-receipt": b'{"details":{"orderId":"private-order"}}',
+            "stage-denial": b'{"stages":[{"tradeId":"private-fill"}]}',
+            "empty-denial": b"", "malformed-refusal": b'{"orderId":"private-order"',
+            "contradictory-refusal": b'{"orderId":"private-order","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}',
+        }.get(event, b'{"message":"private-input"}')
+
+        if event == "partial-denial":
+            response.headers["Content-Range"] = "bytes 0-26/57"
+
+        if response.status_code == 429:
+            response.headers["Retry-After"] = "1"
+
+        if event == "interrupted-refusal":
+            raise requests.exceptions.ChunkedEncodingError("private-input", response=response)
+
+        if event == "timeout-after-headers":
+            raise requests.ConnectTimeout("private-input", response=response)
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+
+    with pytest.raises(SystemExit) as result:
+        _Invoke()
+
+    assert calls == ["GetOrderBook", "PostOrder"], "The command did not make exactly one synthetic write attempt"
+    assert result.value.code == expected, "The CLI misclassified the evidence of a write's effects"
+    captured = capfd.readouterr()
+    assert not captured.out and captured.err.startswith(f"{expected} {ExitCode(expected).name} ")
+    assert "private-" not in captured.err and "Traceback" not in captured.err, "Private transport details escaped"
+
+
 @pytest.mark.parametrize("args", [
     ["--unknown", "private-input"], ["--depth", "private-input"], ["--token", "private-input", "--buy", "0"],
     ["overview", "--unknown", "private-input"], [], ["--sandbox"], ["--close-trade"],
+    ["--buy"], ["--history"], ["--price", "--ticker", "private-input", "--depth", "0"],
 ])
 def test_NoInputEcho(
     args: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
@@ -150,6 +245,32 @@ def test_NoInputEcho(
     streams = capsys.readouterr()
     assert result.value.code == 2 and "2 PLATFORM_USAGE" in streams.err
     assert not streams.out and "private-input" not in streams.err
+
+
+@pytest.mark.parametrize("account", [None, "", " private-input "])
+@pytest.mark.parametrize("with_log", [False, True])
+def test_WriteNeedsConfiguredAccount(
+    account: str | None, with_log: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reject an absent or invalid account before discovering accounts or creating an order."""
+
+    client = Mock()
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", client)
+    monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "fixture")
+    selector = [] if account is None else ["--account-id", account]
+    logging = ["--log-file", str(tmp_path / "command.log")] if with_log else []
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--ticker", "DEMO", "--buy", *selector, *logging])
+
+    with pytest.raises(SystemExit) as result:
+        _Invoke()
+
+    assert result.value.code == 6, "A write without a valid explicit account escaped local validation"
+    client.assert_not_called()
+    streams = capsys.readouterr()
+    assert not streams.out and streams.err.startswith("6 PLATFORM_CONTEXT_INVALID ")
+    assert "private-input" not in streams.err, "The diagnostic exposed an account selector"
 
 
 def test_DisabledMarginResponse(

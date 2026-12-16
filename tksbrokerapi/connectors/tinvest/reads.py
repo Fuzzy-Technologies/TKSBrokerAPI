@@ -23,6 +23,7 @@ from tksbrokerapi.cost_evidence import (
     EvidenceStatus,
 )
 from tksbrokerapi.domain.money import Money, Quotation, _CurrencyCode
+from tksbrokerapi.TKSEnums import TKS_OPERATION_STATES
 
 type JSONValue = (
     None
@@ -58,6 +59,7 @@ _ROUTES = {
         Environment.SANDBOX: "SandboxService/GetSandboxMaxLots",
     },
 }
+_OPERATION_STATES = frozenset(TKS_OPERATION_STATES)
 
 
 def _Freeze(value: object) -> JSONValue:
@@ -198,9 +200,7 @@ class OperationsRequest:
 
         if self.from_time.astimezone(UTC) >= self.to_time.astimezone(UTC):
             raise ValueError("operation interval must be increasing")
-        if not isinstance(self.state, str) or not self.state.startswith(
-            "OPERATION_STATE_"
-        ):
+        if not isinstance(self.state, str) or self.state not in _OPERATION_STATES:
             raise ValueError("invalid operation state")
         if self.instrument_id is not None and (
             not isinstance(self.instrument_id, str)
@@ -363,6 +363,22 @@ def _OperationItem(
     return identity, frozen
 
 
+def _CheckHistoryEnvelope(payload: Mapping[str, object], *, cursor: bool) -> None:
+    """Reject continuation or completeness markers outside the chosen history contract."""
+
+    if (
+        payload.get("isPartial", False) is not False
+        or payload.get("partial", False) is not False
+        or payload.get("isConsistent", True) is not True
+        or payload.get("nextPageToken", "") not in ("", None)
+        or not cursor and (
+            payload.get("hasNext", False) is not False
+            or payload.get("nextCursor", "") not in ("", None)
+        )
+    ):
+        raise ValueError("T-Invest operations response is incomplete")
+
+
 def ReadOperations(
     config: SessionConfig, request: OperationsRequest, post: Post
 ) -> OperationHistory:
@@ -371,6 +387,7 @@ def ReadOperations(
     route = _ROUTES["operations"][config.account.environment]
     body = {"accountId": config.account.account_id, **_Interval(request, cursor=False)}
     payload = _Record(config, post(_URL(config, route), body))
+    _CheckHistoryEnvelope(payload, cursor=False)
     values = payload.get("operations")
     if not isinstance(values, list):
         raise TypeError("T-Invest operations must be a list")
@@ -410,10 +427,16 @@ def ReadOperationsByCursor(
             raise ValueError("T-Invest operations exceeded the page bound")
         body = {**base, "cursor": cursor}
         payload = _Record(config, post(_URL(config, route), body))
+        _CheckHistoryEnvelope(payload, cursor=True)
         pages += 1
         values, has_next = payload.get("items"), payload.get("hasNext")
+
         if not isinstance(values, list) or type(has_next) is not bool:
             raise TypeError("T-Invest cursor page requires items and hasNext")
+
+        if len(values) > request.limit:
+            raise ValueError("T-Invest operations exceeded the requested page limit")
+
         for value in values:
             identity, item = _OperationItem(config, value, cursor=True)
             previous = items.get(identity)

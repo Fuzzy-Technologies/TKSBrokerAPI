@@ -43,7 +43,9 @@ def runner(monkeypatch, tmp_path):
     def Reply(payload):
         """Return a real JSON body from one synthetic read."""
 
-        return Mock(status=200, length=0, read=Mock(return_value=json.dumps(payload).encode()))
+        return Mock(
+            status=200, length=0, getheader=Mock(return_value=None), read=Mock(return_value=json.dumps(payload).encode()),
+        )
 
     account = {"id": ACCOUNT, "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY"}
     connection.return_value.getresponse.side_effect = [
@@ -139,12 +141,29 @@ def test_NoRetryOrResponseLeak(runner, status, raw, capsys, tmp_path):
     """No HTTP failure, duplicate field or malformed body may trigger another request."""
 
     client = runner.connection.return_value
-    client.getresponse.side_effect = [Mock(status=status, length=0, read=Mock(return_value=raw))]
+    client.getresponse.side_effect = [
+        Mock(status=status, length=0, getheader=Mock(return_value=None), read=Mock(return_value=raw)),
+    ]
     assert runner.Main(ARGS) == "FAIL_READ", "Invalid response accepted"
     client.request.assert_called_once()
     client.close.assert_called_once()
     runner._Overview.assert_not_called()
     assert capsys.readouterr() == ("", "") and not list(tmp_path.iterdir()), "Private diagnostics escaped"
+
+
+def test_200PartialInventoryStopsBeforeHoldings(runner):
+    """A partial response with one apparently authorized account cannot prove the scope."""
+
+    client = runner.connection.return_value
+    partial = next(client.getresponse.side_effect)
+    partial.getheader.return_value = "items 0-0/2"
+    client.getresponse.side_effect = [partial, *client.getresponse.side_effect]
+
+    assert runner.Main(ARGS) == "FAIL_READ"
+    partial.read.assert_not_called()
+    client.request.assert_called_once()
+    client.close.assert_called_once()
+    runner._Overview.assert_not_called()
 
 
 def test_SuppressPrivateErrors(runner, capsys, tmp_path):

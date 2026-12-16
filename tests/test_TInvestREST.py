@@ -362,6 +362,8 @@ def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy_blocked, expected):
     """Pick the tradable custody row and keep the units of older Overview snapshots."""
 
     client = object.__new__(broker.TinkoffBrokerServer)
+    client.accountId = "paper"
+    client.server = broker.TKS_SANDBOX_REST_URL
     client.moreDebug = False
     share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 10}
     portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}
@@ -385,6 +387,8 @@ def test_RejectInconsistentCloseSnapshot(change):
     """Do not reverse a holding or promote an invalid quantity to a one-lot order."""
 
     client = object.__new__(broker.TinkoffBrokerServer)
+    client.accountId = "paper"
+    client.server = broker.TKS_SANDBOX_REST_URL
     client.moreDebug = False
     share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 0, "availableLots": 1}
     portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}

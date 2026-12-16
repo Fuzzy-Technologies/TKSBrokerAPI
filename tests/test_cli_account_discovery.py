@@ -95,6 +95,71 @@ def test_OneAccessibleAccount(
     assert "Auto-selected" not in stdout.getvalue(), "notice contaminated the report"
 
 
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("action", ["deals", "limits"])
+@pytest.mark.parametrize(("level", "patch", "status", "headers"), [
+    pytest.param("wire", {}, 200, {}, id="complete"),
+    pytest.param("wire", {}, 206, {}, id="partial-status"),
+    pytest.param("wire", {}, 200, {"Content-Range": "items 0-0/2"}, id="partial-header"),
+    pytest.param("wire", {"hasNext": True, "nextCursor": "next"}, 200, {}, id="continuation"),
+    pytest.param("wire", {"code": 13}, 200, {}, id="error-envelope"),
+    pytest.param("wire", {"accountId": "foreign-id"}, 200, {}, id="foreign-envelope"),
+    pytest.param("row", {"isPartial": True}, 200, {}, id="partial-row"),
+    pytest.param("row", {"brokerAccountId": "foreign-id"}, 200, {}, id="foreign-row"),
+])
+def test_LegacyReportRequiresCompleteAccountResponse(
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], sandbox: bool, action: str,
+    level: str, patch: dict[str, object], status: int, headers: dict[str, str],
+) -> None:
+    """Publish only a complete result for the chosen account and preserve a previous report on failure."""
+
+    payment = {"currency": "rub", "units": "100", "nano": 0}
+
+    if action == "deals":
+        row = {"state": "OPERATION_STATE_EXECUTED", "operationType": "OPERATION_TYPE_INPUT",
+               "date": "2026-01-05T12:00:00Z", "figi": "", "quantity": "0", "payment": payment}
+        payload = {"operations": [row]}
+        flags = ["--deals", "2026-01-05", "2026-01-05"]
+        method = "GetOperations"
+
+    else:
+        row = payment
+        payload = {"money": [row], "blocked": [], "blockedGuarantee": []}
+        flags = ["--limits"]
+        method = "GetWithdrawLimits"
+
+    (payload if level == "wire" else row).update(patch)
+    response = _Reply(payload, status)
+    response.headers.update(headers)
+    send = Mock(side_effect=[_Reply(_BOTH), response])
+    monkeypatch.setattr(requests.Session, "send", send)
+    result = Path("legacy.md")
+    result.write_text("previous evidence", encoding="utf-8")
+    account = _READ["id"]
+    args = ["--account-id", account, "--output", str(result), "--more", "--verbosity", "10", *flags]
+
+    if sandbox:
+        args.append("--sandbox")
+
+    complete = status == 200 and not (headers or patch)
+    expected = 0 if complete else 68
+    assert _Run(monkeypatch, streams, *args) == expected, "The CLI misclassified the response"
+    first, second = [call.args[0] for call in send.call_args_list]
+    origin = broker.TKS_SANDBOX_REST_URL if sandbox else broker.TKS_PRODUCTION_REST_URL
+    token = "Bearer SYNTHETIC_TOKEN_SANDBOX" if sandbox else "Bearer SYNTHETIC_TOKEN"
+    assert first.url == origin + _CALL and first.headers["Authorization"] == second.headers["Authorization"] == token
+    assert second.url == origin + "/tinkoff.public.invest.api.contract.v1.OperationsService/" + method
+    assert json.loads(second.body)["accountId"] == account, "The report used the other visible account"
+    assert ("All operations were finished success" in streams[0].getvalue()) is complete
+    report = result.read_text(encoding="utf-8")
+
+    if complete:
+        assert "100.00" in report and "previous evidence" not in report
+
+    else:
+        assert report == "previous evidence", "An incomplete response overwrote the prior report"
+
+
 @pytest.mark.parametrize("command", ["--limits", "--accounts"])
 def test_KeepTokenAcrossReads(
     monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], command: str,
@@ -253,13 +318,14 @@ def test_SelectedUserInfoOnly(monkeypatch: pytest.MonkeyPatch, streams: tuple[St
     assert _READ["id"] in report and all(row["id"] not in report for row in (_FULL, _CLOSED, _DENIED))
 
 
-@pytest.mark.parametrize(("args", "method"), [
-    (("--list", "--overview"), "ShowInstrumentsInfo"),
-    (("--buy",), "Buy"),
-    (("--sell",), "Sell"),
+@pytest.mark.parametrize(("args", "method", "account"), [
+    (("--list", "--overview"), "ShowInstrumentsInfo", None),
+    (("--buy", "--ticker", "DEMO"), "Buy", "configured"),
+    (("--sell", "--ticker", "DEMO", "--account-id", "selected"), "Sell", "selected"),
 ])
 def test_NoImplicitTradingOrDiscovery(
-    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...], method: str,
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...],
+    method: str, account: str | None,
 ) -> None:
     """Neither an unselected report nor a trading action may acquire a discovered account."""
 
@@ -273,9 +339,13 @@ def test_NoImplicitTradingOrDiscovery(
 
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker.TinkoffBrokerServer, method, Record)
+
+    if account is not None:
+        monkeypatch.setenv("TKS_ACCOUNT_ID", "configured")
+
     assert _Run(monkeypatch, streams, *args) == 0, "A supported command was not dispatched"
     send.assert_not_called()
-    assert seen == [(None, False)], "An unrelated action acquired a read-only account binding"
+    assert seen == [(account, False)], "The action acquired an unexpected account binding"
 
 
 

@@ -64,6 +64,10 @@ entries submitted without protection. If the aggregate acknowledgement itself
 is invalid or conflicts with the request, the order outcome stays unresolved and
 the client or batch blocks further order submissions.
 
+A change of account, endpoint, instrument identity, lot size or price terms
+between the entry and the protective order stops the sequence. The entry
+remains visible and unconfirmed protection does not count as coverage.
+
 Check `Paused` and reconcile the original order, fills and active stops before
 opening a fresh session. The `Trade` receipt describes the entry. When fill
 details are incomplete, the pause warning reports filled lots and lots without

@@ -232,10 +232,11 @@ def ReadBondReport(
             raise ValueError("incomplete bond response")
         return raw
 
-    issues: list[dict[str, object]] = []
+    issues: dict[int, str] = {}
     rows = []
     assets: dict[str, object] = {}
-    seen: dict[tuple[str, str], BondTerms] = {}
+    raw_indexes = []
+
     try:
         if catalogue is None:
             body = {"instrumentStatus": "INSTRUMENT_STATUS_ALL" if selection.include_all else "INSTRUMENT_STATUS_BASE"}
@@ -250,22 +251,44 @@ def ReadBondReport(
                 try:
                     decoded = DecodeBonds(config, selection, {"instruments": [listing]}, observed_at=observed)
                     normalized.append(decoded.rows[0])
+                    raw_indexes.append(index)
                 except _FAILURES:
-                    issues.append({"index": index, "reason": "invalid_listing"})
+                    issues[index] = "invalid_listing"
             catalogue = BondSnapshot(config.account, _LIST, observed, tuple(normalized), selection=selection)
 
         as_of = settlement or catalogue.observed_at.date()
-        chosen = []
-        for terms in catalogue.rows:
+        indexes = raw_indexes or range(len(catalogue.rows))
+        listings_with_ids = []
+        seen: dict[tuple[str, str], BondTerms] = {}
+        conflicts: set[tuple[str, str]] = set()
+
+        # A later conflicting alias also invalidates the first listing carrying it.
+        for index, terms in zip(indexes, catalogue.rows, strict=True):
             ids = _Ids(terms)
-            previous = [seen[alias] for alias in ids.items() if alias in seen]
-            if previous:
-                if any(prior != terms for prior in previous):
-                    raise ValueError("conflicting bond catalogue aliases")
+            listings_with_ids.append((index, terms, ids))
+
+            for alias in ids.items():
+                if seen.setdefault(alias, terms) != terms:
+                    conflicts.add(alias)
+
+        chosen = []
+        retained: set[tuple[str, str]] = set()
+
+        for index, terms, ids in listings_with_ids:
+            aliases = ids.items()
+
+            if not conflicts.isdisjoint(aliases):
+                issues[index] = "conflicting_listing_aliases"
                 continue
-            seen.update(dict.fromkeys(ids.items(), terms))
+
+            if not retained.isdisjoint(aliases):
+                continue
+
+            retained.update(aliases)
+
             if selected is not None and not selected.intersection((*ids.values(), terms.ticker, terms.isin)):
                 continue
+
             if predicate is None or predicate(terms):
                 chosen.append(terms)
 
@@ -337,7 +360,8 @@ def ReadBondReport(
             "provider": config.account.provider, "environment": config.account.environment.value,
             "source": catalogue.source, "observed_at": catalogue.observed_at, "effective_at": catalogue.effective_at,
             "include_all": selection.include_all, "exchange": selection.exchange, "groups": groups,
-            "settlement_date": as_of.isoformat(), "assume_entitled": assume_entitled, "rows": rows, "issues": issues,
+            "settlement_date": as_of.isoformat(), "assume_entitled": assume_entitled, "rows": rows,
+            "issues": [{"index": index, "reason": issues[index]} for index in sorted(issues)],
         }
         if client_scope is not None:
             data["account_id"] = config.account.account_id

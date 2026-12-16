@@ -66,21 +66,22 @@ def Record(monkeypatch, *replies):
 def TraceStopFailures(trader, monkeypatch):
     """Record the transport classification before Trade preserves the earlier fill."""
 
-    order = trader.Order
+    dispatch = trader._DispatchOrder
     failures = []
 
-    def Observe(*args, **kwargs):
-        """Keep the production order builder and its original exception."""
+    def Observe(url, body, instrument, id_field):
+        """Keep the actual transport and its original exception."""
 
         try:
-            return order(*args, **kwargs)
+            return dispatch(url, body, instrument, id_field)
 
         except TransportError as error:
-            failures.append(error)
+            if id_field == "stopOrderId":
+                failures.append(error)
 
             raise
 
-    monkeypatch.setattr(trader, "Order", Observe)
+    monkeypatch.setattr(trader, "_DispatchOrder", Observe)
 
     return failures
 
@@ -90,7 +91,7 @@ def TraceStopFailures(trader, monkeypatch):
     {"executionReportStatus": "UNKNOWN"}, {"executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
     {"orderRequestId": "foreign"}, {"accountId": "other"}, {"figi": "different"}, {"direction": "ORDER_DIRECTION_SELL"},
     {"accountId": "fixture", "brokerAccountId": "other"}, {"instrumentId": "other"}, {"instrumentUid": "other"},
-    {"stopOrderId": "wrong-kind"},
+    {"stopOrderId": "wrong-kind"}, {"orderType": "ORDER_TYPE_LIMIT"},
 ])
 def test_InconsistentFillCannotTriggerProtection(trader, monkeypatch, change):
     """Reject ambiguous fills before the first protective write."""
@@ -127,6 +128,73 @@ def test_AggregateOnlyTradeProtectionIsBoundedByPolicy(trader, monkeypatch, oper
         stop = sent[1][1]
         assert stop["quantity"] == "1" and stop["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT"
         assert stop["direction"] == ("STOP_ORDER_DIRECTION_SELL" if operation == "Buy" else "STOP_ORDER_DIRECTION_BUY")
+
+
+@pytest.mark.parametrize("field", ["lot", "currency", "uid", "step", "minPriceIncrement", "endpoint"])
+def test_ParentScopeSurvivesCatalogueMutation(trader, monkeypatch, field):
+    """Stop when the provider scope or the same mutable catalogue row changes during dispatch."""
+
+    sent = Record(monkeypatch, (200, _FILL), (200, {"stopOrderId": "unexpected"}))
+    send = trader.SendAPIRequest
+    row = trader.iList["Shares"]["DEMO"]
+    row["minPriceIncrement"] = {"units": "0", "nano": 10000}
+
+    def ChangeAfterSubmit(url, *args, **kwargs):
+        """Change terms to another valid grid so price validation alone cannot detect the switch."""
+
+        response = send(url, *args, **kwargs)
+
+        if field == "endpoint":
+            trader.server = "https://changed.invalid/rest"
+
+        elif field == "minPriceIncrement":
+            row[field]["nano"] *= 2
+
+        else:
+            row[field] = {"lot": 10, "currency": "eur", "uid": "changed", "step": 0.1}[field]
+
+        return response
+
+    monkeypatch.setattr(trader, "SendAPIRequest", ChangeAfterSubmit)
+    assert trader.Sell(sl=2) == _FILL and trader.Paused, "A scope change lost the confirmed fill or its pause"
+    assert [op for op, _ in sent] == ["PostOrder"], "Protection used unverified terms after the entry"
+
+
+@pytest.mark.parametrize("when", ["entry_reply", "stop_lookup"])
+def test_AccountSwitchCannotSendProtectionInAnotherAccount(trader, monkeypatch, caplog, when):
+    """Retain the original exposure when the selected account changes during a trade."""
+
+    sent = Record(monkeypatch, (200, _FILL), (200, {"stopOrderId": "foreign-stop"}))
+    send = trader.SendAPIRequest
+    prices = trader.GetCurrentPrices
+
+    def SwitchOnEntryReply(url, *args, **kwargs):
+        """Change the selected account after the original request reaches the broker."""
+
+        response = send(url, *args, **kwargs)
+
+        if when == "entry_reply" and url.endswith("/PostOrder"):
+            trader.accountId = "other"
+
+        return response
+
+    def SwitchOnStopLookup(*args, **kwargs):
+        """Change the selected account while the protective order resolves its instrument."""
+
+        if when == "stop_lookup" and sent:
+            trader.accountId = "other"
+
+        return prices(*args, **kwargs)
+
+    monkeypatch.setattr(trader, "SendAPIRequest", SwitchOnEntryReply)
+    monkeypatch.setattr(trader, "GetCurrentPrices", SwitchOnStopLookup)
+
+    assert trader.Buy(tp=1, sl=.5) == _FILL and trader.Paused
+    assert [(method, payload["accountId"]) for method, payload in sent] == [("PostOrder", "fixture")]
+    assert "[1] lots without confirmed protection" in caplog.text
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        trader.BuyStop(1, .5)
 
 
 @pytest.mark.parametrize("trader", [{}, {"fill_protection_policy": FillProtectionPolicy.STRICT_HALT}], indirect=True)

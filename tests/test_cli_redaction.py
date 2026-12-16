@@ -221,7 +221,7 @@ def test_LogOpenFailureStopsCommand(monkeypatch, tmp_path):
     monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
 
     with patch.object(broker, "TinkoffBrokerServer") as constructor:
-        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--log-file", str(tmp_path), "--buy"])
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--log-file", str(tmp_path), "--ticker", "DEMO", "--account-id", "demo", "--buy"])
 
         with pytest.raises(SystemExit) as result:
             broker.Main()
