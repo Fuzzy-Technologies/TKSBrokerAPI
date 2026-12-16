@@ -132,6 +132,15 @@ def _Replay(terminal: _Terminal, action: str, panels: bool, screen: bool) -> Non
     else:
         Expect("DEMO", "SANDBOX", "READ ONLY", "AAA", "200 RUB")
     if screen and action == "exit":
+        if os.name != "nt":
+            terminal.write("\x1b[200~exit\r\x1b[201~")
+            Expect("Paste ignored")
+        terminal.write("time\r")
+        Expect("F2 UTC")
+        terminal.write("lang\r")
+        Expect("F3 RU")
+        terminal.write("lang\r")
+        Expect("F3 EN")
         terminal.write("de\t")
         Expect("depth")
         terminal.write("\r")
@@ -156,7 +165,12 @@ def _Replay(terminal: _Terminal, action: str, panels: bool, screen: bool) -> Non
             ):
                 terminal.write(key + "\r")
                 Expect(check)
-        terminal.write("exit\r")
+        terminal.write("token\r")
+        Expect("Number >")
+        terminal.write("3\r")
+        Expect("TKS_SANDBOX_TOKEN >")
+        # Empty input cancels without contacting any provider.
+        terminal.write("\r")
     elif action == "exit":
         terminal.write("help\r")
         Expect("Commands", "overview")
@@ -223,11 +237,19 @@ def Check(venv: Path, wheel: Path, folder: Path, *, panels: bool = False) -> Non
     )
     if redirected.returncode != 2 or redirected.stdout or b"TTY" not in redirected.stderr or _PRIVATE.encode() in redirected.stderr:
         raise RuntimeError("Redirected startup failed")
+    redirected = subprocess.run(
+        [cli, "shell"], cwd=folder, input=b"4\n", env=env, capture_output=True, timeout=45, check=False,
+    )
+    if redirected.returncode != 2 or redirected.stdout or _PRIVATE.encode() in redirected.stderr:
+        raise RuntimeError("The interactive picker accepted a redirected session")
+    print("PASS redirected demo and profile picker")
     env["TERM"] = "xterm-256color"
     for screen in (False, True):
         for action in ("exit", "interrupt", "eof"):
             with _Open(cli, folder, env, screen) as terminal:
                 _Replay(terminal, action, panels, screen)
+            if screen and action == "exit":
+                print("PASS language, clock, private input cancellation" + (", bracketed paste" if not windows else ""))
             print(f"PASS {'screen' if screen else 'line'} {action}", flush=True)
     if any(folder.iterdir()):
         raise RuntimeError("Unexpected files left in disposable working directory")
