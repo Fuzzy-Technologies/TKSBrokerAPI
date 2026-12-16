@@ -268,3 +268,48 @@ def test_LateFeeInOperationsLedger(client, estimate, posted):
 
     assert receipt["initialCommission"] == Amount(estimate) and receipt["executedCommission"] == Amount(0)
     assert calls == ["PostOrder", "GetOperations", "GetOperations", "GetOperations"], "The fill was resubmitted"
+
+
+@pytest.mark.parametrize("change", ["quote", "account", "endpoint", "headers", "positions"])
+def test_CloseKeepsOriginalScope(client, change):
+    """Reject foreign snapshots and stop a sequential close at the last confirmed position."""
+
+    portfolio = {"stat": {section: [] for section in broker.TKS_INSTRUMENTS}, "raw": {}}
+
+    for ticker, figi, lot in (("FIRST", "id-A", 10), ("SECOND", "id-B", 100_000)):
+        portfolio["stat"]["Shares"].append({
+            "ticker": ticker, "figi": figi, "lots": 2, "volume": 2 * lot, "lotSize": lot,
+            "blocked": 0, "availableLots": 2, "direction": "Long",
+        })
+
+    if change in ("headers", "positions"):
+        portfolio["raw"][change] = {"accountId": "foreign"}
+
+    def Quote(**kwargs):
+        """Switch accounts while resolving the first instrument."""
+
+        if change == "quote":
+            client.accountId = "foreign"
+
+        return {"buy": [], "sell": [], "closePrice": 1, "lastPrice": 1}
+
+    def Confirm(url, **kwargs):
+        """Acknowledge the first fill and change a single binding on the shared client."""
+
+        assert kwargs["_internalBody"]["accountId"] == "paper" and url.startswith(broker.TKS_SANDBOX_REST_URL)
+
+        if change == "endpoint":
+            client.server = broker.TKS_PRODUCTION_REST_URL
+
+        else:
+            client.accountId = "foreign"
+
+        return CloseFill("first", 2)
+
+    client.GetCurrentPrices = Quote
+    client.SendAPIRequest = Mock(side_effect=Confirm)
+
+    with pytest.raises(ValueError, match="account|Account"):
+        client.CloseTrades(["FIRST", "SECOND"], portfolio)
+
+    assert client.SendAPIRequest.call_count == int(change in ("account", "endpoint"))
