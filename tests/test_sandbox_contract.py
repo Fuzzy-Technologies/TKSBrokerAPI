@@ -38,7 +38,7 @@ def _ProtoMethods() -> dict[str, tuple[str, str]]:
 def test_PinnedProviderInventory() -> None:
     """Fail on an unreviewed provider addition, removal or changed message type."""
 
-    raw = PROTO.read_bytes()
+    raw = PROTO.read_text(encoding="utf-8").encode("utf-8")
     assert PINNED_SCHEMA_REVISION == "3eaf23a25f598fe483c913184acdbd9132bc68d2"
     expected = "361cb39aae58cc2e7d5349f39b9ff57a1151d71b9c3b9cbf344f17b058deb404"
     assert PINNED_SCHEMA_SHA256 == expected, "Review changes to the provider artifact independently"
