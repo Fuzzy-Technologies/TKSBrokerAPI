@@ -132,7 +132,7 @@ class TradeScenario(TinkoffBrokerServer):
         Initialize the anomaly detector and notification settings.
 
         **kwargs** parameters can be:
-        * **userToken:** str, Tinkoff Invest API token. Or just use `TKS_API_TOKEN` environment variable.
+        * **userToken:** explicit token or `None` to read `TKS_SANDBOX_TOKEN` in the sandbox or `TKS_API_TOKEN` in live mode.
         * **userAccount:** str, user account ID. Or just use `TKS_ACCOUNT_ID` environment variable.
         * **userName:** str, user label retained for compatibility.
         * **comment:** str, optional user comment.
@@ -624,7 +624,7 @@ def TradeManager(**kwargs) -> None:
     - **kwargs:** dict with all parameters and secrets from YAML-files:
       - **userName:** str, user label retained for compatibility;
       - **userAccount:** str, `accountId`, also it can set up from `TKS_ACCOUNT_ID` environment variable;
-      - **userToken:** str, api-token, also it can set up from `TKS_API_TOKEN` environment variable;
+      - **userToken:** explicit token or `None` (YAML `null`) to select the token by environment.
       - **comment:** str, some comment for the user account, can be empty;
       - all other variables from `config.yaml` configure the notifier.
     """

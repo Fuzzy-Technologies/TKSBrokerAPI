@@ -148,7 +148,12 @@ jobs:
 
           host = "https://sandbox-invest-public-api.tbank.ru/rest"
           rpc = host + "/tinkoff.public.invest.api.contract.v1."
-          headers = {"Authorization": "Bearer " + os.environ.pop("TKS_SANDBOX_TOKEN")}
+          token = os.environ["TKS_SANDBOX_TOKEN"]
+
+          if not token or not token.isascii() or not token.isprintable() or " " in token:
+              raise SystemExit("Invalid TKS_SANDBOX_TOKEN")
+
+          headers = {"Authorization": "Bearer " + token}
 
           def Decode(response):
               """Reject error envelopes and malformed success responses."""
@@ -223,10 +228,10 @@ jobs:
       - name: Verify the selected sandbox checks
         shell: bash
         env:
-          TKS_API_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+          TKS_SANDBOX_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
           SANDBOX_TRADE: ${{ inputs.sandbox_trade }}
         run: |
-          test -n "$TKS_API_TOKEN" || { echo FAIL; exit 1; }
+          test -n "$TKS_SANDBOX_TOKEN" || { echo FAIL_TOKEN; exit 1; }
           work=$(mktemp -d "$RUNNER_TEMP/sandbox.XXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           cd "$work"
@@ -234,7 +239,7 @@ jobs:
           from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
           from tksbrokerapi.TKSEnums import TKS_SANDBOX_REST_URL
 
-          client = TinkoffBrokerServer(token=None, sandbox=True)
+          client = TinkoffBrokerServer(sandbox=True)
           if client.server != TKS_SANDBOX_REST_URL or not any(client.iList.values()):
               raise SystemExit(1)
           if not isinstance(client.RequestAccounts().get("accounts"), list):

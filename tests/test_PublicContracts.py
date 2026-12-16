@@ -65,6 +65,7 @@ def test_ModuleHelpWorksWithoutCredentials(monkeypatch, capsys):
     """Exercise the module entry point's standalone help path."""
 
     monkeypatch.delenv("TKS_API_TOKEN", raising=False)
+    monkeypatch.delenv("TKS_SANDBOX_TOKEN", raising=False)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--help"])
     constructor = Mock(side_effect=AssertionError("Help must not start a broker session"))
@@ -160,7 +161,8 @@ def test_SubclassAndLegacyConfiguration(monkeypatch, tmp_path, stale):
 
     monkeypatch.chdir(tmp_path)
     credential_env = BASELINE["configuration"]["credential_env"]
-    monkeypatch.setenv(credential_env["token"], "synthetic-env")
+    monkeypatch.setenv(credential_env["token"], "synthetic-live")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic-env")
     monkeypatch.setenv(credential_env["accountId"], "env-account")
     catalog = {category: {} for category in TKSBrokerAPI.TKS_INSTRUMENTS}
     catalog["Shares"]["DEMO"] = {"ticker": "DEMO", "figi": "SYNTHETIC-FIGI", "lot": 1}
