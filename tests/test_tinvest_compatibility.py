@@ -103,6 +103,9 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/options.py").is_file():
         expected.add(option_route)
 
+    if (package / "connectors/tinvest/sandbox_accounts.py").is_file():
+        expected.add("SandboxService/OpenSandboxAccount")
+
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
 
 
