@@ -1,7 +1,11 @@
-"""Check the real release and heartbeat job conditions offline, without executing workflow code."""
+"""Check release and heartbeat conditions and rehearse isolated approval steps offline."""
 
 import ast
+import json
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,6 +13,9 @@ import yaml
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 SHA = "a" * 40
+LINUX_RUNNER = pytest.mark.skipif(
+    sys.platform != "linux", reason="The Ubuntu release scripts require Bash, jq and POSIX symlinks",
+)
 MASTER = "refs/heads/master"
 DEVELOP = "refs/heads/develop"
 WRITE = re.compile(r"twine upload|docker (?:image )?push|development_image\.sh publish")
@@ -210,6 +217,147 @@ def test_SandboxCredentialSource(job: dict) -> None:
     bindings = [step["env"]["TKS_SANDBOX_TOKEN"] for step in job["steps"] if "TKS_SANDBOX_TOKEN" in step.get("env", {})]
     assert bindings == ["${{ secrets.TKS_SANDBOX_TOKEN }}"]
     assert "TKS_API_TOKEN" not in str(job)
+
+
+def _PreflightSteps() -> tuple[dict, dict]:
+    """Locate both guards in the actual release workflow."""
+
+    steps = JOBS["pre_build"]["steps"]
+    development, = [step for step in steps if step.get("run") == "bash .github/scripts/development_gate.sh"]
+    stable, = [step for step in steps if "REQUESTED" in step.get("env", {})]
+
+    return development, stable
+
+
+def test_StableWorkflowBindings() -> None:
+    """Check permissions, inputs and step ordering on every platform."""
+
+    steps = JOBS["pre_build"]["steps"]
+    development, stable = _PreflightSteps()
+    assert "if" not in stable and steps.index(development) < steps.index(stable)
+    assert all("continue-on-error" not in step for step in (stable, development))
+    assert stable["env"]["RELEASE_SHA"] == "${{ inputs.release_sha }}"
+
+    publish = JOBS["publish"]
+    step = publish["steps"][0]
+    assert publish["permissions"] == {"actions": "read", "contents": "read"}
+    assert publish["defaults"]["run"]["shell"] == "bash"
+    assert "if" not in step and "continue-on-error" not in step
+    assert step["env"]["PACKAGE_ARTIFACT"] == "${{ needs.building.outputs.package }}"
+    assert step["env"]["IMAGE_ARTIFACT"] == "${{ needs.building.outputs.image }}"
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize(("field", "value", "expected"), [
+    ("github.ref", MASTER, True), ("github.ref", DEVELOP, False), ("github.ref", "refs/tags/master", False),
+    ("github.ref_protected", False, False), ("github.run_attempt", "2", False),
+    ("inputs.release_sha", "", False), ("inputs.release_sha", SHA[:7], False),
+    ("inputs.release_sha", "b" * 40, False), ("inputs.release_sha", SHA.upper(), False),
+    ("inputs.sandbox_accounts", True, False), ("inputs.sandbox_trade", True, False),
+    ("inputs.publish_development", True, False), ("inputs.development_sha", SHA, False),
+])
+def test_StablePreflight(tmp_path: Path, field: str, value: str | bool, expected: bool) -> None:
+    """Exercise both pre-build guards, including mixed requests that the publish predicate alone permits."""
+
+    values = {**SESSION, "github.ref": MASTER, "inputs.publish_release": True, "inputs.release_sha": SHA, field: value}
+    development, stable = _PreflightSteps()
+    env = {
+        "PATH": str(tmp_path), "GITHUB_EVENT_NAME": values["github.event_name"],
+        "GITHUB_RUN_ATTEMPT": values["github.run_attempt"], "GITHUB_REPOSITORY": values["github.repository"],
+        "GITHUB_REF": values["github.ref"], "GITHUB_SHA": SHA, "RELEASE_SHA": values["inputs.release_sha"],
+    }
+
+    for name in ("REQUESTED", "REF_PROTECTED", "SANDBOX_REQUESTED"):
+        env[name] = str(_Enabled(stable["env"][name], values)).lower()
+
+    bash = shutil.which("bash")
+    assert bash is not None
+
+    mixed = field in ("inputs.publish_development", "inputs.development_sha")
+    assert _Enabled(development["if"], values) is mixed, "Unexpected dispatch routing"
+
+    if mixed:
+        env.update(
+            GITHUB_ACTOR_ID=values["github.actor_id"], GITHUB_ACTOR="owner", GITHUB_TRIGGERING_ACTOR="owner",
+            DEVELOPMENT_SHA=values["inputs.development_sha"],
+            PUBLISH_DEVELOPMENT=str(values["inputs.publish_development"]).lower(),
+            OTHER_MODE=str(_Enabled(development["env"]["OTHER_MODE"], values)).lower(),
+        )
+        result = subprocess.run(
+            [bash, WORKFLOW_DIR.parent / "scripts/development_gate.sh"], env=env, cwd=tmp_path, capture_output=True,
+        )
+        assert not expected and result.returncode == 1, "Mixed dispatch passed the development gate"
+
+        return
+
+    result = subprocess.run([bash, "-e", "-c", stable["run"]], env=env, cwd=tmp_path, capture_output=True)
+    assert result.returncode == int(not expected), f"Incorrect stable preflight outcome for {field}"
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request", "schedule", "workflow_call"])
+def test_NonReleaseEventsCannotPrepareStableArtifacts(event: str) -> None:
+    """Even a matching master SHA and a stray release flag cannot select a stable candidate."""
+
+    values = {**SESSION, "github.ref": MASTER, "inputs.publish_release": True, "inputs.release_sha": SHA,
+              "github.event_name": event}
+    _, stable = _PreflightSteps()
+    assert not _Enabled(stable["env"]["REQUESTED"], values)
+    assert not _Enabled(JOBS["building"]["with"]["release_candidate"], values)
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize(("case", "expected_reads", "passed"), [
+    ("approved", ["approvals", "master"], True),
+    ("package-missing", [], False), ("image-invalid", [], False),
+    ("empty", ["approvals"], False), ("rejected", ["approvals"], False),
+    ("bot", ["approvals"], False), ("other-environment", ["approvals"], False),
+    ("split-evidence", ["approvals"], False), ("denied-approval-read", ["approvals"], False),
+    ("denied-master-read", ["approvals", "master"], False),
+    ("missing-head", ["approvals", "master"], False), ("advanced-head", ["approvals", "master"], False),
+])
+def test_StableApprovalAndHead(tmp_path: Path, case: str, expected_reads: list[str], passed: bool) -> None:
+    """Run only the first stable step with local jq and synthetic read-only GitHub responses."""
+
+    step = JOBS["publish"]["steps"][0]
+    approved = {"state": "approved", "user": {"type": "User"}, "environments": [{"name": "production-release"}]}
+    bot = {**approved, "user": {"type": "Bot"}}
+    other = {**approved, "environments": [{"name": "development-release"}]}
+    approvals = {
+        "empty": [], "rejected": [{**approved, "state": "rejected"}], "bot": [bot],
+        "other-environment": [other], "split-evidence": [bot, other],
+    }.get(case, [approved])
+    env = {
+        "PATH": str(tmp_path), "GITHUB_REPOSITORY": SESSION["github.repository"], "GITHUB_RUN_ID": "42",
+        "GITHUB_SHA": SHA, "PACKAGE_ARTIFACT": "" if case == "package-missing" else "101",
+        "IMAGE_ARTIFACT": "invalid" if case == "image-invalid" else "102", "APPROVALS": json.dumps(approvals),
+        "TIP": {"missing-head": "", "advanced-head": "b" * 40}.get(case, SHA), "CASE": case,
+    }
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    assert bash and jq, "Stable release checks require Bash and jq"
+    (tmp_path / "jq").symlink_to(jq)
+    calls = tmp_path / "calls"
+    calls.touch()
+    # Even a denied read returning plausible output must fail under the runner's pipefail setting.
+    stub = r"""
+gh() {
+    case "$*" in
+        "api repos/$GITHUB_REPOSITORY/actions/runs/42/approvals")
+            echo approvals >> calls
+            echo "$APPROVALS"
+            [[ "$CASE" != denied-approval-read ]] ;;
+        "api repos/$GITHUB_REPOSITORY/git/ref/heads/master --jq .object.sha")
+            echo master >> calls
+            echo "$TIP"
+            [[ "$CASE" != denied-master-read ]] ;;
+        *) echo unexpected >> calls; return 2 ;;
+    esac
+}
+"""
+    result = subprocess.run(
+        [bash, "-e", "-o", "pipefail", "-c", stub + step["run"]], env=env, cwd=tmp_path, capture_output=True,
+    )
+    assert calls.read_text(encoding="utf-8").splitlines() == expected_reads
+    assert result.returncode == int(not passed), f"Unexpected stable approval outcome for {case}"
 
 
 def test_OfflineContainerLifecycle() -> None:
