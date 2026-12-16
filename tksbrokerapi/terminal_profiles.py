@@ -12,12 +12,13 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 _TOKENS = {"readonly": "TKS_READONLY_TOKEN", "sandbox": "TKS_SANDBOX_TOKEN", "live": "TKS_TRADING_TOKEN"}
 _MODES = {"1": "demo", "2": "readonly", "3": "sandbox", "4": "live"}
+_LABELS = {"demo": "DEMO", "readonly": "READ ONLY", "sandbox": "SANDBOX", "live": "LIVE"}
 _POWERSHELL = Path("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
 _SAVE_USER = (
     "$ErrorActionPreference='Stop';"
@@ -34,6 +35,8 @@ class Profile:
     token: str = field(default="", repr=False)
     account_id: str = field(default="", repr=False)
     save: bool = False
+    ask_after_verify: bool = False
+    lang: str = "en"
 
 
 def _Foreground() -> bool:
@@ -62,7 +65,9 @@ def _PrivateInput() -> Iterator[None]:
     if sys.platform == "win32":
         import msvcrt
 
-        # getpass uses native non-echoing getwch reads. Drop buffered extra lines.
+        # Also discard lines queued during a slow verification before the SAVE prompt.
+        while msvcrt.kbhit():
+            msvcrt.getwch()
         try:
             yield
         finally:
@@ -91,7 +96,7 @@ def _Read(prompt: str) -> str:
     if not _Foreground():
         raise EOFError
     # Discard pasted extra lines before the next prompt (including SAVE).
-    with warnings.catch_warnings(), _PrivateInput() if sys.platform == "win32" else nullcontext():
+    with warnings.catch_warnings(), _PrivateInput():
         warnings.simplefilter("error", getpass.GetPassWarning)
         return getpass.getpass(prompt + " ")
 
@@ -112,68 +117,132 @@ def _Valid(value: str) -> bool:
     return bool(value) and value.isascii() and value.isprintable() and " " not in value
 
 
-def _Select(ru: bool) -> Profile | None:
-    """Resolve the selected token exclusively within its own environment."""
+def _Availability(name: str, ru: bool) -> str:
+    """Report only the name and availability of one known environment setting."""
 
-    print("\nTKSBrokerAPI  |  " + ("Выбор профиля · ввод скрыт" if ru else "Session profile · input hidden"))
-    print("  1  DEMO       " + ("Пример без сети" if ru else "Offline sample data"))
-    print("  2  READ ONLY  " + ("Реальный счёт, только чтение" if ru else "Live account, read only"))
-    print("  3  SANDBOX    " + ("Учебный счёт" if ru else "Practice account"))
-    print("  4  LIVE       " + ("Реальные деньги и заявки!" if ru else "Real money and orders!"))
-    print("  2n / 3n / 4n  " + ("Ввести другой токен" if ru else "Enter a different token"))
-    choice = _Read("Профиль 1–4, Enter для выхода" if ru else "Choose 1–4, Enter to quit")
-    manual = choice in ("2n", "3n", "4n")
-    if manual:
-        choice = choice[0]
-    mode = _MODES.get(choice, choice)
+    present = _Valid(os.getenv(name, ""))
+    state = ("задана" if ru else "set") if present else ("недоступна" if ru else "unavailable")
+    return f"{name} [{state}]"
+
+
+def _Select(ru: bool, replace_token: bool = False) -> Profile | None:
+    """Show only recognized choices, never arbitrary input pasted into a menu."""
+
+    if replace_token:
+        title = "Замена токена · выберите контур" if ru else "Replace token · select a profile"
+    else:
+        title = "Выбор профиля" if ru else "Select a profile"
+    print(f"\nTKSBrokerAPI  │  {title}")
+    descriptions = {
+        "demo": "Без сети, ключ не нужен" if ru else "Offline · no token",
+        "readonly": "Реальный счёт, только чтение" if ru else "Real account, read only",
+        "sandbox": "Учебный счёт" if ru else "Practice account",
+        "live": "Реальные деньги и заявки!" if ru else "Real money and orders!",
+    }
+    for number, name in _MODES.items():
+        if name == "demo" and replace_token:
+            continue
+        print(f"  [{number}]  {_LABELS[name]:<10}  {descriptions[name]}")
+        if name in _TOKENS:
+            print(f"                    {_Availability(_TOKENS[name], ru)}")
+    if replace_token:
+        print("Потребуется новый токен, даже если переменная уже задана." if ru else
+              "A new token is required even if a variable is set.")
+    else:
+        print("2n / 3n / 4n — сразу ввести новый токен." if ru else "2n / 3n / 4n — enter a new token directly.")
+    print("Номер появится после Enter. Пустая строка — выход." if ru else
+          "Your choice appears after Enter. Leave blank to exit.")
+    choice = _Read("Номер >" if ru else "Number >").lower()
+    shortcut = choice in ("2n", "3n", "4n")
+    mode = _MODES.get(choice[0] if shortcut else choice, choice)
+    if mode not in _LABELS or (replace_token and mode == "demo"):
+        if choice:
+            print("Нет такого профиля." if ru else "Invalid profile.")
+        return None
+    number = next(key for key, name in _MODES.items() if name == mode)
+    print(f"  → [{number}]  {_LABELS[mode]}")
     if mode == "demo":
         return Profile(mode)
-    if mode not in _TOKENS:
-        return None
 
     token_name = _TOKENS[mode]
     account_name = "TKS_SANDBOX_ACCOUNT_ID" if mode == "sandbox" else "TKS_ACCOUNT_ID"
-    print(f"{mode.upper()}  |  {token_name}  |  {account_name}")
-    existing = None if manual else os.getenv(token_name)
-    token = existing or _Read("Токен" if ru else "Token")
+    print(f"  {_Availability(account_name, ru)}")
+    existing = os.getenv(token_name, "")
+    manual = replace_token or shortcut or not _Valid(existing)
+    if not manual:
+        print(f"  [1]  {token_name}")
+        print("  [2]  Ввести другой токен" if ru else "  [2]  Enter a different token")
+        source = _Read("Источник ключа 1/2 >" if ru else "Token source 1/2 >")
+        if source not in ("1", "2"):
+            return None
+        manual = source == "2"
+        print("  → [2]" if manual else f"  → [1]  {token_name}")
+
+    prompt = "Новый токен, ввод скрыт" if ru else "New token, hidden input"
+    token = _Read(f"{prompt} · {token_name} >") if manual else existing
     if not _Valid(token):
         print("Нужен корректный токен." if ru else "A valid token is required.")
         return None
     account = os.getenv(account_name, "")
     if not account and mode != "sandbox":
-        account = _Read("Номер счёта" if ru else "Account ID")
+        account = _Read("Номер счёта, ввод скрыт >" if ru else "Account ID, hidden input >")
     if account == token or ((account or mode != "sandbox") and not _Valid(account)):
         print("Некорректный номер счёта." if ru else "Invalid account ID.")
         return None
 
-    save = False
-    if not existing and _Storage():
-        print("Другие программы смогут прочитать токен из переменных пользователя Windows."
-              if ru else "Other applications can read a token stored in your Windows user environment.")
-        save = _Read("SAVE для сохранения токена после проверки, Enter только на сеанс"
-                     if ru else "Type SAVE to persist this token after verification, Enter for this session only") == "SAVE"
-    if not save:
+    if manual and _Storage():
+        print("После проверки можно будет сохранить токен." if ru else
+              "You can choose to save the new token after verification.")
+        return Profile(mode, token, account, save=True, ask_after_verify=True, lang="ru" if ru else "en")
+    if manual:
         print("Только на этот сеанс." if ru else "This session only.")
-    return Profile(mode, token, account, save)
+    return Profile(mode, token, account)
 
 
-def ChooseProfile(lang: str = "en") -> Profile | None:
+def ChooseProfile(lang: str = "en", *, replace_token: bool = False) -> Profile | None:
     """Read a profile on a foreground TTY. Cancellation never chooses another mode."""
 
     try:
         if not _Foreground():
             return None
         with _PrivateInput():
-            return _Select(lang == "ru")
+            return _Select(lang == "ru", replace_token)
     except (EOFError, KeyboardInterrupt, OSError, ValueError, getpass.GetPassWarning):
         return None
 
 
+def _ConfirmSave(profile: Profile) -> bool:
+    """Require a fresh, explicit answer after successful account verification."""
+
+    ru = profile.lang == "ru"
+    if not _Foreground():
+        return False
+    with _PrivateInput():
+        print(("Доступ подтверждён" if ru else "Access verified") + f"  │  {_LABELS[profile.mode]}")
+        print("Другие программы смогут прочитать токен из переменных пользователя Windows."
+              if ru else "Other applications can read a token stored in your Windows user environment.")
+        name = _TOKENS[profile.mode]
+        prompt = (f"SAVE — записать {name}, Enter — только этот сеанс >" if ru else
+                  f"SAVE to store {name}, Enter for this session only >")
+        return _Read(prompt) == "SAVE"
+
+
 def Persist(profile: Profile) -> bool:
-    """Store the explicitly requested token only after the caller has verified the profile."""
+    """Handle a verified profile. An interactive decline succeeds without storage.
+
+    The caller invokes this hook only after verifying the requested account.
+    Return False if a requested save failed or the supplied profile is ineligible.
+    """
 
     if profile.save is not True or profile.mode not in _TOKENS or not _Valid(profile.token):
         return False
+    if profile.ask_after_verify:
+        try:
+            if not _ConfirmSave(profile):
+                print("Только на этот сеанс." if profile.lang == "ru" else "This session only.")
+                return True
+        except (EOFError, KeyboardInterrupt, OSError, ValueError, getpass.GetPassWarning):
+            return True
     name = _TOKENS[profile.mode]
     try:
         storage = _Storage()

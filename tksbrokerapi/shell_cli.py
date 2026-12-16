@@ -10,7 +10,8 @@ _HELP = (
     "Usage: tksbrokerapi shell  (interactive profile picker)\n"
     "       tksbrokerapi shell --demo [--line]\n"
     "       tksbrokerapi shell --live-read-only\n"
-    "Choose Demo, Read only, Sandbox or Live. Use mode to start a fresh session.\n"
+    "Choose Demo, Read only, Sandbox or Live. Use mode to change profile.\n"
+    "Use token to select a profile and enter a replacement token privately.\n"
     "The direct read-only entry requires TKS_READONLY_TOKEN and TKS_ACCOUNT_ID.\n"
     "Install tksbrokerapi[terminal] for streaming. Press F1 for help."
 )
@@ -32,11 +33,12 @@ def RunShell(arguments: Sequence[str]) -> int:
 
     try:
         lang = "en"
+        replace_token = False
         while True:
             profile = None
             if not args:
                 profiles = import_module("tksbrokerapi.terminal_profiles")
-                profile = profiles.ChooseProfile(lang)
+                profile = profiles.ChooseProfile(lang, replace_token=replace_token)
                 if profile is None:
                     return 0
             demo = args[:1] == ("--demo",) or (profile is not None and profile.mode == "demo")
@@ -49,9 +51,10 @@ def RunShell(arguments: Sequence[str]) -> int:
             signature(run).bind(**options)
             result = int(run(**options))
             del profile, options
-            if result not in (75, 76):
+            if result not in (75, 76, 77, 78):
                 return result
-            lang = "ru" if result == 76 else "en"
+            lang = "ru" if result in (76, 78) else "en"
+            replace_token = result in (77, 78)
             args = ()
     except (ImportError, AttributeError, TypeError, ValueError):
         print("Install a matching TKSBrokerAPI build with the terminal workspace.", file=sys.stderr)

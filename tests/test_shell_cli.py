@@ -2,7 +2,7 @@
 
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -64,3 +64,26 @@ def test_ShellTerminal(monkeypatch, capsys):
     assert RunShell(["--demo", "--line"]) == 0
     run.assert_called_with(line=True)
     assert RunShell(["--line"]) == 2
+
+
+def test_ProfileSwitch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Direct read-only startup bypasses the picker. Each switch selects one fresh scope."""
+
+    from tksbrokerapi.shell_cli import RunShell
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    run = Mock(side_effect=(78, 75, 77, 76))
+    choices = [SimpleNamespace(mode="sandbox") for _ in range(3)]
+    picker = Mock(side_effect=(*choices, None))
+    monkeypatch.setitem(sys.modules, "tksbrokerapi.terminal_profiles", SimpleNamespace(ChooseProfile=picker))
+    monkeypatch.setitem(sys.modules, "tksbrokerapi.terminal_live", SimpleNamespace(RunLive=run))
+    assert RunShell(["--live-read-only"]) == 0
+    assert picker.call_args_list == [
+        call("ru", replace_token=True), call("en", replace_token=False),
+        call("en", replace_token=True), call("ru", replace_token=False),
+    ]
+    assert run.call_args_list == [
+        call(), call(profile=choices[0], lang="ru"), call(profile=choices[1], lang="en"),
+        call(profile=choices[2], lang="en"),
+    ]
