@@ -289,3 +289,51 @@ def test_MissingPrivateDocstring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(ValueError, match="Missing source docstrings: .*#_Read"):
         builder._CheckCoverage(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["exit-codes.md", "sandbox-lifecycle.md"])
+def test_PairedGuidePreview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Follow both language switches in the staged preview and detect missing source pages."""
+
+    docs = tmp_path / "source"
+    destination = tmp_path / "preview"
+    monkeypatch.setattr(builder, "DOCS", docs)
+
+    for folder, switch in (("", f"ru/{name}"), ("ru", f"../{name}")):
+        (docs / folder).mkdir(parents=True, exist_ok=True)
+        (destination / folder).mkdir(parents=True, exist_ok=True)
+        (docs / folder / name).write_text(f"[Language]({switch})", encoding="utf-8")
+        (destination / folder / "migration.md").write_text(f"[Topic]({name})", encoding="utf-8")
+
+    builder._CopyTopics(destination)
+    builder._CheckLinks(destination)
+
+    for folder in ("", "ru"):
+        assert (destination / folder / name).read_bytes() == (docs / folder / name).read_bytes()
+
+    page = docs / "ru" / name
+    page.write_text(f"```text\n[Example](../{name})\n```\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Missing language switch"):
+        builder._CopyTopics(destination)
+
+    page.unlink()
+
+    with pytest.raises(ValueError, match="Both migration guides"):
+        builder._CopyTopics(destination)
+
+
+def test_UnpairedMigrationLinkFails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject an English-only navigation change even if both source pages exist."""
+
+    monkeypatch.setattr(builder, "DOCS", tmp_path)
+    (tmp_path / "ru").mkdir()
+
+    for folder in ("", "ru"):
+        (tmp_path / folder / "exit-codes.md").touch()
+
+    (tmp_path / "migration.md").write_text("[Codes](exit-codes.md)", encoding="utf-8")
+    (tmp_path / "ru" / "migration.md").write_text("# Migration", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Both migration guides"):
+        builder._CopyTopics(tmp_path)
