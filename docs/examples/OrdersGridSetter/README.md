@@ -41,7 +41,9 @@ Create the local file from [the empty credential template](./secrets.example.yam
 
 All parameters for order grid are configured in two configuration files: [`config.yaml`](./config.yaml) and `secrets.yaml`, which must be present next to the script [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). All configuration parameters are commented in detail. In fact, the parameters are the same as the command parameters for opening orders using the TKSBrokerAPI platform, only they are applied at once to many specified instruments. See also: "[How to parametrize and open a pending limit or stop order using the TKSBrokerAPI platform](../../1.x/README.md#open-a-pending-limit-or-stop-order)".
 
-Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Keep `testMode: True` for a dry run. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
+Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` sends all requests to the sandbox. Keep `testMode: True` for a dry run.
+
+For 2.0, set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` before launch. In an existing `secrets.yaml`, change `userToken: ""` to `userToken: null`. Install the package from the same checkout as the example.
 
 ```commandline
 git clone --branch develop https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
@@ -57,12 +59,10 @@ If you're using default names `config.yaml` and `secrets.yaml`, then they can be
 
 Use environment variables or the ignored local `secrets.yaml` file. The following settings are available.
 
-* `userToken` — place here the Tinkoff Investment API token (`t.*****`) or stay it empty and use `TKS_API_TOKEN` environment variable;
-* `userAccount` — place here the `accountId` of Tinkoff Investment broker account or stay it empty and use `TKS_ACCOUNT_ID` environment variable.
+* `userToken` — use unquoted `null` to read `TKS_SANDBOX_TOKEN` for `sandbox: true` or `TKS_API_TOKEN` for live access. An explicit token takes precedence. An empty string is invalid in 2.0.
+* `userAccount` — use a virtual account ID for the default sandbox mode or leave `""` to read `TKS_ACCOUNT_ID`.
 
-How to create the Tinkoff Investment API token [see here](https://tinkoff.github.io/investAPI/token/). After creating token, store it to `userToken` variable in `secrets.yaml` or in `TKS_API_TOKEN` environment variable.
-
-You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --sandbox --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
+[Create a sandbox token](https://developer.tbank.ru/invest/intro/intro/token) and set `TKS_SANDBOX_TOKEN` in your 2.0 environment. Run `tksbrokerapi --sandbox --accounts` to find the virtual account ID. The CLI does not read `secrets.yaml`.
 
 ### Methods
 
@@ -166,7 +166,9 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 Все параметры для сетки ордеров настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и `secrets.yaml`, которые должны присутствовать рядом со скриптом [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). Все параметры конфигурации подробно прокомментированы. По сути, параметры такие же, как и параметры команды для открытия ордеров с помощью платформы TKSBrokerAPI, только они применяются сразу для множества заданных инструментов. Смотрите также: "[Как параметризовать и открыть отложенный лимит или стоп-ордер с помощью платформы TKSBrokerAPI](../../1.x/README_RU.md#открыть-отложенный-лимитный-или-стоп-ордер)".
 
-Для пробного запуска оставьте `testMode: True`. Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
+Для пробного запуска оставьте `testMode: True`. Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы.
+
+Для запуска в 2.0 задайте `TKS_SANDBOX_TOKEN` и `TKS_ACCOUNT_ID`. Если уже есть файл `secrets.yaml`, замените в нём `userToken: ""` на `userToken: null`. Установите пакет из той же версии репозитория, что и пример.
 
 ```commandline
 git clone --branch develop https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
@@ -182,12 +184,10 @@ python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 
 Используй переменные окружения или локальный файл `secrets.yaml`, который Git игнорирует. Доступны следующие параметры.
 
-* `userToken` — укажите здесь свой API-токен от Тинькофф Инвестиции (`t.*****`) или оставьте пустую строку и используйте переменную окружения `TKS_API_TOKEN`;
-* `userAccount` — укажите здесь свой `accountId`, это счёт пользователя в Тинькофф Инвестиции, или оставьте пустую строку и используйте переменную окружения `TKS_ACCOUNT_ID`.
+* `userToken` — оставьте `null` без кавычек, чтобы при `sandbox: true` клиент читал `TKS_SANDBOX_TOKEN`, а для реального счёта — `TKS_API_TOKEN`. Токен из файла имеет приоритет. Пустая строка в 2.0 вызовет ошибку.
+* `userAccount` — для песочницы укажите идентификатор виртуального счёта или оставьте `""`, чтобы клиент прочитал `TKS_ACCOUNT_ID`.
 
-Как создать API-токен в Тинькофф Инвестиции, смотрите [по ссылке](https://tinkoff.github.io/investAPI/token/). После создания токена, сохраните его в переменной `userToken` (в `secrets.yaml`) или в переменной окружения `TKS_API_TOKEN`.
-
-Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --sandbox --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
+[Выпустите токен песочницы](https://developer.tbank.ru/invest/intro/intro/token) и задайте его в `TKS_SANDBOX_TOKEN` в окружении 2.0. Чтобы узнать идентификатор виртуального счёта, выполните `tksbrokerapi --sandbox --accounts`. CLI не читает `secrets.yaml`.
 
 ### Основные методы
 

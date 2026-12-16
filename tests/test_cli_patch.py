@@ -17,7 +17,7 @@ def sandbox_cli(monkeypatch, tmp_path):
     """Run the normal console entry point with a local catalog and synthetic broker receipts."""
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
     instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}

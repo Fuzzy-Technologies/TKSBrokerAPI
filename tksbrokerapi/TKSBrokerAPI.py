@@ -101,7 +101,8 @@ from typing import cast
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentParser, ArgumentTypeError, Namespace
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
@@ -127,6 +128,7 @@ if packageDir not in sys.path:
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
 from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
+from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken, _TInvestTokenError
 from tksbrokerapi.connectors.contract import Environment
 from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
@@ -488,12 +490,14 @@ class TinkoffBrokerServer:
     _instrument_cache = None
     _order_submission_failed = False
 
-    def __init__(self, token: str, accountId: str = None, useCache: bool = True, defaultCache: Optional[str] = None,
-                 moreDebug: bool = False, *, sandbox: bool = False) -> None:
+    def __init__(self, token: str | None = None, accountId: str = None, useCache: bool = True, defaultCache: Optional[str] = None,
+                 moreDebug: bool = False, *, sandbox: bool = False, environ: Mapping[str, str] | None = None) -> None:
         """
         Main class init.
 
-        :param token: Bearer token for Tinkoff Invest API. It can be set from environment variable `TKS_API_TOKEN`.
+        :param token: Explicit bearer token. Omit it or use `None` to read only `TKS_SANDBOX_TOKEN` in the
+                      sandbox or `TKS_API_TOKEN` in live mode.
+        :param environ: Optional replacement for the process environment when resolving the token and account ID.
         :param accountId: string with numeric user account ID in Tinkoff Broker. It can be found in broker's reports.
                           Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.
         :param useCache: reuse today's instrument catalogue by default. Set `False` to request a refresh at startup.
@@ -504,6 +508,8 @@ class TinkoffBrokerServer:
                           history segmentation, and other internal stages. Useful for development and diagnostics.
                           `False` by default.
         """
+
+        self.token = _TInvestToken(sandbox, token, environ).Value()
         self.moreDebug = moreDebug
         """Enables more debug information in this class, such as net request and response headers in all methods. `False` by default."""
 
@@ -513,30 +519,14 @@ class TinkoffBrokerServer:
         self._cooldown_lock = threading.Lock()
         self._cooldowns: dict[str, tuple[float, RateLimitHeaders]] = {}
 
-        if token is None or not token:
-            try:
-                self.token = r"{}".format(os.environ["TKS_API_TOKEN"])
-                if self.moreDebug:
-                    uLogger.debug("Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
-
-            except KeyError:
-                uLogger.error("❌ Missing `--token` command-line argument or environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
-                raise Exception("Token required")
-
-        else:
-            self.token = token  # highly priority than environment variable 'TKS_API_TOKEN'
-            if self.moreDebug:
-                uLogger.debug("Bearer token for Tinkoff OpenAPI set up from class variable `token`")
-
         if accountId is None or not accountId:
-            try:
-                self.accountId = r"{}".format(os.environ["TKS_ACCOUNT_ID"])
-                if self.moreDebug:
-                    uLogger.debug("Account configured from environment variable `TKS_ACCOUNT_ID`")
+            self.accountId = _ConfiguredAccountId(os.environ if environ is None else environ)
 
-            except KeyError:
-                self.accountId = None
+            if self.accountId is None:
                 uLogger.debug("⚠️ `--account-id` key or environment variable `TKS_ACCOUNT_ID` is not defined. Some operations may be unavailable (overview, trading, etc).")
+
+            elif self.moreDebug:
+                uLogger.debug("Account configured from environment variable `TKS_ACCOUNT_ID`")
 
         else:
             self.accountId = accountId  # highly priority than environment variable 'TKS_ACCOUNT_ID'
@@ -1008,10 +998,9 @@ class TinkoffBrokerServer:
 
         request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
 
-        if url in READ_URLS and getattr(self, "_cli_account_read", False) is True:
+        if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             request_options["auth"] = _KeepAccountBearer
 
-        if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
                 request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
@@ -5028,7 +5017,6 @@ class TinkoffBrokerServer:
 
         reader = _copy(self)
         del reader.accountId
-        reader._cli_account_read = True
         reader.retry = 0
         reader.moreDebug = False
 
@@ -5803,7 +5791,7 @@ class TinkoffBrokerServer:
 
 
 def _KeepAccountBearer(request: requests.PreparedRequest) -> requests.PreparedRequest:
-    """Supply explicit Requests auth so .netrc cannot replace the CLI account token."""
+    """Prevent ambient .netrc credentials from replacing the bearer, even at catalogue startup."""
 
     return request
 
@@ -5895,19 +5883,20 @@ def _QueryRows(payload: dict | None, key: str) -> list[dict]:
     return payload[key]
 
 
-def _HistoryAutoUpdaterWrapper(task: dict) -> str:
+def _HistoryAutoUpdaterWrapper(task: dict, *, credential: _TInvestToken | None = None) -> str:
     """Return one bounded outcome. Only the scheduler owns the command log."""
 
     try:
         ticker = task["ticker"]
         options = task["kwargs"].copy()
-        token = options.pop("token", "")
+        token = credential.Value() if credential is not None else options.pop("token", None)
+        environ = options.pop("environ", None)
         account_id = options.pop("accountId", None)
         use_cache = options.pop("useCache", True)
         sandbox = options.pop("sandbox", False)
         directory = Path(options.pop("outputDir", None) or "./history")
         path = directory / f"{ticker}_{options['interval']}.csv"
-        client = TinkoffBrokerServer(token, account_id, use_cache, sandbox=sandbox)
+        client = TinkoffBrokerServer(token, account_id, use_cache, sandbox=sandbox, environ=environ)
         client.ticker = ticker
         client.historyFile = str(path)
         previous = path.stat() if path.is_file() else None
@@ -6004,9 +5993,11 @@ def HistoryAutoUpdater(
                         See example at https://crontab.guru/#*/5_10-23_*_*_1-5
     :param waitAfterIteration: Delay in seconds after each iteration completed, default is `60` seconds.
     :param waitNext: Technical pause (in seconds) between two crontab checks, default is `1` second.
-    :param kwargs: `token`, `accountId`, `useCache` and `sandbox` configure the client. Pass candle options such as
-                   `interval`, `onlyMissing` and `csvSep` to configure `History()`.
+    :param kwargs: `sandbox`, `token`, `environ`, `accountId` and `useCache` configure the worker clients.
+                   The updater resolves the token once for the selected environment before starting the loop.
+                   Pass candle options such as `interval`, `onlyMissing` and `csvSep` to configure `History()`.
     """
+
     effective_start = dateStart if dateStart is not None else "-3"
     effective_interval = kwargs.get("interval", "hour")
     _ValidateUpdaterRequest(
@@ -6022,6 +6013,19 @@ def HistoryAutoUpdater(
 
     if isinstance(tickersList, str):
         tickersList = [tickersList]
+
+    # Validate before creating files or waiting for cron. Keep credentials out of per-ticker task dictionaries.
+    environ = kwargs.pop("environ", None)
+    credential = _TInvestToken(kwargs.get("sandbox", False), kwargs.pop("token", None), environ)
+    credential.Value()
+    worker = partial(_HistoryAutoUpdaterWrapper, credential=credential)
+
+    if environ is not None:
+        if not kwargs.get("accountId"):
+            kwargs["accountId"] = _ConfiguredAccountId(environ)
+
+        kwargs["environ"] = {}
+        del environ
 
     kwargs["start"] = effective_start
     kwargs["interval"] = effective_interval
@@ -6046,7 +6050,7 @@ def HistoryAutoUpdater(
                 tasks = [{"ticker": ticker, "kwargs": kwargs} for ticker in tickersList]
 
                 with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(tasks))) as executor:
-                    outcomes = list(executor.map(_HistoryAutoUpdaterWrapper, tasks))
+                    outcomes = list(executor.map(worker, tasks))
 
                 _LogHistoryIteration(iteration, tickersList, outcomes)
                 sleep(waitAfterIteration)  # Wait for the next working cycle
@@ -6348,8 +6352,8 @@ def ParseArgs() -> Namespace:
     # --- options:
 
     parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
-    parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox for all requests (requires a Sandbox token).")
-    parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://developer.tbank.ru/invest/intro/intro/token")
+    parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox. The default token source is TKS_SANDBOX_TOKEN.")
+    parser.add_argument("--token", type=str, help="Override the token for this invocation. Defaults to TKS_SANDBOX_TOKEN with --sandbox or TKS_API_TOKEN in live mode.")
     parser.add_argument("--account-id", action=_AccountSelector, type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
 
     parser.add_argument("--ticker", "-t", type=str, help="Option: instrument's ticker, e.g. `IBM`, `YNDX`, `GOOGL` etc. Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR`.")
@@ -6527,6 +6531,25 @@ def DebugWrapper(args: Args | Namespace) -> int:
     propagate interruptions without logging a successful completion.
     """
 
+    if args.log_file is not None and not args.version:
+        # Validate before opening a file. Forward the snapshot without mutating the caller's arguments.
+        args = Args(**vars(args))
+
+        try:
+            args.token = _TInvestToken(
+                vars(args).get("sandbox", False),
+                args.token,
+                getattr(args, "environ", None),
+            ).Value()
+
+        except _TInvestTokenError as error:
+            print(error, file=sys.stderr)
+
+            return 255
+
+        except TypeError:
+            return 255
+
     try:
         log_token = uLog._StartCommand(args.log_file, args.debug_level, args.tag)
 
@@ -6579,7 +6602,9 @@ def _BindReadAccount(trader: TinkoffBrokerServer, args: Args | Namespace) -> dic
     """Verify one account for a selected report. Never grant a trading command this binding."""
 
     environment = Environment.SANDBOX if args.sandbox else Environment.LIVE
-    requested = args.account_id if args.account_id is not None else os.environ.get("TKS_ACCOUNT_ID")
+    environ = getattr(args, "environ", None)
+    source = os.environ if environ is None else environ
+    requested = args.account_id if args.account_id is not None else _ConfiguredAccountId(source)
 
     try:
         payload = trader._DiscoverAccounts(environment)
@@ -6595,7 +6620,6 @@ def _BindReadAccount(trader: TinkoffBrokerServer, args: Args | Namespace) -> dic
         raise AccountSelectionError(selection)
 
     trader.accountId = selection.account.account_id
-    trader._cli_account_read = True
 
     if selection.notice:
         print(selection.notice, file=sys.stderr)
@@ -6666,12 +6690,14 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
             uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
 
         else:
-            # Init class for trading with Tinkoff Broker:
+            sandbox = vars(args).get("sandbox", False)
+            environ = getattr(args, "environ", None)
             trader = TinkoffBrokerServer(
                 token=args.token,
                 accountId=args.account_id,
                 useCache=not args.no_cache,
-                sandbox=args.sandbox,
+                sandbox=sandbox,
+                environ=environ,
             )
 
             trader._strict_order_receipts = True
@@ -6715,10 +6741,11 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     tickersList=args.history_auto_updater,
                     dateStart=args.date_start,
                     outputDir=args.output,
-                    token=args.token,
+                    token=trader.token,
                     accountId=args.account_id,
                     useCache=not args.no_cache,
-                    sandbox=args.sandbox,
+                    sandbox=sandbox,
+                    environ=environ,
                     **updater_options,
                 )  # Run auto updater in infinite mode
 
@@ -6965,8 +6992,6 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader._UserInfo(show=True, only_files=False, selected=selected)
 
             elif args.account:
-                trader._cli_account_read = True
-
                 if args.output is not None:
                     trader.userAccountsFile = args.output
 
@@ -6981,6 +7006,11 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     except AccountSelectionError:
         raise
+
+    except _TInvestTokenError as error:
+        print(error, file=sys.stderr)
+
+        return 255
 
     except Exception as error:
         # Configuration and transport exceptions may contain credentials, even without --more.
