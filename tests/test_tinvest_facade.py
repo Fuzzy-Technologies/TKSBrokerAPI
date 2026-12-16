@@ -1,6 +1,7 @@
 """Exercise the public portfolio facade at the prepared HTTP boundary without sockets."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 from importlib.resources import files
@@ -10,9 +11,10 @@ from unittest.mock import Mock
 
 import pytest
 import requests
-from tinvest_fixtures import ACCOUNT, Payload, Record
+from tinvest_fixtures import ACCOUNT, AccountList, Payload, Record
 
 from tksbrokerapi import tinvest
+from tksbrokerapi.account_discovery import AccountSelectionError, SelectionStatus
 from tksbrokerapi.connectors.contract import (
     AccountRef,
     Environment,
@@ -44,7 +46,7 @@ def test_PublicFacadeReadsPortfolio(
     monkeypatch.setenv("TKS_ACCOUNT_ID", "ambient-account")
     monkeypatch.setenv("HTTPS_PROXY", "https://ambient.invalid")
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/unused/ambient.pem")
-    captured = Record(monkeypatch, Payload("GetPortfolio"))
+    captured = Record(monkeypatch, Payload("GetPortfolio"), directory=AccountList(ACCOUNT_ID))
     original_send = requests.Session.send
     original_close = requests.Session.close
     bundles: list[Path] = []
@@ -54,7 +56,7 @@ def test_PublicFacadeReadsPortfolio(
         """Inspect the final request policy before forwarding to the recording adapter."""
 
         bundle = Path(options["verify"])
-        default_roots = Path(requests.certs.where()).read_bytes()
+        default_roots = Path(requests.utils.DEFAULT_CA_BUNDLE_PATH).read_bytes()
         packaged_root = files("tksbrokerapi").joinpath("certs", "russian-trusted-root-ca.pem").read_bytes()
         assert bundle.read_bytes() == default_roots + b"\n" + packaged_root, "Broker TLS roots differ"
         assert session.trust_env is False and options["proxies"] == {}, "Ambient proxy activated"
@@ -77,18 +79,26 @@ def test_PublicFacadeReadsPortfolio(
         assert captured == [], "Entering the context must not dispatch portfolio requests"
         assert TOKEN not in repr(trader) and ACCOUNT_ID not in repr(trader), "Facade repr exposes private values"
         portfolio = trader.ReadPortfolio()
+        assert trader.Selection is not None and trader.Selection.status is SelectionStatus.SELECTED_EXPLICIT
+        assert trader.Selection.account == portfolio.account and not trader.Selection.notice
 
         with pytest.raises(RuntimeError, match="cannot be nested"), trader:
             pytest.fail("A nested context would prematurely close the active session")
 
     assert len(closed) == 1, "The owned HTTP session must close once"
-    assert len(bundles) == 1 and not bundles[0].parent.exists(), "The session CA directory was not removed"
-    assert len(captured) == 1, "The facade must send one portfolio POST per read"
-    request = captured[0]
+    assert trader._access._transport is None and trader._access._session is None
+    assert trader._access._token is None and not trader._access._headers
+    assert len(set(bundles)) == 1 and not bundles[0].parent.exists(), "The session CA directory was not removed"
+    assert len(captured) == 2, "Expected discovery once before the portfolio POST"
+    discovery, request = captured
+    assert discovery.url == f"{endpoint}/tinkoff.public.invest.api.contract.v1.UsersService/GetAccounts"
+    assert discovery.method == "POST" and isinstance(discovery.body, bytes)
+    assert json.loads(discovery.body) == {"status": "ACCOUNT_STATUS_ALL"}
+    assert discovery.headers["Authorization"] == f"Bearer {TOKEN}"
     assert request.method == "POST", "The REST operation requires POST"
     assert request.url == f"{endpoint}/tinkoff.public.invest.api.contract.v1.{route}", "Wrong environment or RPC"
     assert request.headers["Authorization"] == f"Bearer {TOKEN}", "Explicit authentication was not bound"
-    assert json.loads(request.body) == ACCOUNT, "The request must carry only the bound account"
+    assert isinstance(request.body, bytes) and json.loads(request.body) == ACCOUNT, "Unexpected account request"
     assert TOKEN not in caplog.text and ACCOUNT_ID not in caplog.text, "Diagnostics expose private values"
     assert isinstance(portfolio, PortfolioSnapshot), "Facade returned a provider payload instead of a snapshot"
     assert portfolio.account == AccountRef("t-invest", environment, ACCOUNT_ID), "Snapshot has the wrong scope"
@@ -106,13 +116,13 @@ def test_PublicFacadeReadsPortfolio(
     with pytest.raises(RuntimeError), trader:
         pytest.fail("The facade must not reopen a closed connector")
 
-    assert len(captured) == len(closed) == 1, "A closed facade contacted the broker or closed twice"
+    assert len(captured) == 2 and len(closed) == 1, "A closed facade contacted the broker or closed twice"
 
 
 def test_OpenFacadesKeepIndependentAccountAndCredentials(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two simultaneously active facades must keep independently bound sessions."""
 
-    captured = Record(monkeypatch, {"positions": []})
+    captured = Record(monkeypatch, {"positions": []}, directory=AccountList(ACCOUNT_ID, "other-account"))
 
     with TInvest(token=TOKEN, accountId=ACCOUNT_ID, sandbox=True) as first:
         with TInvest(token="other-token", accountId="other-account", sandbox=True) as second:
@@ -121,11 +131,11 @@ def test_OpenFacadesKeepIndependentAccountAndCredentials(monkeypatch: pytest.Mon
 
         assert first.ReadPortfolio().positions == (), "Closing another facade invalidated the active session"
 
-    assert [json.loads(request.body)["accountId"] for request in captured] == [
-        ACCOUNT_ID, "other-account", ACCOUNT_ID,
+    assert [json.loads(request.body).get("accountId") for request in captured if isinstance(request.body, bytes)] == [
+        None, ACCOUNT_ID, None, "other-account", ACCOUNT_ID,
     ], "Account binding leaked between requests"
     assert [request.headers["Authorization"] for request in captured] == [
-        f"Bearer {TOKEN}", "Bearer other-token", f"Bearer {TOKEN}",
+        f"Bearer {TOKEN}", f"Bearer {TOKEN}", "Bearer other-token", "Bearer other-token", f"Bearer {TOKEN}",
     ], "Credential binding leaked between requests"
 
 
@@ -144,12 +154,15 @@ def test_ConstructionDoesNotOpenFilesOrTransport(monkeypatch: pytest.MonkeyPatch
         with pytest.raises(RuntimeError, match="with block before using"):
             trader.ReadPortfolio()
 
+        with trader:
+            assert trader.Selection is None, "Entering the context must not discover accounts"
+
     blocked.assert_not_called()
 
 
-@pytest.mark.parametrize("missing", ["token", "accountId", "sandbox"])
+@pytest.mark.parametrize("missing", ["token", "sandbox"])
 def test_ScopeAndCredentialAreRequired(missing: str) -> None:
-    """Omitting an argument cannot select a default account, credential or environment."""
+    """Omitting an argument cannot select a default credential or environment."""
 
     options: dict[str, Any] = {"token": TOKEN, "accountId": ACCOUNT_ID, "sandbox": True}
     del options[missing]
@@ -166,7 +179,7 @@ def test_EnvironmentRejectsNonBooleanValues(sandbox: Any) -> None:
         TInvest(token=TOKEN, accountId=ACCOUNT_ID, sandbox=sandbox)
 
 
-@pytest.mark.parametrize("account_id", [None, "", "  ", 1])
+@pytest.mark.parametrize("account_id", ["", "  ", " padded", "a\x00b", 1])
 def test_AccountRejectsMissingOrInvalidValues(account_id: Any) -> None:
     """Scope cannot be bound to an empty account or an implicit string conversion."""
 
@@ -228,6 +241,17 @@ def test_FailedReadsAreSafeAndNeverReplayed(
 
         captured.append(request)
 
+        assert request.url is not None
+
+        if request.url.endswith(".UsersService/GetAccounts"):
+            directory = requests.Response()
+            directory.status_code = 200
+            directory.url = request.url
+            directory._content = json.dumps(AccountList(ACCOUNT_ID)).encode()
+            directory._content_consumed = True
+
+            return directory
+
         if status is None:
             raise requests.ConnectionError(TOKEN, request=request)
 
@@ -254,14 +278,14 @@ def test_FailedReadsAreSafeAndNeverReplayed(
     if status == 429:
         assert error.rate_limit == RateLimitHeaders(retry_after=7), "Rate-limit hints were lost"
 
-    assert len(captured) == 1, "Failed read triggered another HTTP request"
-    assert captured[0].url.endswith(".SandboxService/GetSandboxPortfolio"), "Failed read changed its route"
+    assert len(captured) == 2, "Failed read triggered another HTTP request"
+    assert (captured[1].url or "").endswith(".SandboxService/GetSandboxPortfolio"), "Failed read changed its route"
 
 
 def test_ProviderAccountMismatchCannotBecomeAnEmptyPortfolio(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reject a valid JSON response for a different account without copying its identity into an error."""
 
-    captured = Record(monkeypatch, {"accountId": "foreign-account", "positions": []})
+    captured = Record(monkeypatch, {"accountId": "foreign-account", "positions": []}, directory=AccountList(ACCOUNT_ID))
 
     with (
         pytest.raises(ValueError, match="^T-Invest portfolio account does not match the session$"),
@@ -269,7 +293,7 @@ def test_ProviderAccountMismatchCannotBecomeAnEmptyPortfolio(monkeypatch: pytest
     ):
         trader.ReadPortfolio()
 
-    assert len(captured) == 1, "The mismatched account response triggered another request"
+    assert len(captured) == 2, "The mismatched account response triggered another request"
 
 
 @pytest.mark.parametrize(("marker", "expected"), [
@@ -285,12 +309,12 @@ def test_RejectIncompleteOrForeignPortfolio(
 ) -> None:
     """Keep foreign holdings and incomplete pages out of a successful public snapshot."""
 
-    sent = Record(monkeypatch, {"accountId": ACCOUNT_ID, "positions": [], **marker})
+    sent = Record(monkeypatch, {"accountId": ACCOUNT_ID, "positions": [], **marker}, directory=AccountList(ACCOUNT_ID))
 
     with pytest.raises(expected) as result, TInvest(token=TOKEN, accountId=ACCOUNT_ID, sandbox=True) as trader:
         trader.ReadPortfolio()
 
-    assert len(sent) == 1, "The client retried a rejected snapshot"
+    assert len(sent) == 2, "The client retried a rejected snapshot"
     assert all(value not in str(result.value) for value in ("private-", "foreign", TOKEN)), "Failure disclosed broker data"
 
 
@@ -309,8 +333,8 @@ def test_OpenFailureRollsBackPrivateFiles(monkeypatch: pytest.MonkeyPatch, tmp_p
     blocked = Mock(side_effect=AssertionError("Acquisition failed before opening a Requests session"))
     monkeypatch.setattr(requests.Session, "__init__", blocked)
 
-    with pytest.raises(OSError, match="trust bundle unavailable"), TInvest(token=TOKEN, accountId=ACCOUNT_ID, sandbox=True):
-        pytest.fail("A partially written certificate bundle opened a session")
+    with pytest.raises(OSError, match="trust bundle unavailable"), TInvest(token=TOKEN, sandbox=True) as trader:
+        trader.ReadPortfolio()
 
     assert list(tmp_path.iterdir()) == [], "Failed acquisition left certificate files behind"
     blocked.assert_not_called()
@@ -335,14 +359,16 @@ def test_FailedCleanupRemovesBundleAndKeepsDiagnosticsSafe(
         raise RuntimeError(TOKEN)
 
     monkeypatch.setattr(requests.Session, "close", Close)
+    Record(monkeypatch, {"positions": []}, directory=AccountList(ACCOUNT_ID))
     failure = ValueError("caller failed")
     expected_error = ValueError if body_failed else RuntimeError
     expected_message = "caller failed" if body_failed else "Unable to release T-Invest transport resources"
 
     with (
         pytest.raises(expected_error) as result,
-        TInvest(token=TOKEN, accountId=ACCOUNT_ID, sandbox=True),
+        TInvest(token=TOKEN, accountId=ACCOUNT_ID, sandbox=True) as trader,
     ):
+        trader.ReadPortfolio()
         assert len(list(tmp_path.iterdir())) == 1, "Context did not acquire the private CA directory"
 
         if body_failed:
@@ -357,3 +383,147 @@ def test_FailedCleanupRemovesBundleAndKeepsDiagnosticsSafe(
 
     assert len(close_calls) == 1, "The session was not closed exactly once"
     assert list(tmp_path.iterdir()) == [], "Cleanup failure left certificate files behind"
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_TokenOnlyOrInjectedAccount(monkeypatch: pytest.MonkeyPatch, configured: bool) -> None:
+    """Resolve the token-visible directory once across concurrent reads, independently of process globals."""
+
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("Unexpected prompt")))
+    monkeypatch.setenv("TKS_ACCOUNT_ID", "ambient-account")
+    environment = {"TKS_ACCOUNT_ID": ACCOUNT_ID} if configured else {}
+    directory = AccountList(ACCOUNT_ID, "closed", "blocked")
+    directory["accounts"][1]["status"] = "ACCOUNT_STATUS_CLOSED"
+    directory["accounts"][2]["accessLevel"] = "ACCOUNT_ACCESS_LEVEL_NO_ACCESS"
+    directory["accounts"][0]["name"] = "private display label"
+    sent = Record(monkeypatch, {"positions": []}, directory=directory)
+    facade = TInvest(token=TOKEN, sandbox=True, environ=environment)
+    environment["TKS_ACCOUNT_ID"] = "changed"
+
+    with facade, ThreadPoolExecutor(max_workers=4) as executor:
+        assert facade.Selection is None and not sent
+        replies = [executor.submit(facade.ReadPortfolio) for _ in range(8)]
+        snapshots = [reply.result() for reply in replies]
+
+    selection = facade.Selection
+    expected = SelectionStatus.SELECTED_EXPLICIT if configured else SelectionStatus.SELECTED_AUTOMATIC
+    assert selection is not None and selection.status is expected
+    assert selection.directory is not None and len(selection.directory.entries) == 3
+    assert selection.account == AccountRef("t-invest", Environment.SANDBOX, ACCOUNT_ID)
+    assert all(snapshot.account is selection.account for snapshot in snapshots)
+    assert bool(selection.notice) is not configured
+    assert all(value not in repr(selection) + selection.notice for value in (TOKEN, ACCOUNT_ID, "private display label"))
+    assert len(sent) == 9 and (sent[0].url or "").endswith(".UsersService/GetAccounts")
+    assert all(json.loads(request.body or b"{}") == ACCOUNT for request in sent[1:])
+
+
+@pytest.mark.parametrize(("directory", "requested", "expected"), [
+    (AccountList(), None, SelectionStatus.UNAVAILABLE),
+    (AccountList("one", "two"), None, SelectionStatus.SELECTION_REQUIRED),
+    (AccountList("other"), ACCOUNT_ID, SelectionStatus.UNAVAILABLE),
+    (AccountList(ACCOUNT_ID, ACCOUNT_ID), ACCOUNT_ID, SelectionStatus.UNVERIFIED),
+    ({**AccountList(ACCOUNT_ID), "nextCursor": "secret"}, ACCOUNT_ID, SelectionStatus.UNVERIFIED),
+    ({"accounts": [{"id": ACCOUNT_ID}]}, None, SelectionStatus.UNVERIFIED),
+    ({"error": TOKEN}, None, SelectionStatus.UNVERIFIED),
+])
+def test_FailedSelectionCannotBindOrRetry(
+    monkeypatch: pytest.MonkeyPatch, directory: object, requested: str | None, expected: SelectionStatus,
+) -> None:
+    """Do not discover twice, bind a fallback, expose provider details or prompt for a choice."""
+
+    sent = Record(monkeypatch, {"positions": []}, directory=directory)
+    monkeypatch.setattr(tinvest, "OpenTInvestPortfolio", Mock(side_effect=AssertionError("Bound a rejected account")))
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("Unexpected prompt")))
+
+    with TInvest(token=TOKEN, accountId=requested, sandbox=False) as trader:
+        for _ in range(2):
+            with pytest.raises(AccountSelectionError) as failure:
+                trader.ReadPortfolio()
+
+            assert failure.value.selection is trader.Selection
+            assert failure.value.selection.status is expected and failure.value.selection.account is None
+            assert failure.value.__context__ is None and failure.value.__cause__ is None
+            assert TOKEN not in str(failure.value) and ACCOUNT_ID not in str(failure.value)
+
+    assert len(sent) == 1 and (sent[0].url or "").endswith(".UsersService/GetAccounts")
+
+
+@pytest.mark.parametrize("status", [307, 401, 429, 503])
+def test_DiscoveryFailureIsUnverified(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """A plausible body on an error status cannot establish the account's identity."""
+
+    sent = Record(monkeypatch, AccountList(ACCOUNT_ID), status=status)
+
+    with pytest.raises(AccountSelectionError) as failure, TInvest(token=TOKEN, sandbox=True) as trader:
+        trader.ReadPortfolio()
+
+    assert failure.value.selection.status is SelectionStatus.UNVERIFIED
+    assert failure.value.__context__ is None and len(sent) == 1
+
+
+@pytest.mark.parametrize("value", ["", " ", None, 42])
+def test_InvalidConfiguredIdentityIsNeverOmitted(value: Any) -> None:
+    """Invalid injected values cannot enable automatic selection."""
+
+    with pytest.raises(ValueError, match="account ID"):
+        TInvest(token=TOKEN, sandbox=True, environ={"TKS_ACCOUNT_ID": value})
+
+
+def test_ExplicitIdWinsAndWrongConfiguredIdCannotFallBack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate the selected ID against this token even when another account is available."""
+
+    directory = AccountList(ACCOUNT_ID, "primary")
+    directory["accounts"][1]["accessLevel"] = "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS"
+    sent = Record(monkeypatch, {"positions": []}, directory=directory)
+    env = {"TKS_ACCOUNT_ID": "primary"}
+
+    with TInvest(token=TOKEN, accountId=ACCOUNT_ID, sandbox=True, environ=env) as trader:
+        assert trader.ReadPortfolio().account.account_id == ACCOUNT_ID
+
+    assert len(sent) == 2 and isinstance(sent[1].body, bytes) and json.loads(sent[1].body) == ACCOUNT
+    directory["accounts"].pop()
+
+    with pytest.raises(AccountSelectionError) as failure, TInvest(token=TOKEN, sandbox=True, environ=env) as stale:
+        stale.ReadPortfolio()
+
+    assert failure.value.selection.status is SelectionStatus.UNAVAILABLE
+    assert len(sent) == 3 and (sent[-1].url or "").endswith(".UsersService/GetAccounts")
+
+
+def test_InterruptedDiscoveryCannotReachHoldings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not retry or disclose the provider error, even after another explicit read."""
+
+    reader = Mock(side_effect=requests.ConnectionError(TOKEN))
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", reader)
+
+    with TInvest(token=TOKEN, sandbox=False) as trader:
+        for _ in range(2):
+            with pytest.raises(AccountSelectionError) as failure:
+                trader.ReadPortfolio()
+
+            assert failure.value.selection.status is SelectionStatus.UNVERIFIED
+            assert failure.value.__context__ is None and TOKEN not in str(failure.value)
+
+    reader.assert_called_once()
+
+
+@pytest.mark.parametrize(("status", "headers"), [
+    (206, {}), (200, {"Content-Range": "accounts 0-0/2"}), (201, {}),
+])
+def test_IncompleteHTTPDirectoryCannotProveUniqueness(
+    monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str],
+) -> None:
+    """A complete-looking body on a partial response must not authorize account selection."""
+
+    sent = Record(monkeypatch, {"positions": []}, directory=AccountList(ACCOUNT_ID), status=status, headers=headers)
+
+    with TInvest(token=TOKEN, sandbox=True) as trader:
+        for _ in range(2):
+            with pytest.raises(AccountSelectionError) as failure:
+                trader.ReadPortfolio()
+
+            assert failure.value.selection.status is SelectionStatus.UNVERIFIED
+
+    assert len(sent) == 1, "A partial directory triggered another request"
+    assert trader._access._transport is None and trader._access._session is None
+    assert trader._access._token is None and not trader._access._headers

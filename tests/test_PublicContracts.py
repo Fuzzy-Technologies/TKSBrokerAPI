@@ -137,12 +137,23 @@ def test_CliDispatchesLegacyOperations(monkeypatch, argv, method, kwargs):
 
     client = Mock(spec=TKSBrokerAPI.TinkoffBrokerServer)
     client.aliasesKeys = []
+    monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
+    client._DiscoverAccounts.return_value = {"accounts": [{
+        "id": "fixture", "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY",
+    }]}
     patch = Mock(return_value=client)
     monkeypatch.setattr(TKSBrokerAPI, "TinkoffBrokerServer", patch)
 
     assert RunCli(monkeypatch, argv) == 0, f"{argv[0]} did not complete successfully"
     assert patch.call_args.kwargs["sandbox"] is True, "The CLI dropped the explicit sandbox selection"
     getattr(client, method).assert_called_once_with(**kwargs)
+
+    if method in ("Overview", "Deals"):
+        client._DiscoverAccounts.assert_called_once()
+        assert client.accountId == "fixture", "the CLI lost the selected stable account ID"
+
+    else:
+        client._DiscoverAccounts.assert_not_called()
 
 
 def test_CliCalendarUsesSelectedBonds(monkeypatch):
