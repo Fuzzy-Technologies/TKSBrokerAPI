@@ -18,9 +18,11 @@ _KEYS = {
 _VT = {
     "[A": "up", "[B": "down", "[C": "right", "[D": "left", "[H": "home", "[F": "end",
     "[1~": "home", "[4~": "end", "[3~": "delete", "OP": "help", "[11~": "help",
+    "OQ": "time", "[12~": "time", "OR": "lang", "[13~": "lang",
     "[200~": "paste-start", "[201~": "paste-end",
 }
-_WINDOWS = {"H": "up", "P": "down", "M": "right", "K": "left", "S": "delete", "G": "home", "O": "end", ";": "help"}
+_WINDOWS = {"H": "up", "P": "down", "M": "right", "K": "left", "S": "delete", "G": "home", "O": "end", ";": "help",
+            "<": "time", "=": "lang"}
 type ReadKey = Callable[[], str]
 
 
@@ -156,7 +158,8 @@ def RunScreen(workspace: Workspace) -> int | None:
                 elif key == "paste-end":
                     pasting = False
                     changed = True
-                    editor.message = "Paste ignored. Type a command."
+                    editor.message = ("Вставка отключена. Введите команду." if workspace.language == "ru"
+                                      else "Paste ignored. Type a command.")
                 elif not pasting or key in ("interrupt", "eof"):
                     if key == "right" and not color and editor.Suggestion():
                         continue

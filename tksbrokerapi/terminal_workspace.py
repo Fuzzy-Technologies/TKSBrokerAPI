@@ -1,4 +1,4 @@
-"""Keyboard workspace for the optional, read-only terminal (ADR 0013).
+"""Keyboard workspace for the optional interactive terminal (ADR 0013).
 
 The host owns discovery and I/O. Only detached, sanitized display rows enter
 the workspace. Redrawing cannot dispatch a command or change account scope.
@@ -54,7 +54,9 @@ class LiveViews(Protocol):
     """Only snapshots and navigation cross the UI boundary."""
 
     def Commands(self) -> tuple[str, ...]: ...
-    def Handle(self, view: str, key: str) -> None: ...
+    def Handle(self, view: str, key: str) -> str | None: ...
+    def Leave(self, view: str) -> None: ...
+    def CanSwitch(self) -> bool: ...
     def Frame(self, view: str, width: int, height: int) -> tuple[str, tuple[str, ...]]: ...
     def Close(self) -> None: ...
 
@@ -78,6 +80,12 @@ _TITLES = {
     "history": "History", "help": "Commands", "palette": "Command palette",
 }
 _KEYS = {"1": "overview", "2": "depth", "3": "orders", "4": "history", "?": "help", ":": "palette"}
+
+
+_EXTRA = ("monitor", "allocation", "account", "search", "calendar", "trade")
+_SHORTCUTS = dict(zip("567890", _EXTRA, strict=True))
+_ORDER_ACTIONS = frozenset(("buy", "sell", "grid", "split", "cancel", "replace", "confirm", "clear", "status",
+                            "review", "send", "revoke", "amend", "abort", "reconcile"))
 
 
 class Workspace:
@@ -105,6 +113,9 @@ class Workspace:
         self._panels: dict[str, Panel] = {}
         self._stack: list[tuple[str, int]] = []
         self._status = "Disconnected | No feed | Age unknown"
+        self.language = "en"
+        self.local_time = True
+        self.switch_profile = False
         self.view = "overview"
         self.focus = "command"
         self.draft = ""
@@ -154,7 +165,7 @@ class Workspace:
 
     @property
     def live(self) -> bool:
-        """Return whether the selected account has a read-only live source."""
+        """Return whether the selected account has an attached market source."""
 
         return self._source is not None
 
@@ -171,6 +182,35 @@ class Workspace:
         suffix = identifier[-3:] if len(identifier) > 3 and identifier.isascii() and identifier.isalnum() else ""
         self._identity = f"T-Invest | LIVE | READ ONLY | ***{suffix}"
         self._notice = "Only account verified.  Up/Down select   Enter order book   monitor quotes"
+
+    def BindProfile(self, directory: AccountDirectory, source: LiveViews, mode: str) -> None:
+        """Keep sandbox and live trading distinct from the original read-only entry."""
+
+        if mode == "readonly":
+            self.BindLive(directory, source)
+            return
+        expected = {"sandbox": Environment.SANDBOX, "live": Environment.LIVE}.get(mode)
+        if (directory.environment is not expected or len(directory.entries) != 1
+                or directory.entries[0].access is not AccountAccess.FULL):
+            raise ValueError("Invalid account or permission for this profile")
+        self.Select(directory)
+        self._source = source
+        self._cleanup.callback(source.Close)
+        account = directory.entries[0].account.account_id
+        suffix = account[-3:] if len(account) > 3 and account[-3:].isalnum() else ""
+        name = "SANDBOX | VIRTUAL" if mode == "sandbox" else "LIVE | REAL ORDERS"
+        self._identity = f"T-Invest | {name} | ***{suffix}"
+        self._notice = "Each submission requires a separate review and confirmation."
+
+    def Accepts(self, command: str) -> bool:
+        """Limit dynamic commands to known verbs and reject controls."""
+
+        if not self.live or not command or not command.isprintable():
+            return False
+        verb = command.split(" ", 1)[0]
+        if verb in _ORDER_ACTIONS:
+            return self.view == "trade" or verb in ("buy", "sell", "grid", "split", "revoke", "amend")
+        return verb in {"depth", "find", "search", "fav", "unfav", "sort", "allocation", "lang", "time"}
 
     def LiveCommands(self) -> tuple[str, ...]:
         """Offer only current session tickers, never generic broker commands."""
@@ -221,7 +261,7 @@ class Workspace:
     def Panels(self) -> tuple[str, ...]:
         """List the panels installed in this session without loading any new ones."""
 
-        return ("monitor",) if self.live else tuple(self._panels)
+        return _EXTRA if self.live else tuple(self._panels)
 
     def Preview(self, view: str) -> tuple[str, ...]:
         """Return cached display rows without selecting the view or reading the provider."""
@@ -248,14 +288,40 @@ class Workspace:
         if not self._Enabled(width, height):
             return True
         target = _KEYS.get(command, command)
+        if command in ("lang", "lang en", "lang ru"):
+            self.language = command[5:] or ("ru" if self.language == "en" else "en")
+            if self._source:
+                self._source.Handle(self.view, "lang " + self.language)
+            return True
+        if command in ("time", "time local", "time utc"):
+            self.local_time = command == "time local" if command != "time" else not self.local_time
+            if self._source:
+                self._source.Handle(self.view, "time local" if self.local_time else "time utc")
+            return True
+        if command == "mode":
+            if self._source and not self._source.CanSwitch():
+                return True
+            self.switch_profile = True
+            return False
+        if self.view == "help" and command in ("up", "down"):
+            from tksbrokerapi.terminal_layout import HelpLimit
+
+            limit = HelpLimit(self, width, height)
+            self.selected = min(limit, max(0, self.selected + (1 if command == "down" else -1)))
+            return True
         if self._source is not None:
-            if command == "enter" and self.view in ("overview", "monitor"):
-                target = "depth"
-            elif command in self.LiveCommands() or (command in ("up", "down") and self.view != "palette"):
-                self._source.Handle(self.view, command)
-                if not command.startswith("depth "):
+            target = _SHORTCUTS.get(command, target)
+            if (target not in _TITLES and target not in self.Panels()
+                    and (command in self.LiveCommands() or self.Accepts(command)
+                         or (command in ("up", "down", "enter") and self.view != "palette"))):
+                result = self._source.Handle(self.view, command)
+                if not result:
                     return True
-                target = "depth"
+                target = result
+            if self.view in ("trade", "orders") and target != self.view and (
+                target in _TITLES or target in self.Panels() or command in ("back", "esc")
+            ):
+                self._source.Leave(self.view)
         if command.startswith("show ") and self.view in self._panels:
             self._panels[self.view].Handle(command[5:])
         elif target in _TITLES or target in self.Panels():
@@ -291,7 +357,7 @@ class Workspace:
                     *(f"{name}   {hint}" for name, hint in _HINTS.items() if name in self._panels))
         if self.view == "palette":
             if self.live:
-                return (*self._commands, "monitor  Live quotes", *self.LiveCommands())
+                return (*self._commands, *self.Panels(), *self.LiveCommands())
             return (*self._commands, *(f"{name}  {_HINTS.get(name, '')}" for name in self._panels))
         return self._views.get(self.view, ("Unavailable",))
 
@@ -353,7 +419,7 @@ def RunDemo(*, line: bool = False) -> int:
 
             result = RunScreen(workspace)
             if result is not None:
-                return result
+                return 75 if workspace.switch_profile else result
         print("TKSBrokerAPI  |  Offline demo")
         print(workspace.TakeNotice())
         while True:
@@ -367,7 +433,7 @@ def RunDemo(*, line: bool = False) -> int:
                 return 2
             try:
                 if not workspace.Handle(command, *shutil.get_terminal_size()):
-                    return 0
+                    return 75 if workspace.switch_profile else 0
             except ValueError:
                 print("Unavailable command. Type help.")
     except KeyboardInterrupt:

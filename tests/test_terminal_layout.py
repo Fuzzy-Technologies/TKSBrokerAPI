@@ -1,9 +1,10 @@
 """Check the same read-only frame with and without SGR decoration."""
 
 import re
+from unittest.mock import Mock
 
-from tksbrokerapi.terminal_layout import Layout
-from tksbrokerapi.terminal_workspace import DemoWorkspace
+from tksbrokerapi.terminal_layout import HelpLimit, Layout
+from tksbrokerapi.terminal_workspace import DemoWorkspace, Workspace
 
 
 def test_Layout() -> None:
@@ -56,3 +57,38 @@ def test_HelpAndBook() -> None:
     assert "STALE" in stale and "Bid 101" in stale and "38;5;84;" not in stale
     fallback = "\n".join(Layout(ui, 80, 24, "", 0, color=False, ascii_only=True)[0])
     assert fallback.isascii() and "+-" in fallback
+
+
+def test_LiveHelp() -> None:
+    """Keep the selected view and scope visible, even with ten tabs and Russian text."""
+
+    ui = Mock(spec=Workspace, live=True, view="trade", selected=0, language="ru", local_time=False)
+    ui.Panels.return_value = ("monitor", "allocation", "account", "search", "calendar", "trade")
+    ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", ())
+    screen = "\n".join(Layout(ui, 64, 12, "", 0, color=False)[0])
+    assert all(word in screen for word in ("LIVE", "READ ONLY", "***123", "[0 Торговля]", "F2 UTC", "F3 RU"))
+    ui.Frame.assert_called_once()
+    ui.view = "help"
+    ui.selected = HelpLimit(ui, 64, 12)
+    page = "\n".join(Layout(ui, 64, 12, "", 0, color=False)[0])
+    assert "exit" in page and "Выйти" in page
+    for language in ("ru", "en"):
+        ui.language = language
+        screen = "\n".join(Layout(ui, 260, 55, "", 0, color=False)[0])
+        assert all(word in screen for word in ("group", "sort pnl", "figi", "find TEXT", "fav TICKER",
+                                               "unfav TICKER", "allocation", "trade", "mode", "time", "lang"))
+
+
+def test_QuoteColors() -> None:
+    """Style only explicit signs and include book amounts in the contrast check."""
+
+    ui = Mock(spec=Workspace, live=True, view="depth", selected=0, language="ru")
+    ui.Panels.return_value = ()
+    rows = ("│ Прод 100 │ 2 ██ 200 RUB │", "│ Пок 99 │ 1 █ 99 RUB │", "│ AAA +3.15% -3.2 2026-01-02 │")
+    ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", rows)
+    lines = Layout(ui, 80, 24, "", 0, color=True)[0]
+    assert "48;5;147m 200 RUB" in lines[4] and "48;5;84m 99 RUB" in lines[5]
+    assert "38;5;84;" in lines[6] and "38;5;203;" in lines[6] and "2026-01-02" in lines[6]
+    ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "Пауза", rows)
+    paused = "\n".join(Layout(ui, 80, 24, "", 0, color=True)[0])
+    assert "38;5;84;" not in paused and "48;5;147m" not in paused

@@ -1,6 +1,6 @@
 """Edit a finite set of navigation commands without invoking a shell or saving raw input."""
 
-from tksbrokerapi.terminal_workspace import Workspace
+from tksbrokerapi.terminal_workspace import _SHORTCUTS, Workspace
 
 _VIEWS = ("overview", "depth", "orders", "history")
 _ACTIONS = {
@@ -17,7 +17,7 @@ class Editor:
     """One bounded draft and command-name history per workspace ticket."""
 
     def __init__(self, workspace: Workspace) -> None:
-        """Attach only to a selected demo. The host owns raw keyboard input."""
+        """Attach to the selected session. The host owns raw keyboard input."""
 
         self.workspace = workspace
         self._Reset()
@@ -45,7 +45,8 @@ class Editor:
         """Offer only installed, local commands for the current view."""
 
         actions = self.workspace.LiveCommands() if self.workspace.live else _ACTIONS.get(self.workspace.view, ())
-        return (*_VIEWS, *self.workspace.Panels(), "help", "palette", "back", "exit", *actions)
+        return (*_VIEWS, *self.workspace.Panels(), "help", "palette", "back", "exit",
+                "mode", "time", "lang", *actions)
 
     def Suggestion(self) -> str:
         """Return a provisional suffix only for a safe command used in this context."""
@@ -72,7 +73,7 @@ class Editor:
                 while not item.startswith(prefix):
                     prefix = prefix[:-1]
             self._Replace(prefix)
-        self.message = "   ".join(matches) or "No matches. Press F1 for help."
+        self.message = "   ".join(matches) or ("Нет совпадений" if self.workspace.language == "ru" else "No matches")
 
     def _Search(self, key: str) -> None:
         """Ctrl+R searches only successful command names. Enter copies and Esc cancels."""
@@ -95,15 +96,18 @@ class Editor:
             self._query = query
             self._matches = [entry for entry in reversed(self._history) if query.lower() in entry]
         match = self._matches[0] if self._matches else "no match"
-        self.message = f"Find [{self._query}]  {match}    Enter copy   Esc cancel"
+        self.message = (f"Поиск [{self._query}]  {match}    Enter выбрать   Esc отмена" if self.workspace.language == "ru"
+                        else f"Find [{self._query}]  {match}    Enter copy   Esc cancel")
 
     def _Submit(self, width: int, height: int) -> bool:
         """Translate safe navigation words into workspace operations, rejecting arbitrary input."""
 
         token = self.text.strip().lower()
         command = _ALIASES.get(token, token)
-        if not command and self.workspace.live and self.workspace.view in ("overview", "monitor"):
-            command = "depth"
+        if self.workspace.live:
+            command = _SHORTCUTS.get(command, command)
+            if not command and self.workspace.view in ("overview", "monitor", "search"):
+                command = "enter"
         self._Replace("")
         self._index = len(self._history)
         if not command and self.workspace.view == "palette":
@@ -111,15 +115,18 @@ class Editor:
         if not command:
             return True
         local = ("tab", "up", "down", "enter") if self.workspace.view == "palette" else ("tab",)
-        if command not in self._Choices() and command not in local:
-            self.message = "Unavailable command. Press F1 for help."
+        if (command not in self._Choices() and command not in local and not self.workspace.Accepts(command)
+                and not (command == "enter" and self.workspace.live)):
+            self.message = ("Неизвестная команда. F1 — помощь." if self.workspace.language == "ru"
+                            else "Unavailable command. Press F1 for help.")
             return True
         if not self.workspace.Handle(command, width, height):
             return False
         if command == "enter" and self.workspace.view == "palette":
             self._Replace(self.workspace.draft)
             self.workspace.draft = ""
-        elif command in self._Choices() and self._history[-1:] != [command]:
+        elif (command in self._Choices() and self._history[-1:] != [command]
+              and command.split()[0] in (*_VIEWS, *self.workspace.Panels(), "help", "palette", "back")):
             self._history = [*self._history[-63:], command]
         self._index = len(self._history)
         return True
@@ -145,6 +152,8 @@ class Editor:
                 self._Replace("")
             else:
                 self.workspace.Handle("back", width, height)
+        elif key in ("time", "lang"):
+            self.workspace.Handle(key, width, height)
         elif key == "help":
             self.workspace.Handle("help", width, height)
         elif key == "complete":
@@ -152,7 +161,7 @@ class Editor:
         elif not self.text and self.workspace.view == "chart" and key in ("left", "right", "home", "end", "+", "-"):
             self.workspace.Handle(key, width, height)
         elif key in ("up", "down"):
-            if not self.text and (self.workspace.live or self.workspace.view in ("palette", "monitor", "reports")):
+            if not self.text and (self.workspace.live or self.workspace.view in ("palette", "monitor", "reports", "help")):
                 self.workspace.Handle(key, width, height)
             elif self._history:
                 if self._index == len(self._history):

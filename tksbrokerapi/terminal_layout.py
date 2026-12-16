@@ -9,15 +9,34 @@ import unicodedata
 
 from tksbrokerapi.terminal_workspace import Workspace
 
+_TABS = {
+    "overview": ("1 Portfolio", "1 Портфель"), "depth": ("2 Depth", "2 Стакан"),
+    "orders": ("3 Orders", "3 Заявки"), "history": ("4 History", "4 История"),
+    "monitor": ("5 Monitor", "5 Монитор"), "allocation": ("6 Allocation", "6 Структура"),
+    "account": ("7 Account", "7 Счёт"), "search": ("8 Search", "8 Поиск"),
+    "calendar": ("9 Calendar", "9 Календарь"), "trade": ("0 Trade", "0 Торговля"),
+}
 _TITLES = {
-    "overview": "Portfolio", "depth": "Order book", "orders": "Orders", "history": "Trade history",
-    "palette": "Command palette", "help": "Commands", "chart": "Chart",
-    "monitor": "Monitor / Watchlist", "reports": "Reports",
+    "depth": ("Order book", "Стакан"), "palette": ("Command palette", "Палитра команд"),
+    "help": ("Commands", "Команды"), "monitor": ("Monitor / Watchlist", "Монитор котировок"),
+    "trade": ("Order ticket", "Торговая заявка"), "chart": ("Chart", "График"), "reports": ("Reports", "Отчёты"),
+}
+_HINTS = {
+    "overview": ("↑↓ Select   Enter Open book", "↑↓ Выбор   Enter Открыть стакан"),
+    "monitor": ("↑↓ Select   Enter Open book", "↑↓ Выбор   Enter Открыть стакан"),
+    "depth": ("↑↓ Change ticker", "↑↓ Сменить тикер"),
+    "orders": ("Open orders   ↑↓ Scroll", "Активные заявки   ↑↓ Прокрутка"),
+    "history": ("Recent operations   ↑↓ Scroll", "Последние операции   ↑↓ Прокрутка"),
+    "search": ("find TEXT", "find ТЕКСТ"),
+    "calendar": ("↑↓ Scroll", "↑↓ Прокрутка"),
+    "trade": ("Review before confirming", "Проверьте перед подтверждением"),
+    "palette": ("↑↓ Select   Enter Edit", "↑↓ Выбор   Enter Вставить"),
 }
 _EXAMPLES = {
-    "depth": "Compare the best bid and ask",
-    "monitor": "Watch prices change with refresh, pause and resume",
-    "reports": "Explore holdings and the bond calendar",
+    "depth": ("Compare the best bid and ask", "Сравнить лучшие цены покупки и продажи"),
+    "monitor": ("Watch prices change with refresh, pause and resume", "Наблюдать за изменениями цен"),
+    "reports": ("Explore holdings and the bond calendar", "Позиции и календарь выплат"),
+    "help": ("See commands and keyboard shortcuts", "Команды и сочетания клавиш"),
 }
 _INK = "38;5;254;48;5;234"
 _MUTED = "38;5;250;48;5;234"
@@ -28,14 +47,26 @@ _GREEN = "1;38;5;84;48;5;234"
 _VIOLET = "1;38;5;147;48;5;234"
 _NOTICE = "38;5;222;48;5;234"
 
-_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█", "+++++++++-|.#")
+_LOSS = "1;38;5;203;48;5;234"
+_BID_MONEY = "1;38;5;232;48;5;84"
+_ASK_MONEY = "1;38;5;232;48;5;147"
+_WARNING = re.compile(
+    r"\b(?:stale|paused|delayed|unavailable|устар\w*|приостанов\w*|пауза|задержка|недоступ\w*)\b", re.IGNORECASE,
+)
+_RULES = "┌┬┐├┼┤└┴┘─│"
+_DECORATE = re.compile(
+    rf"([{_RULES}]+|(?=\b(?:Bid|Ask|Прод|Пок)\b)|(?<![\w.:])[-+−]\d+(?:[.,]\d+)?%?(?![\w.:])"
+    r"|(?<=█) +\d+(?:[.,]\d+)?(?: [A-Z]{3})?)"
+)
+
+_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓−—", "+++++++++-|.#^v--")
 _ROBOT = (
-    r"    _/^^\_    ",
-    r"  _/ o  o \_  ",
-    r" <  _|__|_  > ",
-    r" ] [|o  o|] [ ",
-    r" <  |_==_|  > ",
-    r"  \_/____\_/  ",
+    r"     _/^^\_     ",
+    r" __./ o  o \.__ ",
+    "/  .__|__|__.  " + "\\",
+    r"]  [| o  o |]  [",
+    r"\__ |__==__| __/",
+    r"   '--\__/--'   ",
 )
 _TKS = (
     r" _____ _  __ ___ ",
@@ -44,7 +75,7 @@ _TKS = (
     r"  |_| |_|\_\|___/",
 )
 _BROKER = (
-    r" ___           _            _   ___ ___ ",
+    r" ___          _            _   ___ ___ ",
     r"| _ )_ _ ___ | |_____ _ _ /_\ | _ \_ _|",
     r"| _ \ '_/ _ \| / / -_) '_/ _ \|  _/| | ",
     r"|___/_| \___/|_\_\___|_|/_/ \_\_| |___|",
@@ -54,20 +85,21 @@ _VALUES = "Technologies · Knowledge · Science"
 
 
 def _Banner(width: int, height: int) -> tuple[tuple[str, str, str], ...]:
-    """Keep the antenna robot, wordmark and straplines together when space permits."""
+    """Align the slogan to the wordmark independently of the robot."""
 
-    if height < 7:
+    if height < 9:
         return ()
-    if width < 73 or height < 16:
+    if width < 74 or height < 16:
         return (
-            ("   o  o   ", "TKS", "BrokerAPI"),
+            ("   o  o   ", "        TKS", "BrokerAPI"),
             (" [|o  o|] ", _SLOGAN, ""),
-            (r"  \_==_/  ", _VALUES, ""),
+            (r"  \_==_/  ", "", ""),
         )
+    span = len(_TKS[0]) + len(_BROKER[0])
     return (
-        *((_ROBOT[i], _TKS[i], _BROKER[i]) for i in range(4)),
-        (_ROBOT[4], " " + _SLOGAN, ""),
-        (_ROBOT[5], " " + _VALUES, ""),
+        *((_ROBOT[i] + "  ", _TKS[i], _BROKER[i]) for i in range(4)),
+        (_ROBOT[4], "", ""),
+        (_ROBOT[5] + "  ", _SLOGAN.center(span), ""),
     )
 
 
@@ -112,20 +144,90 @@ def _Input(text: str, cursor: int, width: int) -> tuple[str, int]:
     return _Clip(text[start:], width)[0], column
 
 
-def _Help(panels: tuple[str, ...], live: bool) -> tuple[str, ...]:
-    """Describe only available commands and distinguish keys from typed words."""
+def _Tabs(
+    view: str, panels: tuple[str, ...], width: int, live: bool, ru: bool,
+) -> tuple[str, str]:
+    """Fit whole labels around the current view, even on a 64-column console."""
 
-    watch = "Select with Up/Down, open depth with Enter" if live else "Track prices and replay a quote gap"
-    return (
-        "1  overview        Portfolio and positions",
-        "2  depth TICKER    Order book for the selected symbol" if live else "2  depth           Best bid and ask",
-        "3  orders          Open orders",
-        "4  history         Recent operations" if live else "4  history         Trade history",
-        *((f"   monitor         {watch}", "                   refresh   pause   resume") if "monitor" in panels else ()),
-        *(("   reports         show positions   show calendar",) if "reports" in panels else ()),
-        "   :               Select a command, Enter to edit",
-        "   exit            Leave the terminal",
-    )
+    names = ("overview", "depth", "orders", "history", *panels)
+    labels = [_TABS[key][ru] if key in _TABS and (live or key not in panels) else key for key in names]
+    index = names.index(view) if view in names else 0
+    active = f"[{labels[index]}]" if view in names else ""
+    if active:
+        labels[index] = active
+    for gap in ("   ", "  ", " "):
+        tabs = gap.join(labels)
+        if len(tabs) <= width:
+            return tabs, active
+    start, stop = 0, len(labels)
+    while stop - start > 1:
+        if index - start < stop - 1 - index:
+            stop -= 1
+        else:
+            start += 1
+        tabs = ("< " if start else "") + " ".join(labels[start:stop]) + (" >" if stop < len(labels) else "")
+        if len(tabs) <= width:
+            break
+    return tabs, active
+
+
+def _Help(panels: tuple[str, ...], live: bool, ru: bool) -> tuple[str, ...]:
+    """Keep command spellings stable, translating only their descriptions."""
+
+    lines: list[str] = []
+
+    def Add(command: str, en: str, ru_text: str) -> None:
+        """Align descriptions within the minimum content width."""
+
+        lines.append(f"{command:<20}{ru_text if ru else en}")
+
+    Add("1  overview", "Portfolio and positions", "Портфель и позиции")
+    if live:
+        Add("2  depth TICKER", "Order book for a ticker", "Стакан выбранной бумаги")
+    else:
+        Add("2  depth", "Best bid and ask", "Лучшие цены покупки и продажи")
+    Add("3  orders", "Open orders", "Активные заявки")
+    Add("4  history", "Recent operations", "Последние операции")
+    if "monitor" in panels:
+        if live:
+            Add("5  monitor", "Watch quotes, Enter opens the book", "Котировки, Enter открывает стакан")
+        else:
+            Add("   monitor", "Replay changes in quotes", "Имитация изменения котировок")
+    if "allocation" in panels:
+        Add("6  allocation", "Portfolio breakdown", "Распределение портфеля")
+    if "account" in panels:
+        Add("7  account", "Account information", "Сведения о счёте")
+    if "search" in panels:
+        Add("8  find TEXT", "Search for an instrument", "Найти инструмент")
+    if "calendar" in panels:
+        Add("9  calendar", "Payments calendar", "Календарь выплат")
+    if "trade" in panels:
+        Add("0  trade", "Check mode and ticket before confirming", "Проверьте режим и заявку до отправки")
+    if live:
+        Add("   group", "Toggle grouping by asset type", "Группировка по типу актива")
+        Add("   sort pnl", "Sort by profit and loss", "Сортировка по прибыли и убытку")
+        Add("   figi", "Toggle instrument identifiers", "Показать или скрыть FIGI")
+        Add("   fav TICKER", "Add to favorites", "Добавить в избранное")
+        Add("   unfav TICKER", "Remove from favorites", "Удалить из избранного")
+    Add("   mode", "Open the session profile picker", "Сменить профиль сеанса")
+    Add("   time    F2", "Switch local time and UTC", "Местное время или UTC")
+    Add("   lang    F3", "Switch interface language", "Сменить язык интерфейса")
+    if "monitor" in panels:
+        Add("   refresh", "Update quotes, pause / resume", "Обновить котировки, pause / resume")
+    if "reports" in panels:
+        Add("   reports", "show positions   show calendar", "show positions   show calendar")
+    Add("   :", "Select a command, Enter to edit", "Выбрать команду, Enter для вставки")
+    Add("   exit", "Leave the terminal", "Выйти из терминала")
+    return tuple(lines)
+
+
+def HelpLimit(workspace: Workspace, width: int, height: int) -> int:
+    """Bound the help offset without rendering panels or reading the data source."""
+
+    budget = height - 8
+    banner = _Banner(width - 5, budget)
+    count = len(_Help(workspace.Panels(), workspace.live, False))
+    return max(0, count - budget + (len(banner) + 1 if banner else 0))
 
 
 def _Box(rows: tuple[str, ...], width: int) -> tuple[str, ...]:
@@ -169,16 +271,27 @@ def Layout(
         padded = shown + " " * (limit - size)
         if data and color:
             parts = []
-            if re.search(r"\b(?:STALE|PAUSED|UNAVAILABLE|DELAYED)\b", shown, re.IGNORECASE):
+            warning = bool(_WARNING.search(shown))
+            if warning:
                 style = _NOTICE
-            elif shown.lstrip(" │").startswith((">", "Spread")):
+            elif shown.lstrip(" │").startswith((">", "Spread", "Спред")):
                 style = _ACCENT
-            for part in re.split(r"([┌┬┐├┼┤└┴┘─│]+|(?=\b(?:Bid|Ask)\b))", padded):
+            bar = False
+            for part in _DECORATE.split(padded):
                 if not part:
                     continue
-                if part.startswith(("Bid", "Ask")) and style != _NOTICE:
-                    style = _NOTICE if stale else _GREEN if part.startswith("Bid") else _VIOLET
-                parts.append(Paint(part, _ACCENT if part[0] in "┌┬┐├┼┤└┴┘─│" else style))
+                if part.startswith(("Bid", "Ask", "Пок", "Прод")):
+                    style = _NOTICE if stale or warning else _GREEN if part.startswith(("Bid", "Пок")) else _VIOLET
+                ink = style
+                if part[0] in _RULES:
+                    ink = _ACCENT
+                elif not warning and not stale:
+                    if bar and part.lstrip()[:1].isdigit() and style in (_GREEN, _VIOLET):
+                        ink = _BID_MONEY if style == _GREEN else _ASK_MONEY
+                    elif part[0] in "+-−" and part[1:2].isdigit():
+                        ink = _GREEN if part[0] == "+" else _LOSS
+                parts.append(Paint(part, ink))
+                bar = part.endswith("█")
             frame.append("".join(parts))
         elif highlight and highlight in shown:
             left, active, right = padded.partition(highlight)
@@ -186,10 +299,12 @@ def Layout(
         else:
             frame.append(Paint(padded, style))
 
+    ru = not ascii_only and getattr(workspace, "language", "en") == "ru"
     if not workspace.Enabled(width, height):
         Line(" TKSBrokerAPI", _BRAND)
         if height > 1:
-            Line(" Controls disabled. Resize to 80x24 or press q to exit.", _NOTICE)
+            Line(" Увеличьте окно до 64x12 или нажмите q для выхода." if ru else
+                 " Controls disabled. Resize to 64x12 or press q to exit.", _NOTICE)
         while len(frame) < height:
             Line()
         return tuple(frame), height - 1, 0
@@ -201,6 +316,12 @@ def Layout(
     content = limit - 4
     boxed = not live and view in ("depth", "orders", "history", "reports") and budget >= 6
     identity, status, rows = workspace.Frame(content - 4 if boxed else content, budget - 2 if boxed else budget)
+    # Keep every session scope marker intact on compact and monochrome consoles.
+    identity = _Clean(identity)
+    if ru and live and "READ ONLY" in identity:
+        localized = identity.replace("READ ONLY", "READ ONLY · только чтение")
+        if _Clip(localized, limit)[0] == localized:
+            identity = localized
     brand = "  TKSBrokerAPI  "
     compact = len(identity) + len(brand) + 2 > limit
     if compact:
@@ -209,42 +330,46 @@ def Layout(
     else:
         frame.append(Paint(brand, _BRAND) + Paint(identity.rjust(limit - len(brand) - 1) + " ", _BAR))
 
-    # The same brackets mark the active page on a monochrome terminal.
-    tabs = {"overview": "1 Portfolio", "depth": "2 Depth", "orders": "3 Orders", "history": "4 History"}
-    if limit < 76:
-        tabs = {"overview": "1 Home", "depth": "2 Book", "orders": "3 Orders", "history": "4 Trades"}
-    tabs.update((name, name) for name in panels)
-    separator = "   " if limit >= 90 else "  " if limit >= 75 else " "
-    active_tab = f"[{tabs[view]}]" if view in tabs else ""
-    navigation = separator.join(active_tab if name == view else label for name, label in tabs.items())
-    Line(" " + navigation, _MUTED, highlight=active_tab)
+    navigation, active_tab = _Tabs(view, panels, content, live, ru)
+    Line("  " + navigation, _MUTED, highlight=active_tab)
     if not compact:
         Line("  " + "─" * content, _ACCENT)
-    title = _TITLES.get(view, view.capitalize())
+    title = _TABS[view][ru][2:] if view in _TABS else view.capitalize()
+    if view in _TITLES:
+        title = _TITLES[view][ru]
     demo = identity.startswith("DEMO | SANDBOX |")
-    hint = "Offline demo" if demo else workspace.focus.capitalize() + " focus"
     if live:
-        hint = {"overview": "Up/Down select   Enter depth", "depth": "Up/Down change ticker",
-                "orders": "Open orders   Up/Down scroll", "history": "Last 50 operations   Up/Down scroll",
-                "help": "Esc back"}.get(view, "Read only")
-    if view == "monitor":
-        hint = "Up/Down select   Enter depth" if live else "refresh   pause   resume"
-    Line("  " + title + " " * max(1, limit - len(title) - len(hint) - 4) + hint + "  ", _ACCENT)
+        hint = _HINTS.get(view, ("", ""))[ru]
+    elif view == "monitor":
+        hint = "refresh   pause   resume"
+    else:
+        hint = ("Автономное демо" if ru else "Offline demo") if demo else workspace.focus.capitalize() + " focus"
 
-    stale = bool(re.search(r"\b(?:STALE|PAUSED|DELAYED)\b", " ".join((status, *rows)), re.IGNORECASE))
+    stale = bool(_WARNING.search(" ".join((status, *rows))))
+    banner: tuple[tuple[str, str, str], ...] = ()
     if view == "help":
         banner = _Banner(content, budget)
         if banner:
-            for icon, left, right in banner:
-                size = len(icon) + len(left) + len(right)
-                frame.append(Paint("  " + icon, _GREEN) + Paint(left, _ACCENT)
-                             + Paint(right, _VIOLET) + Paint(" " * (limit - size - 2), _INK))
-            Line("  " + "─" * content, _ACCENT)
             budget -= len(banner) + 1
-        rows = _Help(panels, live)
+        rows = _Help(panels, live, ru)
+        offset = max(0, min(workspace.selected, len(rows) - budget))
+        hint = "Esc Назад" if ru else "Esc Back"
+        if len(rows) > budget:
+            hint = f"↑↓ {offset + 1}–{offset + budget}/{len(rows)}   {hint}"
+        rows = rows[offset:offset + budget]
+    Line("  " + title + " " * max(1, content - len(title) - len(hint)) + hint, _ACCENT)
+    if banner:
+        for icon, left, right in banner:
+            size = len(icon) + len(left) + len(right)
+            frame.append(Paint("  " + icon, _GREEN) + Paint(left, _ACCENT)
+                         + Paint(right, _VIOLET) + Paint(" " * (limit - size - 2), _INK))
+        Line("  " + _VALUES + " " + "─" * (content - len(_VALUES) - 1), _ACCENT)
     if demo and view == "overview":
-        facts = [f"Holdings       │ {row}" for row in rows]
-        for key, label in (("depth", "Best prices"), ("orders", "Open orders"), ("history", "Trade history")):
+        labels = ("Позиции", "Лучшие цены", "Заявки", "История") if ru else (
+            "Holdings", "Best prices", "Open orders", "Trade history",
+        )
+        facts = [f"{labels[0]:<15}│ {row}" for row in rows]
+        for key, label in zip(("depth", "orders", "history"), labels[1:], strict=True):
             preview = workspace.Preview(key)
             if preview:
                 facts.append(f"{label:<15}│ {preview[0]}")
@@ -252,7 +377,7 @@ def Layout(
         boxed = budget >= len(facts) + 2
     if boxed:
         rows = _Box(rows, content)
-    selected = 0 if view in panels or (live and view != "palette") else min(workspace.selected, max(0, len(rows) - 1))
+    selected = min(workspace.selected, max(0, len(rows) - 1)) if view == "palette" else 0
     first = max(0, selected - budget + 1)
     for index, row in enumerate(rows[first:first + budget], first):
         active = index == selected and view == "palette"
@@ -260,23 +385,30 @@ def Layout(
 
     if view == "overview" and demo and len(frame) + 4 <= height - 4:
         Line()
-        Line("  Try a command and press Enter", _ACCENT)
-        actions = [(name, _EXAMPLES[name]) for name in ("depth", *panels) if name in _EXAMPLES]
-        actions.append(("help", "See commands and keyboard shortcuts"))
+        Line("  Введите команду и нажмите Enter" if ru else "  Try a command and press Enter", _ACCENT)
+        actions = [(name, _EXAMPLES[name][ru]) for name in ("depth", *panels, "help") if name in _EXAMPLES]
         for key, action in actions[:height - 4 - len(frame)]:
             Line(f"    {key:<16}{action}", _MUTED, highlight=key)
 
     while len(frame) < height - 4:
         Line()
     if demo and status == "Disconnected | No feed | Age unknown":
-        status = "Sample data   |   No broker connection   |   Trading disabled"
+        status = ("Пример   |   Без подключения к брокеру   |   Торги отключены"
+                  if ru else "Sample data   |   No broker connection   |   Trading disabled")
     Line("  " + status, _NOTICE if stale else _MUTED)
     Line("  " + message, _NOTICE)
-    tab = "Tab Complete" if text else "Tab Next view"
-    escape = "Esc Clear" if text else "Esc Back"
-    search = "Ctrl+R Search   " if limit >= 68 else ""
-    shortcuts = f"F1 Help   {tab}   {search}{escape}   Ctrl+C Exit"
-    Line("  " + shortcuts, _BAR)
+    tab = ("Tab Дополнить" if text else "Tab Далее") if ru else ("Tab Complete" if text else "Tab Next view")
+    escape = ("Esc Очистить" if text else "Esc Назад") if ru else ("Esc Clear" if text else "Esc Back")
+    zone = ("Мест." if ru else "Local") if getattr(workspace, "local_time", True) else "UTC"
+    keys = ["F1 Справка" if ru else "F1 Help", f"F2 {zone}", "F3 RU" if ru else "F3 EN"]
+    keys.extend([tab, escape, "Ctrl+C Выход" if ru else "Ctrl+C Exit"])
+    search = "Ctrl+R Поиск" if ru else "Ctrl+R Search"
+    if len("  ".join(keys)) + len(search) + 2 <= content:
+        keys.insert(-2, search)
+    if len(" ".join(keys)) > content:
+        keys[-3] = "Tab"
+    spacing = "   " if len("   ".join(keys)) <= content else "  " if len("  ".join(keys)) <= content else " "
+    Line("  " + spacing.join(keys), _BAR)
     prefix = "  tks> "
     if ascii_only:
         text = text.encode("ascii", "replace").decode("ascii")
