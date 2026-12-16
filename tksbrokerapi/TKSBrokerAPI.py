@@ -6610,7 +6610,7 @@ def DebugWrapper(args: Args | Namespace) -> int:
     propagate interruptions without logging a successful completion.
     """
 
-    if _sandbox_cli.FIELDS.intersection(vars(args)):
+    if _sandbox_cli.HasManagement(vars(args)):
         return _sandbox_cli.RunManagement(vars(args), TInvest)
 
     if args.log_file is not None and not args.version:
