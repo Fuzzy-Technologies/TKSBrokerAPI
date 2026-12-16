@@ -1,4 +1,4 @@
-"""Standard-library full-screen demo host. Terminal state belongs to this context only."""
+"""Full-screen terminal host. Terminal state belongs to this context only."""
 
 import os
 import shutil
@@ -119,6 +119,11 @@ def RunScreen(workspace: Workspace) -> int | None:
     if sys.platform != "win32" and not os.environ.get("TERM"):
         return None
     color = "NO_COLOR" not in os.environ
+    try:
+        "┌─┐│└┘".encode(sys.stdout.encoding or "ascii")
+        ascii_only = False
+    except UnicodeEncodeError:
+        ascii_only = True
     with _Keyboard() as read:
         if read is None:
             return None
@@ -127,18 +132,21 @@ def RunScreen(workspace: Workspace) -> int | None:
         size = os.terminal_size((0, 0))
         changed = True
         pasting = False
+        deadline = 0.0
         try:
             sys.stdout.write("\x1b[?1049h\x1b[?2004h")
             while True:
                 current = shutil.get_terminal_size()
                 if current != size:
                     size, previous, changed = current, (), True
-                if changed:
+                if changed or (workspace.live and time.monotonic() >= deadline):
+                    deadline = time.monotonic() + 0.25
                     lines, row, column = Layout(
                         workspace, *size, editor.text, editor.cursor, color=color, message=editor.message,
-                        suggestion=editor.Suggestion(),
+                        suggestion=editor.Suggestion(), ascii_only=ascii_only,
                     )
-                    _Paint(previous, lines, row, column)
+                    if changed or lines != previous:
+                        _Paint(previous, lines, row, column)
                     previous, changed = lines, False
                 key = read()
                 if not key:
@@ -148,7 +156,7 @@ def RunScreen(workspace: Workspace) -> int | None:
                 elif key == "paste-end":
                     pasting = False
                     changed = True
-                    editor.message = "Paste ignored. Type a demo command."
+                    editor.message = "Paste ignored. Type a command."
                 elif not pasting or key in ("interrupt", "eof"):
                     if key == "right" and not color and editor.Suggestion():
                         continue

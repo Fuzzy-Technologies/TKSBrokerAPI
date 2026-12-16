@@ -1,4 +1,4 @@
-"""Edit a finite set of offline demo commands without invoking a shell or saving raw input."""
+"""Edit a finite set of navigation commands without invoking a shell or saving raw input."""
 
 from tksbrokerapi.terminal_workspace import Workspace
 
@@ -44,8 +44,8 @@ class Editor:
     def _Choices(self) -> tuple[str, ...]:
         """Offer only installed, local commands for the current view."""
 
-        return (*_VIEWS, *self.workspace.Panels(), "help", "palette", "back", "exit",
-                *_ACTIONS.get(self.workspace.view, ()))
+        actions = self.workspace.LiveCommands() if self.workspace.live else _ACTIONS.get(self.workspace.view, ())
+        return (*_VIEWS, *self.workspace.Panels(), "help", "palette", "back", "exit", *actions)
 
     def Suggestion(self) -> str:
         """Return a provisional suffix only for a safe command used in this context."""
@@ -102,6 +102,8 @@ class Editor:
 
         token = self.text.strip().lower()
         command = _ALIASES.get(token, token)
+        if not command and self.workspace.live and self.workspace.view in ("overview", "monitor"):
+            command = "depth"
         self._Replace("")
         self._index = len(self._history)
         if not command and self.workspace.view == "palette":
@@ -150,7 +152,7 @@ class Editor:
         elif not self.text and self.workspace.view == "chart" and key in ("left", "right", "home", "end", "+", "-"):
             self.workspace.Handle(key, width, height)
         elif key in ("up", "down"):
-            if not self.text and self.workspace.view in ("palette", "monitor", "reports"):
+            if not self.text and (self.workspace.live or self.workspace.view in ("palette", "monitor", "reports")):
                 self.workspace.Handle(key, width, height)
             elif self._history:
                 if self._index == len(self._history):

@@ -36,3 +36,23 @@ def test_LayoutClipping() -> None:
     frame, _, column = Layout(ui, 80, 24, "界а", 1, color=False)
     assert column == frame[-1].index("界") + 2
     assert Layout(ui, 0, 0, "", 0, color=False) == ((), 0, 0)
+
+
+def test_HelpAndBook() -> None:
+    """Keep branding legible and never use fresh quote colors for a stale snapshot."""
+
+    ui = DemoWorkspace()
+    ui.Handle("help", 80, 24)
+    help_text = "\n".join(Layout(ui, 80, 24, "", 0, color=False)[0])
+    assert "The Trade Automation Platform" in help_text
+    assert "Technologies · Knowledge · Science" in help_text
+    assert "depth" in help_text
+    ui.Handle("depth", 80, 24)
+    ui.Publish(ui.ticket, "depth", ("Ask 102", "Bid 101"))
+    book = "\n".join(Layout(ui, 80, 24, "", 0, color=True)[0])
+    assert "┌─" in book and "┘" in book and "38;5;84;" in book and "38;5;147;" in book
+    ui.Publish(ui.ticket, "depth", ("STALE", "Ask 102", "Bid 101"))
+    stale = "\n".join(Layout(ui, 80, 24, "", 0, color=True)[0])
+    assert "STALE" in stale and "Bid 101" in stale and "38;5;84;" not in stale
+    fallback = "\n".join(Layout(ui, 80, 24, "", 0, color=False, ascii_only=True)[0])
+    assert fallback.isascii() and "+-" in fallback
