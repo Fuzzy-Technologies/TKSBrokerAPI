@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from decimal import Decimal
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -708,13 +708,13 @@ class TInvest:
                 continue
 
             outcome: OrderPricePreview | PreviewIssue
+            sale_at = row.result.sale.at.astimezone(UTC)
 
             if row.selection.instrument.namespace not in ("instrument_uid", "figi"):
                 outcome = PreviewIssue.UNSUPPORTED
 
             elif (
-                row.result.sale.at < exits.snapshot.observed_at
-                or row.result.sale.at.date() != exits.snapshot.observed_at.date()
+                sale_at < exits.snapshot.observed_at or sale_at.date() != exits.snapshot.observed_at.date()
             ):
                 outcome = PreviewIssue.STALE
 

@@ -3,7 +3,7 @@
 import json
 import tracemalloc
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from time import perf_counter_ns
 from typing import Any
@@ -394,6 +394,36 @@ def test_ObservationWindow(monkeypatch: pytest.MonkeyPatch, hours: int) -> None:
 
     assert row.preview is PreviewIssue.STALE
     assert row.result is not None and row.result.net_proceeds is None
+
+
+@pytest.mark.parametrize(("hours", "offset", "eligible"), [(1, 13, True), (13, -13, False)])
+def test_PreviewUsesUtcDate(
+    monkeypatch: pytest.MonkeyPatch, hours: int, offset: int, eligible: bool,
+) -> None:
+    """Keep preview eligibility on the UTC valuation date across local midnight."""
+
+    calls = _Record(monkeypatch)
+    at = (_NOW + timedelta(hours=hours)).astimezone(timezone(timedelta(hours=offset)))
+    sale = replace(_SALE, at=at)
+    plan = ExitPlan(_SCOPE, (replace(_ITEM, sale=sale),))
+
+    with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+        exits = client.EstimateExits(plan, preview_fees=True)
+
+    row, = exits.rows
+    expected_routes = ["UsersService/GetAccounts", "SandboxService/GetSandboxPortfolio"]
+
+    if eligible:
+        expected_routes.append("SandboxService/GetSandboxOrderPrice")
+        assert isinstance(row.preview, OrderPricePreview), "A local date change rejected a same-day UTC preview"
+        assert row.result is not None and row.result.net_proceeds == Money(2202, "RUB"), "Wrong preview proceeds"
+
+    else:
+        assert row.preview is PreviewIssue.STALE, "A same local date admitted a preview for a future UTC date"
+
+    assert exits.Project() == exits.Project(), "Replay changed UTC preview eligibility"
+    assert sale.charges.estimated_fee is None, "Applying the preview changed the original scenario"
+    assert [(call.url or "").split(".")[-1] for call in calls] == expected_routes, "Unexpected read or write"
 
 
 def test_NoImplicitPreview(monkeypatch: pytest.MonkeyPatch) -> None:
