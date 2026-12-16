@@ -13,6 +13,7 @@ from connector_template.replay import LoadConfig, Main, Replay
 from contracts.connectors import ExerciseRead
 from contracts.scorecard import Claim, Gap, PortfolioScorecard
 
+import tksbrokerapi
 from tksbrokerapi.connectors.contract import (
     LIST_ACCOUNTS,
     READ_PORTFOLIO,
@@ -100,7 +101,18 @@ def test_StandaloneExample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caps
 def test_OnboardingRequiresOwnedFactoryScope() -> None:
     """Keep the security-sensitive onboarding contract aligned with the adapter boundary."""
 
-    path = Path(__file__).parents[1] / "docs" / "connector-onboarding.md"
+    test_root = Path(__file__).resolve().parent
+    project_root = test_root.parent
+    package_file = tksbrokerapi.__file__
+
+    if (
+        test_root.name != "tests"
+        or package_file is None
+        or Path(package_file).resolve().parent.parent != project_root
+    ):
+        pytest.skip("source onboarding guide is not part of the portable template copy")
+
+    path = project_root / "docs" / "connector-onboarding.md"
 
     if not path.is_file():
         pytest.skip("source onboarding guide is not part of the portable template copy")
