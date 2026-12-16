@@ -31,8 +31,8 @@ charge applies once at this size and price. Inspect `row.preview` for the
 original evidence or a failure reason. Missing or contradictory responses
 leave the fee unknown. As a conservative reconciliation rule, the adapter
 withholds a net sale estimate if independently priced proceeds differ from the
-reported total. It never infers the fee by subtraction. An unscaled bond
-accrual is diagnostic. Supply the
+reported total. It never infers the fee by subtraction. A fresh percentage quote requires explicit
+`extraBond.aciValue`, including zero. The unscaled bond accrual is diagnostic. Supply the
 order-wide accrual separately. Project the retained result again offline
 with `exits.Project()`. A fresh `plan.Estimate(snapshot)` uses only the
 original plan and snapshot, without copying a prior preview into a new scenario.
@@ -51,4 +51,4 @@ python docs/examples/portfolio_exits.py
 
 Для предварительной оценки комиссии вызывай `trader.EstimateExits(plan, preview_fees=True)`. Если комиссия уже задана, включая явный ноль, дополнительный запрос не нужен. Для покупки или продажи по лимитной цене отдельно доступен `trader.PreviewOrderCost(request)`. Оба метода оставляют заявки без изменений.
 
-Предварительная комиссия действует для указанных цены и количества в день оценки по UTC. Для будущих дат задай тариф явно. Поле `row.preview` содержит ответ или причину отказа. НКД в ответе брокера сохраняется в исходном виде. В сценарии укажи НКД на весь объём один раз. Для повторного вывода без сети используй `exits.Project()`.
+Предварительная комиссия действует для указанных цены и количества в день оценки по UTC. Для будущих дат задай тариф явно. Поле `row.preview` содержит ответ или причину отказа. Для облигации с ценой в процентах ответ должен содержать `extraBond.aciValue` даже при нулевом НКД. Значение сохраняется в исходном виде. В сценарии укажи НКД на весь объём один раз. Для повторного вывода без сети используй `exits.Project()`.

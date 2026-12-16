@@ -18,6 +18,7 @@
 ### TKSBrokerAPI 2.0 development preview
 
 * **Breaking** · Use Python 3.14 or 3.15. Review [lot validation, CLI price arguments, file logging and indicator changes](docs/migration.md#what-changes) before switching environments.
+* **Breaking** · [Update sandbox launchers](docs/migration.md#sandbox-credentials) to use `TKS_SANDBOX_TOKEN`. Live access still uses `TKS_API_TOKEN`. Omit the Python token argument or pass `None` to use the selected environment. An explicit empty string now fails.
 * **Compatible** · Open a T-Invest session with `TInvest` from `tksbrokerapi.TKSBrokerAPI` and call [`ReadPortfolio()`](docs/migration.md#after--read-a-20-snapshot) to get holdings in instrument units.
 * **Compatible** · Read a portfolio once and [export the same data in multiple formats](docs/migration.md#export-the-same-observation). The new `tksbrokerapi overview snapshot.json` command works offline with a separately valued snapshot. The existing `--overview` command still queries the broker.
 

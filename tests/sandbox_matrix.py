@@ -495,7 +495,7 @@ def RunMatrix(client, rpc):
                 initialize(self, *args, **kwargs)
                 assert self.accountId == account
             with patch.object(api.TinkoffBrokerServer, "__init__", Init):
-                strategy = runpy.run_path(str(root / name))["TradeScenario"](userToken="", userAccount=account, userName="QA", comment="", pipelineId=1)
+                strategy = runpy.run_path(str(root / name))["TradeScenario"](userToken=None, userAccount=account, userName="QA", comment="", pipelineId=1)
                 strategy.count = 2
                 strategy.testMode = False
                 before = Active()

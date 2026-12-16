@@ -1,0 +1,4 @@
+provider = "sample-ledger"
+environment = "sandbox"
+account_id = "fixture-ledger-01"
+endpoint = "fixture://sample-ledger/sandbox"

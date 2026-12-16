@@ -150,6 +150,51 @@ def test_AutomaticSelectionScopesPreview(monkeypatch: pytest.MonkeyPatch) -> Non
     ]
 
 
+def test_PreviewDetachesBeforeAccountDiscovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Account discovery cannot change the instrument, lot count or price sent later."""
+
+    calls = _Record(monkeypatch)
+    send = requests.adapters.HTTPAdapter.send
+    original = replace(_REQUEST, limit_price=Quotation("110.25", "RUB"))
+
+    def Discover(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any,
+    ) -> requests.Response:
+        """Change the caller's object before the broker returns its account directory."""
+
+        if (request.url or "").endswith("UsersService/GetAccounts"):
+            object.__setattr__(original, "instrument_id", "B")
+            object.__setattr__(original, "lots", 3)
+            object.__setattr__(original.limit_price, "value", Quotation(120, "RUB").value)
+
+        return send(adapter, request, **options)
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Discover)
+
+    with TInvest(token="fixture-token", sandbox=True) as client:
+        value = client.PreviewOrderCost(original)
+
+    assert len(calls) == 2 and original.lots == 3, "The discovery callback did not run exactly once"
+    assert isinstance(calls[1].body, (bytes, str))
+    payload = json.loads(calls[1].body)
+    assert payload["instrumentId"] == "A" and payload["quantity"] == "2", "Discovery changed the order preview"
+    assert payload["price"] == {"units": "110", "nano": 250000000}, "Discovery changed the limit"
+    assert value.request == _REQUEST, "The returned evidence lost the original request"
+
+
+@pytest.mark.parametrize("bond", [None, {}, {"aciValue": None}, {"nominalConversionRate": {"units": "1", "nano": 0}}])
+def test_BondPreviewRequiresObservedAccrual(monkeypatch: pytest.MonkeyPatch, bond: object) -> None:
+    """A matching total cannot substitute for explicit accrued interest, including zero."""
+
+    calls = _Record(monkeypatch, patch={"extraBond": bond})
+    request = replace(_REQUEST, limit_price=Quotation("88.2", "percent"))
+
+    with TInvest(token="fixture-token", sandbox=True) as client, pytest.raises(ValueError, match="extraBond"):
+        client.PreviewOrderCost(request)
+
+    assert len(calls) == 2, "Incomplete evidence led to additional reads"
+
+
 def test_PreviewSnapshotsRequestAndAccountBeforeTransport() -> None:
     """A transport callback cannot retarget the request or returned account scope."""
 
@@ -453,4 +498,4 @@ def test_UnboundAndInvalidOperationsDoNotRead(monkeypatch: pytest.MonkeyPatch) -
             with pytest.raises(ValueError):
                 client.PreviewOrderCost(bad)
 
-    assert not any("OrderPrice" in (call.url or "") for call in calls)
+    assert not calls, "Invalid requests must fail before account discovery"

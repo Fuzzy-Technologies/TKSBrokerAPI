@@ -31,6 +31,7 @@ def streams(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[S
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_API_TOKEN", "SYNTHETIC_TOKEN")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "SYNTHETIC_TOKEN_SANDBOX")
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
 
     for path in ("dump.json", "dump.sandbox.json"):
@@ -83,6 +84,8 @@ def test_OneAccessibleAccount(
     assert _Run(monkeypatch, streams, "--limits", *flags) == 0, "withdrawal limits failed"
     first, second = [call.args[0] for call in send.call_args_list]
     origin = broker.TKS_SANDBOX_REST_URL if sandbox else broker.TKS_PRODUCTION_REST_URL
+    expected = "Bearer SYNTHETIC_TOKEN_SANDBOX" if sandbox else "Bearer SYNTHETIC_TOKEN"
+    assert first.headers["Authorization"] == second.headers["Authorization"] == expected, "Wrong read credential"
     assert first.url == origin + _CALL, "discovery escaped the selected environment"
     assert json.loads(first.body) == {"status": "ACCOUNT_STATUS_ALL"}, "discovery filtered the account list"
     assert second.url == origin + "/tinkoff.public.invest.api.contract.v1.OperationsService/GetWithdrawLimits"

@@ -44,12 +44,12 @@ def IsolatedRun(tmp_path, monkeypatch, request):
     monkeypatch.setattr(multiprocessing, "cpu_count", lambda: 2)
     monkeypatch.setattr(broker, "uLogger", Mock(handlers=[Mock()]))
 
-    for variable in ("TKS_API_TOKEN", "TKS_ACCOUNT_ID", "TKS_BOT_TOKEN"):
+    for variable in ("TKS_API_TOKEN", "TKS_SANDBOX_TOKEN", "TKS_ACCOUNT_ID", "TKS_BOT_TOKEN"):
         monkeypatch.delenv(variable, raising=False)
 
 
 @pytest.mark.parametrize("guide", ["migration.md", "ru/migration.md"])
-def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the public facade and low-level portfolio examples from both guides offline."""
 
     text = (EXAMPLES.parent / guide).read_text(encoding="utf-8")
@@ -82,8 +82,11 @@ def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
         "quantity": {"units": "12", "nano": 500_000_000},
     }]}).encode()
 
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic")
+    monkeypatch.setenv("TKS_API_TOKEN", "unused-live")
+
     with patch.object(requests.Session, "send", side_effect=[directory, reply]) as send:
-        public = Run("facade", 'token, account = "synthetic", "demo"', facade)
+        public = Run("facade", 'account = "demo"', facade)
         assert send.call_count == 2, f"{guide} must discover once before reading the portfolio"
         discovery, portfolio = (call.args[0] for call in send.call_args_list)
         prefix = "https://sandbox-invest-public-api.tbank.ru/rest/tinkoff.public.invest.api.contract.v1."
@@ -133,6 +136,7 @@ def test_TradingExamples(script, monkeypatch):
             """Reject implicit production access before an example can trade."""
 
             assert sandbox is True, "Example did not explicitly select the sandbox"
+            assert token is None, "The example must defer token selection to the sandbox client"
             self.accountId = "synthetic"
             self.ticker = ""
             self.figi = ""
@@ -208,7 +212,9 @@ def test_TradingExamples(script, monkeypatch):
             # Exercise the order loop only on the replacement in-memory class.
             config["fields"].update(testMode=False, count=3, volume=1, direction="Sell")
 
-        secrets = {"userName": "demo", "userToken": "fake", "userAccount": "synthetic",
+        template = yaml.safe_load(path.with_name("secrets.example.yaml").read_text(encoding="utf-8"))
+        assert template["userToken"] is None, "The sample YAML must leave the token unset"
+        secrets = {"userName": "demo", "userToken": template["userToken"], "userAccount": "synthetic",
                    "comment": "fixture", "botToken": "fake", "chatId": "fixture"}
         Path("scenario.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         Path("synthetic.yaml").write_text(yaml.safe_dump(secrets), encoding="utf-8")

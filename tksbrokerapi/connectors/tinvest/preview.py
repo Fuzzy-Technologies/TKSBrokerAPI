@@ -46,6 +46,12 @@ def _SnapshotRequest(config: SessionConfig, request: PreviewRequest) -> tuple[Se
     account = AccountRef(provider, environment, account_id)
     owned_config = SessionConfig(account, endpoint)
 
+    return owned_config, PreparePreviewRequest(request)
+
+
+def PreparePreviewRequest(request: PreviewRequest) -> PreviewRequest:
+    """Detach the exact limit request and verify its wire representation before discovery."""
+
     if type(request) is not PreviewRequest:
         raise TypeError("expected a T-Invest limit preview request")
 
@@ -62,7 +68,15 @@ def _SnapshotRequest(config: SessionConfig, request: PreviewRequest) -> tuple[Se
 
     owned_request = PreviewRequest(instrument_id, side, lots, Quotation(price.value, price.unit))
 
-    return owned_config, owned_request
+    if lots >= 2 ** 63 or instrument_id != instrument_id.strip():
+        raise ValueError("invalid T-Invest preview quantity or instrument")
+
+    if price.unit not in ("percent", "points") and _CurrencyCode(price.unit) != price.unit:
+        raise ValueError("expected a canonical price unit")
+
+    EncodeQuotation(owned_request.limit_price)
+
+    return owned_request
 
 
 def _SnapshotResponse(raw: Mapping[str, object]) -> dict[str, object]:
@@ -98,14 +112,7 @@ def ReadOrderPrice(
     if account.provider != "t-invest":
         raise TypeError("expected a T-Invest limit preview request")
 
-    if request.lots >= 2 ** 63 or request.instrument_id != request.instrument_id.strip():
-        raise ValueError("invalid T-Invest preview quantity or instrument")
-
     price = request.limit_price
-
-    if price.unit not in ("percent", "points") and _CurrencyCode(price.unit) != price.unit:
-        raise ValueError("expected a canonical price unit")
-
     route = _ROUTES[account.environment]
     direction = "ORDER_DIRECTION_BUY" if request.side is TradeSide.BUY else "ORDER_DIRECTION_SELL"
     payload = post(f"{config.endpoint.rstrip('/')}/tinkoff.public.invest.api.contract.v1.{route}", {
@@ -128,8 +135,12 @@ def ReadOrderPrice(
     if payload.get("extraFuture") is not None and price.unit != "points":
         raise ValueError("unexpected T-Invest futures extension for a spot preview")
 
-    if isinstance(bond, Mapping) and price.unit != "percent":
-        raise ValueError("inconsistent T-Invest bond preview convention")
+    if price.unit == "percent":
+        if not isinstance(bond, Mapping) or not isinstance(bond.get("aciValue"), Mapping):
+            raise ValueError("a bond preview requires explicit extraBond.aciValue")
+
+    elif bond is not None or payload.get("aciValue") is not None:
+        raise ValueError("unexpected bond accrued interest for a non-bond quote")
 
     if isinstance(bond, Mapping):
         records.extend(value for value in bond.values() if isinstance(value, Mapping))

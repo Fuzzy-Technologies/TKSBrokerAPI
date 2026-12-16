@@ -1,0 +1,121 @@
+# T-Invest sandbox contract
+
+Reviewed 2026-12-16 for [issue #473](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/473).
+The [provider service index](https://developer.tbank.ru/invest/api/sandbox-service)
+and [request and response reference](https://developer.tbank.ru/invest/intro/developer/sandbox/methods)
+list 21 methods. [Release 1.55](https://developer.tbank.ru/invest/release/latest)
+adds bulk cancellation to the sandbox. The [1.55 provider artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
+(`ru.tinkoff.piapi:java-sdk-grpc-contract:1.55`, published 2026-12-09)
+confirms all 21 signatures. The [older 1.43 archive](https://github.com/RussianInvestments/investAPI/blob/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts/sandbox.proto)
+covers only 20. The package uses the v1 service name in both releases.
+
+| File | SHA-256 |
+| --- | --- |
+| java-sdk-grpc-contract-1.55.jar | `f214a76af55d5ff36a8e231d02cf23d90519e134ac108b0ef591d0bce16ed023` |
+| sandbox.proto | `533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3` |
+| orders.proto | `ed04bbffc26a018eca86106c40e7ecda4d20eb5e5f66ededcce95a46dadbb2b8` |
+
+The [bulk cancellation request](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-orders)
+requires `accountId` and `idempotencyKey` (UID, up to 36 characters). It accepts
+`instrumentIds` and `orderId` arrays (up to 10 each), `direction` and `orderIdType`.
+The [shared response](https://developer.tbank.ru/invest/services/orders/methods)
+returns `orderRequestId` (`order_request_id` in the proto). The acknowledgement
+identifies the request. Each order still requires reconciliation.
+[#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478)
+owns the scope checks and dispatch. Native bulk cancellation remains disabled.
+
+## Routing and account boundaries
+
+Select the [sandbox host](https://developer.tbank.ru/invest/intro/developer/sandbox/url_difference)
+`https://sandbox-invest-public-api.tbank.ru/rest` before any I/O. Use JSON
+`POST /tinkoff.public.invest.api.contract.v1.<service>/<method>` on this host.
+The RPC column names provider capabilities under `SandboxService`. A shared
+route named below uses the same sandbox host. The existing
+[compatibility matrix](tinvest-compatibility.md) tracks the legacy routes.
+Test helpers do not establish public support. No live fallback is permitted.
+
+Follow [session settings](../docs/adr/0006-session-settings.md),
+[facade ownership](../docs/adr/0008-broker-facade.md) and
+[account discovery](../docs/adr/0011-account-discovery.md). Under
+[#481](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/481), an omitted
+token resolves only from `TKS_SANDBOX_TOKEN` in sandbox and only from
+`TKS_API_TOKEN` in live mode. An explicit valid value wins for that invocation.
+Both modes keep one public operation and argument set for shared capabilities.
+
+The following targets describe planned work on `TInvest` and the CLI in
+[#479](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/479).
+
+- `GetAccounts() -> AccountDirectory` and `--accounts` return scoped entries
+  without selecting a default. Only a complete, current directory may authorize selection.
+- `OpenSandboxAccount(name: str | None = None) -> AccountRef` and
+  `--open-account [--account-name NAME]` work with zero accounts. Verify the
+  returned `account_id` against a fresh directory. Names never authorize writes.
+- `SandboxPayIn(*, accountId: str, amount: Decimal)` and
+  `--account-id ID --pay-in AMOUNT` return the reported balance as exact money
+  with currency. Enforce [the RUB cap](https://developer.tbank.ru/invest/intro/developer/sandbox)
+  per request. A later intentional deposit credits the same account again.
+- `CloseSandboxAccount(*, accountId: str)` and
+  `--account-id ID --close-account --confirm-close` confirm the selected ID
+  is no longer open after a successful empty response. Invalidate affected state.
+
+All three mutations require explicit sandbox mode. Funding and closure require
+a caller-supplied ID and a fresh check of provider, environment, open state and
+write access. A configured or inferred ID cannot grant permission. Reject invalid
+input, missing credentials and unavailable capabilities locally. Reject access or
+identity conflicts before writing. Distinguish broker rejection from an unknown
+outcome after dispatch. Reconcile the latter by reading state, never by replaying
+a mutation. The CLI reports failures on stderr with a nonzero exit and no secrets.
+Standard CI uses synthetic fixtures only.
+
+## Capability matrix
+
+`Planned` means the row has an owner but no completed 2.x public binding on this
+baseline. `Shared` means the user-facing behavior must reuse the normal account,
+portfolio, history or order contract. `Adapter` identifies an existing 2.x read.
+`Blocked` forbids dispatch. Only read-only rows are safe to retry, subject to the
+normal bounded transport policy. A lost mutation reply is unresolved, not success.
+
+| RPC | Schema | Public Python / CLI coverage | Permission | Request → response | Effect / retry | Owner / offline test |
+| --- | --- | --- | --- | --- | --- | --- |
+| `OpenSandboxAccount` | `OpenSandboxAccountRequest` → `OpenSandboxAccountResponse` | Planned `TInvest.OpenSandboxAccount`, `--open-account --account-name` | Sandbox token, no bound account | optional `name` → `accountId` | Creates account, never replay | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
+| `GetSandboxAccounts` | `GetAccountsRequest` → `GetAccountsResponse` | Planned shared `TInvest.GetAccounts`, existing `--accounts` via `UsersService/GetAccounts` | Sandbox token, no bound account | account status filter → `accounts[]` | Read-only, bounded retry | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
+| `CloseSandboxAccount` | `CloseSandboxAccountRequest` → `CloseSandboxAccountResponse` | Planned `TInvest.CloseSandboxAccount`, `--close-account --confirm-close` | Explicit verified sandbox ID | `accountId` → empty response | Closes selected account, never replay | [#476](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/476) / `test_sandbox_close.py` |
+| `PostSandboxOrder` | `PostOrderRequest` → `PostOrderResponse` | Shared `Trade` / `Order`, `--trade` / `--order` via `OrdersService/PostOrder` | Bound sandbox account with trade access | instrument, lots, side, type, idempotency key, optional price → receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
+| `PostSandboxOrderAsync` | `PostOrderAsyncRequest` → `PostOrderAsyncResponse` | Planned shared async submission, no current CLI | Bound sandbox account with trade access | order fields and idempotency key → accepted async receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
+| `ReplaceSandboxOrder` | `ReplaceOrderRequest` → `PostOrderResponse` | Planned native replacement, no current CLI | Explicit bound account and original order | account/order IDs, new idempotency key, lots and price → replacement receipt | Replaces order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
+| `GetSandboxOrders` | `GetOrdersRequest` → `GetOrdersResponse` | Shared `RequestPendingOrders`, `--overview-orders` via `OrdersService/GetOrders` | Bound sandbox account | `accountId` plus optional filters → `orders[]` | Read-only, bounded retry | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
+| `CancelSandboxOrder` | `CancelOrderRequest` → `CancelOrderResponse` | Shared `CloseOrders`, `--cancel-order` via `OrdersService/CancelOrder` | Explicit bound account and order ID | account/order IDs → cancellation time | Cancels one order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
+| `GetSandboxOrderState` | `GetOrderStateRequest` → `OrderState` | Shared `ReconcileOrder` via `OrdersService/GetOrderState`, no dedicated CLI | Bound sandbox account | account/order ID and ID type → order state and fills | Read-only reconciliation, bounded retry | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
+| `GetSandboxOrderPrice` | `GetOrderPriceRequest` → `GetOrderPriceResponse` | Planned shared preview from [#461](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/461), no CLI binding | Bound sandbox account | account, instrument, side, lots and price → provisional totals and fees | Read-only estimate, bounded retry | [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) / `test_sandbox_reads.py` |
+| `GetSandboxPositions` | `PositionsRequest` → `PositionsResponse` | Shared `RequestPositions`, `--overview` via `OperationsService/GetPositions` | Bound sandbox account | `accountId` → money, securities, futures and options | Read-only, bounded retry | [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) / `test_sandbox_reads.py` |
+| `GetSandboxOperations` | `OperationsRequest` → `OperationsResponse` | Shared `Deals`, `--deals` via `OperationsService/GetOperations` (deprecated) | Bound sandbox account | account, interval, state and instrument filter → `operations[]` | Read-only, bounded retry | [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) / `test_sandbox_reads.py` |
+| `GetSandboxOperationsByCursor` | `GetOperationsByCursorRequest` → `GetOperationsByCursorResponse` | Planned shared cursor history, no current CLI | Bound sandbox account | account, interval, cursor, limit and filters → items, cursor, `hasNext` | Read-only page, bounded retry with overlap checks | [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) / `test_sandbox_reads.py` |
+| `GetSandboxPortfolio` | `PortfolioRequest` → `PortfolioResponse` | Adapter `TInvest.ReadPortfolio` via `SandboxService/GetSandboxPortfolio`, legacy `--overview` uses `OperationsService/GetPortfolio` | Verified bound sandbox account | account and optional currency → portfolio totals and positions | Read-only, bounded retry | [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) / `test_tinvest_facade.py` |
+| `SandboxPayIn` | `SandboxPayInRequest` → `SandboxPayInResponse` | Planned `TInvest.SandboxPayIn`, `--pay-in` | Explicit verified sandbox ID | `accountId`, positive RUB `MoneyValue` ≤ 30,000,000 → broker balance | Credits virtual funds, never replay | [#475](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/475) / `test_sandbox_pay_in.py` |
+| `GetSandboxWithdrawLimits` | `WithdrawLimitsRequest` → `WithdrawLimitsResponse` | Shared `RequestLimits`, `--limits` via `OperationsService/GetWithdrawLimits` | Bound sandbox account | `accountId` → available and blocked money | Read-only, bounded retry | [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) / `test_sandbox_reads.py` |
+| `GetSandboxMaxLots` | `GetMaxLotsRequest` → `GetMaxLotsResponse` | Planned shared max-lots estimate, no current CLI | Bound sandbox account | account, instrument and price → buy/sell limits | Read-only estimate, bounded retry | [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) / `test_sandbox_reads.py` |
+| `PostSandboxStopOrder` | `PostStopOrderRequest` → `PostStopOrderResponse` | Shared `Order`, `--buy-stop` / `--sell-stop` via `StopOrdersService/PostStopOrder` | Bound sandbox account with trade access | instrument, lots, side, prices, type, expiry and idempotency key → stop ID | Places stop, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_stops.py` |
+| `GetSandboxStopOrders` | `GetStopOrdersRequest` → `GetStopOrdersResponse` | Shared `RequestStopOrders`, `--overview-orders` via `StopOrdersService/GetStopOrders` | Bound sandbox account | `accountId` plus status filter → `stopOrders[]` | Read-only, bounded retry | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_stops.py` |
+| `CancelSandboxStopOrder` | `CancelStopOrderRequest` → `CancelStopOrderResponse` | Shared `CloseOrders`, `--cancel-order` via `StopOrdersService/CancelStopOrder` | Explicit bound account and stop ID | account/stop IDs → cancellation time | Cancels one stop, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_stops.py` |
+| `CancelSandboxOrders` | `CancelOrdersRequest` → `CancelOrdersResponse` | Blocked, no native Python or CLI claim and no client-side emulation | Explicit bound account with trade access | Account, key and filters → `orderRequestId` | Dispatch blocked | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `check_sandbox_proto.py` |
+
+## Schema guard
+
+Verify the JAR digest above, then extract the original LF files
+`sandbox.proto`, `common.proto`, `operations.proto`, `orders.proto`,
+`stoporders.proto`, `users.proto` and `google/api/field_behavior.proto`.
+Supply the standard Google protobuf imports in the same root.
+Run `python -m tests.check_sandbox_proto /path/to/contracts` from the checkout.
+Pass `--protoc /path/to/protoc` to select the compiler (tested with libprotoc 35.1).
+The optional check verifies seven extracted file hashes, 21 service signatures,
+six lifecycle and two bulk message round trips, and four malformed controls.
+A changed snapshot requires review. This adds no CI dependency.
+
+[`sandbox_contract.py`](../tksbrokerapi/connectors/tinvest/sandbox_contract.py)
+records provider signatures without opening a transport. Tests reject additions,
+removals and type changes. The lifecycle validator distinguishes missing fields
+from zero and rejects malformed money, foreign account IDs, non-RUB or excessive
+funding and bulk cancellation. The owning connectors validate shared operations.
+
+No automated check in this file is independent functional acceptance. Sandbox
+mutation remains restricted to a separately authorized owner run under #183.

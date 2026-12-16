@@ -16,7 +16,7 @@ from tksbrokerapi.account_discovery import (
     ResolveAccount,
 )
 from tksbrokerapi.client import BrokerClient
-from tksbrokerapi.configuration import _TInvestHeaders
+from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken
 from tksbrokerapi.connectors.contract import (
     READ_PORTFOLIO,
     AccountRef,
@@ -30,6 +30,7 @@ from tksbrokerapi.connectors.contract import (
 )
 from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE, DecodeAccounts
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
+from tksbrokerapi.connectors.tinvest.preview import PreparePreviewRequest
 from tksbrokerapi.cost_evidence import (
     PREVIEW_ORDER_COST,
     OrderPricePreview,
@@ -107,23 +108,26 @@ class _PortfolioAccess:
     A failed selection is final for this context, even if the caller retries.
     """
 
-    def __init__(self, environment: Environment, account_id: str | None, token: str) -> None:
+    def __init__(self, environment: Environment, account_id: str | None, token: _TInvestToken) -> None:
         """Fix the environment before any account or credential is inspected."""
 
         self._environment = environment
         self._endpoint = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
         self._account_id = account_id
-        self._token: str | None = token
+        self._token: _TInvestToken | None = token
         self._headers: dict[str, str] = {}
         self._transport: _PortfolioTransport | None = None
         self._session: ConnectorSession | None = None
         self.selection: AccountSelection | None = None
 
     def Prepare(self) -> Self:
-        """Validate the explicit credential locally without opening files or HTTP."""
+        """Validate the selected credential locally without opening files or HTTP."""
+
+        if self._token is None:
+            raise RuntimeError("The T-Invest credential was already consumed")
 
         try:
-            self._headers = _TInvestHeaders(self._token)
+            self._headers = self._token()
 
         finally:
             self._token = None
@@ -234,30 +238,31 @@ class TInvest:
     __slots__ = ("_access", "_client")
 
     def __init__(
-        self, *, token: str, sandbox: bool, accountId: str | None = None, environ: Mapping[str, str] | None = None,
+        self, *, token: str | None = None, sandbox: bool, accountId: str | None = None,
+        environ: Mapping[str, str] | None = None,
     ) -> None:
         """Prefer accountId, then TKS_ACCOUNT_ID in an explicitly supplied mapping.
 
-        Omit both to select the only accessible open account. The facade never
-        consults process globals, prompts or substitutes another configured ID.
+        Omit both to select the only accessible open account. Without an explicit
+        token, read TKS_SANDBOX_TOKEN for sandbox or TKS_API_TOKEN for live from
+        the supplied mapping. Only a missing mapping enables process token lookup.
+        An ambient process account ID never affects this facade.
         """
 
         if type(sandbox) is not bool:
             raise TypeError("sandbox must be a boolean")
 
         environment = Environment.SANDBOX if sandbox else Environment.LIVE
-        if accountId is None and environ is not None and "TKS_ACCOUNT_ID" in environ:
-            accountId = environ["TKS_ACCOUNT_ID"]
 
-            if accountId is None:
-                raise ValueError("Configured account ID must be non-empty")
+        if accountId is None and environ is not None:
+            accountId = _ConfiguredAccountId(environ)
 
         if accountId is not None and (
             type(accountId) is not str or not accountId or accountId != accountId.strip() or not accountId.isprintable()
         ):
             raise ValueError("T-Invest account ID must be non-empty and unpadded")
 
-        self._access = _PortfolioAccess(environment, accountId, token)
+        self._access = _PortfolioAccess(environment, accountId, _TInvestToken(sandbox, token, environ))
         self._client = BrokerClient(self._access.Prepare)
 
     @property
@@ -267,7 +272,7 @@ class TInvest:
         return self._access.selection
 
     def __enter__(self) -> Self:
-        """Validate the explicit credential and defer discovery to the first read."""
+        """Validate the selected credential and defer discovery to the first read."""
 
         self._client.__enter__()
 
@@ -293,10 +298,7 @@ class TInvest:
     def PreviewOrderCost(self, request: PreviewRequest) -> OrderPricePreview:
         """Read a provisional limit-order cost for either side. Never place an order."""
 
-        if type(request) is not PreviewRequest:
-            raise TypeError("expected an order preview request")
-
-        PreviewRequest.__post_init__(request)
+        request = PreparePreviewRequest(request)
         value = self._client.Invoke(PREVIEW_ORDER_COST, request)
 
         if type(value) is not OrderPricePreview:
