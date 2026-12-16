@@ -12,17 +12,47 @@ from html.parser import HTMLParser
 from pathlib import Path
 from shutil import copyfile, copytree
 from tempfile import TemporaryDirectory
+from types import ModuleType
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
-if __package__:
-    from .CheckPackageDocs import ParseMarkdownNavigation
+if TYPE_CHECKING or __package__:
+    from .CheckPackageDocs import (
+        ARCHITECTURE,
+        CheckArchitecture,
+        ParseMarkdownNavigation,
+    )
+
 else:
-    from CheckPackageDocs import ParseMarkdownNavigation
+    from CheckPackageDocs import (
+        ARCHITECTURE,
+        CheckArchitecture,
+        ParseMarkdownNavigation,
+    )
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "tksbrokerapi"
 DOCS = ROOT / "docs"
 OUTPUT = ROOT / ".artifacts" / "api-reference"
+
+
+def _GenericClasses(scope: ModuleType | type) -> Iterator[type]:
+    """Find declared generic classes, including nested classes but excluding imports and aliases."""
+
+    if isinstance(scope, ModuleType):
+        module, prefix = scope.__name__, ""
+
+    else:
+        module, prefix = scope.__module__, scope.__qualname__ + "."
+
+    for name, owner in vars(scope).items():
+        if not isinstance(owner, type) or owner.__module__ != module or owner.__qualname__ != prefix + name:
+            continue
+
+        if owner.__type_params__:
+            yield owner
+
+        yield from _GenericClasses(owner)
 
 
 def _BindTypeParameters(stack: ExitStack, *owners: type) -> None:
@@ -32,7 +62,7 @@ def _BindTypeParameters(stack: ExitStack, *owners: type) -> None:
         for parameter in owner.__type_params__:
             name = parameter.__name__
 
-            if hasattr(owner, name):
+            if name in vars(owner):
                 raise ValueError(f"Cannot shadow {owner.__qualname__}.{name} in the API reference")
 
             setattr(owner, name, parameter)
@@ -60,16 +90,15 @@ def Main() -> None:
         reference = log_dir / "docs"
 
         try:
-            from tksbrokerapi.client import BrokerClient
-            from tksbrokerapi.connectors.tinvest.mapping import InstrumentCatalogue
-            from tksbrokerapi.domain.market import MarketReads
+            specs = (PACKAGE, r"!tksbrokerapi\._version$")
 
             # pdoc 16 evaluates annotations from __init__ and forward references in the class dictionary.
-            _BindTypeParameters(stack, BrokerClient, InstrumentCatalogue, MarketReads)
+            for name in pdoc.extract.walk_specs(specs):
+                _BindTypeParameters(stack, *_GenericClasses(pdoc.extract.load_module(name)))
 
             for language, destination in (("en", reference), ("ru", reference / "ru")):
                 pdoc.render.env.globals["reference_language"] = language
-                pdoc.pdoc(PACKAGE, r"!tksbrokerapi\._version$", output_directory=destination)
+                pdoc.pdoc(*specs, output_directory=destination)
                 _NormalizePages(destination, language, log_dir)
 
             _CopyGuides(reference)
@@ -198,7 +227,7 @@ def _Symbols(node: ast.AST, prefix: str = "", *, nested: bool = False) -> Iterat
 def _CheckCoverage(reference: Path) -> None:
     """Require public definitions in both editions and measure omitted implementation details."""
 
-    groups = {key: set() for key in ("public", "private", "dunder", "nested")}
+    groups: dict[str, set[str]] = {key: set() for key in ("public", "private", "dunder", "nested")}
     covered = set()
     undocumented = []
 
@@ -268,14 +297,19 @@ def _CheckNavigation(reference: Path) -> None:
         if re.findall(r' id="([^"]+)"', english) != re.findall(r' id="([^"]+)"', translation):
             raise ValueError(f"Different API anchors for {page}")
 
+    graphic = reference / ARCHITECTURE
+
     for directory in (reference, russian):
-        landing = (directory / "tksbrokerapi.html").read_text(encoding="utf-8")
+        page_path = directory / "tksbrokerapi.html"
+        landing = page_path.read_text(encoding="utf-8")
+        navigation = _PageLinks(page_path.relative_to(reference))
+        navigation.feed(landing)
+        navigation.close()
         docs = reference / "docs"
         guide = docs / directory.relative_to(reference) / "migration.md"
         guide_text = guide.read_text(encoding="utf-8")
         guide_links, guide_images = ParseMarkdownNavigation(guide_text)
         notes = (docs / "ru" if directory == russian else reference) / "CHANGELOG.md"
-        graphic = docs / "media" / "TKSBrokerAPI-architecture.svg"
         manual = docs / "1.x" / ("README_RU.md" if directory == russian else "README.md")
         decisions = docs / "adr" / "README.md"
         api = (directory / "tksbrokerapi.html").relative_to(guide.parent, walk_up=True).as_posix()
@@ -286,8 +320,11 @@ def _CheckNavigation(reference: Path) -> None:
         for target in (notes, graphic, guide, manual):
             link = target.relative_to(directory, walk_up=True).as_posix()
 
-            if not target.is_file() or f'href="{link}"' not in landing:
+            if not target.is_file() or link not in navigation.hyperlinks:
                 raise ValueError(f"Missing {link} in the API reference for {guide}")
+
+        if graphic.relative_to(directory, walk_up=True).as_posix() not in navigation.images:
+            raise ValueError(f"Missing {graphic.name} image in {navigation.path}")
 
         engineering = landing.partition('<section class="engineering-reference">')[2].partition("</section>")[0]
         decision_link = decisions.relative_to(directory, walk_up=True).as_posix()
@@ -298,6 +335,8 @@ def _CheckNavigation(reference: Path) -> None:
         for target, targets in ((notes, guide_links), (graphic, {src for _, src in guide_images})):
             if target.relative_to(guide.parent, walk_up=True).as_posix() not in targets:
                 raise ValueError(f"Missing {target.name} in {guide}")
+
+    CheckArchitecture(graphic.read_bytes())
 
 
 class _PageLinks(HTMLParser):
@@ -310,6 +349,8 @@ class _PageLinks(HTMLParser):
         self.path = path
         self.anchors: set[str] = set()
         self.links: set[str] = set()
+        self.hyperlinks: set[str] = set()
+        self.images: set[str] = set()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Include image and stylesheet paths as well as documentation links."""
@@ -324,9 +365,15 @@ class _PageLinks(HTMLParser):
             elif name in ("src", "href") and value:
                 self.links.add(value)
 
+                if tag == "a" and name == "href":
+                    self.hyperlinks.add(value)
+
+                elif tag == "img" and name == "src":
+                    self.images.add(value)
+
 
 def _CheckLinks(reference: Path) -> None:
-    """Check local HTML fragments and the files linked by API pages and Markdown guides."""
+    """Check local files, HTML anchors and Markdown sections linked by both editions."""
 
     anchors = {}
     links = {}
@@ -339,7 +386,8 @@ def _CheckLinks(reference: Path) -> None:
         links[path] = page.links
 
     for path in reference.rglob("*.md"):
-        guide_links, guide_images = ParseMarkdownNavigation(path.read_text(encoding="utf-8"))
+        anchors[path] = set()
+        guide_links, guide_images = ParseMarkdownNavigation(path.read_text(encoding="utf-8"), headings=anchors[path])
         links[path] = guide_links | {src for _, src in guide_images}
 
     for path, urls in sorted(links.items()):
@@ -357,6 +405,9 @@ def _CheckLinks(reference: Path) -> None:
 
             if target.suffix == ".html" and fragment and fragment not in anchors.get(target, set()):
                 raise ValueError(f"Unknown API anchor in {path.relative_to(reference)}: {url}")
+
+            if target.suffix == ".md" and fragment and fragment.lower() not in anchors.get(target, set()):
+                raise ValueError(f"Unknown Markdown section in {path.relative_to(reference)}: {url}")
 
 
 if __name__ == "__main__":

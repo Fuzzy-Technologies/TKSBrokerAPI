@@ -1,0 +1,72 @@
+name: Connector sandbox integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Reviewed full SHA at the tip of develop
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  request-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require a fresh reviewed develop revision
+        shell: bash
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        run: |
+          [[ "$GITHUB_REPOSITORY" == Fuzzy-Technologies/TKSBrokerAPI &&
+             "$GITHUB_REF" == refs/heads/develop &&
+             "$GITHUB_RUN_ATTEMPT" == 1 &&
+             "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ &&
+             "$REVIEWED_SHA" == "$GITHUB_SHA" ]]
+
+  portfolio:
+    needs: request-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    environment: sandbox-integration
+    concurrency:
+      group: connector-sandbox-integration
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.reviewed_sha }}
+          persist-credentials: false
+      - name: Verify the immutable checkout
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        run: test "$(git rev-parse HEAD)" = "$REVIEWED_SHA"
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - name: Install the selected connector candidate
+        run: |
+          python -m pip install . pytest==9.2.0
+          python -m pip check
+      - name: Exercise the read-only sandbox portfolio contract
+        shell: bash
+        env:
+          TKS_CONNECTOR_PROVIDER: t-invest
+          TKS_CONNECTOR_ENVIRONMENT: sandbox
+          TKS_CONNECTOR_PROFILE: portfolio-v1
+          TKS_SANDBOX_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+          TKS_SANDBOX_ACCOUNT_ID: ${{ secrets.TKS_SANDBOX_ACCOUNT_ID }}
+        run: |
+          output=$(mktemp "$RUNNER_TEMP/connector-sandbox.XXXXXX")
+          trap 'rm -f -- "$output"' EXIT
+          if python -I "$GITHUB_WORKSPACE/.github/scripts/connector_sandbox.py" \
+              > "$output" 2>/dev/null &&
+             cmp --silent "$output" <(printf 'PASS_CONNECTOR_SANDBOX\n'); then
+            echo PASS_CONNECTOR_SANDBOX
+          else
+            echo FAIL_CONNECTOR_SANDBOX
+            exit 1
+          fi

@@ -3,23 +3,26 @@
 Reviewed 2026-12-16 for [issue #473](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/473).
 The [provider service index](https://developer.tbank.ru/invest/api/sandbox-service)
 and [request and response reference](https://developer.tbank.ru/invest/intro/developer/sandbox/methods)
-list 21 methods. The archived 1.43
-[`sandbox.proto` at `3eaf23a`](https://github.com/RussianInvestments/investAPI/blob/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts/sandbox.proto),
-Git blob `06c19fda435ecacd5bca4c56615df529e4a78a49`, SHA-256
-`361cb39aae58cc2e7d5349f39b9ff57a1151d71b9c3b9cbf344f17b058deb404`,
-declares 20. The [release page](https://developer.tbank.ru/invest/release/latest)
-showed 1.55 at review. The archive alone cannot establish the latest v1 schema.
+list 21 methods. [Release 1.55](https://developer.tbank.ru/invest/release/latest)
+adds bulk cancellation to the sandbox. The [1.55 provider artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
+(`ru.tinkoff.piapi:java-sdk-grpc-contract:1.55`, published 2026-12-09)
+confirms all 21 signatures. The [older 1.43 archive](https://github.com/RussianInvestments/investAPI/blob/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts/sandbox.proto)
+covers only 20. The package uses the v1 service name in both releases.
+
+| File | SHA-256 |
+| --- | --- |
+| java-sdk-grpc-contract-1.55.jar | `f214a76af55d5ff36a8e231d02cf23d90519e134ac108b0ef591d0bce16ed023` |
+| sandbox.proto | `533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3` |
+| orders.proto | `ed04bbffc26a018eca86106c40e7ecda4d20eb5e5f66ededcce95a46dadbb2b8` |
 
 The [bulk cancellation request](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-orders)
-requires `accountId` and `idempotencyKey` (UID, up to 36 characters). It lists
-`instrumentIds` and `orderId` filters (up to 10 each), `direction` and `orderIdType`.
+requires `accountId` and `idempotencyKey` (UID, up to 36 characters). It accepts
+`instrumentIds` and `orderId` arrays (up to 10 each), `direction` and `orderIdType`.
 The [shared response](https://developer.tbank.ru/invest/services/orders/methods)
-identifies the request via `order_request_id`. An acknowledgement does not prove
-that each order was cancelled. [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478)
-must pin and verify the current provider definition in both directions before
-enabling native bulk dispatch. Neither a cancellation loop nor the cancel-and-repost
-sequence in [#462](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/462)
-proves native bulk or replacement support.
+returns `orderRequestId` (`order_request_id` in the proto). The acknowledgement
+identifies the request. Each order still requires reconciliation.
+[#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478)
+owns the scope checks and dispatch. Native bulk cancellation remains disabled.
 
 ## Routing and account boundaries
 
@@ -95,26 +98,25 @@ normal bounded transport policy. A lost mutation reply is unresolved, not succes
 | `PostSandboxStopOrder` | `PostStopOrderRequest` → `PostStopOrderResponse` | Shared `Order`, `--buy-stop` / `--sell-stop` via `StopOrdersService/PostStopOrder` | Bound sandbox account with trade access | instrument, lots, side, prices, type, expiry and idempotency key → stop ID | Places stop, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_stops.py` |
 | `GetSandboxStopOrders` | `GetStopOrdersRequest` → `GetStopOrdersResponse` | Shared `RequestStopOrders`, `--overview-orders` via `StopOrdersService/GetStopOrders` | Bound sandbox account | `accountId` plus status filter → `stopOrders[]` | Read-only, bounded retry | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_stops.py` |
 | `CancelSandboxStopOrder` | `CancelStopOrderRequest` → `CancelStopOrderResponse` | Shared `CloseOrders`, `--cancel-order` via `StopOrdersService/CancelStopOrder` | Explicit bound account and stop ID | account/stop IDs → cancellation time | Cancels one stop, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_stops.py` |
-| `CancelSandboxOrders` | Portal-only `CancelOrdersRequest` → `CancelOrdersResponse`, absent from pinned schema | Blocked, no native Python or CLI claim and no client-side emulation | Explicit bound account with trade access, pending schema verification | account, key and filters → request acknowledgement (portal only) | Dispatch blocked | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / schema discrepancy test |
+| `CancelSandboxOrders` | `CancelOrdersRequest` → `CancelOrdersResponse` | Blocked, no native Python or CLI claim and no client-side emulation | Explicit bound account with trade access | Account, key and filters → `orderRequestId` | Dispatch blocked | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `check_sandbox_proto.py` |
 
 ## Schema guard
 
-For an independent check, use a local copy of the pinned provider contracts
-with original LF bytes and their Google imports under the same root. Run
-`python -m tests.check_sandbox_proto /path/to/contracts` from the checkout.
-Pass `--protoc /path/to/protoc` to select the compiler (tested with libprotoc 3.13).
-This checks the supplied service inventory, hashes of `sandbox.proto` and
-`common.proto`, six lifecycle message round trips and two malformed controls.
-A changed snapshot requires review. This optional check adds no CI dependency.
+Verify the JAR digest above, then extract the original LF files
+`sandbox.proto`, `common.proto`, `operations.proto`, `orders.proto`,
+`stoporders.proto`, `users.proto` and `google/api/field_behavior.proto`.
+Supply the standard Google protobuf imports in the same root.
+Run `python -m tests.check_sandbox_proto /path/to/contracts` from the checkout.
+Pass `--protoc /path/to/protoc` to select the compiler (tested with libprotoc 35.1).
+The optional check verifies seven extracted file hashes, 21 service signatures,
+six lifecycle and two bulk message round trips, and four malformed controls.
+A changed snapshot requires review. This adds no CI dependency.
 
-[`sandbox_contract.py`](../tksbrokerapi/connectors/tinvest/sandbox_contract.py) is
-an inert inventory, not a transport. Its tests parse the pinned provider service
-and fail on any unreviewed addition, removal or changed message type. The owned
-lifecycle validator distinguishes an absent field from zero, rejects malformed
-`MoneyValue`, foreign account IDs, non-RUB or excessive funding and the
-portal-only method before dispatch. Shared message validation remains with each
-normal connector operation; #477 and #478 must pin their imported schemas and
-synthetic wire fixtures before enabling those routes.
+[`sandbox_contract.py`](../tksbrokerapi/connectors/tinvest/sandbox_contract.py)
+records provider signatures without opening a transport. Tests reject additions,
+removals and type changes. The lifecycle validator distinguishes missing fields
+from zero and rejects malformed money, foreign account IDs, non-RUB or excessive
+funding and bulk cancellation. The owning connectors validate shared operations.
 
 No automated check in this file is independent functional acceptance. Sandbox
 mutation remains restricted to a separately authorized owner run under #183.
