@@ -27,6 +27,19 @@ For portable checks in each project test environment run `python -B -m pytest -q
 
 Try `"$root/plain/bin/python" -IB research/terminal/prototype.py repl` in a terminal for the line fallback. Type one exact key and Enter. Blank input never repeats a command. Refreshes are applied at the next input. For immediate keys, replace `plain` in the path and `repl` in the command with the same adapter name from the table. Raw key modes can process pasted text as multiple keys. No adapter can place an order.
 
+## Windows startup check
+
+The [initial Windows replay](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/435#issuecomment-7755189837) stopped both asynchronous adapters before their first frame. The Windows event loop creates a local socket pair for wakeups. The [standard-library runner](https://docs.python.org/3/library/asyncio-runner.html#runner-context-manager) now initializes this pair before the process installs its audit hook. The hook remains active during toolkit imports, rendering and shutdown. It rejects bind, connect, address resolution and sendto events even on loopback. This diagnostic covers those Python audit events only.
+
+On native Windows, use separate Python 3.14 and 3.15 environments with the common wheel installed. Run the portable tests above in the project test environments. In the matching adapter environments, run the following commands in an interactive console or ConPTY from the checkout root.
+
+```powershell
+python -IB research/terminal/prototype.py prompt
+python -IB research/terminal/prototype.py textual
+```
+
+For each run, verify the first portfolio frame, press `x` and `d`, then resize from 80×24 to 120×32 and back. The draft must remain `x`. Press `r` then `c` within 250 ms. After 350 ms press `b` and expect the blocked message with revision 0 still stale. Press `r` and wait for revision 1, then `q` for exit code 0. Record the interpreter, adapter version, terminal and any exception. A synthetic wakeup-pair check alone cannot establish a Windows result.
+
 ## What the prototypes exercise
 
 | Adapter | Distribution, license and Python metadata | Role and limits |

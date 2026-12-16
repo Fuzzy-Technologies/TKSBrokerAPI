@@ -114,3 +114,65 @@ def test_RefusePipedCommands() -> None:
     )
     assert result.returncode != 0 and result.stdout == "", "a pipe started a terminal session"
     assert "Use a terminal" in result.stderr, "failed after optional toolkit initialization"
+
+
+def _ProbeBootstrap(engine: str) -> None:
+    """Observe adapter imports in a disposable process because audit hooks persist."""
+
+    import asyncio
+    import runpy
+    import socket
+    from unittest.mock import patch
+
+    class AdapterImport(Exception):
+        """Stop at the real import boundary without needing a UI package."""
+
+    loops: list[asyncio.AbstractEventLoop] = []
+    package = {"prompt": "prompt_toolkit", "textual": "textual.app"}[engine]
+    original_pair = socket.socketpair
+
+    def SocketPair() -> tuple[socket.socket, socket.socket]:
+        """Emit the Windows bootstrap events even on a Unix-domain socket pair."""
+
+        sys.audit("socket.bind", None, ("127.0.0.1", 0))
+        sys.audit("socket.connect", None, ("127.0.0.1", 50000))
+
+        return original_pair()
+
+    def Observe(event: str, args: tuple[object, ...]) -> None:
+        """Check the guard before any optional toolkit code can execute."""
+
+        if event == "import" and args[0] == package:
+            loops.append(asyncio.get_running_loop())
+
+            for operation in ("bind", "connect", "getaddrinfo", "sendto"):
+                with pytest.raises(RuntimeError, match="offline prototype"):
+                    sys.audit(f"socket.{operation}", None, ("127.0.0.1", 0))
+
+            raise AdapterImport
+
+    sys.argv = ["prototype.py", engine]
+    sys.addaudithook(Observe)
+
+    with (
+        patch.object(socket, "socketpair", SocketPair),
+        patch.object(sys.stdin, "isatty", return_value=True),
+        patch.object(sys.stdout, "isatty", return_value=True),
+        pytest.raises(AdapterImport),
+    ):
+        runpy.run_path("research/terminal/prototype.py", run_name="__main__")
+
+    assert len(loops) == 1 and loops[0].is_closed(), "adapter failure leaked an event loop"
+
+
+@pytest.mark.parametrize("engine", ["prompt", "textual"])
+def test_OfflineLoopBootstrap(engine: str) -> None:
+    """Create the stdlib wakeup pair first and block networking during adapter imports."""
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import sys\nfrom research.terminal.test_prototype import _ProbeBootstrap\n_ProbeBootstrap(sys.argv[1])",
+         engine],
+        cwd=Path(__file__).parents[2], capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 0, f"{engine} startup or network guard failed: {result.stderr}"

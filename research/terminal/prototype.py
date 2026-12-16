@@ -188,7 +188,7 @@ def _Keys(session: Session) -> None:
         _Poll(session, lambda: str(term.inkey(timeout=POLL)), term.home + term.clear or _CLEAR)
 
 
-def _Prompt(session: Session) -> None:
+async def _Prompt(session: Session) -> None:
     """Use prompt_toolkit for input and invalidation, Rich for plain text layout."""
 
     from io import StringIO
@@ -232,10 +232,11 @@ def _Prompt(session: Session) -> None:
         layout=Layout(Window(FormattedTextControl(Render))), key_bindings=bindings,
         full_screen=True, refresh_interval=POLL, before_render=Refresh,
     )
-    app.run()
+
+    await app.run_async()
 
 
-def _Textual(session: Session) -> None:
+async def _Textual(session: Session) -> None:
     """Delegate key events, resizing, timers and repaint to Textual."""
 
     from textual.app import App, ComposeResult
@@ -282,7 +283,7 @@ def _Textual(session: Session) -> None:
                 session.Key(event.character or "", time.monotonic())
                 self._Draw()
 
-    Demo().run()
+    await Demo().run_async()
 
 
 def _Offline(event: str, _args: tuple[object, ...]) -> None:
@@ -292,11 +293,32 @@ def _Offline(event: str, _args: tuple[object, ...]) -> None:
         raise RuntimeError("offline prototype")
 
 
-if __name__ == "__main__":
-    adapters = {"plain": _Plain, "keys": _Keys, "prompt": _Prompt, "textual": _Textual, "repl": Repl}
+def Main() -> None:
+    """Start one terminal experiment in its own process with networking disabled."""
 
-    if len(sys.argv) != 2 or sys.argv[1] not in adapters or not (sys.stdin.isatty() and sys.stdout.isatty()):
+    sync = {"plain": _Plain, "keys": _Keys, "repl": Repl}
+    asynchronous = {"prompt": _Prompt, "textual": _Textual}
+
+    if len(sys.argv) != 2 or sys.argv[1] not in sync.keys() | asynchronous.keys() or not (
+        sys.stdin.isatty() and sys.stdout.isatty()
+    ):
         sys.exit("Use a terminal and select plain, keys, prompt, textual or repl")
 
-    sys.addaudithook(_Offline)
-    adapters[sys.argv[1]](Session())
+    engine = sys.argv[1]
+
+    if engine in asynchronous:
+        import asyncio
+
+        # On Windows the stdlib wakeup pair needs a local bind during loop creation.
+        # Enter the runner first, then guard even the optional toolkit imports.
+        with asyncio.Runner() as runner:
+            sys.addaudithook(_Offline)
+            runner.run(asynchronous[engine](Session()))
+
+    else:
+        sys.addaudithook(_Offline)
+        sync[engine](Session())
+
+
+if __name__ == "__main__":
+    Main()
