@@ -94,6 +94,7 @@ import re
 import json
 import traceback as tb
 import threading
+import unicodedata
 from copy import copy as _copy
 from datetime import UTC, datetime as _datetime
 from typing import cast
@@ -2943,25 +2944,19 @@ class TinkoffBrokerServer:
                 ])
 
             if details in ["full", "positions"]:
-                info.extend([
-                    "## 📈 Open positions\n\n",
-                    "| Ticker [FIGI]               | Volume (blocked)                | Lots     | Curr. price  | Avg. price   | Current volume cost | Profit (%)                   |\n",
-                    "|-----------------------------|---------------------------------|----------|--------------|--------------|---------------------|------------------------------|\n",
-                ])
+                def _CellWidth(value: str) -> int:
+                    """Count display columns for the raw Markdown, including double-width group icons."""
 
-                def _SplitStr(CostRUB: float = 0, typeStr: str = "", noTradeStr: str = "") -> list:
-                    """Start an asset class section with its RUB subtotal or a message for an empty position list."""
+                    if value.isascii():
+                        return len(value)
 
-                    return [
-                        "|                             |                                 |          |              |              |                     |                              |\n",
-                        "| {:<26} |                                 |          |              |              | {:>19} |                              |\n".format(
-                            noTradeStr if noTradeStr else typeStr,
-                            "" if noTradeStr else "**{:.2f} RUB**".format(CostRUB),
-                        ),
-                    ]
+                    return sum(
+                        2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+                        for char in value if not unicodedata.combining(char)
+                    )
 
-                def _InfoStr(data: dict, isCurr: bool = False) -> str:
-                    """Format a position row with held and blocked quantities, prices, value and profit."""
+                def _PositionCells(data: dict, isCurr: bool = False) -> tuple[str, ...]:
+                    """Format a holding before sizing the columns shared by the entire table."""
 
                     profit_text = "n/a"
 
@@ -2974,8 +2969,8 @@ class TinkoffBrokerServer:
                     blocked = data["blocked"]
                     blocked_text = f"{blocked:.2f}" if blocked is not None else "n/a"
 
-                    return "| {:<27} | {:>31} | {:<8} | {:>12} | {:>12} | {:>19} | {:<28} |\n".format(
-                        "{} [{}]".format(data["ticker"], data["figi"]),
+                    return (
+                        f"{data['ticker']} [{data['figi']}]",
                         "{:.2f} ({}) {}".format(
                             data["volume"],
                             blocked_text,
@@ -2991,56 +2986,47 @@ class TinkoffBrokerServer:
                         profit_text,
                     )
 
-                # --- Show currencies section:
-                if view["stat"]["Currencies"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["allCurrenciesCostRUB"], typeStr="💵 **Currencies:**"))
-                    for item in view["stat"]["Currencies"]:
-                        info.append(_InfoStr(item, isCurr=True))
+                headers = ("Ticker [FIGI]", "Volume (blocked)", "Lots", "Curr. price", "Avg. price", "Current volume cost", "Profit (%)")
+                rows: list[tuple[str, ...]] = [headers]
 
-                else:
-                    info.extend(_SplitStr(noTradeStr="💵 **Currencies:** no trades"))
+                for section, title, subtotal in (
+                    ("Currencies", "💵 **Currencies:**", "allCurrenciesCostRUB"),
+                    ("Shares", "📃 **Shares:**", "sharesCostRUB"),
+                    ("Bonds", "🧾 **Bonds:**", "bondsCostRUB"),
+                    ("Etfs", "🏦 **Etfs:**", "etfsCostRUB"),
+                    ("Futures", "⏳ **Futures:**", "futuresCostRUB"),
+                ):
+                    holdings = view["stat"][section]
+                    total = f"**{view['stat'][subtotal]:.2f} RUB**" if holdings else ""
+                    rows.append(("",) * len(headers))
+                    rows.append((title if holdings else f"{title} no trades", "", "", "", "", total, ""))
 
-                # --- Show shares section:
-                if view["stat"]["Shares"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["sharesCostRUB"], typeStr="📃 **Shares:**"))
-
-                    for item in view["stat"]["Shares"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="📃 **Shares:** no trades"))
-
-                # --- Show bonds section:
-                if view["stat"]["Bonds"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["bondsCostRUB"], typeStr="🧾 **Bonds:**"))
-
-                    for item in view["stat"]["Bonds"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="🧾 **Bonds:** no trades"))
-
-                # --- Show etfs section:
-                if view["stat"]["Etfs"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["etfsCostRUB"], typeStr="🏦 **Etfs:**"))
-
-                    for item in view["stat"]["Etfs"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="🏦 **Etfs:** no trades"))
-
-                # --- Show futures section:
-                if view["stat"]["Futures"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["futuresCostRUB"], typeStr="⏳ **Futures:**"))
-
-                    for item in view["stat"]["Futures"]:
-                        if item["percentProfit"] is not None:
+                    for item in holdings:
+                        if section == "Futures" and item["percentProfit"] is not None:
                             item["percentProfit"] /= 10  # little hack for futures profit calculation
-                        info.append(_InfoStr(item))
 
-                else:
-                    info.extend(_SplitStr(noTradeStr="⏳ **Futures:** no trades"))
+                        rows.append(_PositionCells(item, isCurr=section == "Currencies"))
+
+                # Keep the original layout for short values and expand only overflowing columns.
+                widths = [27, 31, 8, 12, 12, 19, 28]
+
+                for row in rows:
+                    for index, cell in enumerate(row):
+                        widths[index] = max(widths[index], _CellWidth(cell))
+
+                info.append("## 📈 Open positions\n\n")
+
+                for number, row in enumerate(rows):
+                    cells = []
+
+                    for index, cell in enumerate(row):
+                        padding = " " * (widths[index] - _CellWidth(cell))
+                        cells.append(padding + cell if number and index in (1, 3, 4, 5) else cell + padding)
+
+                    info.append("| " + " | ".join(cells) + " |\n")
+
+                    if number == 0:
+                        info.append("|" + "|".join("-" * (width + 2) for width in widths) + "|\n")
 
             if details in ["full", "orders"]:
                 # --- Show pending limit orders section:
