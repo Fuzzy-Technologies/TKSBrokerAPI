@@ -66,7 +66,10 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
 
 @pytest.mark.parametrize(("args", "receipt", "success"), [
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
-    (["--buy", "1"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
+    (["--buy", "1"], {
+        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+        "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+    }, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
     (["--buy-limit", "1", "128"], {"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
@@ -115,7 +118,10 @@ def test_PartialFillAndRejectedProtection(sandbox_cli):
 
     run, submitted, responses = sandbox_cli
     responses.extend([
-        {"orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
+        {
+            "orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1",
+            "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+        },
         {"code": 3, "message": "declined"},
     ])
     assert run("--buy", "3", "105", "95") == 64, "The CLI hid incomplete protection"
@@ -195,12 +201,15 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
         calls.append((method, request))
 
         if method == "PostStopOrder":
-            return {"stopOrderId": "stop"}
+            return {"stopOrderId": f"stop-{request['orderId']}"}
 
         if method in ("CancelOrder", "CancelStopOrder"):
             return {"time": "2026-01-01T10:00:00Z"}
 
-        return {"orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+        return {
+            "orderId": f"market-{request['orderId']}", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
+            "stages": [{"tradeId": f"trade-{len(calls)}", "quantity": "1"}],
+        }
 
     monkeypatch.setattr(client, "SendAPIRequest", Send)
     stats = {key: [] for key in broker.TKS_INSTRUMENTS}
@@ -398,7 +407,10 @@ def test_CliMarketLots(sandbox_cli, args, size):
     """Only omitted sizes may default to one lot."""
 
     run, submitted, responses = sandbox_cli
-    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    responses.append({
+        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+        "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
+    })
     assert run(*args, *size) == 0
     assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
 
@@ -443,7 +455,7 @@ def test_CloseActionsKeepModifiers(monkeypatch, args, method, positional, keywor
     ({"executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, 64),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"}, 64),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 0),
-    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, 0),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, 70),
     ({"stopOrderId": "wrong"}, 64), ({"code": 3}, 64), ({}, 64),
 ])
 def test_DispatchResult(sandbox_cli, receipt, expected):

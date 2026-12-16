@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from decimal import Decimal
+from enum import Enum, auto
 from math import isfinite
 from threading import Event, Lock
 from time import monotonic, sleep
@@ -180,6 +181,33 @@ def _ExecutionIds(executions: object, filled_lots: int) -> set[str] | None:
     return identities if total == filled_lots else None
 
 
+class _FillBreakdown(Enum):
+    """Evidence for the individual matches behind a confirmed aggregate fill."""
+
+    MISSING = auto()
+    INVALID = auto()
+    COMPLETE = auto()
+
+
+def _ClassifyExecutions(
+    executions: object, filled_lots: int, *, order_id: str | None, request_ids: set[str],
+) -> tuple[_FillBreakdown, set[str]]:
+    """Separate absent matches from malformed rows and conflicting identities."""
+
+    if order_id is not None and type(order_id) is not str:
+        return _FillBreakdown.INVALID, set()
+
+    if executions is None:
+        return _FillBreakdown.MISSING, set()
+
+    ids = _ExecutionIds(executions, filled_lots)
+
+    if ids is None or order_id in ids or not ids.isdisjoint(request_ids):
+        return _FillBreakdown.INVALID, set()
+
+    return _FillBreakdown.COMPLETE, ids
+
+
 class BuyingPowerGate:
     """Share one account's invalidation, bounded reads and exclusive dispatch decision."""
 
@@ -226,6 +254,7 @@ class BuyingPowerGate:
         self._writing = False
         self._dispatch_time: datetime | None = None
         self._halted = False
+        self._unreconciled_fill = False
         self._requests: set[str] = set()
         self._executions: set[str] = set()
 
@@ -311,26 +340,38 @@ class BuyingPowerGate:
         Late fee evidence alone can be retried through Refresh in this session.
         """
 
-        ids = _ExecutionIds(executions, filled_lots) if self._require_funding else None
+        generation, _ = self._RecordFill(
+            account=account, executions=executions, filled_lots=filled_lots, order_id=order_id, fee_currency=fee_currency,
+        )
+
+        return generation
+
+    def _RecordFill(
+        self, *, account: str | None, executions: object, filled_lots: int, order_id: str | None, fee_currency: str | None,
+    ) -> tuple[int, _FillBreakdown]:
+        """Invalidate balances and classify scoped evidence under the same account lock."""
 
         with self._lock:
+            breakdown = _FillBreakdown.MISSING
             count = 1
 
             if self._require_funding:
-                if (
-                    account != self._account or ids is None
-                    or (order_id is not None and (type(order_id) is not str or order_id in ids))
-                    or not ids.isdisjoint(self._requests) or not ids.isdisjoint(self._executions)
-                ):
-                    self._halted = True
+                if account == self._account:
+                    breakdown, observed = self._TrackFillBreakdown(executions, filled_lots, order_id)
+                    count = max(1, observed)
 
                 else:
-                    self._executions.update(ids)
-                    count = len(ids)
+                    breakdown = _FillBreakdown.INVALID
+
+                if breakdown is not _FillBreakdown.COMPLETE:
+                    self._halted = True
+                    self._unreconciled_fill = True
 
                 if fee_currency is not None:
                     if not _Currency(fee_currency) or self._currency not in (None, fee_currency):
                         self._halted = True
+                        self._unreconciled_fill = True
+                        breakdown = _FillBreakdown.INVALID
 
                     else:
                         self._currency = fee_currency
@@ -338,13 +379,39 @@ class BuyingPowerGate:
             self._generation += count
             self._revision += count
 
-            return self._generation
+            return self._generation, breakdown
+
+    def _TrackFillBreakdown(
+        self, executions: object, filled_lots: int, order_id: str | None,
+    ) -> tuple[_FillBreakdown, int]:
+        """Track execution IDs across the account's orders while the caller holds the lock."""
+
+        breakdown, ids = _ClassifyExecutions(executions, filled_lots, order_id=order_id, request_ids=self._requests)
+
+        if not ids.isdisjoint(self._executions):
+            return _FillBreakdown.INVALID, 0
+
+        self._executions.update(ids)
+
+        return breakdown, len(ids)
+
+    def _ObserveFillBreakdown(self, executions: object, filled_lots: int, order_id: str | None) -> _FillBreakdown:
+        """Validate detail on a shared gate after a legacy adapter's fill notification."""
+
+        with self._lock:
+            breakdown, _ = self._TrackFillBreakdown(executions, filled_lots, order_id)
+
+            if breakdown is not _FillBreakdown.COMPLETE:
+                self._unreconciled_fill = True
+                self._covered = -1
+
+            return breakdown
 
     def _Matches(self, row: Positions, generation: int) -> bool:
         """Reject foreign, stale, future, incomplete and provisional snapshots."""
 
         return (
-            isinstance(row, Positions) and row.account == self._account
+            not self._unreconciled_fill and isinstance(row, Positions) and row.account == self._account
             and type(row.generation) is int and row.generation == generation
             # The fill count alone cannot distinguish reservations before and after a stop.
             and (
@@ -436,6 +503,9 @@ class BuyingPowerGate:
         deadline = self._clock() + self._timeout
 
         with self._lock:
+            if self._unreconciled_fill:
+                return False
+
             if self._covered == self._revision:
                 return True
 

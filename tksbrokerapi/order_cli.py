@@ -85,6 +85,8 @@ def RunOrders(argv: Sequence[str]) -> int:
     args = parser.parse_args(argv)
 
     status = ExitCode.OK
+    observed_write = False
+    notice = ""
 
     try:
         with TInvest(sandbox=args.sandbox, token=args.token, accountId=args.account_id) as client:
@@ -105,13 +107,20 @@ def RunOrders(argv: Sequence[str]) -> int:
                     direction=args.direction, instrument_ids=tuple(args.instrument or ()),
                 )
 
+            observed_write = True
             status = _Outcome(result, args.action == "submit")
 
             for index, observed in enumerate(result.states, 1):
                 _PrintState(index, observed)
 
     except Exception as error:  # noqa: BLE001 - Report only reviewed diagnostics, including during cleanup.
-        if status == ExitCode.OK:
+        if observed_write:
+            notice = "Order evidence received. Reporting or cleanup failed. Reconcile state without repeating the write."
+
+            if status == ExitCode.OK:
+                status = ExitCode.PLATFORM_IO_ERROR
+
+        elif status == ExitCode.OK:
             if isinstance(error, _TInvestTokenError):
                 status = ExitCode.PLATFORM_CREDENTIALS_MISSING
 
@@ -133,4 +142,4 @@ def RunOrders(argv: Sequence[str]) -> int:
             else:
                 status = _cli_status.Failure(error)
 
-    return _cli_status.Report(status)
+    return _cli_status.Report(status, notice)

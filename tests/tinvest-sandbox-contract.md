@@ -104,7 +104,7 @@ normal bounded transport policy. A lost mutation reply is unresolved, not succes
 | `GetSandboxAccounts` | `GetAccountsRequest` → `GetAccountsResponse` | Shared `TInvest.GetAccounts`, existing `--accounts` via `UsersService/GetAccounts` | Sandbox token, no bound account | account status filter → `accounts[]` | Read-only, bounded retry | [#474](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/474) / `test_sandbox_accounts.py` |
 | `CloseSandboxAccount` | `CloseSandboxAccountRequest` → `CloseSandboxAccountResponse` | Adapter `TInvest.CloseSandboxAccount`, CLI `--close-account --confirm-close` | Explicit verified sandbox ID | `accountId` → empty response and verified directory | Closes selected account, never replay | [#476](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/476) / `test_sandbox_close.py` |
 | `PostSandboxOrder` | `PostOrderRequest` → `PostOrderResponse` | Shared `Trade` / `Order`, `--trade` / `--order` via `OrdersService/PostOrder` | Bound sandbox account with trade access | instrument, lots, side, type, idempotency key, optional price → receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
-| `PostSandboxOrderAsync` | `PostOrderAsyncRequest` → `PostOrderAsyncResponse` | Shared `TInvest.PostOrderAsync`, `orders submit` | Bound sandbox account with trade access | order fields and idempotency key → accepted async receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
+| `PostSandboxOrderAsync` | `PostOrderAsyncRequest` → `PostOrderAsyncResponse` | Shared `TInvest.PostOrderAsync`, `orders submit` for verified shares only [#177](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177) | Bound sandbox account with trade access | order fields and idempotency key → accepted async receipt | Places order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
 | `ReplaceSandboxOrder` | `ReplaceOrderRequest` → `PostOrderResponse` | Blocked pending [#109](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/109) and [#236](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/236) final-fill and DAY guarantees | Explicit bound account and original order | account/order IDs, new idempotency key, lots and price → replacement receipt | Replaces order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
 | `GetSandboxOrders` | `GetOrdersRequest` → `GetOrdersResponse` | Native batch preflight and shared `RequestPendingOrders`, `--overview-orders` via `OrdersService/GetOrders` | Bound sandbox account | `accountId` plus optional filters → `orders[]` | Read-only, bounded retry | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
 | `CancelSandboxOrder` | `CancelOrderRequest` → `CancelOrderResponse` | Shared `CloseOrders`, `--cancel-order` via `OrdersService/CancelOrder` | Explicit bound account and order ID | account/order IDs → cancellation time | Cancels one order, never replay after uncertain reply | [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478) / `test_sandbox_orders.py` |
@@ -131,7 +131,14 @@ Supply the standard Google protobuf imports in the same root.
 Run `python -m tests.check_sandbox_proto /path/to/contracts` from the checkout.
 Pass `--protoc /path/to/protoc` to select the compiler (tested with libprotoc 35.1).
 The optional check verifies seven extracted file hashes, 21 service signatures,
-six lifecycle and two bulk message round trips, and four malformed controls.
+six lifecycle, two bulk and one asynchronous message round trips, and four malformed controls.
+The checker also inspects the asynchronous field annotations directly.
+The [archived schema](https://github.com/RussianInvestments/investAPI/blob/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts/orders.proto)
+requires `order_request_id` and `execution_report_status`, with optional
+`trade_intent_id`. The [current method table](https://developer.tbank.ru/invest/services/orders/methods)
+lists all three. The [sandbox REST example](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order-async)
+omits the status. Such a response remains unconfirmed and triggers only a state read.
+Run the optional checker against the pinned 1.55 files before claiming artifact-level parity.
 A changed snapshot requires review. This adds no CI dependency.
 
 [`sandbox_contract.py`](../tksbrokerapi/connectors/tinvest/sandbox_contract.py)

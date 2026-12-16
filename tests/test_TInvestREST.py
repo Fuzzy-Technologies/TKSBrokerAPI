@@ -130,13 +130,17 @@ def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
 
     cache = Path("cached.json")
     cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
-    client = broker.TinkoffBrokerServer(token=None, accountId="test-id", defaultCache=str(cache), sandbox=True)
-    client.ticker = "DEMO"
-    client.pause = 0
-    client.retry = 1
     instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "currency": "rub", "currentPrice": {}}
-    monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
     attempts = []
+
+    def Client(account):
+        client = broker.TinkoffBrokerServer(token=None, accountId=account, defaultCache=str(cache), sandbox=True)
+        client.ticker = "DEMO"
+        client.pause = 0
+        client.retry = 1
+        monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
+
+        return client
 
     def Send(session, request, **kwargs):
         """Simulate ambiguous server failure for each submitted order."""
@@ -146,9 +150,16 @@ def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
         return Reply(request, 503, {"code": 13, "message": "simulated server failure"})
 
     monkeypatch.setattr(requests.Session, "send", Send)
-    client.Trade("Buy")
-    client.Order("Buy", "Limit", 1, 100.0)
-    client.Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
+    market_client = Client("test-market")
+    market_client.Trade("Buy")
+    assert market_client.Paused
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        market_client.Order("Buy", "Limit", 1, 100.0)
+
+    assert len(attempts) == 1, "A paused account submitted a follow-up order"
+    Client("test-limit").Order("Buy", "Limit", 1, 100.0)
+    Client("test-stop").Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
 
     assert len(attempts) == 3, "A trading request was replayed after an ambiguous failure"
     assert [url.rsplit("/", 1)[1] for url, _ in attempts] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"

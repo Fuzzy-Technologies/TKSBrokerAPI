@@ -279,6 +279,32 @@ def test_NoImplicitTradingOrDiscovery(
 
 
 
+@pytest.mark.parametrize("options", [(), ("--sandbox",)])
+@pytest.mark.parametrize("directory", [
+    {"accounts": [_READ, _FULL, dict(_READ, status="ACCOUNT_STATUS_CLOSED")]},
+    {"accounts": [_FULL, _FULL]},
+    {"accounts": [_READ], "hasNext": True},
+    {"accounts": [_READ, dict(_FULL, accessLevel="unknown")]},
+    {"accounts": [None]},
+    {"unrelated": []},
+])
+def test_RejectAmbiguousListBeforeExport(
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], options: tuple[str, ...], directory: dict,
+) -> None:
+    """Keep the previous report intact when a directory cannot support a complete listing."""
+
+    send = Mock(return_value=_Reply(directory))
+    monkeypatch.setattr(requests.Session, "send", send)
+    target = Path("directory.md")
+    target.write_text("previous verified report", encoding="utf-8")
+    status = _Run(monkeypatch, streams, *options, "--accounts", "--html", "--output", str(target))
+    assert status == 68 and streams[1].getvalue().startswith("68 CONNECTOR_INVALID_RESPONSE"), "Unverified list accepted"
+    assert target.read_text(encoding="utf-8") == "previous verified report", "A bad directory overwrote the report"
+    assert not target.with_suffix(".html").exists(), "A bad directory produced HTML"
+    assert "PRIVATE_ALIAS" not in "".join(stream.getvalue() for stream in streams), "Unverified account reached output"
+    send.assert_called_once()
+
+
 def test_ListOnly(monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO]) -> None:
     """Listing accounts needs no selector even when the configured one is unavailable."""
 

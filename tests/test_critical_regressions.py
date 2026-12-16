@@ -18,6 +18,17 @@ def Amount(kopecks):
     return {"currency": "rub", "units": str(sign * units), "nano": sign * fraction * 10_000_000}
 
 
+def CloseFill(order_id, lots, *, status="FILL", detailed=True):
+    """Return a synthetic close acknowledgement with optional, consistent execution detail."""
+
+    receipt = {"orderId": order_id, "executionReportStatus": f"EXECUTION_REPORT_STATUS_{status}", "lotsExecuted": str(lots)}
+
+    if detailed:
+        receipt["stages"] = [{"tradeId": f"execution-{order_id}", "quantity": str(lots), "price": Amount(100)}]
+
+    return receipt
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     """Use real lookup and payload construction with synthetic instruments and no network."""
@@ -40,14 +51,17 @@ def client(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("strict", [False, True])
-@pytest.mark.parametrize("first", [
-    {}, {"code": 3},
-    {"orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "lotsExecuted": "0"},
-    {"orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
-    {"orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"},
+@pytest.mark.parametrize(("first", "completed", "paused"), [
+    pytest.param({}, False, True, id="missing-receipt"),
+    pytest.param({"code": 3}, False, True, id="error-envelope"),
+    pytest.param(CloseFill("first", 0, status="NEW", detailed=False), False, False, id="working"),
+    pytest.param(CloseFill("first", 1, status="PARTIALLYFILL"), False, False, id="detailed-partial"),
+    pytest.param(CloseFill("first", 1, status="PARTIALLYFILL", detailed=False), False, True, id="aggregate-partial"),
+    pytest.param(CloseFill("first", 2, detailed=False), False, True, id="aggregate-full"),
+    pytest.param(CloseFill("first", 2), True, False, id="detailed-full"),
 ])
-def test_NextPositionRequiresConfirmedClose(client, strict, first):
-    """A partial, pending or ambiguous close cannot trigger a new instrument."""
+def test_NextPositionRequiresConfirmedClose(client, strict, first, completed, paused):
+    """Advance to a new instrument only after the previous full fill has complete detail."""
 
     client._strict_order_receipts = strict
     portfolio = {"stat": {section: [] for section in broker.TKS_INSTRUMENTS}}
@@ -58,18 +72,20 @@ def test_NextPositionRequiresConfirmedClose(client, strict, first):
             "blocked": 0, "availableLots": 2, "direction": "Long",
         })
 
-    client.SendAPIRequest = Mock(side_effect=[
-        first, {"orderId": "second", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"},
-    ])
+    client.SendAPIRequest = Mock(side_effect=[first, CloseFill("second", 2)])
     client.CloseTrades(["FIRST", "SECOND"], portfolio)
-    completed = first.get("lotsExecuted") == "2"
     ids = [call.kwargs["_internalBody"]["instrumentId"] for call in client.SendAPIRequest.call_args_list]
     assert ids == (["id-A", "id-B"] if completed else ["id-A"]), "A close was repeated or followed prematurely"
     assert client._order_submission_failed is not completed, "An incomplete close was lost"
+    assert client.Paused is paused, "The close receipt produced the wrong session pause state"
 
 
-@pytest.mark.parametrize("confirmed", [False, True])
-def test_CloseAllRequiresCompleteFirstCategory(client, confirmed):
+@pytest.mark.parametrize(("first", "expected", "paused"), [
+    pytest.param({}, ["Shares"], True, id="missing-receipt"),
+    pytest.param(CloseFill("first", 2, detailed=False), ["Shares"], True, id="aggregate-full"),
+    pytest.param(CloseFill("first", 2), ["Shares", "Bonds"], False, id="detailed-full"),
+])
+def test_CloseAllRequiresCompleteFirstCategory(client, first, expected, paused):
     """A second instrument category shares the same close outcome as the first one."""
 
     stats = {section: [] for section in broker.TKS_INSTRUMENTS}
@@ -79,18 +95,18 @@ def test_CloseAllRequiresCompleteFirstCategory(client, confirmed):
     }]
     client.Overview = Mock(return_value={"stat": stats})
     client.CloseAllTrades = Mock(wraps=client.CloseAllTrades)
-    client.SendAPIRequest = Mock(return_value={
-        "orderId": "first", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2",
-    } if confirmed else {})
+    client.SendAPIRequest = Mock(return_value=first)
     client.CloseAll("shares", "bonds", "currencies")
     categories = [call.args[0] for call in client.CloseAllTrades.call_args_list]
-    assert categories == (["Shares", "Bonds"] if confirmed else ["Shares"]), "Close state did not reach the outer batch"
+    assert categories == expected, "Close state did not reach the outer batch"
+    assert client.Paused is paused, "The outer batch lost the session pause state"
     client.SendAPIRequest.assert_called_once()
 
 
+@pytest.mark.parametrize("detailed", [True, False], ids=["detailed", "aggregate-only"])
 @pytest.mark.parametrize("reservation", ["position", "order", "both"])
-def test_RepeatedCloseAndExplicitCancellation(client, reservation):
-    """Observe three lots sold once, zero on repeat and two after an explicit cancellation."""
+def test_RepeatedCloseAndExplicitCancellation(client, reservation, detailed):
+    """Preserve reservation reconciliation and keep explicit cancellation available during a trading pause."""
 
     held = 50
     active = True
@@ -151,7 +167,7 @@ def test_RepeatedCloseAndExplicitCancellation(client, reservation):
         events.append(("sell", lots))
         held -= 10 * lots
 
-        return {"orderId": "closed", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": str(lots)}
+        return CloseFill(f"closed-{payload['orderId']}", lots, detailed=detailed)
 
     client.RequestPortfolio = Snapshot
     client.RequestPositions = Limits
@@ -159,6 +175,26 @@ def test_RepeatedCloseAndExplicitCancellation(client, reservation):
     client.RequestStopOrders = list
     client.SendAPIRequest = Send
     client.CloseTrades(["FIRST"])
+
+    if not detailed:
+        assert client.Paused and held == 20 and active, "The aggregate fill did not pause before another close"
+        assert events == [("read", 50), ("sell", 3)], "An aggregate-only fill triggered another operation"
+
+        with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+            client.CloseAllByFIGI("id-A")
+
+        if reservation != "position":
+            client.CloseOrders(["working"])
+            assert events[2:] == [("cancel", 20)] and not active, "An explicit cancellation also closed the position"
+
+        with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+            client.CloseTrades(["FIRST"])
+
+        assert client.Paused and held == 20, "The cancellation cleared the pause or sold the remaining position"
+        assert [event for event in events if event[0] == "sell"] == [("sell", 3)], "The paused client sold again"
+
+        return
+
     client.CloseTrades(["FIRST"])
     assert events == [("read", 50), ("sell", 3), ("read", 20)], "Repeat consumed reserved lots or cancelled an order"
     assert held == 20 and active, "The original reservation was disturbed"

@@ -13,7 +13,7 @@ The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py) ad
 The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds SandboxPayIn and GetSandboxPositions.
 The [close adapter](../tksbrokerapi/connectors/tinvest/sandbox_close.py) adds CloseSandboxAccount.
 The shared reads in [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) reuse the positions route and add eight routes.
-[Order controls](test_sandbox_orders.py) add six routes for a total of 47 package RPCs.
+[Order controls](test_sandbox_orders.py) add seven routes for a total of 48 package RPCs.
 A configured rate entry, an example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -75,6 +75,7 @@ No live or sandbox requests are required for this review.
 | [OperationsService/GetPositions](https://developer.tbank.ru/invest/api/operations-service-get-positions) | Partial | `accountId` → `money`, `blocked`, `securities`, `limitsLoadingInProgress`. Guard reservations and incomplete snapshots [#180]. |
 | [OperationsService/GetWithdrawLimits](https://developer.tbank.ru/invest/api/operations-service-get-withdraw-limits) | Matched | `accountId` → `money`, `blocked`, `blockedGuarantee` by currency. |
 | [OperationsService/GetOperations](https://developer.tbank.ru/invest/api/operations-service-get-operations) | Deprecated | `accountId`, `from`, `to` → `operations[]`. Migrate Deals to [GetOperationsByCursor](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor) with `items`, `hasNext`, `nextCursor` and replay checks [#180]. |
+| [InstrumentsService/GetInstrumentBy](https://developer.tbank.ru/invest/api/instruments-service-get-instrument-by) | Partial | Confirm share FIGI, UID, currency, lot, tick, direction, eligibility and normal trading session before async orders. |
 | [OrdersService/PostOrderAsync](https://developer.tbank.ru/invest/api/orders-service-post-order-async) | Partial | Submit once, then check state by the original UUID. |
 | [OrdersService/CancelOrders](https://developer.tbank.ru/invest/api/orders-service-cancel-orders) | Partial | Send exact IDs once and check each state, including on an uncertain receipt. |
 | [SandboxService/GetSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-orders) | Partial | Preflight the regular order ID set, direction and instruments. |
@@ -85,7 +86,7 @@ No live or sandbox requests are required for this review.
 | [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
 | [StopOrdersService/PostStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order) | Blocked | `instrumentId`, `accountId`, UUID `orderId`, lots, direction, `price`, `stopPrice`, `stopOrderType`, `expirationType` and dated `expireDate` → `stopOrderId`. Legacy supports TP/SL/stop-limit. Bond inputs need points [#179]. |
-| [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Blocked | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview compares returned bond cash to book points [#180]. |
+| [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Partial | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview converts bond book points to the reported stop currency only with matching nominal and settlement currencies [#180]. |
 | [StopOrdersService/CancelStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-cancel-stop-order) | Matched | `accountId`, `stopOrderId` → `time`. Keep stop and exchange IDs distinct [#174]. |
 | [UsersService/GetAccounts](https://developer.tbank.ru/invest/api/users-service-get-accounts) | Matched | List with `{}`. Discover with `status=ACCOUNT_STATUS_ALL` before binding. Verify `accounts[]` with `id`, `status` and `accessLevel`. Preserve the optional name. An open account may omit `closedDate`. |
 | [UsersService/GetInfo](https://developer.tbank.ru/invest/api/users-service-get-info) | Matched | `{}` → `tariff`, `qualStatus`, `qualifiedForWorkWith`. |
@@ -186,7 +187,10 @@ through the real order builders to a recording transport. It checks prepared JSO
 reads synthetic replies. It does not certify automatic price conversion. At the baseline
 the same number passed to both builders is forwarded unchanged. Also, a direct comparison
 of a book price of 97.5 with a listed stop of 780 gives −87.5% instead of 0%.
-Normalize before comparing [#180]. Keep accrued interest separate from clean price and
+The [Overview regression](test_portfolio_allocations.py) checks that the same ask
+and stop produce 780 and 0% for a buy. A bid of 96.525 gives 772.20 and −1% for
+a sell. An unavailable comparison keeps the stop and omits the percentage [#180].
+Keep accrued interest separate from clean price and
 fees [#179]. OrderStage quantity counts lots in the pinned schema, while stream
 OrderTrade quantity counts units. Do not use a later lot size to reconstruct a fill.
 
@@ -208,8 +212,16 @@ or supply an exchange ID with `id_type="exchange"`.
 
 - `PostOrderAsync` takes a request UUID, Buy or Sell, a FIGI or UID, lots and
   an optional Decimal limit in settlement currency per instrument. It does
-  no tick rounding. The [asynchronous acknowledgement](https://developer.tbank.ru/invest/services/orders/async)
-  is separate from the observed order state. Only the latter establishes fills.
+  no tick rounding. This path requires a verified share, an exact positive
+  price increment, non-margin lot capacity and normal trading permission for
+  the selected order type. Each submission rechecks instrument terms, market
+  status and current account limits. Bonds, derivatives, instruments requiring
+  qualification or tests, and unverified terms are unsupported under
+  [#177](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177).
+  The [asynchronous acknowledgement](https://developer.tbank.ru/invest/services/orders/async)
+  requires the exact request key and explicit status. The intent ID is optional.
+  Only the observed order state establishes fills. A best-price-only session
+  cannot authorize a market or limit order.
 - `CancelOrders` takes a fresh cancellation UUID, Buy or Sell, and an exact
   tuple of one to ten regular order IDs in one namespace. Optional instrument
   selectors (up to ten FIGIs or UIDs) must match the selected instruments.
@@ -232,7 +244,8 @@ uses placeholders. The submit and cancel commands change sandbox orders.
 Omitting `--sandbox` selects live mode. Use `state` for read-only recovery.
 The [exit codes](../docs/exit-codes.md) distinguish a verified rejection (63),
 an unresolved write (64), denied access (65) and partial cancellation after a
-late fill (70). Check every state before placing another order.
+late fill (70). A reporting or cleanup failure after an observed successful write
+returns 9 with a recovery notice. Check every state before placing another order.
 
 ```text
 tksbrokerapi orders --sandbox --account-id ID submit UUID Buy FIGI 1 --limit PRICE

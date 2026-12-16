@@ -17,9 +17,21 @@
 
 ### TKSBrokerAPI 2.0 development preview
 
+#### Digest
+
+A single portfolio snapshot can supply several reports. The [migration guide](docs/migration.md) shows how to move from a raw 1.6 response to typed positions, check instrument units and export the same observation without another broker request.
+
+#### Migration and validation
+
+Before switching a CLI wrapper, [test its argument parsing offline](docs/migration.md#check-a-cli-wrapper-offline). For a price of `12.50`, verify that the wrapper keeps both decimal places. The [offline connector example](docs/migration.md#try-the-connector-offline) uses synthetic holdings and needs no token.
+
+#### Changes
+
 * **Breaking** · [Update CLI wrappers](docs/exit-codes.md) for separate platform and integration statuses. Reconcile a possible write on `64`.
 * **Breaking** · Use Python 3.14 or 3.15. Review [lot validation, CLI price arguments, file logging and indicator changes](docs/migration.md#what-changes) before switching environments.
 * **Breaking** · [Update sandbox launchers](docs/migration.md#sandbox-credentials) to use `TKS_SANDBOX_TOKEN`. Live access still uses `TKS_API_TOKEN`. Omit the Python token argument or pass `None` to use the selected environment. An explicit empty string now fails.
+* **Breaking** · [Overview](docs/migration.md#what-changes) compares bond stops in cash per bond and omits unsupported futures return percentages.
+* **Breaking** · `fill_protection_policy` defaults to `protect_then_pause`, which permits one requested, validated protective order for a coherent fill with no breakdown before pausing. Choose `strict_halt` to pause before protection. Both policies stop before protection on invalid supplied details. See [fill and protection policy](docs/order-prices.md#choose-how-to-handle-missing-fill-details).
 * **Compatible** · Open a T-Invest session with `TInvest` from `tksbrokerapi.TKSBrokerAPI` and call [`ReadPortfolio()`](docs/migration.md#after--read-a-20-snapshot) to get holdings in instrument units.
 * **Compatible** · Read a portfolio once and [export the same data in multiple formats](docs/migration.md#export-the-same-observation). The new `tksbrokerapi overview snapshot.json` command works offline with a separately valued snapshot. The existing `--overview` command still queries the broker.
 

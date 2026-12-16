@@ -12,9 +12,10 @@ from typing import Any, Final
 from uuid import UUID
 
 from tksbrokerapi.account_discovery import AccountAccess, AccountSelection, AccountSelectionError, SelectionStatus
-from tksbrokerapi.connectors.contract import Capability, Environment, Operation
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, EncodeQuotation
-from tksbrokerapi.domain.money import Money, Quotation
+from tksbrokerapi.connectors.contract import Capability, Environment, Operation, SessionConfig
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
+from tksbrokerapi.connectors.tinvest.reads import MaxLotsRequest, ReadMaxLots
+from tksbrokerapi.domain.money import Money, Quotation, TickRounding
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import TransportError
 
@@ -138,8 +139,8 @@ def AsyncRequest(
 ) -> dict[str, object]:
     """Validate lots and optional settlement-currency price per instrument before discovery."""
 
-    if "_" in _Identifier(instrument_id):
-        raise ValueError("Specify a FIGI or instrument UID for order reconciliation")
+    if not re.fullmatch(r"[A-Z0-9]{12}", _Identifier(instrument_id)):
+        _Key(instrument_id)
 
     if type(lots) is not int or not 1 <= lots < 2 ** 63:
         raise ValueError("Specify positive int64 lots")
@@ -331,19 +332,125 @@ def _Reconcile(post: Post, url: str, account_id: str, original: OrderState) -> O
     return state
 
 
-def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload) -> OrderResult:
+@dataclass(frozen=True, slots=True)
+class _Share:
+    """Identity and denomination verified on this transport immediately before submission."""
+
+    uid: str
+    figi: str
+    currency: str
+
+
+def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
+    """Require a tradable non-margin share, exact tick and current side-specific lot ceiling."""
+
+    identifier = _Identifier(body["instrumentId"])
+    by_uid = len(identifier) == 36
+    prefix = config.endpoint + _PREFIX
+    response = post(
+        prefix + "InstrumentsService/GetInstrumentBy",
+        {"idType": "INSTRUMENT_ID_TYPE_UID" if by_uid else "INSTRUMENT_ID_TYPE_FIGI", "id": identifier},
+    )
+    instrument = response.get("instrument")
+
+    if set(response) != {"instrument"} or not isinstance(instrument, Mapping):
+        raise OrderEvidenceError("Missing instrument terms")
+
+    uid = _Key(instrument.get("uid"))
+    figi = _Identifier(instrument.get("figi"))
+    currency = _Identifier(instrument.get("currency")).upper()
+    lot = instrument.get("lot")
+    quantity = _Lots(body["quantity"])
+    buy = body["direction"] == "ORDER_DIRECTION_BUY"
+    limit = body["orderType"] == "ORDER_TYPE_LIMIT"
+    normal = "SECURITY_TRADING_STATUS_NORMAL_TRADING"
+
+    if (
+        identifier != (uid if by_uid else figi) or not re.fullmatch(r"[A-Z0-9]{12}", figi)
+        or not re.fullmatch(r"[A-Z]{3}", currency) or type(lot) is not int or not 1 <= lot < 2 ** 31
+        or not 1 <= quantity * lot < 2 ** 63 or instrument.get("instrumentKind") != "INSTRUMENT_TYPE_SHARE"
+        or instrument.get("instrumentType", "share") != "share" or instrument.get("apiTradeAvailableFlag") is not True
+        or instrument.get("buyAvailableFlag" if buy else "sellAvailableFlag") is not True
+        or instrument.get("tradingStatus") != normal or instrument.get("requiredTests") != []
+        or any(instrument.get(key) is not False for key in ("blockedTcaFlag", "otcFlag", "forQualInvestorFlag"))
+        or "error" in instrument or "code" in instrument
+    ):
+        raise OrderEvidenceError("Unverified share identity, sizing or trading eligibility")
+
+    increment = instrument.get("minPriceIncrement")
+
+    if not isinstance(increment, Mapping):
+        raise OrderEvidenceError("Missing price increment")
+
+    tick = DecodeQuotation(increment, unit=currency)
+
+    if tick.value <= 0:
+        raise OrderEvidenceError("Invalid price increment")
+
+    price = None
+
+    if limit:
+        raw = body.get("price")
+
+        if not isinstance(raw, Mapping) or body.get("priceType") != "PRICE_TYPE_CURRENCY":
+            raise OrderEvidenceError("Expected a settlement-currency limit")
+
+        price = DecodeQuotation(raw, unit=currency)
+        EncodeOrderPrice(price, tick=tick, rounding=TickRounding.EXACT)
+
+    status = post(prefix + "MarketDataService/GetTradingStatus", {"instrumentId": uid})
+
+    if (
+        status.get("instrumentUid") != uid or status.get("figi") != figi or status.get("tradingStatus") != normal
+        or status.get("apiTradeAvailableFlag") is not True or status.get("onlyBestPrice") is not False
+        or "code" in status or "error" in status
+        or status.get("limitOrderAvailableFlag" if limit else "marketOrderAvailableFlag") is not True
+    ):
+        raise OrderEvidenceError("Trading status does not authorize this order")
+
+    def CheckCurrency(url: str, request: Payload) -> Payload:
+        """Bind the non-margin estimate to the verified settlement currency and instrument."""
+
+        payload = post(url, request)
+
+        if (
+            payload.get("currency") not in (currency, currency.lower()) or payload.get("instrumentUid", uid) != uid
+            or payload.get("figi", figi) != figi or payload.get("instrumentId", uid) != uid
+        ):
+            raise OrderEvidenceError("Lot ceiling is outside instrument scope")
+
+        return payload
+
+    limits = ReadMaxLots(config, MaxLotsRequest(uid, price), CheckCurrency)
+    ceiling = limits.sell_max_lots
+
+    if buy:
+        ceiling = limits.buy_max_lots if limit else limits.buy_max_market_lots
+
+    if ceiling is None or quantity > ceiling:
+        raise OrderEvidenceError("Insufficient verified non-margin capacity")
+
+    return _Share(uid, figi, currency)
+
+
+def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload, share: _Share) -> OrderResult:
     """Send once and look up the original key, including after an interrupted response."""
 
     key = _Key(body["orderId"])
     intent = None
+    reported = ""
 
     try:
         receipt = post(submit, body)
-        intent = _Identifier(receipt.get("tradeIntentId"))
+        intent = _Identifier(receipt["tradeIntentId"]) if "tradeIntentId" in receipt else None
+        reported = _Identifier(receipt.get("executionReportStatus"))
         acknowledged = (
             set(receipt) <= {"orderRequestId", "tradeIntentId", "executionReportStatus"}
             and receipt.get("orderRequestId") == key
-            and receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW") == "EXECUTION_REPORT_STATUS_NEW"
+            and reported in {
+                "EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "EXECUTION_REPORT_STATUS_FILL",
+                "EXECUTION_REPORT_STATUS_REJECTED", "EXECUTION_REPORT_STATUS_CANCELLED",
+            }
             and intent != key
         )
 
@@ -357,13 +464,22 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload)
         return OrderResult(acknowledged, (None,))
 
     if (
-        state.exchange_id == intent
+        state.exchange_id == intent or state.figi != share.figi or state.instrument_uid != share.uid
+        or (state.initial_price is not None and state.initial_price.currency != share.currency)
         or (state.initial_price is not None and "price" in body
             and EncodeQuotation(Quotation(state.initial_price.amount, "native")) != body["price"])
         or state.direction != body["direction"] or state.order_type != body["orderType"]
         or str(state.requested) != body["quantity"] or body["instrumentId"] not in (state.instrument_uid, state.figi)
     ):
         return OrderResult(acknowledged, (None,))
+
+    # A NEW receipt may progress to any exchange result. A terminal receipt cannot change.
+    if acknowledged and reported != "EXECUTION_REPORT_STATUS_NEW":
+        if reported == "EXECUTION_REPORT_STATUS_PARTIALLYFILL":
+            acknowledged = state.executed > 0 and state.status in ("PARTIALLYFILL", "FILL", "CANCELLED")
+
+        else:
+            acknowledged = reported == "EXECUTION_REPORT_STATUS_" + state.status
 
     return OrderResult(acknowledged, (state,))
 
@@ -402,9 +518,15 @@ def _RunOrder(
         raise ValueError("Order key already attempted. Reconcile by reading state")
 
     if operation is POST_ASYNC:
+        try:
+            share = _CheckShare(SessionConfig(account, base), post, body)
+
+        except (ValueError, TypeError):
+            raise OrderEvidenceError("Unable to verify share terms and non-margin lot ceiling") from None
+
         attempted.add(key)
 
-        return _Async(post, prefix + submit, prefix + lookup, account_id, body)
+        return _Async(post, prefix + submit, prefix + lookup, account_id, body, share)
 
     try:
         targets = _Targets(post(prefix + listing, {"accountId": account_id}), account_id, body)
