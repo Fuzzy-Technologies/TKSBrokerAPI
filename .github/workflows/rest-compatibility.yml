@@ -213,6 +213,15 @@ jobs:
           echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
           sha256sum --strict --check SHA256SUMS
           bash .github/scripts/check_docker_cli.sh --wheel dist/*.whl
+      - name: Verify the installed sandbox lifecycle without network access
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=$(docker run --rm --pull never --network none --entrypoint python \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests/installed_lifecycle.py,target=/tmp/installed_lifecycle.py,readonly" \
+            tksbrokerapi:candidate -I -B /tmp/installed_lifecycle.py --offline)
+          test "$result" = PASS_OFFLINE_LIFECYCLE
+          echo "$result"
       - name: Save the checked release image and record its receipt
         if: >-
           github.event_name == 'workflow_dispatch' &&

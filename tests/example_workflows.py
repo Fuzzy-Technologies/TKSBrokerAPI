@@ -27,6 +27,7 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "examples"
 GRID = "OrdersGridSetter/TKSOrdersGridSetter.py"
 DETECTOR = "AnomalyVolumesDetector/TKSAVDetector.py"
 PORTFOLIO_EXITS = "portfolio_exits.py"
+BOND_REPORT = "bond_report.py"
 NOTEBOOKS = ("HampelFilteringExample.ipynb", "HampelFilteringExample_EN.ipynb")
 
 
@@ -107,8 +108,26 @@ def test_ExampleInventory():
 
     shipped = {path.relative_to(EXAMPLES).as_posix() for path in EXAMPLES.rglob("*")
                if path.suffix in (".py", ".ipynb") and ".ipynb_checkpoints" not in path.parts}
-    expected = {GRID, DETECTOR, PORTFOLIO_EXITS, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py", *NOTEBOOKS}
+    expected = {GRID, DETECTOR, PORTFOLIO_EXITS, BOND_REPORT, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py", *NOTEBOOKS}
     assert shipped == expected, "The shipped examples and offline checks differ"
+
+
+def test_BondReportExample(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check both documented bond commands with the installed client and disabled network."""
+
+    runpy.run_path(str(EXAMPLES / BOND_REPORT), run_name="__main__")
+    for args in (
+        ["--instrument-id", "sample-1", "--format", "markdown"],
+        ["--format", "xlsx", "--output", "bonds.xlsx"],
+    ):
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "bonds", "bonds.json", *args])
+        with pytest.raises(SystemExit) as result:
+            broker.Main()
+        assert result.value.code == 0
+    output = capsys.readouterr().out
+    assert "sample-1" in output and "sample-2" not in output
+    assert Path("bonds.xlsx").is_file()
+    requests.Session.send.assert_not_called()
 
 
 def test_PortfolioExitsExample(capsys: pytest.CaptureFixture[str]) -> None:

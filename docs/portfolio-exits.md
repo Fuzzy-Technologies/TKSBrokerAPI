@@ -8,6 +8,8 @@ python docs/examples/portfolio_exits.py --en
 
 The example replaces the transport before opening the sandbox facade. It needs no credentials or network. Without a language flag the compact output is `scenario 50 500 495`. Five lots of ten shares use 50 of the 80 observed units. The supplied broker P&L is 500 RUB. At an assumed 110 RUB per share, proceeds after a 3 RUB fee are 5,497 RUB. Subtract the allocated purchase cost of 5,000 RUB and its 2 RUB fee to obtain 495 RUB before tax.
 
+For fixed-income holdings, see [Bond reports](bond-reports.md) for the offline catalogue and CLI example.
+
 ## Contracts
 
 - `ExitPlan(account, selections)` binds the caller's evidence to one provider, environment and account. Use the primary native identifier including its namespace. Supply whole lots, units per lot and the [allocated basis, scenario and optional broker mark](exit-profit.md) for exactly those units. Those evidence records carry only the raw identifier value, so one plan rejects distinct native identifiers from different namespaces when they share that value. Evidence clocks must use Python's built-in fixed-offset timezone and are detached in UTC; callback-based timezone objects are not reproducible evidence. The portfolio read supplies holdings only. It does not derive a basis or a fee schedule.
@@ -50,6 +52,8 @@ fees, opt-in previews and two offline projections. Timing and allocation figures
 with the runner. Only request counts, selection and financial results are assertions.
 
 ## Пример на русском
+
+Для облигаций смотри [пример отбора и вывода отчёта](ru/bond-reports.md).
 
 В установленной рабочей копии запусти тот же [пример с тестовым транспортом](examples/portfolio_exits.py).
 

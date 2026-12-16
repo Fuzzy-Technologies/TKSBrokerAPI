@@ -41,6 +41,10 @@ VARIABLES = ("TKS_SANDBOX_TOKEN", "TKS_API_TOKEN", "TKS_ACCOUNT_ID")
 SCRIPT = Path(__file__).resolve()
 
 
+class BalanceMismatch(RuntimeError):
+    """The typed positions balance differs from the idle fixture's verified RUB amount."""
+
+
 def Require(verified: bool) -> None:
     """Fail without propagating private data or depending on enabled assertions."""
 
@@ -173,7 +177,10 @@ class Scope:
             return {"balance": Rub(self.cash)}
 
         if route.endswith("Positions"):
-            return {"accountId": self.target, "money": [Rub(self.cash)], "blocked": []}
+            return {
+                "accountId": self.target, "money": [Rub(self.cash)], "blocked": [],
+                "limitsLoadingInProgress": False,
+            }
 
         if route.endswith("Portfolio"):
             return {
@@ -287,7 +294,9 @@ class Installed:
         Require(Path(broker.__file__).resolve() == Path(origin).resolve())
         Launcher()
 
-        for method in ("GetAccounts", "OpenSandboxAccount", "SandboxPayIn", "ReadPortfolio", "CloseSandboxAccount"):
+        for method in (
+            "GetAccounts", "OpenSandboxAccount", "SandboxPayIn", "ReadPositions", "ReadPortfolio", "CloseSandboxAccount",
+        ):
             Require(callable(getattr(broker.TInvest, method, None)))
 
         self.scope = scope
@@ -358,6 +367,9 @@ class Installed:
     def Inspect(self, expected: Decimal) -> None:
         """Verify idle cash and absence of holdings, active orders and reservations before proceeding."""
 
+        from tksbrokerapi.cost_evidence import EvidenceStatus
+        from tksbrokerapi.domain.money import Money
+
         key = self.scope.target
         legacy = self.broker.TinkoffBrokerServer(sandbox=True, accountId=key)
         evidence = legacy.RequestPositions()
@@ -369,6 +381,19 @@ class Installed:
         Require(evidence.get("limitsLoadingInProgress", False) is False)
         Require(evidence.get("money") == [Rub(expected)] and type(evidence["money"][0]["nano"]) is int)
         Require(all(evidence.get(field, []) == [] for field in ("securities", "futures", "options", "blocked")))
+        with self.broker.TInvest(sandbox=True, accountId=key) as client:
+            positions = client.ReadPositions()
+
+        account = positions.scope.account
+        Require(account.provider == "t-invest" and account.environment.value == "sandbox" and account.account_id == key)
+        Require(positions.scope.source == "SandboxService/GetSandboxPositions")
+        Require(positions.status is EvidenceStatus.OBSERVED and positions.value is not None)
+        value = positions.value
+        Require(not (value.blocked_money or value.securities or value.futures or value.options))
+
+        if value.money != (Money(expected, "RUB"),):
+            raise BalanceMismatch("Unexpected sandbox cash balance")
+
         Require(legacy.RequestPendingOrders() == [] and legacy.RequestStopOrders() == [])
 
     def Reports(self) -> None:
@@ -509,10 +534,42 @@ def Boundary(client: Installed) -> None:
     client.Close(False)
 
 
+def NegativeControl(client: Installed) -> None:
+    """Change one nanounit on the typed route only. Legacy evidence must still match."""
+
+    scope = client.scope
+    Require(scope.fixture == {} and not scope.connected)
+    scope.target = "idle-480"
+    scope.fixture[scope.target] = Row(scope.target, scope.name)
+    scope.cash = TOTAL
+    simulate = scope.Simulate
+
+    def Contradiction(route: str, body: dict) -> dict:
+        """Leave the legacy balance, account and currency intact."""
+
+        payload = simulate(route, body)
+
+        if route == "SandboxService/GetSandboxPositions":
+            payload["money"][0]["nano"] += 1
+
+        return payload
+
+    client.Inspect(TOTAL)
+
+    with patch.object(scope, "Simulate", Contradiction):
+        try:
+            client.Inspect(TOTAL)
+
+        except BalanceMismatch:
+            return
+
+    raise RuntimeError("The installed client accepted a contradictory positions balance")
+
+
 def Offline() -> None:
     """Discard caller credentials before starting any synthetic client in a child process."""
 
-    for mode in ("--forward", "--reverse", "--limit", "--missing-sandbox", "--missing-live"):
+    for mode in ("--forward", "--reverse", "--limit", "--mismatch", "--missing-sandbox", "--missing-live"):
         environment = {key: value for key, value in os.environ.items() if not key.startswith(("TKS_", "SANDBOX_"))}
 
         if mode != "--missing-sandbox":
@@ -553,7 +610,7 @@ def Main(mode: str, scope: Scope) -> str:
 
     else:
         Require(sys.flags.isolated and __debug__)
-        Require(mode in ("--forward", "--reverse", "--limit", "--missing-sandbox", "--missing-live"))
+        Require(mode in ("--forward", "--reverse", "--limit", "--mismatch", "--missing-sandbox", "--missing-live"))
         scope.fixture = {"old": Row("old", "existing"), "other": Row("other", "existing")} if mode == "--reverse" else {}
 
     before = tuple(os.environ.get(key) for key in VARIABLES)
@@ -575,6 +632,9 @@ def Main(mode: str, scope: Scope) -> str:
 
         if mode.startswith("--missing-"):
             Missing(client, mode == "--missing-sandbox")
+
+        elif mode == "--mismatch":
+            NegativeControl(client)
 
         elif mode == "--limit":
             Boundary(client)
