@@ -801,7 +801,7 @@ def RunLive(*, profile: Any = None, lang: str = "en") -> int:
             if not saved:
                 print("Token was not saved. This session will use it only in memory.", file=sys.stderr)
         source = LiveSession(market, executor)
-        workspace.BindProfile(directory, source, mode)
+        workspace.BindProfile(directory, source, mode, auto_selected=mode == "sandbox" and not account)
         if lang == "ru":
             workspace.language = lang
             source.Handle("overview", "lang ru")
