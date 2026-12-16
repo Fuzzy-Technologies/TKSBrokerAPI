@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import (
     Context,
     Decimal,
@@ -15,6 +15,7 @@ from decimal import (
 from enum import Enum, StrEnum
 from types import MappingProxyType
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from tksbrokerapi.ledger import LEDGER_PRECISION, Ledger, UnresolvedHistory
 
@@ -30,40 +31,96 @@ class View(StrEnum):
     HISTORY = "history"
 
 
-def _FreezeFields(fields: Mapping[str, object]) -> Mapping[str, object]:
+def _FreezeFields(
+    fields: Mapping[str, object],
+    active: set[int] | None = None,
+) -> Mapping[str, object]:
     """Take a detached copy so later mutations cannot affect another consumer."""
 
-    if not isinstance(fields, Mapping) or any(
-        type(key) is not str or not key or key.startswith("$") for key in fields
-    ):
-        raise ValueError("projection fields require non-empty, non-reserved text keys")
+    if not isinstance(fields, Mapping):
+        raise TypeError("projection fields require a mapping")
 
-    return MappingProxyType({key: _Freeze(value) for key, value in fields.items()})
+    stack = set() if active is None else active
+    identity = id(fields)
+
+    if identity in stack:
+        raise ValueError("projection structures cannot contain cycles")
+
+    stack.add(identity)
+
+    try:
+        snapshot = dict(fields)
+
+        if any(type(key) is not str or not key or key.startswith("$") for key in snapshot):
+            raise ValueError("projection fields require non-empty, non-reserved text keys")
+
+        return MappingProxyType({key: _Freeze(value, stack) for key, value in snapshot.items()})
+
+    finally:
+        stack.remove(identity)
 
 
-def _Freeze(value: object) -> object:
+def _Freeze(value: object, active: set[int]) -> object:
     """Preserve exact scalar semantics and recursively freeze structured values."""
 
     if isinstance(value, Mapping):
-        return _FreezeFields(value)
+        return _FreezeFields(value, active)
 
     if isinstance(value, (tuple, list)):
-        return tuple(_Freeze(item) for item in value)
+        identity = id(value)
+
+        if identity in active:
+            raise ValueError("projection structures cannot contain cycles")
+
+        active.add(identity)
+
+        try:
+            return tuple(_Freeze(item, active) for item in value)
+
+        finally:
+            active.remove(identity)
 
     if isinstance(value, Enum):
-        if type(value.value) is not str:
+        enum_value = value.value
+
+        if type(enum_value) is not str:
             raise TypeError("projection enums require text values")
 
-        return value.value
+        return enum_value
 
-    if isinstance(value, datetime) and value.utcoffset() is None:
-        raise ValueError("projection timestamps require an explicit time zone")
+    if type(value) is datetime:
+        if value.tzinfo is None:
+            raise ValueError("projection timestamps require an explicit time zone")
 
-    if isinstance(value, Decimal) and not value.is_finite():
-        raise ValueError("projection amounts must be finite")
+        if type(value.tzinfo) not in (timezone, ZoneInfo):
+            raise TypeError("projection timestamps require an immutable standard time zone")
 
-    if value is None or isinstance(value, (str, int, Decimal, datetime)):
+        if value.utcoffset() is None:
+            raise ValueError("projection timestamps require an explicit time zone")
+
+        return datetime(
+            value.year,
+            value.month,
+            value.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond,
+            tzinfo=value.tzinfo,
+            fold=value.fold,
+        )
+
+    if type(value) is Decimal:
+        if not value.is_finite():
+            raise ValueError("projection amounts must be finite")
+
         return value
+
+    if value is None or type(value) in (str, int, bool):
+        return value
+
+    if isinstance(value, (str, int, Decimal, datetime)):
+        raise TypeError("projection scalars require exact normalized types")
 
     raise TypeError("project a normalized scalar, mapping or sequence")
 

@@ -4,7 +4,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from math import isfinite
 from pathlib import Path
-from typing import Protocol
+from types import MappingProxyType
+from typing import Any, Protocol, cast
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +44,7 @@ class Settings:
         if not set(changes).issubset({option.name for option in fields(self)}):
             raise ValueError("Unknown client setting")
 
-        return replace(self, **changes)
+        return replace(self, **cast(Any, changes))
 
     @classmethod
     def Resolve(
@@ -67,6 +68,107 @@ class Settings:
         values.update(overrides or {})
 
         return cls().Update(values)
+
+
+class ProviderSettings:
+    """Keep provider-owned configuration in isolated named namespaces."""
+
+    __slots__ = ("_namespaces",)
+
+    def __init__(self, namespaces: Mapping[str, Mapping[str, object]]) -> None:
+        """Freeze a plain configuration graph without invoking value-owned hooks."""
+
+        if type(namespaces) is not dict:
+            raise TypeError("provider settings must be a plain dictionary")
+
+        copied: dict[str, Mapping[str, object]] = {}
+
+        for provider, options in namespaces.items():
+            if (
+                type(provider) is not str
+                or not provider
+                or provider != provider.strip().lower()
+                or any(character not in "abcdefghijklmnopqrstuvwxyz0123456789-" for character in provider)
+                or provider.startswith("-")
+                or provider.endswith("-")
+                or "--" in provider
+            ):
+                raise ValueError("provider settings require lowercase ASCII namespace identifiers")
+
+            if type(options) is not dict:
+                raise TypeError("provider namespace options must be plain dictionaries")
+
+            copied[provider] = cast(Mapping[str, object], _FreezeConfiguration(options))
+
+        self._namespaces = MappingProxyType(copied)
+
+    def Providers(self) -> tuple[str, ...]:
+        """List configured namespaces without exposing provider-owned values."""
+
+        return tuple(sorted(self._namespaces))
+
+    def Namespace(self, provider: str) -> Mapping[str, object]:
+        """Return only the selected provider's immutable option mapping."""
+
+        if type(provider) is not str:
+            raise TypeError("provider namespace must be text")
+
+        try:
+            return self._namespaces[provider]
+
+        except (KeyError, TypeError):
+            raise LookupError(f"provider configuration is not available: {provider}") from None
+
+    def __repr__(self) -> str:
+        """Describe configured providers without rendering credentials or private options."""
+
+        return f"ProviderSettings(providers={self.Providers()!r})"
+
+
+def _FreezeConfiguration(value: object, active: set[int] | None = None, depth: int = 0) -> object:
+    """Freeze JSON-shaped values without calling arbitrary copy or representation hooks."""
+
+    if type(value) in (str, int, bool, type(None)):
+        return value
+
+    if type(value) is float:
+        if not isfinite(value):
+            raise ValueError("provider configuration numbers must be finite")
+
+        return value
+
+    if type(value) not in (dict, list, tuple):
+        raise TypeError("provider configuration values must be JSON-shaped scalars, objects or arrays")
+
+    if depth >= 64:
+        raise ValueError("provider configuration nesting exceeds 64 levels")
+
+    seen = set() if active is None else active
+    identity = id(value)
+
+    if identity in seen:
+        raise ValueError("provider configuration cannot contain cycles")
+
+    seen.add(identity)
+
+    try:
+        if type(value) is dict:
+            mapping = cast(dict[object, object], value)
+
+            if not all(type(name) is str and name for name in mapping):
+                raise TypeError("provider configuration object keys must be non-empty strings")
+
+            return MappingProxyType({
+                cast(str, name): _FreezeConfiguration(item, seen, depth + 1) for name, item in mapping.items()
+            })
+
+        return tuple(
+            _FreezeConfiguration(item, seen, depth + 1)
+            for item in cast(list[object] | tuple[object, ...], value)
+        )
+
+    finally:
+        seen.remove(identity)
 
 
 class _Account(Protocol):
