@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from threading import Event, Thread
 
 import pytest
 
@@ -518,3 +519,118 @@ def test_BackendCleanupFailureIsSanitized(monkeypatch: pytest.MonkeyPatch) -> No
 
     host.Close()
     assert "PRIVATE" not in str(caught.value) and client.closed == 1
+
+
+def test_ConcurrentDispatchCannotPassTheBusyBoundaryTwice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claim the session before parsing so two callers cannot both issue a read."""
+
+    factory = _Factory(_FIRST)
+    host = ShellSession(factory.Open, provider="fixture", environment=_ENV)
+    entered = Event()
+    release = Event()
+    original = host._registry.Parse
+    parse_calls = 0
+
+    def Paused(tokens: tuple[str, ...]) -> object:
+        """Hold the first parser while an independent caller tests admission."""
+
+        nonlocal parse_calls
+        parse_calls += 1
+        entered.set()
+        assert release.wait(2)
+
+        return original(tokens)
+
+    monkeypatch.setattr(host._registry, "Parse", Paused)
+    first: list[CommandOutcome] = []
+    worker = Thread(target=lambda: first.append(host.Execute("info AAA")))
+    worker.start()
+    assert entered.wait(2)
+    second = host.Execute("info BBB")
+    release.set()
+    worker.join(2)
+
+    assert not worker.is_alive()
+    assert second.status is OutcomeStatus.UNAVAILABLE
+    assert [outcome.status for outcome in first] == [OutcomeStatus.OK]
+    client, = factory.backends
+    assert parse_calls == 1 and client.calls == [("info", {"symbol": "AAA"}, None)]
+    host.Close()
+
+
+def test_RetirementDuringParsingDoesNotAcquireOldCredentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claim the old scope before parsing and refuse to open it after a route change."""
+
+    factory = _Factory(_FIRST)
+    host = ShellSession(factory.Open, provider="fixture", environment=_ENV)
+    entered = Event()
+    release = Event()
+    original = host._registry.Parse
+
+    def Paused(tokens: tuple[str, ...]) -> object:
+        """Expose the scheduling point before backend acquisition."""
+
+        entered.set()
+        assert release.wait(2)
+
+        return original(tokens)
+
+    monkeypatch.setattr(host._registry, "Parse", Paused)
+    result: list[CommandOutcome] = []
+    worker = Thread(target=lambda: result.append(host.Execute("info AAA")))
+    worker.start()
+    assert entered.wait(2)
+    host.Switch(provider="other", environment=Environment.LIVE)
+    release.set()
+    worker.join(2)
+
+    assert not worker.is_alive()
+    assert [outcome.status for outcome in result] == [OutcomeStatus.UNAVAILABLE]
+    assert factory.backends == [], "A retired route acquired credentials after parsing"
+    assert "other | LIVE" in host.Prompt()
+    host.Close()
+
+
+def test_RouteCannotRetireInsideLazyCredentialAcquisition() -> None:
+    """Make the route check and lazy factory call one state transition."""
+
+    factory = _Factory(_FIRST)
+    entered = Event()
+    release = Event()
+
+    def Paused(provider: str, environment: Environment) -> _Backend:
+        """Hold factory entry while another thread attempts to retire its route."""
+
+        entered.set()
+        assert release.wait(2)
+
+        return factory.Open(provider, environment)
+
+    host = ShellSession(Paused, provider="fixture", environment=_ENV)
+    result: list[CommandOutcome] = []
+    reader = Thread(target=lambda: result.append(host.Execute("info AAA")))
+    reader.start()
+    assert entered.wait(2)
+    attempted = Event()
+    switched = Event()
+
+    def Switch() -> None:
+        """Record entry before waiting for the factory acquisition boundary."""
+
+        attempted.set()
+        host.Switch(provider="other", environment=Environment.LIVE)
+        switched.set()
+
+    changer = Thread(target=Switch)
+    changer.start()
+    assert attempted.wait(2)
+    assert not switched.wait(0.1), "The route retired while its credential factory was opening"
+    release.set()
+    reader.join(2)
+    changer.join(2)
+
+    assert not reader.is_alive() and not changer.is_alive() and switched.is_set()
+    assert [outcome.status for outcome in result] in ([OutcomeStatus.OK], [OutcomeStatus.UNAVAILABLE])
+    client, = factory.backends
+    assert client.closed == 1 and "other | LIVE" in host.Prompt()
+    host.Close()

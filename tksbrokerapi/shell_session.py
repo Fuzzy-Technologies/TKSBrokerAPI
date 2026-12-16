@@ -8,6 +8,7 @@ import re
 import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from threading import Lock, RLock
 from typing import Protocol
 
 from tksbrokerapi.account_aliases import AccountAliases
@@ -166,6 +167,8 @@ class ShellSession:
         self._aliases = AccountAliases.FromJSON(aliases.ToJSON()) if aliases is not None else AccountAliases(())
         self._scope: _Scope | None = _Scope(provider, environment, account_id, alias)
         self._active: _Scope | None = None
+        self._execute_lock = Lock()
+        self._state_lock = RLock()
         symbol = ParameterSpec("symbol", ParameterType.SYMBOL, True, "Exact instrument symbol.")
 
         def Entry(
@@ -212,22 +215,26 @@ class ShellSession:
     ) -> None:
         """Retire all evidence, including when a credential rotates on the same route."""
 
-        old = self._scope
+        with self._state_lock:
+            old = self._scope
 
-        if old is None:
-            raise RuntimeError("session is closed")
+            if old is None:
+                raise RuntimeError("session is closed")
 
-        self._scope = _Scope(provider, environment, account_id, alias)
+            self._scope = _Scope(provider, environment, account_id, alias)
+            close = old is not self._active
 
-        if old is not self._active:
+        if close:
             old.Close()
 
     def Close(self) -> None:
         """Retire the session permanently, deferring cleanup of an in-flight read."""
 
-        old, self._scope = self._scope, None
+        with self._state_lock:
+            old, self._scope = self._scope, None
+            close = old is not None and old is not self._active
 
-        if old is not None and old is not self._active:
+        if close and old is not None:
             old.Close()
 
     def _Check(self, scope: _Scope, name: str) -> ShellBackend:
@@ -332,64 +339,78 @@ class ShellSession:
     ) -> CommandOutcome:
         """Run one data request, withholding all backend and operator error details."""
 
-        scope = self._scope
-
-        if scope is None or self._active is not None:
+        if not self._execute_lock.acquire(blocking=False):
             return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Shell closed or busy.")
 
-        if type(line) is not str or not line.isprintable():
-            return CommandOutcome(OutcomeStatus.INVALID, error="Expected one printable command.")
-
         try:
-            request = self._registry.Parse(shlex.split(line))
+            with self._state_lock:
+                scope = self._scope
 
-        except (InvalidCommand, ValueError):
-            return CommandOutcome(OutcomeStatus.INVALID, error="Invalid command or arguments.")
+                if scope is None or self._active is not None:
+                    return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Shell closed or busy.")
 
-        name = request.spec.name
+                self._active = scope
 
-        if request.spec.access is not CommandAccess.READ:
-            return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Read-only shell.")
+            try:
+                if type(line) is not str or not line.isprintable():
+                    return CommandOutcome(OutcomeStatus.INVALID, error="Expected one printable command.")
 
-        self._active = scope
+                try:
+                    request = self._registry.Parse(shlex.split(line))
 
-        try:
-            if scope.client is None:
-                scope.client = self._factory(scope.provider, scope.environment)
+                except (InvalidCommand, ValueError):
+                    return CommandOutcome(OutcomeStatus.INVALID, error="Invalid command or arguments.")
 
-            self._Check(scope, name)
+                name = request.spec.name
 
-            if name in _ACCOUNT_READS:
-                self._Bind(scope, name, choose, notify)
+                if request.spec.access is not CommandAccess.READ:
+                    return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Read-only shell.")
 
-            result = self._registry.Invoke(request, (request.spec.capability,))
-            self._Check(scope, name)
+                with self._state_lock:
+                    if self._scope is not scope:
+                        raise UnavailableCommand("Inactive shell scope.")
 
-            if name in ("info", "depth"):
-                scope.symbol = str(request.arguments["symbol"])
+                    if scope.client is None:
+                        scope.client = self._factory(scope.provider, scope.environment)
 
-            return CommandOutcome(OutcomeStatus.OK, request, result)
+                self._Check(scope, name)
 
-        except KeyboardInterrupt:
-            return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Read cancelled.")
+                if name in _ACCOUNT_READS:
+                    self._Bind(scope, name, choose, notify)
 
-        except _EndInput:
-            raise
+                result = self._registry.Invoke(request, (request.spec.capability,))
+                self._Check(scope, name)
 
-        except _SelectionFailure as error:
-            return CommandOutcome(OutcomeStatus.UNAVAILABLE, error=str(error))
+                if name in ("info", "depth"):
+                    scope.symbol = str(request.arguments["symbol"])
 
-        except (UnavailableCommand, LookupError, PermissionError):
-            return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Read unavailable or selection cancelled.")
+                return CommandOutcome(OutcomeStatus.OK, request, result)
 
-        except Exception:  # noqa: BLE001 - Provider diagnostics stay outside the prompt.
-            return CommandOutcome(OutcomeStatus.FAILED, error="Read failed.")
+            except KeyboardInterrupt:
+                return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Read cancelled.")
+
+            except _EndInput:
+                raise
+
+            except _SelectionFailure as error:
+                return CommandOutcome(OutcomeStatus.UNAVAILABLE, error=str(error))
+
+            except (UnavailableCommand, LookupError, PermissionError):
+                return CommandOutcome(OutcomeStatus.UNAVAILABLE, error="Read unavailable or selection cancelled.")
+
+            except Exception:  # noqa: BLE001 - Provider diagnostics stay outside the prompt.
+                return CommandOutcome(OutcomeStatus.FAILED, error="Read failed.")
+
+            finally:
+                with self._state_lock:
+                    self._active = None
+                    close = self._scope is not scope
+
+                if close:
+                    scope.Close()
 
         finally:
-            self._active = None
-
-            if self._scope is not scope:
-                scope.Close()
+            self._execute_lock.release()
 
     def Run(
         self, read: Callable[[str], str], write: Callable[[str], None], render: Callable[[CommandOutcome], str],
