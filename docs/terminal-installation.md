@@ -11,13 +11,15 @@ tksbrokerapi shell --help
 tksbrokerapi shell --demo
 ```
 
-The line demo uses the standard library and synthetic data. It requires a
-terminal on both input and output. Type `help`, `overview` and `exit` at the
-prompt. No token, broker account or full-screen toolkit is required.
+The standard-library demo opens a full-screen workspace on supported terminals.
+Press F1 for help, use Tab to complete commands and type `exit` to return to
+your shell. Run `tksbrokerapi shell --demo --line` for plain text. Both modes
+require an interactive terminal on input and output. All data is synthetic.
+No token or broker account is required.
 
 Redirected `shell --help` works without a terminal. Redirected `shell --demo`
 returns status 2 before opening a session. For an unavailable or incompatible
 workspace, install the complete candidate containing both the CLI and the
 workspace. The command never installs dependencies at startup.
 
-The toolkit selection is pending. No full-screen extra is currently supported.
+Selection of an optional UI toolkit is pending. This demo needs no UI extras.

@@ -6,9 +6,9 @@ from importlib import import_module
 from inspect import signature
 
 _HELP = (
-    "Usage: tksbrokerapi shell --demo\n"
-    "Open the read-only offline demo with synthetic data. "
-    "Requires interactive input and output. Type help or exit."
+    "Usage: tksbrokerapi shell --demo [--line]\n"
+    "Open the read-only offline demo with synthetic data in a full-screen terminal.\n"
+    "Use --line for plain text. Both modes require a TTY. Type help or exit."
 )
 
 
@@ -19,7 +19,7 @@ def RunShell(arguments: Sequence[str]) -> int:
         print(_HELP)
         return 0
 
-    if tuple(arguments) != ("--demo",):
+    if tuple(arguments) not in (("--demo",), ("--demo", "--line")):
         # Never echo rejected values, which could contain credentials.
         print(_HELP, file=sys.stderr)
         return 2
@@ -30,14 +30,15 @@ def RunShell(arguments: Sequence[str]) -> int:
 
     try:
         run = import_module("tksbrokerapi.terminal_workspace").RunDemo
-        signature(run).bind()
+        options = {"line": True} if "--line" in arguments else {}
+        signature(run).bind(**options)
 
     except (ImportError, AttributeError, TypeError, ValueError):
         print("Demo unavailable. Install a matching TKSBrokerAPI build with the terminal workspace.", file=sys.stderr)
         return 2
 
     try:
-        return int(run())
+        return int(run(**options))
 
     except EOFError:
         return 0

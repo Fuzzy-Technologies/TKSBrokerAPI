@@ -58,3 +58,9 @@ def test_ShellTerminal(monkeypatch, capsys):
     assert RunShell(["--demo"]) == 130
     assert RunShell(["--demo"]) == 0
     assert run.call_count == 3
+
+    run.side_effect = None
+    run.return_value = 0
+    assert RunShell(["--demo", "--line"]) == 0
+    run.assert_called_with(line=True)
+    assert RunShell(["--line"]) == 2
