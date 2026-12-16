@@ -15,6 +15,11 @@
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
+### TKSBrokerAPI 2.3 terminal preview (unreleased)
+
+* **Compatible** · The [offline terminal](docs/terminal.md) uses synthetic data and standard line input. Batch commands require no UI extras. Full-screen support, macOS qualification and provider integration are pending. Live orders are disabled.
+
+
 ### TKSBrokerAPI 2.0 development preview
 
 * **Breaking** · Use Python 3.14 or 3.15. Review [lot validation, CLI price arguments, file logging and indicator changes](docs/migration.md#what-changes) before switching environments.

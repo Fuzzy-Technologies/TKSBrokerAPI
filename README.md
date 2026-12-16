@@ -65,4 +65,6 @@ We're rebuilding TKSBrokerAPI so you can switch brokers without rewriting your s
 
 Use Python 3.14 or 3.15 for the 2.0 development preview. Read the [migration guide](docs/migration.md) ([Русский](docs/ru/migration.md)) and the [architecture brief](docs/architecture.md). Contributors changing public behavior should follow the [2.x compatibility policy](docs/compatibility-policy.md) and test the migration path.
 
+The [2.3 terminal track](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestone/12) starts with a read-only offline session. Explore synthetic quotes, chart gaps and report exports in the [terminal preview](docs/terminal.md) ([Русский](docs/ru/terminal.md)). It requires the combined development build.
+
 [Follow the roadmap on GitHub Milestones](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones)
