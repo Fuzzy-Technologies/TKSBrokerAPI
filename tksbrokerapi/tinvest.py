@@ -2,9 +2,12 @@
 
 from collections.abc import Mapping
 from contextlib import ExitStack
+from datetime import datetime, timezone
+from decimal import Decimal
 from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import Any, Final, Self, cast
+from zoneinfo import ZoneInfo
 
 from requests import Response
 
@@ -49,7 +52,13 @@ from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
     OpenAccount,
     ReadDirectory,
 )
-from tksbrokerapi.cost_evidence import Evidence, OrderPricePreview, PreviewRequest
+from tksbrokerapi.cost_evidence import (
+    Evidence,
+    OrderPricePreview,
+    PreviewRequest,
+    TradeSide,
+)
+from tksbrokerapi.domain.money import Quotation
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import (
@@ -83,6 +92,96 @@ _READ_ORDER_PRICE: Final[Operation[PreviewRequest, OrderPricePreview]] = Operati
 _READ_MAX_LOTS: Final[Operation[MaxLotsRequest, MaxLots]] = Operation(
     "read_max_lots", Capability.COSTS
 )
+
+
+def _ReadTime(value: object) -> datetime:
+    """Detach one aware request timestamp without retaining custom timezone callbacks."""
+
+    if type(value) is not datetime or type(value.tzinfo) not in (timezone, ZoneInfo):
+        raise TypeError("T-Invest read time requires an exact immutable timezone")
+    return datetime(
+        value.year,
+        value.month,
+        value.day,
+        value.hour,
+        value.minute,
+        value.second,
+        value.microsecond,
+        tzinfo=value.tzinfo,
+        fold=value.fold,
+    )
+
+
+def _ReadQuotation(value: object) -> Quotation:
+    """Detach one exact quotation used by a read-only request."""
+
+    if (
+        type(value) is not Quotation
+        or type(value.value) is not Decimal
+        or type(value.unit) is not str
+    ):
+        raise TypeError("T-Invest read quotation must contain exact scalar values")
+    return Quotation(value.value, value.unit)
+
+
+def _ReadRequest(operation: Operation[Any, Any], request: object) -> object:
+    """Revalidate and detach a read request before transport creation or discovery."""
+
+    if operation in {_READ_POSITIONS, _READ_WITHDRAW}:
+        if request is not None:
+            raise TypeError("Invalid T-Invest read request")
+        return None
+
+    if operation is _READ_OPERATIONS:
+        if type(request) is not OperationsRequest:
+            raise TypeError("Invalid T-Invest read request")
+        if type(request.state) is not str or (
+            request.instrument_id is not None
+            and type(request.instrument_id) is not str
+        ):
+            raise TypeError("Invalid T-Invest read request")
+        return OperationsRequest(
+            _ReadTime(request.from_time),
+            _ReadTime(request.to_time),
+            state=request.state,
+            instrument_id=request.instrument_id,
+        )
+
+    if operation is _READ_CURSOR:
+        if (
+            type(request) is not CursorRequest
+            or type(request.interval) is not OperationsRequest
+            or type(request.limit) is not int
+            or type(request.max_pages) is not int
+        ):
+            raise TypeError("Invalid T-Invest read request")
+        interval = cast(
+            OperationsRequest, _ReadRequest(_READ_OPERATIONS, request.interval)
+        )
+        return CursorRequest(interval, limit=request.limit, max_pages=request.max_pages)
+
+    if operation is _READ_ORDER_PRICE:
+        if (
+            type(request) is not PreviewRequest
+            or type(request.instrument_id) is not str
+            or type(request.side) is not TradeSide
+            or type(request.lots) is not int
+        ):
+            raise TypeError("Invalid T-Invest read request")
+        return PreviewRequest(
+            request.instrument_id,
+            request.side,
+            request.lots,
+            _ReadQuotation(request.limit_price),
+        )
+
+    if operation is _READ_MAX_LOTS:
+        if type(request) is not MaxLotsRequest or type(request.instrument_id) is not str:
+            raise TypeError("Invalid T-Invest read request")
+        price = None if request.price is None else _ReadQuotation(request.price)
+        return MaxLotsRequest(request.instrument_id, price)
+
+    raise TypeError("Invalid T-Invest read request")
 
 
 def _DecodePortfolio(response: Response) -> Mapping[str, object]:
@@ -244,7 +343,10 @@ class _PortfolioAccess:
 
         if operation is _OPEN_ACCOUNT:
             return OpenAccount(
-                self._Transport, self._environment, request, seen_ids=self._seen_ids
+                self._Transport,
+                self._environment,
+                cast(str | None, request),
+                seen_ids=self._seen_ids,
             )
 
         if operation in {
@@ -255,20 +357,30 @@ class _PortfolioAccess:
             _READ_ORDER_PRICE,
             _READ_MAX_LOTS,
         }:
+            prepared = _ReadRequest(operation, request)
             config, transport = self._Bound()
-            if operation is _READ_POSITIONS and request is None:
+            if operation is _READ_POSITIONS:
                 return ReadPositions(config, transport.Post)
-            if operation is _READ_OPERATIONS and isinstance(request, OperationsRequest):
-                return ReadOperations(config, request, transport.Post)
-            if operation is _READ_CURSOR and isinstance(request, CursorRequest):
-                return ReadOperationsByCursor(config, request, transport.Post)
-            if operation is _READ_WITHDRAW and request is None:
+            if operation is _READ_OPERATIONS:
+                return ReadOperations(
+                    config, cast(OperationsRequest, prepared), transport.Post
+                )
+            if operation is _READ_CURSOR:
+                return ReadOperationsByCursor(
+                    config, cast(CursorRequest, prepared), transport.Post
+                )
+            if operation is _READ_WITHDRAW:
                 return ReadWithdrawLimits(config, transport.Post)
-            if operation is _READ_ORDER_PRICE and isinstance(request, PreviewRequest):
-                return _ReadOrderPrice(config, request, transport.Post)
-            if operation is _READ_MAX_LOTS and isinstance(request, MaxLotsRequest):
-                return ReadMaxLots(config, request, transport.Post)
-            raise TypeError("Invalid T-Invest read request")
+            if operation is _READ_ORDER_PRICE:
+                return _ReadOrderPrice(
+                    config, cast(PreviewRequest, prepared), transport.Post
+                )
+            if operation is _READ_MAX_LOTS:
+                return ReadMaxLots(
+                    config, cast(MaxLotsRequest, prepared), transport.Post
+                )
+
+            raise AssertionError("Validated T-Invest read request was not dispatched")
 
         if operation is not READ_PORTFOLIO or request is not None:
             raise ValueError("Unsupported T-Invest operation or request")

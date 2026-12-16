@@ -1,12 +1,13 @@
 """Verify provider-shared live/sandbox reads without broker side effects."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 import pytest
 import requests
 
+import tksbrokerapi.tinvest as tinvest_facade
 from tksbrokerapi.connectors.tinvest.reads import (
     CursorRequest,
     MaxLotsRequest,
@@ -574,3 +575,104 @@ def test_RequestValidationPerformsNoIO(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="positive"):
         MaxLotsRequest("instrument-A", Quotation(0, "RUB"))
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("operation", "payload"),
+    [
+        (tinvest_facade._READ_POSITIONS, object()),
+        (tinvest_facade._READ_OPERATIONS, None),
+        (tinvest_facade._READ_CURSOR, None),
+        (tinvest_facade._READ_WITHDRAW, object()),
+        (tinvest_facade._READ_ORDER_PRICE, None),
+        (tinvest_facade._READ_MAX_LOTS, None),
+    ],
+)
+def test_InvalidFacadeReadFailsBeforeBinding(
+    monkeypatch: pytest.MonkeyPatch, operation: object, payload: object,
+) -> None:
+    """Reject invalid request shapes before transport creation or account discovery."""
+
+    bound: list[bool] = []
+
+    def Bound(access: object) -> object:
+        bound.append(True)
+        raise AssertionError("invalid request attempted account binding")
+
+    monkeypatch.setattr(tinvest_facade._PortfolioAccess, "_Bound", Bound)
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        with pytest.raises(TypeError, match="Invalid T-Invest read request"):
+            client._access.Invoke(operation, payload)
+
+    assert bound == []
+
+
+def test_MalformedFacadeReadFailsBeforeBinding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Revalidate exact request graphs before any account or transport work."""
+
+    class Text(str):
+        pass
+
+    class ForgedInterval(OperationsRequest):
+        pass
+
+    class ForgedQuotation(Quotation):
+        pass
+
+    class MutableZone(tzinfo):
+        def utcoffset(self, value: datetime | None) -> timedelta:
+            return timedelta()
+
+        def dst(self, value: datetime | None) -> timedelta:
+            return timedelta()
+
+    reversed_interval = OperationsRequest(START, START + timedelta(days=1))
+    object.__setattr__(reversed_interval, "to_time", START)
+    zero_cursor = CursorRequest(INTERVAL)
+    object.__setattr__(zero_cursor, "limit", 0)
+    zero_lots = PreviewRequest(
+        "instrument-A", TradeSide.BUY, 2, Quotation("10", "RUB")
+    )
+    object.__setattr__(zero_lots, "lots", 0)
+    empty_instrument = MaxLotsRequest("instrument-A")
+    object.__setattr__(empty_instrument, "instrument_id", "")
+    custom_zone = OperationsRequest(
+        datetime(2026, 12, 1, tzinfo=MutableZone()),
+        datetime(2026, 12, 2, tzinfo=MutableZone()),
+    )
+    candidates = (
+        (tinvest_facade._READ_OPERATIONS, reversed_interval),
+        (tinvest_facade._READ_CURSOR, zero_cursor),
+        (tinvest_facade._READ_ORDER_PRICE, zero_lots),
+        (tinvest_facade._READ_MAX_LOTS, empty_instrument),
+        (tinvest_facade._READ_OPERATIONS, custom_zone),
+        (
+            tinvest_facade._READ_CURSOR,
+            CursorRequest(ForgedInterval(START, START + timedelta(days=1))),
+        ),
+        (
+            tinvest_facade._READ_ORDER_PRICE,
+            PreviewRequest(
+                "instrument-A",
+                TradeSide.BUY,
+                1,
+                ForgedQuotation("10", "RUB"),
+            ),
+        ),
+        (tinvest_facade._READ_MAX_LOTS, MaxLotsRequest(Text("instrument-A"))),
+    )
+    bound: list[bool] = []
+
+    def Bound(access: object) -> object:
+        bound.append(True)
+        raise AssertionError("malformed request attempted account binding")
+
+    monkeypatch.setattr(tinvest_facade._PortfolioAccess, "_Bound", Bound)
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        for operation, payload in candidates:
+            with pytest.raises((TypeError, ValueError)):
+                client._access.Invoke(operation, payload)
+
+    assert bound == []
