@@ -4,7 +4,11 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
 from tksbrokerapi.connectors.contract import Environment, SessionConfig
-from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
+from tksbrokerapi.connectors.tinvest.quotations import (
+    DecodeMoney,
+    DecodeQuotation,
+    EncodeQuotation,
+)
 from tksbrokerapi.cost_evidence import (
     DecodeTInvestOrderPreview,
     EvidenceScope,
@@ -88,22 +92,48 @@ def ReadOrderPrice(
     ):
         raise ValueError("unexpected T-Invest preview quantity")
 
-    extra_bond = payload.get("extraBond")
+    # The v1 response has no price field. An optional echo may only corroborate the request.
+    if "price" in payload:
+        echoed = payload["price"]
 
-    if extra_bond is not None and not isinstance(extra_bond, Mapping):
-        raise TypeError("expected T-Invest bond preview details")
+        if (
+            not isinstance(echoed, Mapping) or set(echoed) != {"units", "nano"}
+            or DecodeQuotation(echoed, unit=price.unit) != price
+        ):
+            raise ValueError("unexpected T-Invest preview price")
 
     normalized = dict(payload)
+    extra_bond = payload.get("extraBond")
+    accrued = None
 
-    if isinstance(extra_bond, Mapping) and "aciValue" in extra_bond:
-        if "aciValue" in normalized and normalized["aciValue"] != extra_bond["aciValue"]:
-            raise ValueError("conflicting T-Invest bond accrued interest")
+    if price.unit == "percent":
+        if payload.get("extraFuture") is not None:
+            raise ValueError("conflicting T-Invest bond and futures preview")
 
-        normalized["aciValue"] = extra_bond["aciValue"]
+        if not isinstance(extra_bond, Mapping) or not isinstance(extra_bond.get("aciValue"), Mapping):
+            raise ValueError("a bond preview requires explicit extraBond.aciValue")
+
+        nested = extra_bond["aciValue"]
+        accrued = DecodeMoney(nested)
+
+        if "aciValue" in payload:
+            flat = payload["aciValue"]
+
+            if not isinstance(flat, Mapping) or DecodeMoney(flat) != accrued:
+                raise ValueError("conflicting T-Invest bond accrued interest")
+
+        normalized["aciValue"] = nested
+
+    elif extra_bond is not None or payload.get("aciValue") is not None:
+        raise ValueError("unexpected bond accrued interest for a non-bond quote")
 
     result = DecodeTInvestOrderPreview(
         request, normalized, EvidenceScope(config.account, route, datetime.now(UTC))
     )
+
+    if result.accrued_interest != accrued:
+        raise ValueError("inexact T-Invest bond accrued interest")
+
     if (
         price.unit not in ("percent", "points")
         and result.clean_amount.currency != price.unit
