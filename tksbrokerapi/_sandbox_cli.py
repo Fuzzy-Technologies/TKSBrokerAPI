@@ -25,6 +25,7 @@ HELP: Final = (
     "Set TKS_SANDBOX_TOKEN or supply --token. Never repeat a write with an unresolved outcome."
 )
 FIELDS: Final = frozenset({"open_account", "account_name", "pay_in", "close_account", "confirm_close"})
+_BOOLEAN_FIELDS: Final = frozenset({"open_account", "close_account", "confirm_close"})
 _ALLOWED: Final = FIELDS | {
     "sandbox", "account_id", "token", "environ", "log_file", "debug_level", "more", "tag",
 }
@@ -49,6 +50,18 @@ def IsManagement(argv: Sequence[str]) -> bool:
         or entry.partition("=")[0] in {"--close", "--close-", "--close-a", "--account-"}
         for entry in argv
     )
+
+
+def HasManagement(options: Mapping[str, Any]) -> bool:
+    """Select the isolated manager only for an active or invalid non-default field."""
+
+    for field in FIELDS:
+        value = options.get(field)
+
+        if value is not None and (field not in _BOOLEAN_FIELDS or value is not False):
+            return True
+
+    return False
 
 
 def ParseManagement(argv: Sequence[str], single: type[Action]) -> Namespace:
