@@ -5,7 +5,6 @@ import subprocess
 import sys
 from copy import deepcopy
 from decimal import Decimal
-from importlib.util import find_spec
 
 import pytest
 import requests
@@ -14,7 +13,6 @@ from installed_lifecycle import (
     Exercise, Index, Main, Row, Rub, Scope,
 )
 
-from tksbrokerapi.TKSBrokerAPI import TInvest
 from tksbrokerapi.connectors.tinvest.sandbox_contract import SANDBOX_METHODS, ValidateSandboxLifecycleMessage
 
 
@@ -270,9 +268,6 @@ def test_ManualRunRequiresBothGuards(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_InstalledLifecycle() -> None:
     """Run the full offline subprocess check only where the package and lifecycle have landed."""
 
-    if not hasattr(TInvest, "CloseSandboxAccount") or find_spec("tksbrokerapi._sandbox_cli") is None:
-        pytest.skip("Blocked by #476 and #479. The standalone release check fails without these methods.")
-
     if (SCRIPT.parent.parent / "tksbrokerapi").is_dir():
         pytest.skip("The installed matrix stages tests without package sources.")
 
@@ -280,5 +275,6 @@ def test_InstalledLifecycle() -> None:
     result = subprocess.run(
         [sys.executable, "-I", "-B", str(SCRIPT), "--offline"], capture_output=True, timeout=900, check=False,
     )
-    assert result.returncode == 0 and result.stdout.strip() == b"PASS_OFFLINE_LIFECYCLE"
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == b"PASS_OFFLINE_LIFECYCLE"
     assert not result.stderr and dict(os.environ) == before

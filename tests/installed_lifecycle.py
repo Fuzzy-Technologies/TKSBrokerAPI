@@ -3,10 +3,12 @@
 import json
 import multiprocessing
 import os
+import re
 import runpy
 import subprocess
 import sys
 import sysconfig
+import traceback
 from collections.abc import Iterator
 from contextlib import ExitStack, chdir, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
@@ -525,7 +527,12 @@ def Offline() -> None:
         )
 
         if result.returncode or result.stdout.strip() != b"PASS_FIXTURE" or result.stderr:
-            raise RuntimeError("Failed offline case " + mode)
+            # Only the selected synthetic case and local runner line numbers may reach CI logs.
+            locations = re.search(rb"^PROBE ([0-9,]+)$", result.stderr, re.MULTILINE)
+            detail = locations[1].decode("ascii") if locations else "unavailable"
+            print(f"Offline case {mode} failed at runner lines {detail}", file=sys.stderr)
+
+            raise RuntimeError("Offline case failed")
 
 
 def Main(mode: str, scope: Scope) -> str:
@@ -587,7 +594,12 @@ if __name__ == "__main__":
         Require(len(sys.argv) == 2)
         outcome = Main(sys.argv[1], state)
 
-    except (Exception, KeyboardInterrupt, SystemExit):
+    except (Exception, KeyboardInterrupt, SystemExit) as failure:
+        if state.fixture is not None:
+            frames = traceback.extract_tb(failure.__traceback__)
+            numbers = [str(frame.lineno) for frame in frames if Path(frame.filename).resolve() == SCRIPT]
+            print("PROBE " + ",".join(numbers), file=sys.stderr)
+
         if state.pending:
             raise SystemExit("FAIL_LIFECYCLE_UNRESOLVED_CLEANUP") from None
 
