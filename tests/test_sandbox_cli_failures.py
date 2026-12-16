@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 from test_sandbox_accounts import (
     DETAIL,
     FIRST,
@@ -339,3 +340,54 @@ def test_ProviderFailures(
     error = run_failure(command, status)
     assert ("rejected" if status == 3 else "unresolved") in error.lower(), "Unsafe or ambiguous provider diagnostic"
     assert _Calls(captured) == expected, "A failed mutation was replayed or followed by an unrelated operation"
+
+
+@pytest.mark.parametrize("cleanup", ["client", "log"])
+@pytest.mark.parametrize(("reply", "status"), [({}, 0), (403, 3), (None, 4)])
+def test_LocalCleanupPreservesCloseOutcome(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cleanup: str, reply: object, status: int,
+) -> None:
+    """Keep the verified outcome and report only safe diagnostics if local teardown fails."""
+
+    responses = [_Directory(FIRST), reply]
+
+    if status != 3:
+        responses.append(_Directory())
+
+    captured = _Record(monkeypatch, *responses)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *_CLOSE, "--token", TOKEN])
+
+    if cleanup == "client":
+        release = requests.Session.close
+
+        def Release(session: requests.Session) -> None:
+            """Raise a local failure after the real HTTP session closes."""
+
+            release(session)
+
+            raise OSError(DETAIL)
+
+        monkeypatch.setattr(requests.Session, "close", Release)
+
+    else:
+        end_command = UniLogger._EndCommand
+
+        def EndCommand(token: Any) -> None:
+            """Fail only after the command has restored its logging state."""
+
+            end_command(token)
+
+            raise OSError(DETAIL)
+
+        monkeypatch.setattr(UniLogger, "_EndCommand", EndCommand)
+
+    with pytest.raises(SystemExit) as stopped:
+        broker.Main()
+
+    output = capsys.readouterr()
+    assert stopped.value.code == status
+    assert output.out == (f"Closed sandbox account {FIRST}\n" if status == 0 else "")
+    diagnostic = {0: "cleanup failed", 3: "rejected", 4: "unresolved"}[status]
+    assert diagnostic in output.err
+    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL))
+    assert _Calls(captured) == [LIST, _CLOSURE, *([LIST] if status != 3 else [])]
