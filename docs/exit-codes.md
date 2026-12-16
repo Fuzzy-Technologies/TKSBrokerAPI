@@ -1,0 +1,58 @@
+# CLI exit codes in 2.0
+
+[Русский](ru/exit-codes.md) · [Migration](migration.md)
+
+Capture the integer immediately after the command. A failure diagnostic on stderr starts with the number and symbol shown here. Only `0` means success. Local errors use `1–59`, integrations use `60–119`. Only the entries below are assigned. Keep `120–255` available for the runtime, shell and container launcher. Handle unknown statuses separately.
+
+| Code | Symbol | Source | Command | Example | Next action | Retry |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | `OK` | Command | `--buy` | Accepted, unfilled | Check execution separately | No replay |
+| 1 | `PLATFORM_ERROR` | Platform | `--list` | Unexpected exception | Inspect diagnostics | Manual |
+| 2 | `PLATFORM_USAGE` | Arguments | `--buy 0` | Invalid lots | Fix arguments | After correction |
+| 5 | `PLATFORM_CREDENTIALS_MISSING` | Configuration | `--accounts` | Unset token | Check the selected environment | After correction |
+| 6 | `PLATFORM_CONTEXT_INVALID` | Configuration | `--deals` | Several accounts | Select an explicit ID | After selection |
+| 8 | `PLATFORM_INVALID_DATA` | Input | `overview` | Malformed snapshot | Verify schema and data | After correction |
+| 9 | `PLATFORM_IO_ERROR` | File or stream | `overview` | File unavailable | Fix the path or output | Only repeat the report |
+| 10 | `PLATFORM_PARTIAL` | Local steps | `--close-orders` | Some targets absent | Check each order | No batch replay |
+| 60 | `CONNECTOR_ERROR` | Connector | `--overview` | Unexpected HTTP status | Check service and setup | Manual |
+| 61 | `CONNECTOR_NETWORK_ERROR` | Network | `--deals` | Connection failed | Check connectivity | Safe reads only |
+| 63 | `BROKER_REJECTED` | Broker | `--buy` | Definitive refusal | Review request | No automatic retry |
+| 64 | `CONNECTOR_WRITE_UNRESOLVED` | Write | `--buy` | Lost receipt | Reconcile by read-only lookup | Never replay automatically |
+| 65 | `BROKER_ACCESS_DENIED` | Broker | `--accounts` | HTTP 403 | Check permissions | After correction |
+| 67 | `CONNECTOR_TIMEOUT` | Transport | `--limits` | Read deadline exceeded | Check service health | Back off on safe reads |
+| 68 | `CONNECTOR_INVALID_RESPONSE` | Protocol | `--overview` | Duplicate accounts | Verify provider evidence | Safe reads only |
+| 69 | `BROKER_RATE_LIMITED` | Broker | `--deals` | HTTP 429 | Respect provider delay | Deferred reads only |
+| 70 | `CONNECTOR_PARTIAL` | External steps | `--buy` | Incomplete requested protection | Inspect confirmed fills and stops | No batch replay |
+| 71 | `BROKER_UNAVAILABLE` | Broker | `--overview` | HTTP 503 | Check service status | Deferred reads only |
+
+A valid empty read, help and version return zero. Submission success confirms acceptance only. A partial fill alone does not mean a failed batch. An unresolved write takes priority over subsequent errors. Never submit again based solely on a status. Verify the affected account, request and broker state first. A failed export cannot undo a confirmed trade.
+
+## Update a 1.6 wrapper
+
+Replace checks for `1` or `255` with a nonzero check and explicit handling for recoverable cases. A classic rejection formerly reported as `1` now returns `63`, while an inconclusive receipt formerly reported as `1` or `255` returns `64`. A malformed search in Python returns `2` instead of `255`. A log or snapshot file error formerly reported as `2` returns `9`. A malformed snapshot returns `8`. Account selection formerly used `255`. Use `6` for local selection, or the specific connector code for failed discovery.
+
+For the sandbox account draft, replace rejection code `3` with `63`, unresolved outcome `4` with `64` and missing credential `255` with `5`. Codes `3` and `4` remain unassigned. HTTP 401 and 403 return `65` and HTTP 429 returns `69` for both discovery and a refused mutation. A business refusal returns `63`. A timeout before submission returns `67`. A timeout awaiting the receipt or required confirmation returns `64`.
+
+These offline examples use an absent file and expect `9`.
+
+```bash
+status=0
+tksbrokerapi overview missing.json || status=$?
+printf '%s\n' "$status"
+```
+
+```powershell
+tksbrokerapi overview missing.json
+$status = $LASTEXITCODE
+Write-Output $status
+```
+
+```python
+import subprocess
+
+result = subprocess.run(["tksbrokerapi", "overview", "missing.json"], capture_output=True)
+status = result.returncode
+assert status == 9, "Expected an absent file"
+```
+
+The same contract covers `python -m tksbrokerapi`, `python -m tksbrokerapi.TKSBrokerAPI`, the offline `python -m tksbrokerapi.overview` entry and the container command. Python `Main(**kwargs)` returns the integer. SDK methods retain typed results and exceptions. Interactive commands keep separate session state. The history scheduler reports each cycle in its log and continues after individual failures. Ctrl+C stops the scheduler normally with zero. Other commands propagate interruption. An external kill may replace the status entirely.

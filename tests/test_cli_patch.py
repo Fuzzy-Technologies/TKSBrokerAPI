@@ -90,9 +90,9 @@ def test_PythonMainReturnsCommandCodes(sandbox_cli):
 
     _, _, responses = sandbox_cli
     assert broker.Main(version=True) == 0, "A successful Python invocation must return zero"
-    assert broker.Main(sandbox=True, load_history="missing.csv") == 255, "A command failure must return 255"
+    assert broker.Main(sandbox=True, load_history="missing.csv") == 9, "An inaccessible file must report local I/O"
     responses.append({"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"})
-    assert broker.Main(sandbox=True, ticker="DEMO", buy=[]) == 1, "A rejected order must return one"
+    assert broker.Main(sandbox=True, ticker="DEMO", buy=[]) == 63, "An explicit rejection must be distinguished from a lost receipt"
 
 
 @pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit])
@@ -118,22 +118,40 @@ def test_PartialFillAndRejectedProtection(sandbox_cli):
         {"orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
         {"code": 3, "message": "declined"},
     ])
-    assert run("--buy", "3", "105", "95") == 1, "The CLI hid incomplete protection"
+    assert run("--buy", "3", "105", "95") == 64, "The CLI hid incomplete protection"
     assert [request["quantity"] for _, request in submitted] == ["3", "1"], "The CLI continued after a refusal"
     assert submitted[-1][1]["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT", "The CLI changed stop order"
 
 
-@pytest.mark.parametrize("confirmed", [False, True])
-def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, confirmed):
-    """Report one failed cancellation without retrying it or cancelling another order."""
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize(("scenario", "expected", "sent"), [
+    ("confirmed", 0, ["a", "b"]), ("duplicate", 2, []), ("ambiguous", 6, []),
+    ("missing", 6, []), ("absent", 64, ["a"]), ("conflict", 64, ["a"]), ("wrong-kind", 64, ["a"]),
+    ("foreign", 64, ["a"]), ("late-conflict", 64, ["a", "b"]),
+])
+def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, capsys, stop, scenario, expected, sent):
+    """Check both cancellation routes, including an unresolved second write after a confirmed first."""
 
     run, submitted, responses = sandbox_cli
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", lambda self: [{"orderId": "a"}, {"orderId": "b"}])
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", lambda self: [])
-    success = {"time": "2026-01-05T12:00:00Z"}
-    responses.extend([success if confirmed else {}, success, success])
-    assert run("--close-orders", "a", "a", "b") == (0 if confirmed else 1), "Incorrect cancellation status"
-    assert [body["orderId"] for _, body in submitted] == (["a", "b"] if confirmed else ["a"]), "Unexpected cancel"
+    field = "stopOrderId" if stop else "orderId"
+    other = "orderId" if stop else "stopOrderId"
+    targets = ["a", "b", "c"]
+    active = [{field: key} for key in targets]
+    overlap = [{other: "b"}] if scenario == "ambiguous" else []
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", Mock(return_value=overlap if stop else active))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", Mock(return_value=active if stop else overlap))
+    timestamp = {"time": "2026-01-05T12:00:00Z"}
+    first = {
+        "absent": {}, "conflict": {**timestamp, field: "b"}, "wrong-kind": {**timestamp, other: "a"},
+        "foreign": {**timestamp, "accountId": "foreign"},
+    }.get(scenario, {**timestamp, field: "a"})
+    responses.extend([first, {**timestamp, field: "c" if scenario == "late-conflict" else "b"}, timestamp])
+    arguments = {"duplicate": ["a", "b", "a"], "missing": ["missing", "a"]}.get(scenario, targets)
+    assert run("--close-orders", *arguments) == expected
+    assert [body[field] for _, body in submitted] == sent, "Unexpected cancellation after failed validation or receipt"
+
+    if expected == 64:
+        assert "64 CONNECTOR_WRITE_UNRESOLVED" in capsys.readouterr().err
 
 
 def test_ExportCatalogWorkbook(sandbox_cli):
@@ -413,3 +431,73 @@ def test_CloseActionsKeepModifiers(monkeypatch, args, method, positional, keywor
 
     assert result.value.code == 0, "A supported close action failed"
     getattr(constructor.return_value, method).assert_called_once_with(*positional, **keywords)
+
+
+@pytest.mark.parametrize(("receipt", "expected"), [
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, 63),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "accountId": "other"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": 1}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "orderRequestId": "other"}, 64),
+    ({"executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 0),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, 0),
+    ({"stopOrderId": "wrong"}, 64), ({"code": 3}, 64), ({}, 64),
+])
+def test_DispatchResult(sandbox_cli, receipt, expected):
+    """Distinguish a definitive rejection from a contradictory receipt without replay."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append(receipt)
+    assert run("--buy") == expected, "The command misclassified a broker receipt"
+    assert len(submitted) == 1 and not responses, "The write was repeated or skipped"
+
+
+@pytest.mark.parametrize(("reply", "status"), [
+    (TimeoutError("private-input"), 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 9),
+])
+def test_DispatchCleanup(sandbox_cli, monkeypatch, capsys, reply, status):
+    """Preserve unknown and confirmed effects if subsequent command cleanup fails."""
+
+    run, _, _ = sandbox_cli
+    send = Mock(side_effect=[reply])
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", send)
+    original = broker.uLog._EndCommand
+
+    def End(token):
+        """Simulate an output failure after restoring the outer logging context."""
+
+        original(token)
+
+        raise OSError("private-path")
+
+    monkeypatch.setattr(broker.uLog, "_EndCommand", End)
+    assert run("--buy") == status
+    send.assert_called_once()
+    streams = capsys.readouterr()
+    assert streams.err.startswith(f"{status} ") and "private-" not in streams.err
+
+
+def test_MixedCommandDiagnostics(sandbox_cli, monkeypatch, capsys):
+    """Describe each partial outcome and keep the missing target out of command output."""
+
+    run, submitted, responses = sandbox_cli
+    console = Mock()
+    monkeypatch.setattr(broker.uLog.streamHandler, "stream", console)
+    responses.append({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"})
+    assert run("--buy") == 63
+    assert "63 BROKER_REJECTED" in capsys.readouterr().err
+    console.write.assert_not_called()
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", Mock(return_value=[{"orderId": "active"}]))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", Mock(return_value=[]))
+    responses.append({"time": "2026-01-01T10:00:00Z"})
+    assert run("--close-orders", "active", "private-target") == 10
+    streams = capsys.readouterr()
+    assert "10 PLATFORM_PARTIAL" in streams.err and "[OK, PLATFORM_CONTEXT_INVALID]" in streams.err
+    assert "private-target" not in streams.err + str(console.write.call_args_list)
+    responses.append({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"})
+    assert run("--buy", "1", "105") == 70
+    streams = capsys.readouterr()
+    assert "70 CONNECTOR_PARTIAL" in streams.err and "[OK, CONNECTOR_PARTIAL]" in streams.err
+    assert len(submitted) == 3 and not responses

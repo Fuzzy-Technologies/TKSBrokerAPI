@@ -61,6 +61,12 @@ If supplied, it must match both the identifier and the order type being
 cancelled. A conflicting account, a different ID or a stop ID on a regular
 cancellation stops the sequence before the next request.
 
+For `--close-orders`, a duplicate target is a usage error (2). An ID shared
+by a regular and a stop order blocks the entire request (6). A missing target
+ends the sequence with 6, or 10 after a confirmed cancellation. An uncertain
+write takes priority (64), including after a prior success. Reconcile the
+affected order before issuing another command.
+
 ## Check buying power before each purchase
 
 The 2.x `ExecutionBatch` accepts a shared `BuyingPowerGate` per provider, environment

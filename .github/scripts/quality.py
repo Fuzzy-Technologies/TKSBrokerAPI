@@ -110,6 +110,10 @@ def Check() -> None:
         for folder in ("tksbrokerapi", "tests"):
             shutil.copytree(ROOT / folder, work / folder, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
 
+        for guide in ("docs/exit-codes.md", "docs/ru/exit-codes.md"):
+            (work / "tests" / guide).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / guide, work / "tests" / guide)
+
         subprocess.run(
             [*python, "coverage", "run", "--branch", "--include", CORE,
              "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],

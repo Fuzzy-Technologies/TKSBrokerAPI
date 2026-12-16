@@ -45,6 +45,7 @@ class TransportError(RuntimeError):
         status_code: int | None = None,
         operation: str | None = None,
         rate_limit: RateLimitHeaders | None = None,
+        timed_out: bool = False,
     ) -> None:
         """Create a diagnostic from transport metadata without the raw response or headers."""
 
@@ -52,6 +53,7 @@ class TransportError(RuntimeError):
         self.status_code = status_code
         self.operation = operation
         self.rate_limit = rate_limit
+        self.timed_out = timed_out
         subject = operation or "Request"
 
         if kind is TransportErrorKind.NETWORK:

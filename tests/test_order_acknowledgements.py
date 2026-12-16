@@ -120,7 +120,7 @@ def test_CancelEachOrderOnceAndStopOnAmbiguity(trader, monkeypatch, strict, stop
     trader._strict_order_receipts = strict
     active = ["a", "b"]
     sent = Record(monkeypatch, (200, first), (200, {"time": _TIME}), (200, {"time": _TIME}))
-    trader.CloseOrders(["a", "a", "b"], [] if stop else active, active if stop else [])
+    trader.CloseOrders(active, [] if stop else active, active if stop else [])
     field = "stopOrderId" if stop else "orderId"
     expected = active if "time" in first else ["a"]
     assert [body[field] for _, body in sent] == expected, "A cancellation was replayed or followed after an error"
@@ -164,7 +164,14 @@ def test_MissingOrAmbiguousOrderCannotAuthorizeCancellation(trader, monkeypatch,
     """A missing ID or one shared by a stop and pending order needs reconciliation first."""
 
     sent = Record(monkeypatch, (200, {"time": _TIME}))
-    trader.CloseOrders(["ambiguous", "other"], [*pending, "other"], pending)
+
+    if pending:
+        with pytest.raises(ValueError, match="ambiguous"):
+            trader.CloseOrders(["other", "ambiguous"], [*pending, "other"], pending)
+
+    else:
+        trader.CloseOrders(["ambiguous", "other"], ["other"], [])
+
     assert not sent and trader._order_submission_failed, "The client guessed which order to cancel"
 
 
