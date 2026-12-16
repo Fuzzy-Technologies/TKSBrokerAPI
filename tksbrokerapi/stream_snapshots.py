@@ -8,7 +8,7 @@ value as stale until a complete baseline restores continuity.
 
 from collections.abc import Callable
 from dataclasses import dataclass, fields, is_dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import (
     Context,
     Decimal,
@@ -20,6 +20,7 @@ from decimal import (
 from enum import Enum, StrEnum
 from threading import RLock
 from typing import cast
+from zoneinfo import ZoneInfo
 
 from tksbrokerapi.connectors.contract import (
     AccountRef,
@@ -67,7 +68,7 @@ class StaleReason(StrEnum):
 def _Utc(value: datetime, field: str) -> datetime:
     """Require an aware UTC instant without silently converting a local clock."""
 
-    if not isinstance(value, datetime) or value.utcoffset() != timedelta(0):
+    if type(value) is not datetime or value.tzinfo is not UTC:
         raise ValueError(f"{field} must be a UTC datetime")
 
     return value
@@ -119,33 +120,260 @@ def _OwnedMoney(value: object) -> None:
         raise TypeError("expected exact owned money")
 
 
-def _CheckImmutable(value: object) -> None:
+def _OwnedTopic(value: object) -> None:
+    """Require exact topic ownership and repeat every selector invariant."""
+
+    if type(value) is not Topic or type(value.channel) is not Channel:
+        raise TypeError("expected an exact owned stream topic")
+
+    _OwnedAccount(value.account)
+
+    if value.instrument is not None:
+        _OwnedIdentifier(value.instrument)
+
+    if value.channel in (Channel.ORDER_BOOK, Channel.CANDLE):
+        if value.instrument is None:
+            raise ValueError("market streams require an instrument")
+
+    elif value.instrument is not None:
+        raise ValueError("account streams cannot select an instrument")
+
+    if value.channel is Channel.ORDER_BOOK:
+        if type(value.depth) is not int or value.depth <= 0:
+            raise ValueError("expected a positive book depth")
+
+    elif value.depth is not None:
+        raise ValueError("only order books have a depth")
+
+    if value.channel is Channel.CANDLE:
+        if type(value.interval) is not timedelta or value.interval <= timedelta():
+            raise ValueError("expected a positive candle interval")
+
+    elif value.interval is not None:
+        raise ValueError("only candles have an interval")
+
+
+def _OwnedEnum(value: Enum) -> None:
+    """Admit only project-owned enum members whose name/value map is intact."""
+
+    allowed = (
+        Environment, InstrumentKind, Channel, ObservationKind,
+        SnapshotStatus, StaleReason, InventoryField,
+    )
+    enum_type = type(value)
+
+    if enum_type not in allowed:
+        raise TypeError("stream evidence requires a project-owned enum")
+
+    if (
+        enum_type.__members__.get(value.name) is not value
+        or enum_type._value2member_map_.get(value.value) is not value
+    ):
+        raise TypeError("stream enum identity is inconsistent")
+
+    state = value.__dict__
+    expected = {"_value_", "_name_", "__objclass__", "_sort_order_"}
+
+    if set(state) != expected or type(state["_name_"]) is not str:
+        raise TypeError("stream enum contains caller-controlled state")
+
+    if state["__objclass__"] is not enum_type or type(state["_sort_order_"]) is not int:
+        raise TypeError("stream enum identity is inconsistent")
+
+
+def _SessionId(value: object) -> None:
+    """Require an exact, nonblank session identifier without equality hooks."""
+
+    if type(value) is not str or not value.strip():
+        raise ValueError("stream evidence requires a session ID")
+
+
+def _OwnedTimezoneText(value: str, field: str) -> str:
+    """Return a plain UTF-8 round trip or fail without leaking codec exceptions."""
+
+    try:
+        return value.encode("utf-8").decode("utf-8")
+
+    except UnicodeError:
+        raise ValueError(f"{field} must be valid UTF-8 text") from None
+
+
+def _TimezoneMetadata(value: datetime) -> None:
+    """Require standard timezone implementations with owned scalar metadata."""
+
+    zone = value.tzinfo
+
+    if type(zone) is timezone:
+        offset = zone.utcoffset(None)
+        name = zone.tzname(None)
+
+        if type(offset) is not timedelta or (name is not None and type(name) is not str):
+            raise TypeError("stream timezone metadata must use exact owned scalars")
+
+        if name is not None:
+            _OwnedTimezoneText(name, "stream timezone name")
+
+        return
+
+    if type(zone) is ZoneInfo:
+        key = zone.key
+
+        if type(key) is not str:
+            raise TypeError("stream timezone metadata must use an exact owned key")
+
+        _OwnedTimezoneText(key, "stream timezone key")
+
+        return
+
+    raise TypeError("stream datetimes require an immutable standard timezone")
+
+
+def _CopyTimezone(value: datetime) -> timezone | ZoneInfo:
+    """Recreate standard timezone metadata without retaining caller-owned strings."""
+
+    _TimezoneMetadata(value)
+    zone = value.tzinfo
+
+    if type(zone) is ZoneInfo:
+        key = zone.key
+        assert type(key) is str
+        owned_key = _OwnedTimezoneText(key, "stream timezone key")
+
+        return ZoneInfo.no_cache(owned_key)
+
+    assert type(zone) is timezone
+    offset = zone.utcoffset(None)
+    name = zone.tzname(None)
+    assert type(offset) is timedelta
+    canonical = timezone(offset)
+
+    if name is None or name == canonical.tzname(None):
+        return canonical
+
+    assert type(name) is str
+    owned_name = _OwnedTimezoneText(name, "stream timezone name")
+
+    return timezone(offset, owned_name)
+
+
+def _CheckImmutable(value: object, active: set[int] | None = None) -> None:
     """Accept only recursively inspectable immutable normalized values."""
 
-    if value is None or isinstance(value, (str, bytes, int, Decimal, date, timedelta)):
+    if active is None:
+        active = set()
+
+    if type(value) is datetime:
+        _TimezoneMetadata(value)
+
+        if value.utcoffset() is None:
+            raise TypeError("stream datetimes require an explicit timezone offset")
+
+        return
+
+    if value is None or type(value) in (
+        str, bytes, bool, int, Decimal, date, timedelta,
+    ):
         return
 
     if isinstance(value, Enum):
-        _CheckImmutable(value.value)
+        _OwnedEnum(value)
+        _CheckImmutable(value.value, active)
 
         return
 
-    if isinstance(value, (tuple, frozenset)):
-        for item in value:
-            _CheckImmutable(item)
+    if type(value) is tuple or type(value) is frozenset:
+        for item in cast("tuple[object, ...] | frozenset[object]", value):
+            _CheckImmutable(item, active)
 
         return
 
     if is_dataclass(value):
+        owned_records = (
+            AccountRef, NativeIdentifier, InstrumentRef, Money, Quotation,
+            Topic, StreamObservation, ReconciledSnapshot,
+            PortfolioPosition, PortfolioSnapshot, BookLevel, BookTerms,
+            OrderBook, InstrumentTerms, InventoryBalance, InventorySnapshot,
+            InventoryUpdate,
+        )
+
+        if type(value) not in owned_records:
+            raise TypeError("stream evidence requires a project-owned frozen record")
+
         parameters = getattr(type(value), "__dataclass_params__", None)
 
         if parameters is not None and parameters.frozen:
-            for field in fields(value):
-                _CheckImmutable(getattr(value, field.name))
+            identity = id(value)
+
+            if identity in active:
+                raise TypeError("cyclic stream evidence is not supported")
+
+            active.add(identity)
+
+            try:
+                for field in fields(value):
+                    _CheckImmutable(getattr(value, field.name), active)
+
+            finally:
+                active.remove(identity)
 
             return
 
     raise TypeError("stream values require explicit recursively immutable types")
+
+
+def _CloneImmutable(value: object, memo: dict[int, object], active: set[int]) -> object:
+    """Clone supported containers and frozen dataclasses without invoking user hooks."""
+
+    if type(value) is datetime:
+        zone = _CopyTimezone(value)
+
+        return datetime(
+            value.year, value.month, value.day, value.hour, value.minute, value.second,
+            value.microsecond, tzinfo=zone, fold=value.fold,
+        )
+
+    if is_dataclass(value) and not isinstance(value, type):
+        identity = id(value)
+
+        if identity in active:
+            raise TypeError("cyclic stream evidence is not supported")
+
+        if identity in memo:
+            return memo[identity]
+
+        active.add(identity)
+
+        try:
+            values = {
+                field.name: _CloneImmutable(getattr(value, field.name), memo, active)
+                for field in fields(value)
+            }
+
+        finally:
+            active.remove(identity)
+
+        clone = replace(value, **values)
+        memo[identity] = clone
+
+        return clone
+
+    if type(value) is tuple:
+        return tuple(_CloneImmutable(item, memo, active) for item in value)
+
+    if type(value) is frozenset:
+        return frozenset(_CloneImmutable(item, memo, active) for item in value)
+
+    return value
+
+
+def _DetachImmutable[Value](value: Value) -> Value:
+    """Copy every frozen dataclass shell before retaining caller-owned evidence."""
+
+    _CheckImmutable(value)
+    detached = cast("Value", _CloneImmutable(value, {}, set()))
+    _CheckImmutable(detached)
+
+    return detached
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,10 +392,11 @@ class StreamObservation[Value]:
     def __post_init__(self) -> None:
         """Keep missing identity, mutable time bases and ambiguous deltas out."""
 
-        if not isinstance(self.session_id, str) or not self.session_id.strip():
-            raise ValueError("a stream observation requires a session ID")
+        _SessionId(self.session_id)
 
-        if not isinstance(self.topic, Topic) or not isinstance(self.kind, ObservationKind):
+        _OwnedTopic(self.topic)
+
+        if type(self.kind) is not ObservationKind:
             raise TypeError("a stream observation requires a topic and kind")
 
         if self.value is None:
@@ -192,6 +421,9 @@ class StreamObservation[Value]:
         if type(self.consistent) is not bool:
             raise TypeError("consistency evidence must be boolean")
 
+        object.__setattr__(self, "topic", _DetachImmutable(self.topic))
+        object.__setattr__(self, "value", _DetachImmutable(self.value))
+
 
 @dataclass(frozen=True, slots=True)
 class ReconciledSnapshot[Value]:
@@ -209,10 +441,11 @@ class ReconciledSnapshot[Value]:
     def __post_init__(self) -> None:
         """Keep status, value and continuity evidence internally coherent."""
 
-        if not isinstance(self.session_id, str) or not self.session_id.strip() or not isinstance(self.topic, Topic):
-            raise ValueError("a reconciled snapshot requires a session and topic")
+        _SessionId(self.session_id)
 
-        if not isinstance(self.status, SnapshotStatus):
+        _OwnedTopic(self.topic)
+
+        if type(self.status) is not SnapshotStatus:
             raise TypeError("a reconciled snapshot requires a status")
 
         if self.sequence is not None and (type(self.sequence) is not int or self.sequence < 0):
@@ -235,8 +468,13 @@ class ReconciledSnapshot[Value]:
             if self.value is not None or self.reason is not StaleReason.MISSING_BASELINE:
                 raise ValueError("a missing snapshot cannot contain a value")
 
-        elif self.received_at is None or not isinstance(self.reason, StaleReason):
+        elif self.received_at is None or type(self.reason) is not StaleReason:
             raise ValueError("a stale snapshot requires a reason")
+
+        object.__setattr__(self, "topic", _DetachImmutable(self.topic))
+
+        if self.value is not None:
+            object.__setattr__(self, "value", _DetachImmutable(self.value))
 
     @property
     def Usable(self) -> bool:
@@ -253,8 +491,9 @@ class SnapshotReconciler[Value, Delta]:
     ) -> None:
         """Start without a baseline and bind all future evidence to one scope."""
 
-        if not isinstance(session_id, str) or not session_id.strip() or not isinstance(topic, Topic):
-            raise ValueError("snapshot reconciliation requires a session and topic")
+        _SessionId(session_id)
+
+        _OwnedTopic(topic)
 
         if not callable(apply_delta):
             raise TypeError("snapshot reconciliation requires a delta function")
@@ -295,8 +534,10 @@ class SnapshotReconciler[Value, Delta]:
     def Observe(self, event: StreamObservation[Value | Delta]) -> ReconciledSnapshot[Value]:
         """Apply a complete baseline or the next exact delta; withhold every gap."""
 
-        if not isinstance(event, StreamObservation):
+        if type(event) is not StreamObservation:
             raise TypeError("expected a stream observation")
+
+        event = _DetachImmutable(event)
 
         with self._lock:
             current = self._snapshot
@@ -408,9 +649,13 @@ class SnapshotReconciler[Value, Delta]:
     ) -> ReconciledSnapshot[Value]:
         """Apply an explicit overflow or source invalidation only to its exact scope."""
 
+        _SessionId(session_id)
+        _OwnedTopic(topic)
         _Utc(received_at, "invalidation time")
 
-        if reason not in (StaleReason.OVERFLOW, StaleReason.INCONSISTENT, StaleReason.CONFLICT):
+        if type(reason) is not StaleReason or reason not in (
+            StaleReason.OVERFLOW, StaleReason.INCONSISTENT, StaleReason.CONFLICT,
+        ):
             raise ValueError("expected a terminal continuity reason")
 
         with self._lock:
@@ -427,6 +672,7 @@ class SnapshotReconciler[Value, Delta]:
     def Retire(self, session_id: str, received_at: datetime) -> ReconciledSnapshot[Value]:
         """Retire the bound session once and ignore every late callback afterwards."""
 
+        _SessionId(session_id)
         _Utc(received_at, "retirement time")
 
         with self._lock:
@@ -454,10 +700,13 @@ class SnapshotSubscription[Value, Delta]:
     ) -> None:
         """Bind transport loss to one already-scoped reconciler without decoding frames."""
 
-        if not isinstance(subscription, Subscription) or not isinstance(reconciler, SnapshotReconciler):
+        if type(subscription) is not Subscription or type(reconciler) is not SnapshotReconciler:
             raise TypeError("snapshot subscription requires a subscription and reconciler")
 
-        if subscription.Topic != reconciler.Snapshot().topic:
+        topic = subscription.Topic
+        _OwnedTopic(topic)
+
+        if topic != reconciler.Snapshot().topic:
             raise ValueError("subscription and snapshot topics must match exactly")
 
         if not callable(clock):
@@ -465,6 +714,7 @@ class SnapshotSubscription[Value, Delta]:
 
         self._subscription = subscription
         self._reconciler = reconciler
+        self._topic = _DetachImmutable(topic)
         self._clock = clock
         self._lock = RLock()
         self._overflow_reported = False
@@ -473,7 +723,7 @@ class SnapshotSubscription[Value, Delta]:
     def Topic(self) -> Topic:
         """Expose the exact transport and reconciliation scope."""
 
-        return self._subscription.Topic
+        return self._topic
 
     @property
     def Active(self) -> bool:
@@ -518,7 +768,7 @@ class SnapshotSubscription[Value, Delta]:
                 termination_time = current.received_at
 
             self._reconciler.Invalidate(
-                current.session_id, self._subscription.Topic, StaleReason.OVERFLOW, termination_time,
+                current.session_id, self._topic, StaleReason.OVERFLOW, termination_time,
             )
             self._overflow_reported = True
 

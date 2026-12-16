@@ -2,10 +2,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from enum import Enum
+from io import BytesIO
+from struct import pack
 from threading import Lock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -25,6 +28,7 @@ from tksbrokerapi.connectors.streams import (
     Listen,
     OpenStreams,
     StreamClosed,
+    Subscription,
     Topic,
 )
 from tksbrokerapi.depth import BookLevel, BookTerms, OrderBook
@@ -263,6 +267,21 @@ def test_NonOverflowClosureAndForeignBindingDoNotInvalidate() -> None:
     assert current.Snapshot() is baseline and baseline.Usable
 
 
+def test_RejectSubclassedSnapshotSubscriptionBeforeTopicAccess() -> None:
+    """A forged reader cannot alternate topics across validation and overflow."""
+
+    class ForgedSubscription(Subscription):
+        @property
+        def Topic(self) -> Topic:
+            raise AssertionError("forged topic property was accessed")
+
+    forged = object.__new__(ForgedSubscription)
+    reconciler = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
+
+    with pytest.raises(TypeError, match="subscription and reconciler"):
+        SnapshotSubscription(forged, reconciler, lambda: START)
+
+
 @pytest.mark.parametrize("clock", [
     lambda: datetime(2026, 1, 1),
     lambda: (_ for _ in ()).throw(RuntimeError("clock failed")),
@@ -428,29 +447,310 @@ def test_RejectFrozenWrapperContainingMutableState() -> None:
     class Unsafe:
         values: list[int]
 
-    @dataclass(frozen=True)
-    class Safe:
-        values: tuple[int, ...]
-
-    class NumericSide(Enum):
-        BUY = 1
-
-    @dataclass(frozen=True)
-    class SafeEnum:
-        side: NumericSide
-
     values = [1]
 
-    with pytest.raises(TypeError, match="recursively immutable"):
+    with pytest.raises(TypeError, match="project-owned frozen record"):
         Event(1, Unsafe(values), kind=ObservationKind.BASELINE)
 
     reconciler = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
-    snapshot = reconciler.Observe(Event(1, Safe((1,)), kind=ObservationKind.BASELINE))
+    snapshot = reconciler.Observe(Event(1, (1,), kind=ObservationKind.BASELINE))
     domain = reconciler.Observe(Event(2, ACCOUNT, kind=ObservationKind.BASELINE))
-    enum_leaf = reconciler.Observe(Event(3, SafeEnum(NumericSide.BUY), kind=ObservationKind.BASELINE))
+    enum_leaf = reconciler.Observe(Event(3, ObservationKind.BASELINE, kind=ObservationKind.BASELINE))
     values.append(2)
-    assert snapshot.value == Safe((1,)), "External mutation changed accepted evidence"
-    assert domain.value is ACCOUNT and enum_leaf.value == SafeEnum(NumericSide.BUY)
+    assert snapshot.value == (1,), "External mutation changed accepted evidence"
+    assert domain.value == ACCOUNT and domain.value is not ACCOUNT
+    assert enum_leaf.value is ObservationKind.BASELINE
+
+
+def test_DetachCallerOwnedFrozenEvidenceBeforeRetention() -> None:
+    """A caller cannot rewrite accepted values or scope through frozen shells."""
+
+    account = AccountRef("memory", Environment.SANDBOX, "detached")
+    identifier = NativeIdentifier("instrument_uid", "DETACHED")
+    topic = Topic(account, Channel.ORDER_BOOK, identifier, depth=10)
+    value = NativeIdentifier("payload", "ONE")
+    event = StreamObservation(
+        "session-a", topic, ObservationKind.BASELINE, value, START, 1, START,
+    )
+    reconciler = SnapshotReconciler("session-a", topic, lambda _, delta: delta)
+    snapshot = reconciler.Observe(event)
+
+    object.__setattr__(value, "value", "MUTATED-PAYLOAD")
+    object.__setattr__(account, "account_id", "mutated")
+    object.__setattr__(identifier, "value", "MUTATED")
+    object.__setattr__(event, "value", NativeIdentifier("payload", "OTHER"))
+
+    retained = reconciler.Snapshot()
+    assert snapshot.value == NativeIdentifier("payload", "ONE")
+    assert retained.value == NativeIdentifier("payload", "ONE")
+    assert retained.topic.account.account_id == "detached"
+    assert retained.topic.instrument == NativeIdentifier("instrument_uid", "DETACHED")
+
+
+def test_DetachmentDoesNotInvokeCallerCopyHooks() -> None:
+    """Structural ownership must not execute arbitrary caller copy hooks."""
+
+    @dataclass(frozen=True)
+    class NoCopyHook:
+        value: int
+
+        def __deepcopy__(self, memo):
+            """Fail if evidence detachment delegates to caller code."""
+
+            raise AssertionError("caller copy hook executed")
+
+    value = NoCopyHook(1)
+
+    with pytest.raises(TypeError, match="project-owned frozen record"):
+        Event(1, value, kind=ObservationKind.BASELINE)
+
+
+def test_RejectCallerControlledFrozenRecordBehavior() -> None:
+    """Custom field and equality hooks never run inside retained evidence."""
+
+    accesses = 0
+
+    @dataclass(frozen=True)
+    class SplitView:
+        value: int
+
+        def __getattribute__(self, name):
+            nonlocal accesses
+
+            if name == "value":
+                accesses += 1
+
+            return object.__getattribute__(self, name)
+
+        def __eq__(self, other):
+            raise AssertionError("custom equality executed")
+
+    with pytest.raises(TypeError, match="project-owned frozen record"):
+        Event(1, SplitView(1), kind=ObservationKind.BASELINE)
+
+    assert accesses == 0
+
+
+def test_RevalidateMutatedExactOwnedRecordsBeforeRetention() -> None:
+    """Structural copying reruns every owned record's domain invariants."""
+
+    account = AccountRef("memory", Environment.SANDBOX, "one")
+    identifier = NativeIdentifier("instrument_uid", "A")
+    quotation = Quotation("1", "RUB")
+    position = PortfolioPosition(
+        InstrumentRef("memory", identifier), InstrumentKind.SHARE, Decimal(1),
+    )
+    object.__setattr__(account, "account_id", "")
+    object.__setattr__(identifier, "value", "")
+    object.__setattr__(quotation, "unit", "")
+    object.__setattr__(position, "quantity", Decimal("NaN"))
+
+    for value in (account, identifier, quotation, position):
+        with pytest.raises(ValueError):
+            Event(1, value, kind=ObservationKind.BASELINE)
+
+    topic_account = AccountRef("memory", Environment.SANDBOX, "one")
+    topic_identifier = NativeIdentifier("instrument_uid", "A")
+    topic = Topic(topic_account, Channel.ORDER_BOOK, topic_identifier, depth=10)
+    object.__setattr__(topic_account, "account_id", "")
+
+    with pytest.raises(ValueError, match="provider and account ID"):
+        SnapshotReconciler("session-a", topic, lambda _, delta: delta)
+
+
+def test_RejectCyclicFrozenEvidence() -> None:
+    """A forged frozen cycle fails closed instead of recursing indefinitely."""
+
+    node = AccountRef("memory", Environment.SANDBOX, "cycle")
+    object.__setattr__(node, "account_id", node)
+
+    with pytest.raises(TypeError, match="cyclic"):
+        Event(1, node, kind=ObservationKind.BASELINE)
+
+
+def test_RejectSubclassedScalarAndContainerEvidence() -> None:
+    """Extra subclass state cannot bypass structural ownership checks."""
+
+    class ForgedText(str):
+        pass
+
+    class ForgedTuple(tuple):
+        pass
+
+    class ForgedDecimal(Decimal):
+        pass
+
+    for value in (ForgedText("x"), ForgedTuple((1,)), ForgedDecimal("1")):
+        with pytest.raises(TypeError, match="recursively immutable"):
+            Event(1, value, kind=ObservationKind.BASELINE)
+
+
+def test_RejectMutableOrSubclassedUtcClocks() -> None:
+    """UTC evidence cannot retain a caller-controlled timezone implementation."""
+
+    class ForgedDatetime(datetime):
+        pass
+
+    class MutableUtc(tzinfo):
+        def utcoffset(self, value):
+            return timedelta(0)
+
+        def dst(self, value):
+            return timedelta(0)
+
+    values = (
+        ForgedDatetime(2026, 1, 1, tzinfo=UTC),
+        datetime(2026, 1, 1, tzinfo=MutableUtc()),
+    )
+
+    for value in values:
+        with pytest.raises(ValueError, match="UTC datetime"):
+            StreamObservation("session-a", BOOK, ObservationKind.BASELINE, 1, value, 1)
+
+
+def test_DetachNestedDatetimeOnlyWithStandardTimezone() -> None:
+    """Preserve fixed and repeated-hour instants without retaining mutable tz callbacks."""
+
+    class MutableZone(tzinfo):
+        offset = timedelta(0)
+
+        def utcoffset(self, value):
+            return self.offset
+
+        def dst(self, value):
+            return timedelta(0)
+
+    mutable = MutableZone()
+    unsafe = (datetime(2026, 1, 1, tzinfo=mutable),)
+
+    with pytest.raises(TypeError, match="immutable standard timezone"):
+        Event(1, unsafe, kind=ObservationKind.BASELINE)
+
+    repeated = datetime(
+        2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"), fold=1,
+    )
+    values = (
+        datetime(2026, 1, 1, tzinfo=UTC),
+        datetime(2026, 1, 1, tzinfo=timezone(timedelta(hours=3))),
+        repeated,
+    )
+
+    for value in values:
+        event = Event(1, (value,), kind=ObservationKind.BASELINE)
+        copied = event.value[0]
+        assert copied is not value
+        assert copied.replace(tzinfo=None) == value.replace(tzinfo=None)
+        assert copied.fold == value.fold and copied.timestamp() == value.timestamp()
+
+        if type(value.tzinfo) is ZoneInfo:
+            assert copied.tzinfo is not value.tzinfo
+
+
+def test_RejectCallerOwnedTimezoneKeyAndName() -> None:
+    """Subclass metadata cannot remain observable through a published datetime."""
+
+    class CallerOwnedText(str):
+        pass
+
+    key = CallerOwnedText("America/New_York")
+    name = CallerOwnedText("CUSTOM")
+    keyed = datetime(2026, 1, 1, tzinfo=ZoneInfo.no_cache(key))
+    named = datetime(2026, 1, 1, tzinfo=timezone(timedelta(hours=1), name))
+
+    with pytest.raises(TypeError, match="exact owned key"):
+        Event(1, (keyed,), kind=ObservationKind.BASELINE)
+
+    with pytest.raises(TypeError, match="exact owned scalars"):
+        Event(1, (named,), kind=ObservationKind.BASELINE)
+
+    standard = datetime(
+        2026, 1, 1, tzinfo=timezone(timedelta(hours=1), "CUSTOM"),
+    )
+    copied = Event(1, (standard,), kind=ObservationKind.BASELINE).value[0]
+    assert copied == standard and copied.tzinfo is not standard.tzinfo
+    assert type(copied.tzinfo.tzname(None)) is str
+
+    surrogate = datetime(
+        2026, 1, 1, tzinfo=timezone(timedelta(hours=1), "\ud800"),
+    )
+
+    with pytest.raises(ValueError, match="valid UTF-8 text") as error:
+        Event(1, (surrogate,), kind=ObservationKind.BASELINE)
+
+    assert type(error.value) is ValueError
+
+
+def test_RejectZoneInfoWithoutReproducibleKey() -> None:
+    """A file-backed zone without an owned key cannot be reconstructed safely."""
+
+    tzif = (
+        b"TZif" + b"\0" + b"\0" * 15 + pack(">6l", 0, 0, 0, 0, 1, 4)
+        + pack(">lbb", 0, 0, 0) + b"UTC\0"
+    )
+    zone = ZoneInfo.from_file(BytesIO(tzif))
+
+    assert zone.key is None
+
+    with pytest.raises(TypeError, match="exact owned key"):
+        Event(1, (datetime(2026, 1, 1, tzinfo=zone),), kind=ObservationKind.BASELINE)
+
+
+def test_RejectMutableStateOnOwnedEnumSingleton() -> None:
+    """Library enum members must carry only their canonical registration state."""
+
+    object.__setattr__(ObservationKind.BASELINE, "notes", [])
+
+    try:
+        with pytest.raises(TypeError, match="caller-controlled state"):
+            Event(1, ObservationKind.BASELINE, kind=ObservationKind.BASELINE)
+
+    finally:
+        object.__delattr__(ObservationKind.BASELINE, "notes")
+
+
+def test_RejectForgedTopicAndUnownedEnumEvidence() -> None:
+    """Forged equality and mutable enum singletons cannot cross the scope boundary."""
+
+    class ForgedTopic(Topic):
+        def __eq__(self, other):
+            return True
+
+    class MutableSide(Enum):
+        BUY = "buy"
+
+    forged = ForgedTopic(OTHER, Channel.ORDER_BOOK, INSTRUMENT, depth=10)
+
+    with pytest.raises(TypeError, match="exact owned stream topic"):
+        StreamObservation("session-a", forged, ObservationKind.BASELINE, 1, START, 1)
+
+    object.__setattr__(MutableSide.BUY, "notes", [])
+
+    with pytest.raises(TypeError, match="project-owned enum"):
+        Event(1, MutableSide.BUY, kind=ObservationKind.BASELINE)
+
+
+def test_RejectSubclassedSessionIdentityAcrossLifecycle() -> None:
+    """A string equality hook cannot attach evidence or retire a live session."""
+
+    class ForgedSession(str):
+        def __eq__(self, other):
+            return True
+
+    forged = ForgedSession("foreign")
+
+    with pytest.raises(ValueError, match="session ID"):
+        StreamObservation(forged, BOOK, ObservationKind.BASELINE, 1, START, 1)
+
+    with pytest.raises(ValueError, match="session ID"):
+        SnapshotReconciler(forged, BOOK, lambda _, delta: delta)
+
+    reconciler = SnapshotReconciler("session-a", BOOK, lambda _, delta: delta)
+
+    with pytest.raises(ValueError, match="session ID"):
+        reconciler.Invalidate(forged, BOOK, StaleReason.OVERFLOW, START)
+
+    with pytest.raises(ValueError, match="session ID"):
+        reconciler.Retire(forged, START)
 
 
 def test_ConflictAndUnsequencedDeltaFailClosed() -> None:
@@ -602,10 +902,12 @@ def test_NormalizeExistingOrderBookAndPortfolioContracts() -> None:
     portfolio = PortfolioSnapshot(ACCOUNT, START + timedelta(seconds=3), (holding,))
     normalized_portfolio = NormalizePortfolio("session-a", PORTFOLIO, portfolio, 8)
 
-    assert normalized_book.value is book and normalized_book.sequence == 7
+    assert normalized_book.value == book and normalized_book.value is not book
+    assert normalized_book.sequence == 7
     assert normalized_book.received_at == book.observed_at and normalized_book.source_at == book.quoted_at
     assert normalized_book.value.rows[0].price == Quotation("100.000000001", "RUB")
-    assert normalized_portfolio.value is portfolio and normalized_portfolio.sequence == 8
+    assert normalized_portfolio.value == portfolio and normalized_portfolio.value is not portfolio
+    assert normalized_portfolio.sequence == 8
     assert normalized_portfolio.source_at is None, "A receipt timestamp was invented as a source timestamp"
     assert normalized_portfolio.received_at == portfolio.observed_at
     assert normalized_portfolio.value.positions[0].quantity == Decimal(0)
