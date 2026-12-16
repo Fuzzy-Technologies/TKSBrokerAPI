@@ -4461,6 +4461,10 @@ class TinkoffBrokerServer:
         ``ReplaceOrder`` endpoint is intentionally not called because the
         provider documents it as a non-transactional cancel/create sequence.
 
+        The first call binds one supported endpoint and account. A change to
+        either value between requests stops further dispatch. Reconcile under
+        the original scope before taking any further action.
+
         Persist both request UUIDs before the call.  An uncertain repost is
         returned as ``UNRESOLVED`` and is never retried automatically; reconcile
         ``replacement_request_id`` before any later mutation.
@@ -4476,6 +4480,10 @@ class TinkoffBrokerServer:
             raise UnsupportedTInvestReplacement("Only T-Invest DAY limit orders can be safely reposted")
 
         account_id = self.accountId
+        endpoint = self.server
+
+        if type(endpoint) is not str or endpoint not in (TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL):
+            raise ValueError("A supported T-Invest endpoint is required")
 
         if type(account_id) is not str or not account_id or account_id.strip() != account_id:
             raise ValueError("A canonical account ID is required")
@@ -4489,8 +4497,16 @@ class TinkoffBrokerServer:
         def Post(route: str, payload: Mapping[str, object]) -> Mapping[str, object]:
             """Use the existing strict single-shot transport for one adapter RPC."""
 
+            current_endpoint, current_account = self.server, self.accountId
+
+            if (
+                type(current_endpoint) is not str or current_endpoint != endpoint
+                or type(current_account) is not str or current_account != account_id
+            ):
+                raise ValueError("T-Invest replacement scope changed")
+
             response = send_api_request(
-                self.server + prefix + route,
+                endpoint + prefix + route,
                 reqType="POST",
                 _internalBody=dict(payload),
                 strict=True,
@@ -4504,7 +4520,7 @@ class TinkoffBrokerServer:
         adapter = TInvestOrderReplacement(
             account_id,
             Post,
-            sandbox=self.server == TKS_SANDBOX_REST_URL,
+            sandbox=endpoint == TKS_SANDBOX_REST_URL,
         )
 
         return adapter.Replace(request)

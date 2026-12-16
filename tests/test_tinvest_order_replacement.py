@@ -660,3 +660,50 @@ def test_InvalidIdempotencyKeyFailsBeforeTransport(bad_key: str) -> None:
         client.ReplaceOrder(OLD_ORDER, OLD_KEY, bad_key, 5, original_time_in_force=DAY)
 
     assert calls == []
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("field", ["server", "accountId"])
+@pytest.mark.parametrize("after", [1, 2, 3])
+def test_ChangedScopeStopsReplacement(sandbox: bool, field: str, after: int) -> None:
+    """Changing the selected endpoint or account never retargets a remaining RPC."""
+
+    client, calls = Client(
+        State("EXECUTION_REPORT_STATUS_NEW", 0),
+        {"time": TIME},
+        State("EXECUTION_REPORT_STATUS_CANCELLED", 0),
+        Receipt(5),
+        sandbox=sandbox,
+    )
+    original = Mock(wraps=client.SendAPIRequest)
+
+    def ChangeScope(url: str, **kwargs: object) -> object:
+        """Switch scope after preflight, cancellation or terminal reconciliation."""
+
+        reply = original(url, **kwargs)
+
+        if len(calls) == after:
+            if field == "server":
+                client.server = broker.TKS_PRODUCTION_REST_URL if sandbox else broker.TKS_SANDBOX_REST_URL
+            else:
+                client.accountId = "other"
+
+        return reply
+
+    client.SendAPIRequest = Mock(side_effect=ChangeScope)
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED
+    assert len(calls) == after
+
+
+def test_UnsupportedReplacementEndpointFailsBeforeTransport() -> None:
+    """Only explicitly configured T-Invest servers can start replacement."""
+
+    client, calls = Client()
+    client.server = "fixture://unknown"
+
+    with pytest.raises(ValueError, match="endpoint"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert calls == []
