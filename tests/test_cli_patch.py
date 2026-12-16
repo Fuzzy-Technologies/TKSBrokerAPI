@@ -405,6 +405,25 @@ def test_CloseActionsKeepModifiers(monkeypatch, args, method, positional, keywor
     getattr(constructor.return_value, method).assert_called_once_with(*positional, **keywords)
 
 
+@pytest.mark.parametrize("scope", ["private-value", "currencies", ""])
+def test_RejectInvalidCloseScopeBeforeDispatch(monkeypatch, capsys, scope):
+    """An invalid close scope must prevent even the valid part of a mixed request."""
+
+    constructor = Mock()
+    constructor.return_value.aliasesKeys = []
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--close-all", "ORDERS", scope])
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 2, "An unsupported scope reached the trading dispatcher"
+    constructor.assert_not_called()
+    streams = capsys.readouterr()
+    assert not streams.out and streams.err.startswith("2 PLATFORM_USAGE "), "Expected one safe usage diagnostic"
+    assert "private-value" not in streams.err, "The diagnostic echoed the invalid scope"
+
+
 @pytest.mark.parametrize(("receipt", "expected"), [
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, 63),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "accountId": "other"}, 64),
@@ -473,3 +492,44 @@ def test_MixedCommandDiagnostics(sandbox_cli, monkeypatch, capsys):
     streams = capsys.readouterr()
     assert "70 CONNECTOR_PARTIAL" in streams.err and "[OK, CONNECTOR_PARTIAL]" in streams.err
     assert len(submitted) == 3 and not responses
+
+
+@pytest.mark.parametrize(("targets", "receipt", "expected"), [
+    (["private-missing"], None, 6),
+    (["INACTIVE"], None, 6),
+    (["DEMO", "private-missing"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 10),
+    (["DEMO", "INACTIVE"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 10),
+    (["DEMO", "private-missing"], {}, 64),
+])
+def test_CloseTradesReportsMissingTargets(sandbox_cli, monkeypatch, capsys, targets, receipt, expected):
+    """Resolve every requested target before posting and preserve missing and unresolved outcomes."""
+
+    run, submitted, responses = sandbox_cli
+    inactive = {"ticker": "INACTIVE", "figi": "TEST-INACTIVE", "lot": 1, "currency": "rub"}
+    active = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
+    instruments = {active["ticker"]: active, inactive["ticker"]: inactive}
+    stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
+    stats["Shares"] = [{
+        "ticker": "DEMO", "figi": "TEST-FIGI", "direction": "Long", "lots": 1, "volume": 1, "blocked": 0,
+        "availableLots": 1, "lotSize": 1,
+    }]
+
+    def Search(client, **kwargs):
+        """Simulate a catalogue where one instrument has no position and one does not exist."""
+
+        if client.ticker != "DEMO":
+            assert not submitted, "A close was sent before resolving all requested instruments"
+
+        return instruments.get(client.ticker, {})
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Search)
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
+
+    if receipt is not None:
+        responses.append(receipt)
+
+    assert run("--close-trades", *targets) == expected, "The command lost an incomplete close outcome"
+    writes = [(operation, body["instrumentId"]) for operation, body in submitted]
+    assert writes == ([] if receipt is None else [("PostOrder", "TEST-FIGI")]), "A close targeted the wrong instrument or was repeated"
+    streams = capsys.readouterr()
+    assert streams.err.startswith(f"{expected} ") and "private-missing" not in streams.err, "Unsafe or missing failure diagnostic"

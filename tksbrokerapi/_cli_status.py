@@ -206,7 +206,7 @@ class WriteEvidence:
         self.steps[-1] = ExitCode.OK
 
     def MissingTarget(self) -> None:
-        """No matching order was found for a requested cancellation."""
+        """No matching order or position was found for a requested close."""
 
         self.steps.append(ExitCode.PLATFORM_CONTEXT_INVALID)
 

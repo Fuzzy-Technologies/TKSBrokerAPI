@@ -15,7 +15,7 @@ from tksbrokerapi.account_discovery import AccountAccess, AccountSelection, Acco
 from tksbrokerapi.connectors.contract import Capability, Environment, Operation, SessionConfig
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
 from tksbrokerapi.connectors.tinvest.reads import MaxLotsRequest, ReadMaxLots
-from tksbrokerapi.domain.money import Money, Quotation, TickRounding
+from tksbrokerapi.domain.money import Money, Quotation, TickRounding, _CurrencyCode
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import TransportError
 
@@ -57,6 +57,7 @@ class OrderState:
     figi: str | None
     order_type: str
     initial_price: Money | None
+    currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,15 +233,27 @@ def _State(row: object, account_id: str) -> OrderState:
     ):
         raise ValueError("Inconsistent regular order state")
 
-    price = row.get("initialSecurityPrice")
+    raw_price = row.get("initialSecurityPrice")
 
-    if "initialSecurityPrice" in row and not isinstance(price, Mapping):
+    if "initialSecurityPrice" in row and not isinstance(raw_price, Mapping):
         raise ValueError("Invalid initial order price")
+
+    price = DecodeMoney(raw_price) if isinstance(raw_price, Mapping) else None
+    raw_currency = row.get("currency")
+    currency = price.currency if price is not None else None
+
+    if "currency" in row:
+        if not isinstance(raw_currency, str):
+            raise ValueError("Invalid order currency")
+
+        currency = _CurrencyCode(raw_currency)
+
+        if price is not None and price.currency != currency:
+            raise ValueError("Inconsistent order currency")
 
     return OrderState(
         exchange, request, status.removeprefix("EXECUTION_REPORT_STATUS_"), requested, executed, direction,
-        _Identifier(row.get("instrumentUid")), _Identifier(row["figi"]) if "figi" in row else None, kind,
-        DecodeMoney(price) if isinstance(price, Mapping) else None,
+        _Identifier(row.get("instrumentUid")), _Identifier(row["figi"]) if "figi" in row else None, kind, price, currency,
     )
 
 
@@ -325,6 +338,7 @@ def _Reconcile(post: Post, url: str, account_id: str, original: OrderState) -> O
         or state.instrument_uid != original.instrument_uid or state.figi != original.figi
         or state.order_type != original.order_type or state.requested != original.requested
         or state.executed < original.executed or state.status == "REJECTED"
+        or (original.currency is not None and state.currency is not None and state.currency != original.currency)
         or (original.initial_price is not None and state.initial_price != original.initial_price)
     ):
         return None
@@ -465,7 +479,7 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload,
 
     if (
         state.exchange_id == intent or state.figi != share.figi or state.instrument_uid != share.uid
-        or (state.initial_price is not None and state.initial_price.currency != share.currency)
+        or state.currency not in (None, share.currency)
         or (state.initial_price is not None and "price" in body
             and EncodeQuotation(Quotation(state.initial_price.amount, "native")) != body["price"])
         or state.direction != body["direction"] or state.order_type != body["orderType"]
