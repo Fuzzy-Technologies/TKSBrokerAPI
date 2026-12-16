@@ -1,12 +1,12 @@
-# Try the offline terminal
+# Try the terminal in demo or read-only mode
 
 [Русский](ru/terminal.md) · [2.3 milestone](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestone/12)
 
-Use a combined development build containing the [command](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/503), [workspace](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/501) and panels below. This is a preview with fixed examples. No account, token or optional UI package is needed. The installed 1.x CLI and earlier 2.x wheels do not include this demo.
+Use a combined development build containing the [command](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/503), [workspace](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/501) and panels below. Check `shell --help` for the modes in your build. The 1.x CLI and earlier 2.x wheels do not include this preview.
 
-## Start a session
+## Start offline
 
-Install the candidate wheel in a fresh Python 3.14 or 3.15 environment. Run these commands in a real terminal with at least 80 columns and 24 lines.
+Install the candidate wheel in a fresh Python 3.14 or 3.15 environment. Run these commands in a real terminal with at least 80 columns and 24 lines. Demo mode needs no account, token or optional UI package.
 
 ```console
 tksbrokerapi shell --help
@@ -30,7 +30,37 @@ Use `tksbrokerapi shell --demo --line` for the plain scrolling interface. It als
 | [`reports`](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/506), `show calendar`, `show operations`, `show positions` | See the BBB coupon, unavailable fee and reserved quantity. Also try `show orders`, `show allocation` and `show report`. |
 | `exit` | End the session. EOF also exits. Ctrl+C interrupts with status 130. |
 
-`history` displays synthetic transactions. The full-screen editor keeps a bounded list of recognized commands in memory for this session only. Your terminal may retain its own input. Never paste secrets. Restart the demo to reset its state. [Order recovery](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/510) is tested separately with synthetic adapters. No order command is enabled. The [live review](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/511) remains NO_GO.
+`history` displays synthetic transactions. The full-screen editor keeps a bounded list of recognized commands in memory for this session only. Your terminal may retain its own input. Never paste secrets. Restart the demo to reset its state. [Order recovery](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/510) is tested separately with synthetic adapters. The [decision on live order execution](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/511) remains NO_GO.
+
+## Inspect a real account
+
+Only use `--live-read-only` if your build lists it and you intend to contact T-Invest. It requires an interactive terminal with VT support. Redirection, `--line` and `--demo` are unavailable in this mode.
+
+To enable streaming, install the optional `terminal` extra (`websockets>=15,<17`) from a clean checkout of the same candidate. Skip this step to use polling.
+
+```console
+python -m pip install ".[terminal]"
+```
+
+1. Provide `TKS_READONLY_TOKEN` and `TKS_ACCOUNT_ID` in the environment of the process that starts the CLI. Keep both values out of commands, logs and screenshots.
+2. The token must give read-only access to exactly one open account. Its ID must match `TKS_ACCOUNT_ID` exactly. The terminal does not use `TKS_API_TOKEN` as a fallback, grant access, accept a trading token or switch accounts.
+3. On Windows, start the CLI from a shell that already has both variables. After changing user environment settings, reopen the parent terminal or IDE. In WSL, set both variables in the Linux environment that launches the CLI. Windows user variables are not automatically available there unless explicitly forwarded.
+
+```console
+tksbrokerapi shell --live-read-only
+```
+
+Check the masked account and read-only mode in the header. If verification fails, exit and check the environment and account permissions. Never print the raw token or account ID for diagnosis.
+
+| Input | Result |
+| --- | --- |
+| `1`, `2`, `3` or `4`, then Enter | Open the portfolio, order book, open orders or transaction history. Orders and history are for inspection only. |
+| Up or Down, then Enter | Select a portfolio ticker and open its book. |
+| `depth TICKER` | Replace `TICKER` with a symbol in this portfolio. Other symbols are unavailable. |
+| `monitor`, `pause`, `resume`, `refresh` | View quotes for the watchlist, pause or resume the view and request an update. A last trade can be old even after a refresh. |
+| `help`, `exit` | Open help with the project logo or end the session. Set `NO_COLOR` before launch for monochrome output. |
+
+The feed label shows how quotes arrive. Streaming covers up to 30 non-currency instruments in the portfolio. When streaming is unavailable, the terminal polls for snapshots about every 3 seconds. Portfolio data refresh about once a minute. Allow at least 5 seconds between manual refresh requests. Pausing suspends the stream and account reads. Check the last trade time separately from the connection status.
 
 ## Export from Python
 
@@ -51,7 +81,7 @@ ExportChart(DemoChart(), Path("range.csv"), first=14, last=28)
 
 ## Platforms and troubleshooting
 
-| Local preview | Qualification |
+| Offline demo | Qualification |
 | --- | --- |
 | Windows 11 ConPTY and Ubuntu 24.04 WSL2 PTY | [Full-screen and line modes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/512) on Python 3.14 and 3.15 |
 | Linux Docker | [Core demo in a PTY](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/507) in a local image only |
