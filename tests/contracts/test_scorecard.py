@@ -57,7 +57,7 @@ def test_OptionalDeclarations() -> None:
     assert card["states"] == {
         "instruments": "supported", "schedules": "supported", "market_data": "supported",
         "extensions": "supported", "accounts": "supported", "portfolio": "supported",
-        "orders": "unsupported", "execution": "unsupported", "sandbox": "unsupported",
+        "costs": "unsupported", "orders": "unsupported", "execution": "unsupported", "sandbox": "unsupported",
         "streaming": "not_implemented",
     }, "Supported, unfinished and deliberately absent operations must remain distinct"
     assert "excluded-" not in json.dumps(card), "The scorecard exposed account or connection details"

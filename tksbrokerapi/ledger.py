@@ -61,6 +61,21 @@ class Posting:
     units: int = 0
     accrued_interest: Decimal = Decimal(0)
     accrued_in_payment: bool | None = None
+    instrument_namespace: str | None = None
+    instrument_aliases: tuple[tuple[str, str], ...] = ()
+
+    def NativeInstrument(self, namespace: str) -> str | None:
+        """Return one provider-native value only when its namespace is evidenced."""
+
+        _CheckIdentity(namespace, "requested instrument namespace")
+
+        if self.instrument_namespace is None:
+            return None
+
+        if namespace == self.instrument_namespace:
+            return self.instrument_id.removeprefix(f"{namespace}:")
+
+        return dict(self.instrument_aliases).get(namespace)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +86,8 @@ class LotPeriod:
     start: datetime
     end: datetime
     lot_size: int
+    instrument_namespace: str | None = None
+    instrument_aliases: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +147,7 @@ class Ledger:
 
         context = _ExactContext()
         totals: dict[str, CurrencyTotal] = {}
-        instruments: dict[str, str] = {}
+        instruments: dict[str, tuple[str, str | None, tuple[tuple[str, str], ...]]] = {}
         sides: dict[str, PostingKind] = {}
         seen: set[tuple[str, PostingKind, str]] = set()
 
@@ -261,6 +278,46 @@ def _CheckIdentity(key: object, field_name: str) -> None:
         raise UnresolvedHistory(f"missing or padded {field_name} identity")
 
 
+def _CheckInstrumentIdentity(
+    instrument_id: str,
+    namespace: str | None,
+    aliases: tuple[tuple[str, str], ...],
+    field_name: str,
+) -> None:
+    """Validate one immutable native identity and its unambiguous aliases."""
+
+    _CheckIdentity(instrument_id, field_name)
+
+    if type(aliases) is not tuple:
+        raise UnresolvedHistory("instrument aliases must be immutable")
+
+    if namespace is None:
+        if aliases:
+            raise UnresolvedHistory("instrument aliases require a primary namespace")
+
+        return
+
+    _CheckIdentity(namespace, f"{field_name} namespace")
+
+    if not instrument_id.startswith(f"{namespace}:") or instrument_id == f"{namespace}:":
+        raise UnresolvedHistory(f"{field_name} must retain its primary namespace")
+
+    namespaces = {namespace}
+
+    for alias in aliases:
+        if not isinstance(alias, tuple) or len(alias) != 2:
+            raise UnresolvedHistory("invalid instrument alias")
+
+        alias_namespace, value = alias
+        _CheckIdentity(alias_namespace, "instrument alias namespace")
+        _CheckIdentity(value, "instrument alias")
+
+        if alias_namespace in namespaces:
+            raise UnresolvedHistory("instrument identifier namespaces must be unique")
+
+        namespaces.add(alias_namespace)
+
+
 def _CheckPosting(posting: Posting, account_id: str) -> None:
     """Validate identities, payment signs and accrued-interest semantics."""
 
@@ -269,7 +326,12 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
 
     _CheckIdentity(posting.order_key, "order")
     _CheckIdentity(posting.event_key, "event")
-    _CheckIdentity(posting.instrument_id, "instrument")
+    _CheckInstrumentIdentity(
+        posting.instrument_id,
+        posting.instrument_namespace,
+        posting.instrument_aliases,
+        "instrument",
+    )
     _CheckIdentity(posting.operation_id, "source")
     _CheckCurrency(posting.currency)
 
@@ -302,13 +364,18 @@ def _CheckPosting(posting: Posting, account_id: str) -> None:
 
 
 def _PostingKey(
-    posting: Posting, account_id: str, instruments: dict[str, str], sides: dict[str, PostingKind],
+    posting: Posting,
+    account_id: str,
+    instruments: dict[str, tuple[str, str | None, tuple[tuple[str, str], ...]]],
+    sides: dict[str, PostingKind],
 ) -> tuple[str, PostingKind, str]:
     """Apply the same order identity constraints to raw events and reconstructed movements."""
 
     _CheckPosting(posting, account_id)
 
-    if instruments.setdefault(posting.order_key, posting.instrument_id) != posting.instrument_id:
+    instrument = posting.instrument_id, posting.instrument_namespace, posting.instrument_aliases
+
+    if instruments.setdefault(posting.order_key, instrument) != instrument:
         raise UnresolvedHistory("the same order refers to multiple instruments")
 
     if posting.kind is not PostingKind.FEE and sides.setdefault(posting.order_key, posting.kind) != posting.kind:
@@ -325,7 +392,16 @@ def _LotSize(posting: Posting, terms: tuple[LotPeriod, ...]) -> int | None:
 
     sizes = {
         row.lot_size for row in terms
-        if row.instrument_id == posting.instrument_id and _UTC(row.start) <= _UTC(posting.occurred_at) < _UTC(row.end)
+        if (
+            row.instrument_id,
+            row.instrument_namespace,
+            row.instrument_aliases,
+        ) == (
+            posting.instrument_id,
+            posting.instrument_namespace,
+            posting.instrument_aliases,
+        )
+        and _UTC(row.start) <= _UTC(posting.occurred_at) < _UTC(row.end)
     }
 
     if len(sizes) > 1:
@@ -379,12 +455,17 @@ def ReconcileLedger(
         if not isinstance(period, LotPeriod):
             raise UnresolvedHistory("expected a historical lot period")
 
-        _CheckIdentity(period.instrument_id, "lot instrument")
+        _CheckInstrumentIdentity(
+            period.instrument_id,
+            period.instrument_namespace,
+            period.instrument_aliases,
+            "lot instrument",
+        )
 
         if type(period.lot_size) is not int or period.lot_size <= 0 or _UTC(period.start) >= _UTC(period.end):
             raise ValueError("a lot period needs positive size and increasing boundaries")
 
-    instruments: dict[str, str] = {}
+    instruments: dict[str, tuple[str, str | None, tuple[tuple[str, str], ...]]] = {}
     sides: dict[str, PostingKind] = {}
     events: dict[tuple[str, PostingKind, str], Posting] = {}
     evidence: dict[tuple[str, PostingKind, str], set[str]] = {}

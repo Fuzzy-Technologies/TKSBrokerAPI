@@ -1,6844 +1,1205 @@
-# -*- coding: utf-8 -*-
-# Author: Timur Gilmullin
-
-"""
-<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
-
-**T**echnologies ¬∑ **K**nowledge ¬∑ **S**cience
-
-[![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
-
-For portfolio reads in 2.x, import `TInvest` from this module. See `tksbrokerapi.tinvest.TInvest` for the session lifecycle and `ReadPortfolio()`.
-
-**TKSBrokerAPI** is the trading platform for automation and simplifying the implementation of trading scenarios,
-as well as working with Tinkoff Invest API server via the REST protocol. The TKSBrokerAPI Platform may be used in two ways:
-from the console, it has a rich keys and commands, or you can use it as Python module with `python import`.
-
-TKSBrokerAPI allows you to automate routine trading operations and implement your trading scenarios, or just receive
-the necessary information from the broker. It is easy enough to integrate into various CI/CD automation systems.
-
-See also:
-- [Open a brokerage account](https://www.tbank.ru/invest/account/)
-- **TKSBrokerAPI Platform documentation:** https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
-- **CLI examples:** https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#usage-examples
-- **Used constants are in the TKSEnums module:** https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSEnums.html
-- [T-Invest API](https://developer.tbank.ru/invest/intro/intro/)
-- [T-Invest REST API documentation](https://developer.tbank.ru/invest/intro/developer/protocols/restapi)
-- **How to implement trading scenario in Python:** https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#module-import
-
-[Using the TKSBrokerAPI Platform](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#module-import),
-you can implement any trading scenario in Python. Many system used for making trading decisions about buying or selling
-(technical analysis, neural networks, parsing reports or tracking other traders‚Äô transactions), but you still need
-to perform trading operations: place orders, open and close transactions. The `TKSBrokerAPI` module will act as an
-intermediary between the code with the trading logic and services infrastructure of the Tinkoff Investments broker,
-as well as handle routine tasks in your brokerage account.
-
-<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-flow.png?raw=true" alt="TKSBrokerAPI-flow" width="780" /></a>
-
-The scheme of trade scenario automation with TKSBrokerAPI is very simple:
-1. You come up with a brilliant trading algorithm.
-2. Write it down step by step in the form of some kind of plan or trading scenario.
-3. Automate scenario as a Python script using TKSBrokerAPI.
-4. TKSBrokerAPI takes care of all the work with the Tinkoff Investments broker infrastructure.
-5. Profit!
-
-But where to get this "brilliant trading algorithm"? The TKSBrokerAPI Platform will also help you solve the problem
-of obtaining primary, "raw" data on trading instruments (shares, bonds, funds, futures and currencies) from the broker
-server, for their future analysis in any analytical tool convenient for you. To do this, the methods of the TKSBrokerAPI
-module provide the ability to extend and save data in classic formats: XLSX and CSV (for analysis in spreadsheet editors),
-Markdown (for readability), and Pandas DataFrame (for data scientists and stock analysts).
-
-The "raw" data can be anything that [can be obtained](https://developer.tbank.ru/invest/intro/developer/protocols/restapi) from the broker's
-server. After extends, this data can be used to build, for example, a [consolidated payment calendar](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#build-a-bond-payment-calendar)
-for bonds and calculate their [coupon and current yields](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#get-extended-bonds-data),
-or you can generate analytics about the status of the user's portfolio and the [distribution of assets](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#get-the-current-portfolio-and-asset-allocation-statistics)
-by types, companies, industries, currencies, and countries. In addition, you can download [historical data](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#download-historical-data-in-ohlcv-candles-format)
-on the prices of any instrument as OHLCV-candlesticks.
-
-<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/media/TKSBrokerAPI-extend-data-flow.png?raw=true" alt="TKSBrokerAPI-extend-data-flow" width="780" /></a>
-
-How data is extended and used in TKSBrokerAPI Platform:
-1. You request the data you need from the Tinkoff Investments broker server:
-   - in this module, almost all methods return "raw" data from the server in the form of a Python dictionary.
-2. Then they are processed and extended:
-   - with various statistics, parameters and some analytical reports.
-3. After that, the data is stored in a form suitable for further analysis:
-   - most of the methods return extended data in the form of a Python dictionary or Pandas DataFrame;
-   - if you launched the TKSBrokerAPI platform in the console, then the data will be saved in XLSX, CSV or Markdown formats.
-4. Next, you can load the data into analytical system and use various data analysis methods to find and highlight
-   dependencies, correlations, make predictions and suggest hypothesis.
-5. Further, based on data analysis, you come up with the same "brilliant trading algorithm".
-6. Automate the trading scenario (according to the previous scheme).
-7. Profit!
-"""
-
-# Copyright (c) 2025 Gilmillin Timur Mansurovich
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-
-# Standard library imports:
-import sys
-import os
-import re
-import json
-import traceback as tb
-import threading
-from time import sleep, monotonic
-from uuid import UUID, uuid4
-from argparse import Action, ArgumentParser, Namespace
-from datetime import date as CalendarDate
-from warnings import warn
-from collections.abc import Sequence
-from functools import lru_cache
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from collections import Counter, defaultdict
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
-from math import ulp
-from importlib.metadata import version
-from multiprocessing import cpu_count
-
-# Third-party library imports:
-import numpy as np
-import requests
-from dateutil.parser import isoparse
-from dateutil.tz import datetime_ambiguous, datetime_exists, tzlocal
-from mako.template import Template  # Mako Templates for Python (https://www.makotemplates.org/). Mako is a template library provides simple syntax and maximum performance.
-from concurrent.futures import ThreadPoolExecutor
-import pycron
-
-# Add the current dir for the local run:
-packageDir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if packageDir not in sys.path:
-    sys.path.insert(0, packageDir)
-
-# Local application imports:
-from tksbrokerapi.connectors.tinvest.bond_enrichment import BondTradingFlags, CheckBondSource, DecodeBondMoney, EnrichBond
-from tksbrokerapi.instrument_cache import InstrumentCache
-from tksbrokerapi.history_chart import HistoryChart
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
-from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
-from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
-from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
-from tksbrokerapi.TradeRoutines import *  # This library contains some methods used by trade scenarios implemented with TKSBrokerAPI Platform
-import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
-
-from tksbrokerapi._version import __version__
-from tksbrokerapi._certificates import WriteBankTrustBundle as _WriteBankTrustBundle
-from tksbrokerapi.http_transport import _CaptureLegacyResponse
-from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
-from tksbrokerapi.tinvest import TInvest as TInvest
-
-
-from tksbrokerapi.transport_errors import ClassifyHTTPError
-from tksbrokerapi.transport_errors import (
-    ParseRateLimitHeaders,
-    ParseSuccessPayload,
-    RateLimitHeaders,
-    TransportError,
-    TransportErrorKind,
-)
-from tksbrokerapi._portfolio import (
-    NANOS_PER_UNIT, RUBLE_FIGI, RUBLE_NAME, UNKNOWN_CURRENCY,
-    _CashAmounts, _CashInstrument, _CashLotLimit, _CashNanos, _CurrencyCode, _PortfolioAllocations, _PortfolioCountry,
-)
-
-
-# --- Common technical parameters:
-
-uLogger = uLog.UniLogger
-uLogger.level = 10  # debug level by default for TKSBrokerAPI Platform
-uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerAPI Platform
-
-CPU_COUNT = cpu_count()  # host's real CPU count
-CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
-
-
-@lru_cache(maxsize=1)
-def _BankTrustDirectory() -> TemporaryDirectory:
-    """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
-
-    directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
-    _WriteBankTrustBundle(directory.name)
-
-    return directory
-
-
-def _BondExcelValue(column: str, value: object) -> object:
-    """Give pandas explicit cell types without changing the exact SDK data."""
-
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            return None
-
-        # Preserve out-of-range observations as text instead of silently emitting infinity or zero.
-        if value and not Decimal("2.2250738585072e-308") <= value.copy_abs() <= Decimal("9.99999999999999e307"):
-            return str(value)
-
-        with localcontext(rounding=ROUND_HALF_EVEN):
-            return float(format(value, ".15g"))
-
-    if column in ("issueSize", "issueSizePlan") and type(value) is int and value >= 10**15:
-        return str(value)
-
-    return value
-
-
-def _BondQuoteLabel(points, nominal, *, describe: bool = False) -> str:
-    """Format one percentage and its matching clean cash amount per bond."""
-
-    try:
-        quote = Quotation(str(points), "percent")
-
-    except ValueError:
-        return "N/A"
-
-    if quote.value <= 0:
-        return "N/A"
-
-    text = format(quote.value, "f")
-
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-
-    label = f"{text}% of nominal price" if describe else f"{text}%"
-
-    if nominal is not None and nominal.amount > 0:
-        cash = CleanBondValue(quote, nominal)
-        label += f" ({cash.amount:.2f} {cash.currency.lower()})"
-
-    return label
-
-
-def _FlagLabel(value: object) -> str:
-    """Keep unknown instrument flags distinct from explicit permissions or restrictions."""
-
-    if type(value) is not bool:
-        return "N/A"
-
-    return "Yes" if value else "No"
-
-
-def _NativePrice(value: float | Decimal | int | str) -> Quotation:
-    """Preserve decimal text and use the shortest round-trip text for legacy floats."""
-
-    return Quotation(str(value) if isinstance(value, float) else value, "native")
-
-
-def _IsBond(instrument: dict) -> bool:
-    """Recognize the catalog section and the REST instrument type."""
-
-    return instrument.get("type") == "Bonds" or instrument.get("instrumentType") == "bond"
-
-
-def _OrderPrice(
-    value: float | Decimal | int | str, instrument: dict, *, limit_order: bool = False,
-) -> dict[str, str | int]:
-    """Validate a caller-supplied price in the units of the destination RPC.
-
-    A bond limit uses clean cash per bond. Its raw tick is in percentage
-    points. Both fields of a bond stop use the original points instead.
-    """
-
-    price = _NativePrice(value)
-
-    if price.value <= 0:
-        raise ValueError("order price must be positive")
-
-    if instrument.get("minPriceIncrement") is not None:
-        tick = DecodeQuotation(instrument["minPriceIncrement"], unit=price.unit)
-
-    elif "step" in instrument:
-        tick = _NativePrice(instrument["step"])
-
-    elif _IsBond(instrument):
-        raise ValueError("bond price validation requires a point tick")
-
-    else:
-        # Legacy catalogs without tick metadata can only enforce wire precision.
-        tick = _NativePrice("1e-9")
-
-    if limit_order and _IsBond(instrument):
-        if instrument.get("nominal") is None:
-            raise ValueError("bond limit price validation requires the current nominal")
-
-        nominal = DecodeMoney(instrument["nominal"])
-        currency = instrument.get("currency")
-
-        if not isinstance(currency, str) or nominal.currency != currency.upper():
-            raise ValueError("bond nominal and settlement currencies must match")
-
-        cash_tick = CleanBondValue(Quotation(tick.value, "percent"), nominal)
-        price = Quotation(price.value, cash_tick.currency)
-        tick = Quotation(cash_tick.amount, cash_tick.currency)
-
-    return EncodeOrderPrice(price, tick=tick, rounding=TickRounding.EXACT)
-
-
-def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
-    """Read an optional REST quotation, preserving the difference between missing and zero."""
-
-    value = record.get(field)
-
-    if value is None:
-        return None
-
-    return NanoToFloat(value.get("units", 0), value.get("nano", 0))
-
-
-class InvalidSearchPattern(ValueError):
-    """An instrument search pattern could not be compiled as a regular expression."""
-
-
-class _InvalidSearchOptions(ValueError):
-    """A search command supplied incompatible or unsupported query arguments."""
-
-
-def _CompileInstrumentSearch(pattern: str) -> re.Pattern[str]:
-    """Preserve regex matching without exposing the source pattern in a compiler error."""
-
-    compiled: re.Pattern[str] | None = None
-
-    if isinstance(pattern, str):
-        try:
-            compiled = re.compile(pattern, re.IGNORECASE)
-
-        except (re.PatternError, OverflowError, RecursionError):
-            compiled = None
-
-    if compiled is None:
-        raise InvalidSearchPattern("Invalid instrument search regular expression")
-
-    return compiled
-
-
-class UnresolvedOrder(RuntimeError):
-    """The broker has not confirmed the outcome of an earlier order request."""
-
-
-def _CancellationConfirmed(receipt: dict) -> bool:
-    """Require a broker timestamp with a time zone and no contradictory error."""
-
-    if not isinstance(receipt, dict) or "code" in receipt or "error" in receipt:
-        return False
-
-    timestamp = receipt.get("time")
-
-    if not isinstance(timestamp, str):
-        return False
-
-    try:
-        return datetime.fromisoformat(timestamp).utcoffset() is not None
-
-    except ValueError:
-        return False
-
-
-def _StopExpiry(value: str | None) -> str:
-    """Require one unambiguous future local instant or a good-till-cancel instruction."""
-
-    if value is None or value in ("", "Undefined"):
-        return ""
-
-    if not isinstance(value, str):
-        raise ValueError("invalid stop expiration")
-
-    try:
-        local = datetime.strptime(value, TKS_PRINT_DATE_TIME_FORMAT).replace(tzinfo=tzlocal())
-
-        if not datetime_exists(local) or datetime_ambiguous(local):
-            raise ValueError("ambiguous or missing local time")
-
-        instant = local.astimezone(tzutc())
-
-    except (ValueError, OverflowError, OSError):
-        raise ValueError("invalid stop expiration") from None
-
-    if instant <= datetime.now(tzutc()):
-        raise ValueError("stop expiration must be in the future")
-
-    return instant.strftime(TKS_DATE_TIME_FORMAT_EXT)
-
-
-def _RequireLots(lots: object, *, warn: bool = True) -> int:
-    """Reject invalid broker int64 sizes without rounding, coercion or a fallback order."""
-
-    if type(lots) is not int or not 1 <= lots <= 2**63 - 1:
-        message = "Invalid lots. Supply a positive integer within the signed 64-bit range."
-
-        if warn:
-            uLogger.warning(message)
-
-        raise ValueError(message)
-
-    return lots
-
-
-def _ValidateRequestId(request_id: str) -> None:
-    """Accept only a canonical UUID so the persisted key and wire value always match."""
-
-    if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
-        raise ValueError("A canonical order request UUID is required")
-
-
-def _PriceText(value, minimum: int = 2) -> str:
-    """Format prices without grouping or exponents, retaining exact wire and decimal values.
-
-    Report prices show at least two decimal places. Candle prices keep at least
-    one place for existing CSV readers. Remove binary noise only within one
-    floating-point step of a broker quotation in billionths.
-    """
-
-    if value is None:
-        return "N/A"
-
-    if isinstance(value, dict):
-        nanounits = int(value["units"]) * 1_000_000_000 + int(value["nano"])
-        number = Decimal(f"{nanounits}e-9")
-
-    elif isinstance(value, (float, np.floating)):
-        price = float(value)
-        nearest_quote = round(price, 9)
-        number = Decimal(str(nearest_quote if abs(price - nearest_quote) <= ulp(price) else value))
-
-    else:
-        number = Decimal(str(value))
-
-    if not number.is_finite():
-        return "N/A"
-
-    whole, _, fraction = format(number if number else Decimal(0), "f").partition(".")
-    fraction = fraction.rstrip("0").ljust(minimum, "0")
-
-    return f"{whole}.{fraction}" if fraction else whole
-
-
-def _DiagnosticMethod(method: str) -> str:
-    """Log known RPC names only. Custom endpoint paths may contain credentials."""
-
-    return method if type(method) is str and (method in TKS_METHOD_LIMITS or method in TKS_INSTRUMENTS) else "custom endpoint"
-
-
-class RateLimiter:
-    """Coordinate fixed per-method request windows across callers of one client."""
-
-    def __init__(self, methodLimits: dict[str, int]):
-        """
-        Initialize RateLimiter with given method limits (requests per minute).
-
-        :param methodLimits: dict[str, int] with per-method RPM limits.
-        """
-        self.methodLimits = methodLimits
-        """Per-method RPM limits."""
-
-        self.counters = defaultdict(int)
-        """Number of requests sent per method in the current window."""
-
-        self.timestamps = defaultdict(float)
-        """Timestamp (monotonic) of the start of current window per method."""
-
-        self.events = defaultdict(threading.Event)
-        """Synchronization event for each method to coordinate waiting."""
-
-        self.moreDebug = False
-        """Enables more debug information in this class. `False` by default."""
-
-    def CheckRateLimit(self, methodName: str) -> None:
-        """
-        Check if the request for the method can proceed. Wait if needed.
-
-        :param methodName: str with the method name.
-        """
-        now = monotonic()
-        limit = self.methodLimits.get(methodName, self.methodLimits["default"])
-
-        if self.timestamps[methodName] == 0.0:
-            self.timestamps[methodName] = now
-            elapsed = 0.0
-
-        else:
-            elapsed = now - self.timestamps[methodName]
-
-        if self.moreDebug:
-            uLogger.debug(f"[RateLimiter] Checking method='{_DiagnosticMethod(methodName)}': counter={self.counters[methodName]}, elapsed={elapsed:.2f}s, limit={limit}")
-
-        # Reset counters if the time window has passed:
-        if elapsed > 60.0:
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Resetting window for method='{_DiagnosticMethod(methodName)}' after {elapsed:.2f}s.")
-
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = now
-            self.events[methodName].set()
-            self.events[methodName].clear()
-
-        # If the limit is exceeded, wait cooperatively:
-        if self.counters[methodName] >= limit:
-            event = self.events[methodName]
-
-            if event.is_set():
-                if self.moreDebug:
-                    uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' is waiting on event from another thread...")
-
-                event.wait()
-
-            else:
-                waitTime = max(0.0, 60.0 - elapsed)
-
-                uLogger.debug(f"[RateLimiter] üî• Limit reached for method='{_DiagnosticMethod(methodName)}'. Waiting {waitTime:.2f}s...")
-
-                sleep(waitTime)
-
-                self.counters[methodName] = 0
-                self.timestamps[methodName] = monotonic()
-
-                event.set()
-                event.clear()
-
-        self.counters[methodName] += 1
-
-    def HandleServerRateLimit(self, methodName: str, waitTime: int) -> None:
-        """
-        Handle server-enforced rate limit using cooperative waiting.
-
-        :param methodName: str with the method name.
-        :param waitTime: int time in seconds to wait before retrying the request.
-        """
-        uLogger.debug(f"[RateLimiter] üî• Server-enforced limit for method='{_DiagnosticMethod(methodName)}', waitTime={waitTime}s.")
-
-        event = self.events[methodName]
-
-        if event.is_set():
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' waiting on event triggered by server limit...")
-
-            event.wait()
-
-        else:
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Sleeping {waitTime}s due to server rate limit for method='{_DiagnosticMethod(methodName)}'.")
-
-            sleep(waitTime)
-
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = monotonic()
-
-            event.set()
-            event.clear()
-
-
-def _ReportError(method: str, payload: dict) -> RuntimeError:
-    """Describe a failed report without copying untrusted broker fields into an exception."""
-
-    if payload.get("code") == 16:
-        reason = "Authentication token is missing or invalid" if method == "GetAccounts" else "invalid token"
-
-    else:
-        reason = "broker request failed or returned incomplete data"
-
-    return RuntimeError(f"{method}: {reason}")
-
-
-class TinkoffBrokerServer:
-    """
-    This class implements methods to work with Tinkoff broker server.
-
-    Examples to work with API: https://tinkoff.github.io/investAPI/swagger-ui/
-
-    About `token`: https://developer.tbank.ru/invest/intro/intro/token
-    """
-    _strict_order_receipts = False
-    _instrument_cache = None
-    _order_submission_failed = False
-
-    def __init__(self, token: str, accountId: str = None, useCache: bool = True, defaultCache: Optional[str] = None,
-                 moreDebug: bool = False, *, sandbox: bool = False) -> None:
-        """
-        Main class init.
-
-        :param token: Bearer token for Tinkoff Invest API. It can be set from environment variable `TKS_API_TOKEN`.
-        :param accountId: string with numeric user account ID in Tinkoff Broker. It can be found in broker's reports.
-                          Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.
-        :param useCache: reuse today's instrument catalogue by default. Set `False` to request a refresh at startup.
-        :param defaultCache: instrument cache path. Defaults to `dump.json` in production and `dump.sandbox.json` in the sandbox.
-                             Use a dedicated cache path per environment.
-        :param sandbox: use the T-Invest sandbox for every request, including initial instrument downloads.
-        :param moreDebug: if `True`, enables detailed debug-level logging for API requests, data processing,
-                          history segmentation, and other internal stages. Useful for development and diagnostics.
-                          `False` by default.
-        """
-        self.moreDebug = moreDebug
-        """Enables more debug information in this class, such as net request and response headers in all methods. `False` by default."""
-
-        self.rateLimiter = RateLimiter(methodLimits=TKS_METHOD_LIMITS)  # init RateLimiter object to work with `TKS_METHOD_LIMITS`
-        """RateLimiter object to work with given method limits (requests per minute) from `TKS_METHOD_LIMITS`."""
-
-        self._cooldown_lock = threading.Lock()
-        self._cooldowns: dict[str, tuple[float, RateLimitHeaders]] = {}
-
-        if token is None or not token:
-            try:
-                self.token = r"{}".format(os.environ["TKS_API_TOKEN"])
-                if self.moreDebug:
-                    uLogger.debug("Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
-
-            except KeyError:
-                uLogger.error("‚ùå Missing `--token` command-line argument or environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
-                raise Exception("Token required")
-
-        else:
-            self.token = token  # highly priority than environment variable 'TKS_API_TOKEN'
-            if self.moreDebug:
-                uLogger.debug("Bearer token for Tinkoff OpenAPI set up from class variable `token`")
-
-        if accountId is None or not accountId:
-            try:
-                self.accountId = r"{}".format(os.environ["TKS_ACCOUNT_ID"])
-                if self.moreDebug:
-                    uLogger.debug("Account configured from environment variable `TKS_ACCOUNT_ID`")
-
-            except KeyError:
-                self.accountId = None
-                uLogger.debug("‚ö†Ô∏è `--account-id` key or environment variable `TKS_ACCOUNT_ID` is not defined. Some operations may be unavailable (overview, trading, etc).")
-
-        else:
-            self.accountId = accountId  # highly priority than environment variable 'TKS_ACCOUNT_ID'
-            if self.moreDebug:
-                uLogger.debug("Account configured from class variable `accountId`")
-
-        self.version = __version__
-        """Current TKSBrokerAPI Platform version: major.minor, but the build number define at the build-server only.
-
-        Latest version: https://pypi.org/project/tksbrokerapi/
-        """
-
-        self._tag = ""
-        """Identification TKSBrokerAPI tag in log messages to simplify debugging when platform instances runs in parallel mode. Default: `""` (empty string)."""
-
-        self._precision = 4  # precision, signs after comma, e.g. 2 for instruments like PLZL, 4 for instruments like USDRUB, if -1 then auto detect it when load data-file
-
-        self.aliases = TKS_TICKER_ALIASES
-        """Some aliases instead official tickers.
-
-        See also: `TKSEnums.TKS_TICKER_ALIASES`
-        """
-
-        self.aliasesKeys = self.aliases.keys()  # re-calc only first time at class init
-
-        self.exclude = TKS_TICKERS_OR_FIGI_EXCLUDED  # some tickers or FIGIs raised exception earlier when it sends to server, that is why we exclude there
-
-        self._ticker = ""
-        """String with ticker, e.g. `GOOGL`. Tickers may be upper case only.
-
-        Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR` etc.
-        More tickers aliases here: `TKSEnums.TKS_TICKER_ALIASES`.
-
-        See also: `SearchByTicker()`, `SearchInstruments()`.
-        """
-
-        self._figi = ""
-        """String with FIGI, e.g. ticker `GOOGL` has FIGI `BBG009S39JX6`. FIGIs may be upper case only.
-
-        See also: `SearchByFIGI()`, `SearchInstruments()`.
-        """
-
-        self.depth = 1
-        """Depth of Market (DOM) can be >= 1. Default: 1. It used with `--price` key to showing DOM with current prices for givens ticker or FIGI.
-
-        See also: `GetCurrentPrices()`.
-        """
-
-        self.server = TKS_SANDBOX_REST_URL if sandbox else TKS_PRODUCTION_REST_URL
-        """T-Invest REST base URL selected before the first request. Production is the default.
-
-        See also: API method https://tinkoff.github.io/investAPI/#tinkoff-invest-api_1 and `SendAPIRequest()`.
-        """
-
-        if self.moreDebug:
-            uLogger.debug("Broker API server: {}".format(self.server))
-
-        self.timeout = 15
-        """Server operations timeout in seconds. Default: `15`.
-
-        See also: `SendAPIRequest()`.
-        """
-
-        self.retry = 3
-        """Maximum retries after the first attempt for allowlisted reads. Default: `3`, maximum: `10`.
-
-        Set to `0` for a single attempt. Trading and unknown operations always use one attempt.
-
-        See also: `SendAPIRequest()`.
-        """
-
-        self.pause = 3
-        """Initial read retry delay in seconds. Default: `3`. The delay doubles up to `60` seconds.
-
-        See also: `SendAPIRequest()`.
-        """
-
-        self.headers = {
-            "Content-Type": "application/json",
-            "accept": "application/json",
-            "Authorization": "Bearer {}".format(self.token),
-            "x-app-name": "Tim55667757.TKSBrokerAPI",
-        }
-        """
-        Headers which send in every request to broker server. Please, do not change it!
-        Default: `{"Content-Type": "application/json", "accept": "application/json", "Authorization": "Bearer {your_token}", "x-app-name": "Tim55667757.TKSBrokerAPI"}`.
-
-        See also: `SendAPIRequest()`.
-        """
-
-        self.body = None
-        """Request body which send to broker server. Default: `None`.
-
-        See also: `SendAPIRequest()`.
-        """
-
-        self.useHTMLReports = False
-        """
-        If `True` then TKSBrokerAPI generate also HTML reports from Markdown. `False` by default.
-        
-        See also: Mako Templates for Python (https://www.makotemplates.org/). Mako is a template library provides simple syntax and maximum performance.
-        """
-
-        self.historyFile = None
-        """Full path to the output file where history candles will be saved or updated. Default: `None`, it mean that returns only Pandas DataFrame.
-
-        See also: `History()`.
-        """
-
-        self.htmlHistoryFile = "index.html"
-        """Full path to the html file where rendered candles chart stored. Default: `index.html`.
-
-        See also: `ShowHistoryChart()`.
-        """
-
-        self.instrumentsFile = "instruments.md"
-        """Filename where full available to user instruments list will be saved. Default: `instruments.md`.
-
-        See also: `ShowInstrumentsInfo()`.
-        """
-
-        self.searchResultsFile = "search-results.md"
-        """Filename with all found instruments searched by part of its ticker, FIGI or name. Default: `search-results.md`.
-
-        See also: `SearchInstruments()`.
-        """
-
-        self.pricesFile = "prices.md"
-        """Filename where prices of selected instruments will be saved. Default: `prices.md`.
-
-        See also: `GetListOfPrices()`.
-        """
-
-        self.infoFile = "info.md"
-        """Filename where prices of selected instruments will be saved. Default: `prices.md`.
-
-        See also: `ShowInstrumentsInfo()`, `RequestBondCoupons()` and `RequestTradingStatus()`.
-        """
-
-        self.bondsXLSXFile = "ext-bonds.xlsx"
-        """Filename where wider Pandas DataFrame with more information about bonds: main info, current prices, 
-        bonds payment calendar, some statistics will be stored. Default: `ext-bonds.xlsx`.
-
-        See also: `ExtendBondsData()`.
-        """
-
-        self.calendarFile = "calendar.md"
-        """Filename where bonds payment calendar will be saved. Default: `calendar.md`.
-        
-        Pandas dataframe with only bonds payment calendar also will be stored to default file `calendar.xlsx`.
-
-        See also: `CreateBondsCalendar()`, `ShowBondsCalendar()`, `ShowInstrumentInfo()`, `RequestBondCoupons()` and `ExtendBondsData()`.
-        """
-
-        self.overviewFile = "overview.md"
-        """Filename where current portfolio, open trades and orders will be saved. Default: `overview.md`.
-
-        See also: `Overview()`, `RequestPortfolio()`, `RequestPositions()`, `RequestPendingOrders()` and `RequestStopOrders()`.
-        """
-
-        self.overviewDigestFile = "overview-digest.md"
-        """Filename where short digest of the portfolio status will be saved. Default: `overview-digest.md`.
-
-        See also: `Overview()` with parameter `details="digest"`.
-        """
-
-        self.overviewPositionsFile = "overview-positions.md"
-        """Filename where only open positions, without everything else will be saved. Default: `overview-positions.md`.
-
-        See also: `Overview()` with parameter `details="positions"`.
-        """
-
-        self.overviewOrdersFile = "overview-orders.md"
-        """Filename where open limits and stop orders will be saved. Default: `overview-orders.md`.
-
-        See also: `Overview()` with parameter `details="orders"`.
-        """
-
-        self.overviewAnalyticsFile = "overview-analytics.md"
-        """Filename where only the analytics section and the distribution of the portfolio by various categories will be saved. Default: `overview-analytics.md`.
-
-        See also: `Overview()` with parameter `details="analytics"`.
-        """
-
-        self.overviewBondsCalendarFile = "overview-calendar.md"
-        """Filename where only the bonds calendar section will be saved. Default: `overview-calendar.md`.
-
-        See also: `Overview()` with parameter `details="calendar"`.
-        """
-
-        self.reportFile = "deals.md"
-        """Filename where history of deals and trade statistics will be saved. Default: `deals.md`.
-
-        See also: `Deals()`.
-        """
-
-        self.withdrawalLimitsFile = "limits.md"
-        """Filename where table of funds available for withdrawal will be saved. Default: `limits.md`.
-
-        See also: `OverviewLimits()` and `RequestLimits()`.
-        """
-
-        self.userInfoFile = "user-info.md"
-        """Filename where all available user's data (`accountId`s, common user information, margin status and tariff connections limit) will be saved. Default: `user-info.md`.
-
-        See also: `OverviewUserInfo()`, `RequestAccounts()`, `RequestUserInfo()`, `RequestMarginStatus()` and `RequestTariffLimits()`.
-        """
-
-        self.userAccountsFile = "accounts.md"
-        """Filename where simple table with all available user accounts (`accountId`s) will be saved. Default: `accounts.md`.
-
-        See also: `OverviewAccounts()`, `RequestAccounts()`.
-        """
-
-        default_cache_name = "dump.sandbox.json" if sandbox else "dump.json"
-        self.iListDumpFile = defaultCache if isinstance(defaultCache, str) and defaultCache else default_cache_name
-        """Filename where raw data about shares, currencies, bonds, etfs and futures will be stored. Default: `dump.json`.
-
-        Pandas dataframe with raw instruments data also will be stored to default file `dump.xlsx`.
-
-        See also: `DumpInstruments()` and `DumpInstrumentsAsXLSX()`.
-        """
-
-        self.iList = None  # init iList for raw instruments data
-        """Dictionary with raw data about shares, currencies, bonds, etfs and futures from broker server. Auto-updating and saving dump to the `iListDumpFile`.
-        
-        See also: `Listing()`, `DumpInstruments()`.
-        """
-
-        self._instrument_cache = InstrumentCache(self.iListDumpFile)
-        self.iList = self._instrument_cache.Load(self.Listing, force=not useCache)
-
-        self.priceModel = HistoryChart()
-        """Candle history and chart adapter backed by PriceGenerator.
-
-        See also: `LoadHistory()`, `ShowHistoryChart()` and the PriceGenerator project: https://github.com/Tim55667757/PriceGenerator
-        """
-
-    @property
-    def tag(self) -> str:
-        """Identification TKSBrokerAPI tag in log messages to simplify debugging when platform instances runs in parallel mode. Default: `""` (empty string)."""
-        return self._tag
-
-    @tag.setter
-    def tag(self, value):
-        """Setter for Identification TKSBrokerAPI tag in log messages to simplify debugging when platform instances runs in parallel mode. Default: `""` (empty string)."""
-        self._tag = str(value)
-
-        if uLog._COMMAND_LOG.get() is not None:
-            return
-
-        if self._tag:
-            for handler in uLogger.handlers:
-                handler.setFormatter(uLog.logging.Formatter(uLog.formatStringWithTag.format(tag=self._tag)))
-
-            if self.moreDebug:
-                uLogger.debug(f"Custom TKSBrokerAPI tag was set: {self._tag}")
-
-        else:
-            for handler in uLogger.handlers:
-                handler.setFormatter(uLog.logging.Formatter(uLog.formatString))
-
-            if self.moreDebug:
-                uLogger.debug("Default logger format is used")
-
-    @property
-    def ticker(self) -> str:
-        """String with ticker, e.g. `GOOGL`. Tickers may be upper case only.
-
-        Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR` etc.
-        More tickers aliases here: `TKSEnums.TKS_TICKER_ALIASES`.
-
-        See also: `SearchByTicker()`, `SearchInstruments()`.
-        """
-        return self._ticker
-
-    @ticker.setter
-    def ticker(self, value):
-        """Setter for string with ticker, e.g. `GOOGL`. Tickers may be upper case only.
-
-        Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR` etc.
-        More tickers aliases here: `TKSEnums.TKS_TICKER_ALIASES`.
-
-        See also: `SearchByTicker()`, `SearchInstruments()`.
-        """
-        self._ticker = str(value).upper()  # Tickers may be upper case only
-
-    @property
-    def figi(self) -> str:
-        """
-        String with FIGI identifier. FIGIs are case-sensitive and must be used as provided.
-
-        Example: ticker `GOOGL` has FIGI `BBG009S39JX6`.
-
-        See also: `SearchByFIGI()`, `SearchInstruments()`.
-        """
-        return self._figi
-
-    @figi.setter
-    def figi(self, value):
-        """
-        Setter for FIGI. FIGIs are case-sensitive and must be stored exactly as provided.
-
-        Do not apply case conversion to avoid breaking identification in the Tinkoff Invest API.
-
-        See also: `SearchByFIGI()`, `SearchInstruments()`.
-        """
-        self._figi = str(value)  # Preserve FIGI case as-is.
-
-    def _ParseJSON(self, rawData="{}") -> dict:
-        """
-        Parse JSON from the response string.
-
-        :param rawData: this is a string with JSON-formatted text.
-        :return: JSON (dictionary), parsed from server response string. If an error occurred, then returns empty dict `{}`.
-        """
-
-        try:
-            return json.loads(rawData)
-
-        except (ValueError, TypeError, RecursionError):
-            uLogger.debug("Invalid JSON in a legacy response. Returning an empty object.")
-
-            return {}
-
-    def _ObserveServerDelay(self, method: str, response: requests.Response) -> float:
-        """Publish 429 deadlines before deciding whether this request may retry."""
-
-        hints = ParseRateLimitHeaders(response.headers)
-        reset = hints.reset_after if hints.remaining == 0 else None
-        delay = float("inf") if hints.excessive_delay else max(hints.retry_after or 0, reset or 0)
-
-        if response.status_code == 429 and delay:
-            # Unrepresentable hints block only this method for the lifetime of this client.
-            deadline = monotonic() + delay
-
-            with self._cooldown_lock:
-                previous = self._cooldowns.get(method)
-
-                if previous is None or deadline > previous[0]:
-                    self._cooldowns[method] = deadline, hints
-
-        return delay
-
-    def _WaitForCooldown(self, method: str, operation: Optional[str], budget: float, waited_until: float) -> None:
-        """Respect concurrent extensions within the current attempt's absolute wait budget."""
-
-        while True:
-            with self._cooldown_lock:
-                current = self._cooldowns.get(method)
-
-                if current is None:
-                    return
-
-                deadline, hints = current
-                now = monotonic()
-
-                if deadline <= now:
-                    del self._cooldowns[method]
-
-                    return
-
-            if deadline > budget or deadline <= waited_until:
-                raise TransportError(TransportErrorKind.RATE_LIMIT, status_code=429, operation=operation, rate_limit=hints)
-
-            sleep(deadline - now)
-            waited_until = deadline
-
-    def _SendWithRetry(self, url, send, body, request_options, throttle_method, operation=None) -> requests.Response:
-        """Retry transient read failures and preserve the final HTTP response or exception."""
-
-        policy = RetryPolicy(url, self.retry, self.pause)
-        attempt = 0
-        # Known sandbox RPCs can share the local default quota without sharing a 429.
-        # Normalize the cooldown key only. RetryPolicy still evaluates the original URL.
-        route = url.partition("?")[0].partition("#")[0].rstrip("/")
-        method = route.rsplit("/", 1)[-1] if route in READ_URLS else operation or throttle_method
-        budget = monotonic() + MAX_RETRY_DELAY
-        waited_until = float("-inf")
-
-        while True:
-            attempt += 1
-            self._WaitForCooldown(method, operation, budget, waited_until)
-            self.rateLimiter.CheckRateLimit(throttle_method)
-            # Local quota admission can sleep while a peer receives another 429.
-            self._WaitForCooldown(method, operation, budget, waited_until)
-
-            try:
-                response = send(url, headers=self.headers, data=body, timeout=self.timeout, **request_options)
-
-            except requests.RequestException as error:
-                if error.response is not None and error.response.status_code == 429:
-                    self._ObserveServerDelay(method, error.response)
-
-                reason = type(error).__name__
-                delay = policy.Delay(attempt, IsRetryableTransportError(error))
-
-                if delay is None:
-                    uLogger.debug("Broker request stopped after %d attempt(s), last failure: %s", attempt, reason)
-
-                    raise
-
-            else:
-                status = response.status_code
-
-                if status not in RETRYABLE_STATUSES:
-                    return response
-
-                reason = f"HTTP {status}"
-                delay = policy.Delay(attempt, True, self._ObserveServerDelay(method, response))
-
-                if delay is None:
-                    uLogger.debug("Broker request stopped after %d attempt(s), last failure: %s", attempt, reason)
-
-                    return response
-
-            uLogger.debug("Retrying %s after %s (%d/%d) in %g s", _DiagnosticMethod(throttle_method), reason, attempt, policy.retries, delay)
-            start = monotonic()
-            budget = start + MAX_RETRY_DELAY
-            waited_until = start + delay
-
-            if delay > 0:
-                sleep(delay)
-
-    def SendAPIRequest(
-        self, url: str, reqType: str = "GET", methodName: Optional[str] = None,
-        _internalBody: Optional[Union[dict, str]] = None, *, strict: bool = False,
-    ) -> dict:
-        """
-        Send GET or POST request to broker server and receive JSON object.
-
-        self.header: must be defining with dictionary of headers.
-        self.body: if define then used as request body. None by default.
-        self.timeout: global request timeout, 15 seconds by default.
-
-        :param url: url with REST request.
-        :param reqType: send "GET" or "POST" request. "GET" by default.
-        :param methodName: optional manual override for REST method name (used for throttling).
-        :param _internalBody: DO NOT use this variable in your scripts! This is debug variable for internal used only.
-        :param strict: require a 2xx JSON object and raise TransportError on failure. Reservation and order
-                       state reads always apply this contract. Other legacy calls preserve their original
-                       failure payloads unless strict is set. Successful order submissions require a
-                       complete JSON object. Redirects always raise TransportError.
-        :return: response JSON (dictionary) from broker.
-        """
-
-        send = {"GET": requests.get, "POST": requests.post}.get(reqType.upper())
-
-        if send is None:
-            raise ValueError("Invalid request type. Allowed HTTP methods are GET and POST.")
-
-        # Only known RPCs belong in diagnostics. A custom URL may contain credentials even in its path.
-        rpc_method = url.partition("?")[0].partition("#")[0].rstrip("/").rsplit("/", 1)[-1]
-        mandatory = ("GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders", "GetOrderState")
-        strict_transport = strict or rpc_method in mandatory
-        operation = rpc_method if rpc_method in TKS_METHOD_LIMITS or rpc_method in TKS_INSTRUMENTS or rpc_method in mandatory else None
-        throttle_method = methodName or operation or "default"
-
-        if any(item in url for item in self.exclude):
-            if strict_transport:
-                raise TransportError(TransportErrorKind.EXCLUDED, operation=operation)
-
-            return {}
-
-        body = self.body if _internalBody is None else _internalBody
-
-        if isinstance(body, dict):
-            body = json.dumps(body)
-
-        request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
-
-        if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
-            if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
-                trust_directory = _BankTrustDirectory()
-                request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
-
-        if self.moreDebug:
-            uLogger.debug("Broker request: %s %s", reqType.upper(), operation or "custom endpoint")
-
-        interrupted = False
-
-        try:
-            response = self._SendWithRetry(url, send, body, request_options, throttle_method, operation)
-
-        except requests.RequestException as error:
-            response = error.response
-            interrupted = True
-
-        except Exception:
-            if strict_transport:
-                raise
-
-            uLogger.debug("Legacy broker request failed before a response was available.")
-
-            return {}
-
-        # Do not chain an exception containing request details to the public diagnostic.
-        if response is None:
-            if strict_transport:
-                raise TransportError(TransportErrorKind.NETWORK, operation=operation)
-
-            return {}
-
-        status = response.status_code
-        rate_limit = ParseRateLimitHeaders(response.headers)
-
-        if self.moreDebug:
-            uLogger.debug("Broker response: HTTP %s", status)
-
-        if 200 <= status < 300:
-            if interrupted:
-                if strict_transport:
-                    raise TransportError(
-                        TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
-                    )
-
-                return {}
-
-            if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= MAX_RETRY_DELAY:
-                self.rateLimiter.HandleServerRateLimit(throttle_method, rate_limit.reset_after)
-
-        order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
-
-        if strict_transport or order_reply or 300 <= status < 400:
-            # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
-            payload = response.content if 200 <= status < 300 else b""
-
-            return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
-
-        if interrupted:
-            # Never ask Requests to read the remainder of a failed legacy error envelope.
-            return {}
-
-        if status == 401:
-            uLogger.warning("Authentication token is missing or invalid.")
-
-        elif status == 403:
-            uLogger.warning("Insufficient privileges to perform this operation.")
-
-        elif 500 <= status < 600:
-            uLogger.error("Broker returned HTTP %s.", status)
-
-        decoded = self._ParseJSON(rawData=response.text)
-
-        if (not 200 <= status < 300 and rpc_method in ("PostOrder", "PostStopOrder")
-                and isinstance(decoded, dict) and ("orderId" in decoded or "stopOrderId" in decoded)):
-            raise ClassifyHTTPError(status, operation=operation, rate_limit=rate_limit)
-
-        return decoded
-
-    def _IUpdater(self, iType: str) -> tuple:
-        """
-        Request instrument by type from server. See available API methods for instruments:
-        Currencies: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService/InstrumentsService_Currencies
-        Shares: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService/InstrumentsService_Shares
-        Bonds: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService/InstrumentsService_Bonds
-        Etfs: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService/InstrumentsService_Etfs
-        Futures: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService/InstrumentsService_Futures
-
-        :param iType: type of the instrument, it must be one of supported types in TKS_INSTRUMENTS list.
-        :return: tuple with iType name and list of available instruments of current type for defined user token.
-        """
-        result = []
-
-        if iType in TKS_INSTRUMENTS:
-            if self.moreDebug:
-                uLogger.debug("Requesting [{}] list. Please wait...".format(iType))
-
-            # all instruments have the same body in API v2 requests:
-            self.body = json.dumps({"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"})  # Enum: [INSTRUMENT_STATUS_UNSPECIFIED, INSTRUMENT_STATUS_BASE, INSTRUMENT_STATUS_ALL]
-            instrumentURL = self.server + r"/tinkoff.public.invest.api.contract.v1.InstrumentsService/{}".format(iType)
-            response = self.SendAPIRequest(instrumentURL, reqType="POST")
-            result = response.get("instruments")
-
-            if "code" in response or not isinstance(result, list):
-                raise RuntimeError(f"Could not retrieve the {iType} instrument catalogue")
-
-        return iType, result
-
-    def _IWrapper(self, kwargs):
-        """
-        Wrapper runs instrument's update method `_IUpdater()`.
-        It's a workaround for using multiprocessing with kwargs. See: https://stackoverflow.com/a/36799206
-        """
-        return self._IUpdater(**kwargs)
-
-    def Listing(self) -> dict:
-        """
-        Gets JSON with raw data about shares, currencies, bonds, ETFs, and futures from broker server.
-
-        :return: Dictionary with all available broker instruments: currencies, shares, bonds, ETFs, and futures.
-        """
-        if self.moreDebug:
-            uLogger.debug("Requesting available instruments for the current account. Please wait...")
-            uLogger.debug("CPU usages for parallel requests: [{}]".format(CPU_USAGES))
-
-        # These parameters are inserted into the requests: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService
-        # iType is the instrument type, it must be one of the supported types listed in TKS_INSTRUMENTS.
-        iParams = [{"iType": iType} for iType in TKS_INSTRUMENTS]
-
-        # Create a thread pool and run updates in parallel mode
-        with ThreadPoolExecutor(max_workers=CPU_USAGES) as executor:
-            listing = list(executor.map(self._IWrapper, iParams))
-
-        # Dictionary with all available broker instruments
-        # item[0] is "iType"; item[1] is the list of available instruments from the _IWrapper() method
-        iList = {item[0]: {instrument["ticker"]: instrument for instrument in item[1]} for item in listing}
-
-        # Calculate the minimum price increment (step) for all instruments and set the instrument's type
-        for iType in iList.keys():
-            for ticker in iList[iType]:
-                iList[iType][ticker]["type"] = iType
-
-                if iList[iType][ticker].get("minPriceIncrement"):
-                    iList[iType][ticker]["step"] = NanoToFloat(
-                        iList[iType][ticker]["minPriceIncrement"]["units"],
-                        iList[iType][ticker]["minPriceIncrement"]["nano"],
-                    )
-
-                else:
-                    iList[iType][ticker]["step"] = 0  # Hack to avoid missing value for some instruments, e.g., futures
-
-        return iList
-
-    def DumpInstrumentsAsXLSX(self, forceUpdate: bool = False) -> None:
-        """
-        Creates XLSX-formatted dump file with raw data of instruments to further used by data scientists or stock analytics.
-
-        See also: `DumpInstruments()`, `Listing()`.
-
-        :param forceUpdate: if `True` then at first updates data with `Listing()` method,
-                            otherwise just saves exist `iList` as XLSX-file (default: `dump.xlsx`) .
-        """
-        if self.iListDumpFile is None or not self.iListDumpFile:
-            uLogger.error("‚ùå Output dump filename must be defined!")
-            raise Exception("Filename required")
-
-        if not self.iList or forceUpdate:
-            self.DumpInstruments(forceUpdate=True)
-
-        xlsxDumpFile = self.iListDumpFile.replace(".json", ".xlsx") if self.iListDumpFile.endswith(".json") else self.iListDumpFile + ".xlsx"
-
-        # Save as XLSX with separated sheets for every type of instruments:
-        with pd.ExcelWriter(
-                path=xlsxDumpFile,
-                date_format=TKS_DATE_FORMAT,
-                datetime_format=TKS_DATE_TIME_FORMAT,
-                mode="w",
-        ) as writer:
-            for iType in TKS_INSTRUMENTS:
-                df = pd.DataFrame.from_dict(data=self.iList[iType], orient="index")  # generate pandas object from self.iList dictionary
-                df = df[sorted(df)]  # sorted by column names
-                df = df.map(
-                    lambda item: NanoToFloat(item["units"], item["nano"]) if isinstance(item, dict) and "units" in item.keys() and "nano" in item.keys() else item,
-                    na_action="ignore",
-                )  # converting numbers from nano-type to float in every cell
-                df.to_excel(
-                    writer,
-                    sheet_name=iType,
-                    freeze_panes=(1, 1),
-                )  # saving as XLSX-file with freeze first row and column as headers
-
-        uLogger.info(f"üìä XLSX file with instruments dump saved for further use by data scientists or stock analysts: [{os.path.abspath(xlsxDumpFile)}]")
-
-    def DumpInstruments(self, forceUpdate: bool = True) -> str:
-        """
-        Receives and returns actual raw data about shares, currencies, bonds, etfs and futures from broker server
-        using `Listing()` method. If `iListDumpFile` string is not empty then also save information to this file.
-
-        See also: `DumpInstrumentsAsXLSX()`, `Listing()`.
-
-        :param forceUpdate: if `True` then refresh the shared catalogue with `Listing()`.
-                            Otherwise, save `iList` without changing the catalogue's retrieval timestamp.
-        :return: serialized JSON formatted `str` with full data of instruments, also saved to the `--output` JSON-file.
-        """
-        if self.iListDumpFile is None or not self.iListDumpFile:
-            uLogger.error("‚ùå Output dump filename must be defined!")
-            raise Exception("Filename required")
-
-        target_cache = self._instrument_cache
-
-        if target_cache is None or target_cache.path != Path(self.iListDumpFile).resolve():
-            target_cache = InstrumentCache(self.iListDumpFile)
-
-        if forceUpdate or not self.iList:
-            self._instrument_cache = target_cache
-            self.iList = target_cache.Load(self.Listing, force=True)
-
-            return json.dumps(self.iList, indent=4, allow_nan=False)
-
-        # A one-off export must not disconnect the client from its shared catalogue.
-        return target_cache.Save(self.iList, self._instrument_cache or target_cache)
-
-    def _RefreshInstrumentCatalogue(self) -> None:
-        """Synchronize live sizing data with the shared cache before using it."""
-
-        if self._instrument_cache is not None:
-            self.iList = self._instrument_cache.Load(self.Listing)
-
-    def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "") -> dict:
-        """Read identity and order terms without mutating client selection."""
-
-        for section in ("Shares", "Currencies", "Bonds", "Etfs", "Futures"):
-            instruments = catalogue.get(section, {})
-
-            if ticker:
-                row = instruments.get(ticker)
-
-            else:
-                row = next((item for item in instruments.values() if item.get("figi") == figi), None)
-
-            if row:
-                # A bond's clean cash tick also depends on its outstanding nominal.
-                fields = ("figi", "ticker", "uid", "isin", "step", "lot", "minPriceIncrement", "currency")
-
-                terms = {field: row.get(field) for field in fields}
-                terms["section"] = section
-
-                if section == "Bonds":
-                    terms["nominal"] = row.get("nominal")
-
-                return terms
-
-        return {}
-
-    def _TradeInstrument(self) -> dict:
-        """Reject a change of identity or sizing terms before or during a quote request."""
-
-        ticker, figi = self._ticker, self._figi
-        previous = self.iList if self._instrument_cache is not None else None
-
-        def CheckTerms() -> None:
-            """Compare with the caller's original selection even if lookup sets a ticker."""
-
-            self._RefreshInstrumentCatalogue()
-
-            if previous is not None and previous is not self.iList:
-                old_terms = self._CatalogueTerms(previous, ticker, figi)
-                new_terms = self._CatalogueTerms(self.iList, ticker, figi)
-
-                if old_terms != new_terms:
-                    raise RuntimeError("Instrument terms changed. Check the current lot size and price terms before submitting an order")
-
-        CheckTerms()
-
-        if previous is not None and ticker and figi:
-            selected = self._CatalogueTerms(self.iList, ticker)
-
-            if selected and selected["figi"] != figi:
-                raise RuntimeError("Ticker and FIGI do not identify the same instrument")
-
-        instrument = self.SearchByTicker(requestPrice=True) if ticker else self.SearchByFIGI(requestPrice=True)
-        CheckTerms()
-
-        return instrument
-
-    def ShowInstrumentInfo(self, iJSON: dict, show: bool = True, onlyFiles=False) -> str:
-        """
-        Show information about one instrument defined by json data and prints it in Markdown format.
-
-        See also: `SearchByTicker()`, `SearchByFIGI()`, `RequestBondCoupons()`, `ExtendBondsData()`, `ShowBondsCalendar()` and `RequestTradingStatus()`.
-
-        :param iJSON: json data of instrument, example: `iJSON = self.iList["Shares"][self._ticker]`
-        :param show: if `True` then also printing information about instrument and its current price.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: multilines text in Markdown format with information about one instrument.
-        """
-        splitLine = "|                                                             |                                                        |\n"
-        infoText = ""
-
-        if iJSON is not None and iJSON and isinstance(iJSON, dict):
-            if iJSON.get("type") == "Bonds":
-                CheckBondSource(iJSON)
-
-            trading_status = iJSON.get("tradingStatus")
-            exchange = iJSON.get("realExchange")
-            exchange_label = TKS_REAL_EXCHANGES.get(exchange, exchange if exchange is not None else "N/A")
-            info = [
-                "# Main information\n\n",
-                "* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "| Parameters                                                  | Values                                                 |\n",
-                "|-------------------------------------------------------------|--------------------------------------------------------|\n",
-                "| Ticker:                                                     | {:<54} |\n".format(iJSON["ticker"]),
-                "| Full name:                                                  | {:<54} |\n".format(iJSON["name"]),
-            ]
-
-            if "sector" in iJSON.keys() and iJSON["sector"]:
-                info.append("| Sector:                                                     | {:<54} |\n".format(iJSON["sector"]))
-
-            if "countryOfRisk" in iJSON.keys() and iJSON["countryOfRisk"] and "countryOfRiskName" in iJSON.keys() and iJSON["countryOfRiskName"]:
-                info.append("| Country of instrument:                                      | {:<54} |\n".format("({}) {}".format(iJSON["countryOfRisk"], iJSON["countryOfRiskName"])))
-
-            info.extend([
-                splitLine,
-                "| FIGI (Financial Instrument Global Identifier):              | {:<54} |\n".format(iJSON["figi"]),
-                "| Real exchange [Exchange section]:                           | {:<54} |\n".format(
-                    "{} [{}]".format(exchange_label, iJSON.get("exchange", "N/A"))
-                ),
-            ])
-
-            if "isin" in iJSON.keys() and iJSON["isin"]:
-                info.append("| ISIN (International Securities Identification Number):      | {:<54} |\n".format(iJSON["isin"]))
-
-            if "classCode" in iJSON.keys():
-                info.append("| Class Code (exchange section where instrument is traded):   | {:<54} |\n".format(iJSON["classCode"]))
-
-            info.extend([
-                splitLine,
-                "| Current broker security trading status:                     | {:<54} |\n".format(
-                    TKS_TRADING_STATUSES.get(trading_status, str(trading_status) if trading_status is not None else "N/A")
-                ),
-                splitLine,
-                "| Buy operations allowed:                                     | {:<54} |\n".format(_FlagLabel(iJSON.get("buyAvailableFlag"))),
-                "| Sale operations allowed:                                    | {:<54} |\n".format(_FlagLabel(iJSON.get("sellAvailableFlag"))),
-                "| Short positions allowed:                                    | {:<54} |\n".format(_FlagLabel(iJSON.get("shortEnabledFlag"))),
-            ])
-
-            if iJSON["figi"]:
-                self._figi = iJSON["figi"]
-                status = self.RequestTradingStatus()
-
-                if iJSON.get("type") == "Bonds":
-                    status = BondTradingFlags(iJSON, status)
-
-                iJSON = iJSON | status
-
-                info.extend([
-                    splitLine,
-                    "| Limit orders allowed:                                       | {:<54} |\n".format(_FlagLabel(iJSON.get("limitOrderAvailableFlag"))),
-                    "| Market orders allowed:                                      | {:<54} |\n".format(_FlagLabel(iJSON.get("marketOrderAvailableFlag"))),
-                    "| API trade allowed:                                          | {:<54} |\n".format(_FlagLabel(iJSON.get("apiTradeAvailableFlag"))),
-                ])
-
-            info.append(splitLine)
-
-            if "type" in iJSON.keys() and iJSON["type"]:
-                info.append("| Type of the instrument:                                     | {:<54} |\n".format(iJSON["type"]))
-
-                if "shareType" in iJSON.keys() and iJSON["shareType"]:
-                    info.append("| Share type:                                                 | {:<54} |\n".format(TKS_SHARE_TYPES[iJSON["shareType"]]))
-
-            if "futuresType" in iJSON.keys() and iJSON["futuresType"]:
-                info.append("| Futures type:                                               | {:<54} |\n".format(iJSON["futuresType"]))
-
-            if "ipoDate" in iJSON.keys() and iJSON["ipoDate"]:
-                info.append("| IPO date:                                                   | {:<54} |\n".format(iJSON["ipoDate"].replace("T", " ").replace("Z", "")))
-
-            if "releasedDate" in iJSON.keys() and iJSON["releasedDate"]:
-                info.append("| Released date:                                              | {:<54} |\n".format(iJSON["releasedDate"].replace("T", " ").replace("Z", "")))
-
-            if "rebalancingFreq" in iJSON.keys() and iJSON["rebalancingFreq"]:
-                info.append("| Rebalancing frequency:                                      | {:<54} |\n".format(iJSON["rebalancingFreq"]))
-
-            if "focusType" in iJSON.keys() and iJSON["focusType"]:
-                info.append("| Focusing type:                                              | {:<54} |\n".format(iJSON["focusType"]))
-
-            if "assetType" in iJSON.keys() and iJSON["assetType"]:
-                info.append("| Asset type:                                                 | {:<54} |\n".format(iJSON["assetType"]))
-
-            if "basicAsset" in iJSON.keys() and iJSON["basicAsset"]:
-                info.append("| Basic asset:                                                | {:<54} |\n".format(iJSON["basicAsset"]))
-
-            if "basicAssetSize" in iJSON.keys() and iJSON["basicAssetSize"]:
-                info.append("| Basic asset size:                                           | {:<54} |\n".format("{:.2f}".format(NanoToFloat(str(iJSON["basicAssetSize"]["units"]), iJSON["basicAssetSize"]["nano"]))))
-
-            if "isoCurrencyName" in iJSON.keys() and iJSON["isoCurrencyName"]:
-                info.append("| ISO currency name:                                          | {:<54} |\n".format(iJSON["isoCurrencyName"]))
-
-            if "currency" in iJSON.keys():
-                info.append("| Payment currency:                                           | {:<54} |\n".format(iJSON["currency"]))
-
-            if iJSON["type"] == "Bonds":
-                nominal = DecodeBondMoney(iJSON, "nominal")
-
-                if nominal is not None:
-                    info.append("| Nominal currency:                                           | {:<54} |\n".format(nominal.currency.lower()))
-
-            if "firstTradeDate" in iJSON.keys() and iJSON["firstTradeDate"]:
-                info.append("| First trade date:                                           | {:<54} |\n".format(iJSON["firstTradeDate"].replace("T", " ").replace("Z", "")))
-
-            if "lastTradeDate" in iJSON.keys() and iJSON["lastTradeDate"]:
-                info.append("| Last trade date:                                            | {:<54} |\n".format(iJSON["lastTradeDate"].replace("T", " ").replace("Z", "")))
-
-            if "expirationDate" in iJSON.keys() and iJSON["expirationDate"]:
-                info.append("| Date of expiration:                                         | {:<54} |\n".format(iJSON["expirationDate"].replace("T", " ").replace("Z", "")))
-
-            if "stateRegDate" in iJSON.keys() and iJSON["stateRegDate"]:
-                info.append("| State registration date:                                    | {:<54} |\n".format(iJSON["stateRegDate"].replace("T", " ").replace("Z", "")))
-
-            if "placementDate" in iJSON.keys() and iJSON["placementDate"]:
-                info.append("| Placement date:                                             | {:<54} |\n".format(iJSON["placementDate"].replace("T", " ").replace("Z", "")))
-
-            if "maturityDate" in iJSON.keys() and iJSON["maturityDate"]:
-                info.append("| Maturity date:                                              | {:<54} |\n".format(iJSON["maturityDate"].replace("T", " ").replace("Z", "")))
-
-            if "perpetualFlag" in iJSON:
-                info.append(f"| Perpetual bond:                                             | {_FlagLabel(iJSON['perpetualFlag']):<54} |\n")
-
-            if "otcFlag" in iJSON and (iJSON["type"] == "Bonds" or iJSON["otcFlag"] is True):
-                info.append(f"| Over-the-counter (OTC) securities:                          | {_FlagLabel(iJSON['otcFlag']):<54} |\n")
-
-            iExt = None
-            if iJSON["type"] == "Bonds":
-                size = f"{iJSON.get('issueSize', 'N/A')} / {iJSON.get('issueSizePlan', 'N/A')}"
-                par = f"{nominal.amount:.2f} {nominal.currency.lower()}" if nominal else "N/A"
-                info.extend([
-                    splitLine,
-                    f"| Bond issue (size / plan):                                   | {size:<54} |\n",
-                    f"| Nominal price (100%):                                       | {par:<54} |\n",
-                ])
-
-                if "floatingCouponFlag" in iJSON.keys():
-                    info.append("| Floating coupon:                                            | {:<54} |\n".format(_FlagLabel(iJSON["floatingCouponFlag"])))
-
-                if "amortizationFlag" in iJSON.keys():
-                    info.append("| Amortization:                                               | {:<54} |\n".format(_FlagLabel(iJSON["amortizationFlag"])))
-
-                info.append(splitLine)
-
-                if "couponQuantityPerYear" in iJSON.keys() and iJSON["couponQuantityPerYear"]:
-                    info.append("| Number of coupon payments per year:                         | {:<54} |\n".format(iJSON["couponQuantityPerYear"]))
-
-                if iJSON["figi"]:
-                    pricing = self._CollectBond(iJSON)
-                    iExt = pd.DataFrame([pricing], dtype=object, index=[iJSON["ticker"]])
-
-                    for key, label in (
-                        ("days_to_maturity", "Calendar days to maturity"),
-                        ("coupon_rate_pct", "Contractual coupon rate"),
-                        ("current_coupon_yield_pct", "Next coupon / clean price"),
-                        ("yield_to_maturity_pct", "Effective annual yield to maturity"),
-                    ):
-                        value = pricing[key]
-
-                        if pricing[key + "_status"] != "available":
-                            display = f"Unavailable ({pricing[key + '_reason']})"
-
-                        else:
-                            display = f"{value:.4f}%" if key.endswith("_pct") else str(value)
-
-                        info.append(f"| {label:<58} | {display:<54} |\n")
-
-                if "aciValue" in iJSON:
-                    accrued = DecodeBondMoney(iJSON, "aciValue")
-                    display = f"{accrued.amount:.2f} {accrued.currency.lower()}" if accrued else "N/A"
-                    info.append(f"| Current accumulated coupon income (ACI):                    | {display:<54} |\n")
-
-            if iJSON.get("currentPrice") and iJSON["type"] == "Bonds":
-                # Keep the mark and YTM on the same book. The two sides come from the supplied depth.
-                info.append(splitLine)
-                mark = iExt.iloc[0] if iExt is not None and not iExt.empty else {}
-                book = iJSON["currentPrice"]
-                sell = book["sell"][0]["price"] if book.get("sell") else None
-                buy = book["buy"][0]["price"] if book.get("buy") else None
-                change = mark.get("changes")
-                close = mark.get("closePricePercent")
-                last = mark.get("lastPricePercent")
-
-                if mark.get("clean_price_reason") == "currency_mismatch":
-                    nominal = None
-
-                # A supplied display quote can fill an absent mark. It never feeds the YTM calculation.
-                if close is None:
-                    close = book.get("closePrice")
-
-                if last is None:
-                    last = book.get("lastPrice")
-
-                for label, display in (
-                    ("Previous close price of the instrument", _BondQuoteLabel(close, nominal, describe=True)),
-                    ("Last deal price of the instrument", _BondQuoteLabel(last, nominal, describe=True)),
-                    ("Changes between last deal price and last close", "N/A" if change is None else f"{change:.2f}%"),
-                    ("Current limit price, min / max", " / ".join(
-                        _BondQuoteLabel(mark.get(side), nominal) for side in ("limitDownPercent", "limitUpPercent")
-                    )),
-                    ("Actual price, sell / buy", " / ".join(_BondQuoteLabel(side, nominal) for side in (sell, buy))),
-                ):
-                    info.append(f"| {label + ':':<58} | {display:<54} |\n")
-
-            elif iJSON.get("currentPrice"):
-                info.append(splitLine)
-
-                currency = iJSON["currency"] if "currency" in iJSON.keys() else ""  # nominal currency for bonds, otherwise currency of instrument
-                curPriceSell = iJSON["currentPrice"]["sell"][0]["price"] if iJSON["currentPrice"]["sell"] else 0
-                curPriceBuy = iJSON["currentPrice"]["buy"][0]["price"] if iJSON["currentPrice"]["buy"] else 0
-
-                info.extend([
-                    "| Previous close price of the instrument:                     | {:<54} |\n".format("{}{}".format(
-                        "{}".format(iJSON["currentPrice"]["closePrice"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["closePrice"] is not None else "N/A",
-                        " {}".format(currency),
-                    )),
-                    "| Last deal price of the instrument:                          | {:<54} |\n".format("{}{}".format(
-                        "{}".format(iJSON["currentPrice"]["lastPrice"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["lastPrice"] is not None else "N/A",
-                        " {}".format(currency),
-                    )),
-                    "| Changes between last deal price and last close              | {:<54} |\n".format(
-                        "{:.2f}%{}".format(
-                            iJSON["currentPrice"]["changes"],
-                            " ({}{:.2f} {})".format(
-                                "+" if iJSON["currentPrice"]["lastPrice"] > iJSON["currentPrice"]["closePrice"] else "",
-                                iJSON["currentPrice"]["lastPrice"] - iJSON["currentPrice"]["closePrice"],
-                                currency
-                            ),
-                        )
-                    ),
-                    "| Current limit price, min / max:                             | {:<54} |\n".format("{}{} / {}{}".format(
-                        "{}".format(iJSON["currentPrice"]["limitDown"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["limitDown"] is not None else "N/A",
-                        " {}".format(currency),
-                        "{}".format(iJSON["currentPrice"]["limitUp"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["limitUp"] is not None else "N/A",
-                        " {}".format(currency),
-                    )),
-                    "| Actual price, sell / buy:                                   | {:<54} |\n".format("{}{} / {}{}".format(
-                        "{}".format(curPriceSell).rstrip("0").rstrip(".") if curPriceSell != 0 else "N/A",
-                        " {}".format(currency),
-                        "{}".format(curPriceBuy).rstrip("0").rstrip(".") if curPriceBuy != 0 else "N/A",
-                        " {}".format(currency),
-                    )),
-                ])
-
-            if "lot" in iJSON.keys():
-                info.append("| Minimum lot to buy:                                         | {:<54} |\n".format(iJSON["lot"]))
-
-            if iJSON.get("step"):
-                step = (
-                    _BondQuoteLabel(iJSON["step"], None, describe=True) if iJSON["type"] == "Bonds"
-                    else "{} {}".format(iJSON["step"], iJSON.get("currency", ""))
-                )
-                info.append(f"| Minimum price increment (step):                             | {step:<54} |\n")
-
-            # Add bond payment calendar:
-            if iExt is not None:
-                strCalendar = self.ShowBondsCalendar(extBonds=iExt, show=False)   # bond payment calendar
-                info.extend(["\n#", strCalendar])
-
-            infoText += "".join(info)
-
-            if show and not onlyFiles:
-                uLogger.info("{}".format(infoText))
-
-            if self.infoFile is not None and (show or onlyFiles):
-                with open(self.infoFile, "w", encoding="UTF-8") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(
-                    f"üìÑ Info about instrument with ticker [{iJSON['ticker']}] and FIGI [{iJSON['figi']}] saved to file: [{os.path.abspath(self.infoFile)}]"
-                )
-
-                if self.useHTMLReports:
-                    htmlFilePath = self.infoFile.replace(".md", ".html") if self.infoFile.endswith(".md") else self.infoFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Main information", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê Report also converted to HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return infoText
-
-    def SearchByTicker(self, requestPrice: bool = False, show: bool = False) -> dict:
-        """
-        Search and return raw broker's information about instrument by its ticker. Variable `ticker` must be defined!
-
-        :param requestPrice: if `False` then do not request current price of instrument (because this is long operation).
-        :param show: if `False` then do not run `ShowInstrumentInfo()` method and do not print info to the console.
-        :return: JSON formatted data with information about instrument.
-        """
-        tickerJSON = {}
-        if self.moreDebug:
-            uLogger.debug("Searching information about instrument by it's ticker [{}] ...".format(self._ticker))
-
-        if not self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Variable `self._ticker` must not be empty.")
-
-        else:
-            if self._ticker in TKS_TICKERS_OR_FIGI_EXCLUDED:
-                uLogger.error("‚ùå Instrument with ticker [{}] is not allowed for trading!".format(self._ticker))
-                raise Exception("Instrument not allowed")
-
-            if not self.iList:
-                self.iList = self.Listing()
-
-            if self._ticker in self.iList["Shares"].keys():
-                tickerJSON = self.iList["Shares"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in shares list".format(self._ticker))
-
-            elif self._ticker in self.iList["Currencies"].keys():
-                tickerJSON = self.iList["Currencies"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in currencies list".format(self._ticker))
-
-            elif self._ticker in self.iList["Bonds"].keys():
-                tickerJSON = self.iList["Bonds"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in bonds list".format(self._ticker))
-
-            elif self._ticker in self.iList["Etfs"].keys():
-                tickerJSON = self.iList["Etfs"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in etfs list".format(self._ticker))
-
-            elif self._ticker in self.iList["Futures"].keys():
-                tickerJSON = self.iList["Futures"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in futures list".format(self._ticker))
-
-        if tickerJSON:
-            self._figi = tickerJSON["figi"]
-
-            if requestPrice:
-                tickerJSON["currentPrice"] = self.GetCurrentPrices(show=False)
-
-                if tickerJSON["currentPrice"]["closePrice"] is not None and tickerJSON["currentPrice"]["closePrice"] != 0 and tickerJSON["currentPrice"]["lastPrice"] is not None:
-                    tickerJSON["currentPrice"]["changes"] = 100 * (tickerJSON["currentPrice"]["lastPrice"] - tickerJSON["currentPrice"]["closePrice"]) / tickerJSON["currentPrice"]["closePrice"]
-
-                else:
-                    tickerJSON["currentPrice"]["changes"] = 0
-
-            if show:
-                self.ShowInstrumentInfo(iJSON=tickerJSON, show=True)  # print info as Markdown text
-
-        else:
-            if show and self.moreDebug:
-                uLogger.debug("Ticker [{}] not found in available broker instrument's list!".format(self._ticker))
-
-        return tickerJSON
-
-    def SearchByFIGI(self, requestPrice: bool = False, show: bool = False) -> dict:
-        """
-        Search and return raw broker's information about instrument by its FIGI. Variable `figi` must be defined!
-
-        :param requestPrice: if `False` then do not request current price of instrument (it's long operation).
-        :param show: if `False` then do not run `ShowInstrumentInfo()` method and do not print info to the console.
-        :return: JSON formatted data with information about instrument.
-        """
-        figiJSON = {}
-        if self.moreDebug:
-            uLogger.debug("Searching information about instrument by it's FIGI [{}] ...".format(self._figi))
-
-        if not self._figi:
-            if self.moreDebug:
-                uLogger.debug("Variable `self._figi` must not be empty.")
-
-        else:
-            if self._figi in TKS_TICKERS_OR_FIGI_EXCLUDED:
-                uLogger.error("‚ùå Instrument with FIGI [{}] is not allowed for trading!".format(self._figi))
-                raise Exception("Instrument not allowed")
-
-            if not self.iList:
-                self.iList = self.Listing()
-
-            for item in self.iList["Shares"].keys():
-                if self._figi == self.iList["Shares"][item]["figi"]:
-                    figiJSON = self.iList["Shares"][item]
-
-                    if self.moreDebug:
-                        uLogger.debug("FIGI [{}] found in shares list".format(self._figi))
-
-                    break
-
-            if not figiJSON:
-                for item in self.iList["Currencies"].keys():
-                    if self._figi == self.iList["Currencies"][item]["figi"]:
-                        figiJSON = self.iList["Currencies"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in currencies list".format(self._figi))
-
-                        break
-
-            if not figiJSON:
-                for item in self.iList["Bonds"].keys():
-                    if self._figi == self.iList["Bonds"][item]["figi"]:
-                        figiJSON = self.iList["Bonds"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in bonds list".format(self._figi))
-
-                        break
-
-            if not figiJSON:
-                for item in self.iList["Etfs"].keys():
-                    if self._figi == self.iList["Etfs"][item]["figi"]:
-                        figiJSON = self.iList["Etfs"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in etfs list".format(self._figi))
-
-                        break
-
-            if not figiJSON:
-                for item in self.iList["Futures"].keys():
-                    if self._figi == self.iList["Futures"][item]["figi"]:
-                        figiJSON = self.iList["Futures"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in futures list".format(self._figi))
-
-                        break
-
-        if figiJSON:
-            self._figi = figiJSON["figi"]
-            self._ticker = figiJSON["ticker"]
-
-            if requestPrice:
-                figiJSON["currentPrice"] = self.GetCurrentPrices(show=False)
-
-                if figiJSON["currentPrice"]["closePrice"] is not None and figiJSON["currentPrice"]["closePrice"] != 0 and figiJSON["currentPrice"]["lastPrice"] is not None:
-                    figiJSON["currentPrice"]["changes"] = 100 * (figiJSON["currentPrice"]["lastPrice"] - figiJSON["currentPrice"]["closePrice"]) / figiJSON["currentPrice"]["closePrice"]
-
-                else:
-                    figiJSON["currentPrice"]["changes"] = 0
-
-            if show:
-                self.ShowInstrumentInfo(iJSON=figiJSON, show=True)  # print info as Markdown text
-
-        else:
-            if show and self.moreDebug:
-                uLogger.debug("FIGI [{}] not found in available broker instrument's list!".format(self._figi))
-
-        return figiJSON
-
-    def _ReadOrderBook(self) -> dict:
-        """Read the selected book without rounding prices for human display."""
-
-        self.body = json.dumps({"instrumentId": self._figi, "depth": self.depth})
-        url = self.server + "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook"
-
-        return self.SendAPIRequest(url, reqType="POST")
-
-    def GetCurrentPrices(self, show: bool = True) -> dict:
-        """
-        Get and show Depth of Market with current prices of the instrument as dictionary. Result example with `depth` 5:
-        `{"buy": [{"price": 1243.8, "quantity": 193},
-                  {"price": 1244.0, "quantity": 168},
-                  {"price": 1244.8, "quantity": 5},
-                  {"price": 1245.0, "quantity": 61},
-                  {"price": 1245.4, "quantity": 60}],
-          "sell": [{"price": 1243.6, "quantity": 8},
-                   {"price": 1242.6, "quantity": 10},
-                   {"price": 1242.4, "quantity": 18},
-                   {"price": 1242.2, "quantity": 50},
-                   {"price": 1242.0, "quantity": 113}],
-          "limitUp": 1619.0, "limitDown": 903.4, "lastPrice": 1243.8, "closePrice": 1263.0}`, where parameters mean:
-        - buy: list of dicts with Sellers prices, see also: https://tinkoff.github.io/investAPI/marketdata/#order
-        - sell: list of dicts with Buyers prices,
-            - price: price of 1 instrument (to get the cost of the lot, you need to multiply it by the lot of size of the instrument),
-            - quantity: volume value by current price in lots,
-        - limitUp: current trade session limit price, maximum,
-        - limitDown: current trade session limit price, minimum,
-        - lastPrice: last deal price of the instrument,
-        - closePrice: previous trade session close price of the instrument.
-
-        See also: `SearchByTicker()` and `SearchByFIGI()`.
-        REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetOrderBook
-        Response fields: https://tinkoff.github.io/investAPI/marketdata/#getorderbookresponse
-
-        :param show: if `True` then print DOM to log and console.
-        :return: orders book dict with lists of current buy and sell prices: `{"buy": [{"price": x1, "quantity": y1, ...}], "sell": [....]}`.
-                 If an error occurred then returns an empty record:
-                 `{"buy": [], "sell": [], "limitUp": None, "limitDown": None, "lastPrice": None, "closePrice": None}`.
-        """
-        prices = {"buy": [], "sell": [], "limitUp": 0, "limitDown": 0, "lastPrice": 0, "closePrice": 0}
-
-        if self.depth < 1:
-            uLogger.error("‚ùå Depth of Market (DOM) value must be ‚â• 1!")
-            raise Exception("Incorrect value")
-
-        if not (self._ticker or self._figi):
-            uLogger.error("‚ùå Either `ticker` or `figi` must be defined!")
-            raise Exception("Ticker or FIGI required")
-
-        if self._ticker and not self._figi:
-            instrumentByTicker = self.SearchByTicker(requestPrice=False)  # WARNING! requestPrice=False to avoid recursion!
-            self._figi = instrumentByTicker["figi"] if instrumentByTicker else ""
-
-        if not self._ticker and self._figi:
-            instrumentByFigi = self.SearchByFIGI(requestPrice=False)  # WARNING! requestPrice=False to avoid recursion!
-            self._ticker = instrumentByFigi["ticker"] if instrumentByFigi else ""
-
-        if not self._figi:
-            uLogger.error("‚ùå FIGI is not defined!")
-            raise Exception("Ticker or FIGI required")
-
-        else:
-            if self.moreDebug:
-                uLogger.debug("Requesting prices: ticker [{}], FIGI [{}]. Please wait...".format(self._ticker, self._figi))
-
-            # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetOrderBook
-            pricesResponse = self._ReadOrderBook()
-
-            if pricesResponse and not ("code" in pricesResponse.keys() or "message" in pricesResponse.keys() or "description" in pricesResponse.keys()):
-                # list of dicts with sellers orders:
-                prices["buy"] = [{"price": round(NanoToFloat(item["price"]["units"], item["price"]["nano"]), 6), "quantity": int(item["quantity"])} for item in pricesResponse["asks"]]
-
-                # list of dicts with buyers orders:
-                prices["sell"] = [{"price": round(NanoToFloat(item["price"]["units"], item["price"]["nano"]), 6), "quantity": int(item["quantity"])} for item in pricesResponse["bids"]]
-
-                # max price of instrument at this time:
-                prices["limitUp"] = round(NanoToFloat(pricesResponse["limitUp"]["units"], pricesResponse["limitUp"]["nano"]), 6) if "limitUp" in pricesResponse.keys() else None
-
-                # min price of instrument at this time:
-                prices["limitDown"] = round(NanoToFloat(pricesResponse["limitDown"]["units"], pricesResponse["limitDown"]["nano"]), 6) if "limitDown" in pricesResponse.keys() else None
-
-                # last price of deal with instrument:
-                prices["lastPrice"] = round(NanoToFloat(pricesResponse["lastPrice"]["units"], pricesResponse["lastPrice"]["nano"]), 6) if "lastPrice" in pricesResponse.keys() else 0
-
-                # last close price of instrument:
-                prices["closePrice"] = round(NanoToFloat(pricesResponse["closePrice"]["units"], pricesResponse["closePrice"]["nano"]), 6) if "closePrice" in pricesResponse.keys() else 0
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("GetOrderBook returned an empty or unsuccessful response.")
-
-            if show:
-                if prices["buy"] or prices["sell"]:
-                    info = [
-                        "Orders book actual at [{}] (UTC)\nTicker: [{}], FIGI: [{}], Depth of Market: [{}]\n".format(
-                            datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                            self._ticker,
-                            self._figi,
-                            self.depth,
-                        ),
-                        "-" * 60, "\n",
-                        "             Orders of Buyers | Orders of Sellers\n",
-                        "-" * 60, "\n",
-                        "        Sell prices (volumes) | Buy prices (volumes)\n",
-                        "-" * 60, "\n",
-                    ]
-
-                    if not prices["buy"]:
-                        info.append("                              | No orders!\n")
-                        sumBuy = 0
-
-                    else:
-                        sumBuy = sum([x["quantity"] for x in prices["buy"]])
-                        maxMinSorted = sorted(prices["buy"], key=lambda k: k["price"], reverse=True)
-                        for item in maxMinSorted:
-                            info.append("                              | {} ({})\n".format(item["price"], item["quantity"]))
-
-                    if not prices["sell"]:
-                        info.append("No orders!                    |\n")
-                        sumSell = 0
-
-                    else:
-                        sumSell = sum([x["quantity"] for x in prices["sell"]])
-                        for item in prices["sell"]:
-                            info.append("{:>29} |\n".format("{} ({})".format(item["price"], item["quantity"])))
-
-                    info.extend([
-                        "-" * 60, "\n",
-                        "{:>29} | {}\n".format("Total sell: {}".format(sumSell), "Total buy: {}".format(sumBuy)),
-                        "-" * 60, "\n",
-                    ])
-
-                    infoText = "".join(info)
-
-                    uLogger.info(f"üìà Current prices in order book:\n\n{infoText}")
-
-                else:
-                    uLogger.info(f"‚ÑπÔ∏è Instrument: ticker [{self._ticker}], FIGI [{self._figi}]. Order book is currently empty.")
-
-        return prices
-
-    def ShowInstrumentsInfo(self, show: bool = True, onlyFiles=False) -> str:
-        """
-        This method get and show information about all available broker instruments for current user account.
-        If `instrumentsFile` string is not empty then also save information to this file.
-
-        :param show: if `True` then print results to console, if `False` ‚Äî print only to file.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: multi-lines string with all available broker instruments.
-        """
-        if not self.iList:
-            self.iList = self.Listing()
-
-        info = [
-            "# All available instruments from Tinkoff Broker server for current user token\n\n",
-            "* **Actual on date:** [{} UTC]\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-        ]
-
-        # add instruments count by type:
-        for iType in self.iList.keys():
-            info.append("* **{}:** [{}]\n".format(iType, len(self.iList[iType])))
-
-        headerLine = "| Ticker       | Full name                                                 | FIGI         | Cur | Lot     | Step       |\n"
-        splitLine = "|--------------|-----------------------------------------------------------|--------------|-----|---------|------------|\n"
-
-        # generating info tables with all instruments by type:
-        for iType in self.iList.keys():
-            info.extend(["\n\n## {} available. Total: [{}]\n\n".format(iType, len(self.iList[iType])), headerLine, splitLine])
-
-            for instrument in self.iList[iType].keys():
-                iName = self.iList[iType][instrument]["name"]  # instrument's name
-                if len(iName) > 57:
-                    iName = "{}...".format(iName[:54])  # right trim for a long string
-
-                info.append("| {:<12} | {:<57} | {:<12} | {:<3} | {:<7} | {:<10} |\n".format(
-                    self.iList[iType][instrument]["ticker"],
-                    iName,
-                    self.iList[iType][instrument]["figi"],
-                    self.iList[iType][instrument]["currency"],
-                    self.iList[iType][instrument]["lot"],
-                    _PriceText(self.iList[iType][instrument]["step"], minimum=0) if self.iList[iType][instrument]["step"] > 0 else 0,
-                ))
-
-        infoText = "".join(info)
-
-        if show and not onlyFiles:
-            uLogger.info(infoText)
-
-        if self.instrumentsFile and (show or onlyFiles):
-            with open(self.instrumentsFile, "w", encoding="UTF-8") as fH:
-                fH.write(infoText)
-
-            uLogger.info(f"üìÑ List of all available instruments saved to file: [{os.path.abspath(self.instrumentsFile)}]")
-
-            if self.useHTMLReports:
-                htmlFilePath = self.instrumentsFile.replace(".md", ".html") if self.instrumentsFile.endswith(".md") else self.instrumentsFile + ".html"
-                with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                    fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="List of instruments", commonCSS=COMMON_CSS, markdown=infoText))
-
-                uLogger.info(f"üåê Report also converted to HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return infoText
-
-    def SearchInstruments(self, pattern: str, show: bool = True, onlyFiles=False) -> dict:
-        """
-        Search tickers, FIGIs and instrument names with a case-insensitive regular expression.
-        If `searchResultsFile` string is not empty then also save information to this file.
-
-        :param pattern: Python regular expression. Use `re.escape(text)` for a literal substring search.
-                        An empty expression matches all instruments.
-        :param show: if `True` then print results to console, if `False` ‚Äî return list of result only.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: dictionaries grouped by instrument type and ticker.
-        :raises InvalidSearchPattern: if the expression is invalid, before loading the catalogue.
-        """
-
-        compiled_pattern = _CompileInstrumentSearch(pattern)
-
-        if not self.iList:
-            self.iList = self.Listing()
-
-        searchResults = {iType: {} for iType in self.iList}  # same as iList but will contain only filtered instruments
-
-        for iType in self.iList:
-            for instrument in self.iList[iType].values():
-                searchResult = compiled_pattern.search(" ".join(
-                    [instrument["ticker"], instrument["figi"], instrument["name"]]
-                ))
-
-                if searchResult:
-                    searchResults[iType][instrument["ticker"]] = instrument
-
-        resultsLen = sum([len(searchResults[iType]) for iType in searchResults])
-        info = [
-            "# Search results\n\n",
-            "* **Actual on date:** [{} UTC]\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-            "* **Search pattern:** [{}]\n".format(pattern),
-            "* **Found instruments:** [{}]\n\n".format(resultsLen),
-            '**Note:** you can view info about found instruments with key "--info", e.g.: "tksbrokerapi -t TICKER --info" or "tksbrokerapi -f FIGI --info".\n'
-        ]
-        infoShort = info[:]
-
-        headerLine = "| Type       | Ticker       | Full name                                                      | FIGI         |\n"
-        splitLine = "|------------|--------------|----------------------------------------------------------------|--------------|\n"
-        skippedLine = "| ...        | ...          | ...                                                            | ...          |\n"
-
-        if resultsLen == 0:
-            info.append("\nNo results\n")
-            infoShort.append("\nNo results\n")
-
-            uLogger.info("‚ÑπÔ∏è No results found. Try adjusting your search pattern.")
-
-        else:
-            for iType in searchResults:
-                iTypeValuesCount = len(searchResults[iType].values())
-                if iTypeValuesCount > 0:
-                    info.extend(["\n## {}: [{}]\n\n".format(iType, iTypeValuesCount), headerLine, splitLine])
-                    infoShort.extend(["\n### {}: [{}]\n\n".format(iType, iTypeValuesCount), headerLine, splitLine])
-
-                    for instrument in searchResults[iType].values():
-                        info.append("| {:<10} | {:<12} | {:<63}| {:<13}|\n".format(
-                            instrument["type"],
-                            instrument["ticker"],
-                            "{}...".format(instrument["name"][:60]) if len(instrument["name"]) > 63 else instrument["name"],  # right trim for a long string
-                            instrument["figi"],
-                        ))
-
-                    if iTypeValuesCount <= 5:
-                        infoShort.extend(info[-iTypeValuesCount:])
-
-                    else:
-                        infoShort.extend(info[-5:])
-                        infoShort.append(skippedLine)
-
-        infoText = "".join(info)
-        infoTextShort = "".join(infoShort)
-
-        if show and not onlyFiles:
-            uLogger.info(infoTextShort)
-            uLogger.info("‚ÑπÔ∏è You can view details about found instruments using the `--info` key, e.g.: `tksbrokerapi -t IBM --info` or `tksbrokerapi -f BBG000BLNNH6 --info`")
-
-        if self.searchResultsFile and (show or onlyFiles):
-            with open(self.searchResultsFile, "w", encoding="UTF-8") as fH:
-                fH.write(infoText)
-
-            uLogger.info(f"üìÑ Full search results saved to file: [{os.path.abspath(self.searchResultsFile)}]")
-
-            if self.useHTMLReports:
-                htmlFilePath = self.searchResultsFile.replace(".md", ".html") if self.searchResultsFile.endswith(".md") else self.searchResultsFile + ".html"
-                with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                    fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Search results", commonCSS=COMMON_CSS, markdown=infoText))
-
-                uLogger.info(f"üåê Report also converted to HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return searchResults
-
-    def GetUniqueFIGIs(self, instruments: list[str]) -> list:
-        """
-        Creating list with unique instrument FIGIs from input list of tickers (priority) or FIGIs.
-
-        :param instruments: list of strings with tickers or FIGIs.
-        :return: list with unique instrument FIGIs only.
-        """
-        requestedInstruments = []
-        for iName in instruments:
-            if iName not in self.aliases.keys():
-                if iName not in requestedInstruments:
-                    requestedInstruments.append(iName)
-
-            else:
-                if iName not in requestedInstruments:
-                    if self.aliases[iName] not in requestedInstruments:
-                        requestedInstruments.append(self.aliases[iName])
-
-        if self.moreDebug:
-            uLogger.debug("Requested instruments without duplicates of tickers or FIGIs: {}".format(requestedInstruments))
-
-        onlyUniqueFIGIs = []
-        for iName in requestedInstruments:
-            if iName in TKS_TICKERS_OR_FIGI_EXCLUDED:
-                continue
-
-            self._ticker = iName
-            iData = self.SearchByTicker(requestPrice=False)  # trying to find instrument by ticker
-
-            if not iData:
-                self._ticker = ""
-                self._figi = iName
-
-                iData = self.SearchByFIGI(requestPrice=False)  # trying to find instrument by FIGI
-
-                if not iData:
-                    self._figi = ""
-                    uLogger.debug("üö´ Instrument [{}] not in list of available instruments for current token!".format(iName))
-
-            if iData and iData["figi"] not in onlyUniqueFIGIs:
-                onlyUniqueFIGIs.append(iData["figi"])
-
-        if self.moreDebug:
-            uLogger.debug("Unique list of FIGIs: {}".format(onlyUniqueFIGIs))
-
-        return onlyUniqueFIGIs
-
-    def GetListOfPrices(self, instruments: list[str], show: bool = False, onlyFiles=False) -> list[dict]:
-        """
-        This method get, maybe show and return prices of list of instruments. WARNING! This is potential long operation!
-
-        See limits: https://tinkoff.github.io/investAPI/limits/
-
-        If `pricesFile` string is not empty then also save information to this file.
-
-        :param instruments: list of strings with tickers or FIGIs.
-        :param show: if `True` then prints prices to console, if `False` ‚Äî prints only to file `pricesFile`.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: list of instruments looks like `[{some ticker info, "currentPrice": {current prices}}, {...}, ...]`.
-                 One item is dict returned by `SearchByTicker()` or `SearchByFIGI()` methods.
-        """
-        if instruments is None or not instruments:
-            uLogger.error("‚ùå You must define at least one ticker or FIGI to request actual prices!")
-            raise Exception("Ticker or FIGI required")
-
-        onlyUniqueFIGIs = self.GetUniqueFIGIs(instruments)
-
-        if self.moreDebug:
-            uLogger.debug("Requesting prices list from broker server...")
-
-        iList = []  # trying to get info and current prices about all unique instruments:
-        for self._figi in onlyUniqueFIGIs:
-            iData = self.SearchByFIGI(requestPrice=True, show=False)
-            iList.append(iData)
-
-        self.ShowListOfPrices(iList, show, onlyFiles)
-
-        return iList
-
-    def ShowListOfPrices(self, iList: list, show: bool = True, onlyFiles=False) -> str:
-        """
-        Show current prices with at least two decimal places in both Markdown and HTML.
-        Keep the available quote precision. Percentage changes use two decimal places.
-
-        :param iList: list of instruments looks like `[{some ticker info, "currentPrice": {current prices}}, {...}, ...]`.
-                      One item is dict returned by `SearchByTicker(requestPrice=True)` or by `SearchByFIGI(requestPrice=True)` methods.
-        :param show: if `True` then prints prices to console, if `False` ‚Äî prints only to file `pricesFile`.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: multilines text in Markdown format as a table contains current prices.
-        """
-        infoText = ""
-
-        if show or self.pricesFile or onlyFiles:
-            info = [
-                "# Current prices\n\n* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime("%Y-%m-%d %H:%M")),
-                "| Ticker       | FIGI         | Type       | Prev. close | Last price  | Chg. %   | Day limits min/max  | Actual sell / buy   | Curr. |\n",
-                "|--------------|--------------|------------|-------------|-------------|----------|---------------------|---------------------|-------|\n",
-            ]
-
-            for item in iList:
-                info.append("| {:<12} | {:<12} | {:<10} | {:>11} | {:>11} | {:>7}% | {:>19} | {:>19} | {:<5} |\n".format(
-                    item["ticker"],
-                    item["figi"],
-                    item["type"],
-                    _PriceText(item["currentPrice"]["closePrice"]),
-                    _PriceText(item["currentPrice"]["lastPrice"]),
-                    "{}{:.2f}".format("+" if item["currentPrice"]["changes"] > 0 else "", float(item["currentPrice"]["changes"])),
-                    "{} / {}".format(
-                        _PriceText(item["currentPrice"]["limitDown"]),
-                        _PriceText(item["currentPrice"]["limitUp"]),
-                    ),
-                    "{} / {}".format(
-                        _PriceText(item["currentPrice"]["sell"][0]["price"]) if item["currentPrice"]["sell"] else "N/A",
-                        _PriceText(item["currentPrice"]["buy"][0]["price"]) if item["currentPrice"]["buy"] else "N/A",
-                    ),
-                    item["currency"],
-                ))
-
-            infoText = "".join(info)
-
-            if show and not onlyFiles:
-                uLogger.info(f"‚ÑπÔ∏è Only instruments with unique FIGIs are shown:\n{infoText}")
-
-            if self.pricesFile and (show or onlyFiles):
-                with open(self.pricesFile, "w", encoding="UTF-8", newline="\n") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(f"üìÑ Price list saved to file: [{os.path.abspath(self.pricesFile)}]")
-
-                if self.useHTMLReports:
-                    htmlFilePath = self.pricesFile.replace(".md", ".html") if self.pricesFile.endswith(".md") else self.pricesFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8", newline="\n") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Current prices", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê Report also converted to HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return infoText
-
-    def RequestTradingStatus(self) -> dict:
-        """
-        Requesting trading status for the instrument defined by `figi` variable.
-
-        REST API: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetTradingStatus
-
-        Documentation: https://tinkoff.github.io/investAPI/marketdata/#gettradingstatusrequest
-
-        :return: dictionary with trading status attributes. Response example:
-                 `{"figi": "TCS00A103X66", "tradingStatus": "SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING",
-                  "limitOrderAvailableFlag": false, "marketOrderAvailableFlag": false, "apiTradeAvailableFlag": true}`
-        """
-        if self._figi is None or not self._figi:
-            uLogger.error("‚ùå Variable `figi` must be defined to use this method!")
-            raise Exception("FIGI required")
-
-        if self.moreDebug:
-            uLogger.debug("Requesting trading status, FIGI: [{}]. Please wait...".format(self._figi))
-
-        self.body = json.dumps({"instrumentId": self._figi})
-        tradingStatusURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetTradingStatus"
-        tradingStatus = self.SendAPIRequest(tradingStatusURL, reqType="POST")
-
-        if self.moreDebug:
-            uLogger.debug("Records about current trading status successfully received")
-
-        return tradingStatus
-
-    def RequestPortfolio(self) -> dict:
-        """
-        Requesting actual user's portfolio for current `accountId`.
-
-        REST API for user portfolio: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetPortfolio
-
-        Documentation: https://tinkoff.github.io/investAPI/operations/#portfoliorequest
-
-        :return: dictionary with user's portfolio.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if self.moreDebug:
-            uLogger.debug("Requesting user's portfolio. Please wait...")
-
-        self.body = json.dumps({"accountId": self.accountId})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetPortfolio"
-        rawPortfolio = self.SendAPIRequest(portfolioURL, reqType="POST")
-
-        if self.moreDebug:
-            uLogger.debug("Records about user's portfolio successfully received")
-
-        return rawPortfolio
-
-    def RequestPositions(self) -> dict:
-        """
-        Requesting open positions by currencies and instruments for current `accountId`.
-
-        REST API for open positions: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetPositions
-
-        Documentation: https://tinkoff.github.io/investAPI/operations/#positionsrequest
-
-        :return: dictionary with open positions by instruments.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if self.moreDebug:
-            uLogger.debug("Requesting open positions in currencies and instruments. Please wait...")
-
-        self.body = json.dumps({"accountId": self.accountId})
-        positionsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetPositions"
-        rawPositions = self.SendAPIRequest(positionsURL, reqType="POST")
-
-        if self.moreDebug:
-            uLogger.debug("Records about current open positions successfully received")
-
-        return rawPositions
-
-    def RequestPendingOrders(self) -> list:
-        """
-        Requesting current actual pending limit orders for current `accountId`.
-
-        REST API for pending (market) orders: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_GetOrders
-
-        Documentation: https://tinkoff.github.io/investAPI/orders/#getordersrequest
-
-        :return: list of dictionaries with pending limit orders.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if self.moreDebug:
-            uLogger.debug("Requesting pending limit orders. Please wait...")
-
-        self.body = json.dumps({"accountId": self.accountId})
-        ordersURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrders"
-        rawResponse = self.SendAPIRequest(ordersURL, reqType="POST")
-
-        if "code" in rawResponse:
-            raise RuntimeError("Could not retrieve pending orders: {}".format(rawResponse["code"]))
-
-        if rawResponse.get("orders"):
-            rawOrders = rawResponse["orders"]
-            if self.moreDebug:
-                uLogger.debug("[{}] records about pending limit orders received".format(len(rawOrders)))
-
-        else:
-            rawOrders = []
-            if self.moreDebug:
-                uLogger.debug("No pending limit orders returned.")
-
-        return rawOrders
-
-    def RequestStopOrders(self) -> list:
-        """
-        Requesting current actual stop orders for current `accountId`.
-
-        REST API for opened stop-orders: https://tinkoff.github.io/investAPI/swagger-ui/#/StopOrdersService/StopOrdersService_GetStopOrders
-
-        Documentation: https://tinkoff.github.io/investAPI/stoporders/#getstopordersrequest
-
-        :return: list of dictionaries with stop orders.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if self.moreDebug:
-            uLogger.debug("Requesting stop orders. Please wait...")
-
-        self.body = json.dumps({"accountId": self.accountId})
-        stopOrdersURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/GetStopOrders"
-        rawResponse = self.SendAPIRequest(stopOrdersURL, reqType="POST")
-
-        if "code" in rawResponse:
-            raise RuntimeError("Could not retrieve stop orders: {}".format(rawResponse["code"]))
-
-        if rawResponse.get("stopOrders"):
-            rawStopOrders = rawResponse["stopOrders"]
-            if self.moreDebug:
-                uLogger.debug("[{}] records about stop orders received".format(len(rawStopOrders)))
-
-        else:
-            rawStopOrders = []
-            if self.moreDebug:
-                uLogger.debug("No stop orders returned.")
-
-        return rawStopOrders
-
-    # noinspection PyTypeChecker
-    def Overview(self, show: bool = False, details: str = "full", onlyFiles=False) -> dict:
-        """
-        Get portfolio: all open positions, orders, some statistics for current `accountId`.
-        If `overviewFile`, `overviewDigestFile`, `overviewPositionsFile`, `overviewOrdersFile`, `overviewAnalyticsFile`
-        and `overviewBondsCalendarFile` are defined, then also save information to file.
-
-        WARNING! It is not recommended to run this method too many times in a loop! The server receives
-        many requests about the state of the portfolio, and then, based on the received data, a large number
-        of calculations and statistics are collected.
-
-        :param show: if `False` then only dictionary returns if `True` then shows more debug information.
-        :param details: how detailed should the information be?
-        - `full` ‚Äî shows full available information about portfolio status (by default),
-        - `positions` ‚Äî shows only open positions,
-        - `orders` ‚Äî shows only sections of open limits and stop orders.
-        - `digest` ‚Äî shows a short digest of the portfolio status,
-        - `analytics` ‚Äî shows only the analytics section and the distribution of the portfolio by various categories,
-        - `calendar` ‚Äî shows only the bonds calendar section (if these are present in portfolio).
-        :param onlyFiles: if `True`, then does not show the Markdown table in the console but only generates report files.
-
-        :return: raw portfolio and statistics. A position has `None` for unavailable FIFO average,
-            expected profit, profit percentage, or RUB valuation when the required input is missing.
-            Each allocation lists its contributing sources. The analytics flag `allocationComplete`
-            checks distinct sources, cash quantities, broker categories and total NAV.
-            Native cash reconciles in integer billionths. See stat.fundsNanos for exact total,
-            blocked and free amounts in each currency. Legacy funds fields remain floats.
-            Unknown reservations leave blocked and free amounts unavailable in fundsNanos.
-            Repeated cash identities or conflicting native balances suppress free amounts
-            and available lots. Unpriced currencies retain their source and native units.
-            Currency lotSize is None if the catalogue supplied no valid size. Such
-            positions retain their classification and cannot authorize a close.
-            Converted and accrued valuations retain the absolute RUB tolerance of 1e-8.
-            Complete spot subtotals and NAV from the same RUB response reconcile in nanos.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        self._RefreshInstrumentCatalogue()
-        view = {
-            "raw": {  # --- raw portfolio responses from broker with user portfolio data:
-                "headers": {},  # list of dictionaries, response headers without the "positions" section
-                "Currencies": [],  # list of dictionaries, open trades with currencies from the "positions" section
-                "Shares": [],  # list of dictionaries, open trades with shares from the "positions" section
-                "Bonds": [],  # list of dictionaries, open trades with bonds from the "positions" section
-                "Etfs": [],  # list of dictionaries, open trades with etfs from the "positions" section
-                "Futures": [],  # list of dictionaries, open trades with futures from the "positions" section
-                "positions": {},  # raw response from broker: dictionary with current available or blocked currencies and instruments for the client
-                "orders": [],  # raw response from broker: list of dictionaries with all pending (market) orders
-                "stopOrders": [],  # raw response from broker: list of dictionaries with all stop orders
-                "currenciesCurrentPrices": {"rub": {"name": RUBLE_NAME, "currentPrice": 1.}},  # dict with prices of all currencies in RUB
-            },
-            "stat": {  # --- some statistics calculated using "raw" sections:
-                "portfolioCostRUB": 0.,  # portfolio cost in RUB (Russian Rouble)
-                "availableRUB": 0.,  # available rubles (without other currencies)
-                "blockedRUB": 0.,  # blocked sum in Russian Rouble
-                "totalChangesRUB": 0.,  # changes for all open trades in RUB
-                "totalChangesPercentRUB": 0.,  # changes for all open trades in percents
-                "allCurrenciesCostRUB": 0.,  # costs of all currencies (include rubles) in RUB
-                "sharesCostRUB": 0.,  # costs of all shares in RUB
-                "bondsCostRUB": 0.,  # costs of all bonds in RUB
-                "etfsCostRUB": 0.,  # costs of all etfs in RUB
-                "futuresCostRUB": 0.,  # costs of all futures in RUB
-                "Currencies": [],  # list of dictionaries of all currencies statistics
-                "Shares": [],  # list of dictionaries of all shares statistics
-                "Bonds": [],  # list of dictionaries of all bonds statistics
-                "Etfs": [],  # list of dictionaries of all etfs statistics
-                "Futures": [],  # list of dictionaries of all futures statistics
-                "orders": [],  # list of dictionaries of all pending (market) orders and it's parameters
-                "stopOrders": [],  # list of dictionaries of all stop orders and it's parameters
-                "blockedCurrencies": {},  # dict with blocked instruments and currencies, e.g. {"rub": 1291.87, "usd": 6.21}
-                "blockedInstruments": {},  # dict with blocked  by FIGI, e.g. {}
-                "fundsNanos": {},  # exact native amounts before float conversion or FX valuation
-                "funds": {},  # dict with free funds for trading (total - blocked), by all currencies, e.g. {"rub": {"total": 10000.99, "totalCostRUB": 10000.99, "free": 1234.56, "freeCostRUB": 1234.56}, "usd": {"total": 250.55, "totalCostRUB": 15375.80, "free": 125.05, "freeCostRUB": 7687.50}}
-            },
-            "analytics": {  # --- some analytics of portfolio:
-                "allocationComplete": False,
-                "distrByAssets": {},  # portfolio distribution by assets
-                "distrByCompanies": {},  # portfolio distribution by companies
-                "distrBySectors": {},  # portfolio distribution by sectors
-                "distrByCurrencies": {},  # portfolio distribution by currencies
-                "distrByCountries": {},  # portfolio distribution by countries
-                "bondsCalendar": None,  # bonds payment calendar as Pandas DataFrame (if these present in portfolio)
-            }
-        }
-
-        details = details.lower()
-        availableDetails = ["full", "positions", "orders", "analytics", "calendar", "digest"]
-        if details not in availableDetails:
-            details = "full"
-            uLogger.debug(f"‚ÑπÔ∏è Requested incorrect `details` value: '{details}'. Allowed values: {', '.join(availableDetails)}. Defaulting to 'full'.")
-
-        if self.moreDebug:
-            uLogger.debug("Requesting portfolio of a client. Please wait...")
-
-        portfolioResponse = self.RequestPortfolio()  # current user's portfolio (dict)
-
-        if "code" in portfolioResponse:
-            raise RuntimeError("Could not retrieve portfolio: {}".format(portfolioResponse["code"]))
-
-        if not portfolioResponse:
-            uLogger.warning("‚ö†Ô∏è Server returned an empty user portfolio. Please check the token and account ID.")
-
-            return view
-
-        view["raw"]["positions"] = self.RequestPositions()  # current open positions by instruments (dict)
-        if "code" in view["raw"]["positions"]:
-            raise RuntimeError("Could not retrieve position limits: {}".format(view["raw"]["positions"]["code"]))
-
-        view["raw"]["orders"] = self.RequestPendingOrders()  # current actual pending limit orders (list)
-        view["raw"]["stopOrders"] = self.RequestStopOrders()  # current actual stop orders (list)
-
-        # save response headers without the "positions" section:
-        for key in portfolioResponse.keys():
-            if key != "positions":
-                view["raw"]["headers"][key] = portfolioResponse[key]
-
-            else:
-                continue
-
-        money_nanos, cash_complete = _CashAmounts(view["raw"]["positions"].get("money", []))
-        sources = [
-            row.get("positionUid") or row.get("instrumentUid") or row.get("figi") or f"GetPortfolio:{index}"
-            for index, row in enumerate(portfolioResponse["positions"])
-        ]
-        source_counts = Counter(sources)
-        disputed_cash = set()
-        cash_instruments = {}
-        cash_nanos = defaultdict(int)
-        cash_rates = defaultdict(set)
-        currency_catalogue = (self.iList or {}).get("Currencies", {})
-        cash_codes = set(money_nanos)
-
-        # Re-sorting and separating given raw instruments and currencies by type: https://tinkoff.github.io/investAPI/operations/#operation
-        # Type of instrument must be only one of supported types in TKS_INSTRUMENTS
-        for index, item in enumerate(portfolioResponse["positions"]):
-            kind = item.get("instrumentType")
-
-            if not kind or kind == "currency" or item.get("figi") == RUBLE_FIGI:
-                instrument = _CashInstrument(item, currency_catalogue, cash_codes)
-
-                if not kind and instrument["nominal"]["currency"] == UNKNOWN_CURRENCY:
-                    # An untyped security must not turn into a cash holding.
-                    continue
-
-                view["raw"]["Currencies"].append(item)
-                quantity = _CashNanos(item.get("quantity"))
-
-                if quantity is None:
-                    cash_complete = False
-                    continue
-
-                code = instrument["nominal"]["currency"]
-
-                if source_counts[sources[index]] > 1:
-                    disputed_cash.add(code)
-
-                if "quantityLots" in item:
-                    reported_nanos = _CashNanos(item["quantityLots"])
-
-                    if instrument["lotSizeKnown"]:
-                        conflict = reported_nanos is None or reported_nanos * instrument["lot"] != quantity
-
-                    else:
-                        # Without a known lot size only opposing signs prove a contradiction.
-                        conflict = reported_nanos is not None and reported_nanos * quantity < 0
-
-                    if conflict:
-                        disputed_cash.add(code)
-                        cash_complete = False
-
-                if code != UNKNOWN_CURRENCY:
-                    cash_nanos[code] += quantity
-
-                mark = item.get("currentPrice")
-                price_nanos = _CashNanos(mark)
-                quote_currency = _CurrencyCode(mark.get("currency")) if isinstance(mark, dict) else ""
-                price = price_nanos / NANOS_PER_UNIT if price_nanos is not None and quote_currency else None
-                cash_instruments[index] = (instrument, quantity, price, quote_currency)
-
-                if code not in ("rub", UNKNOWN_CURRENCY) and price is not None and price > 0 and quote_currency == "rub":
-                    cash_rates[code].add((price, instrument["name"]))
-
-            elif kind == "share":
-                view["raw"]["Shares"].append(item)
-
-            elif kind == "bond":
-                view["raw"]["Bonds"].append(item)
-
-            elif kind == "etf":
-                view["raw"]["Etfs"].append(item)
-
-            elif kind == "futures":
-                view["raw"]["Futures"].append(item)
-
-            else:
-                continue
-
-        for code, candidates in cash_rates.items():
-            if len({price for price, _ in candidates}) == 1:
-                price, name = min(candidates)
-                view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": price}
-
-        # Keep conflicting observations visible without exposing either as spendable.
-        disputed_cash.update(code for code in cash_codes & cash_nanos.keys() if money_nanos[code] != cash_nanos[code])
-        blocked_nanos, reservations_known = _CashAmounts(view["raw"]["positions"].get("blocked", []), reserved=True)
-        reservations_known = reservations_known and not view["raw"]["positions"].get("limitsLoadingInProgress")
-        view["stat"]["blockedCurrencies"] = {
-            code: nanos / NANOS_PER_UNIT for code, nanos in blocked_nanos.items() if nanos
-        }
-
-        # how many volumes of instruments (by FIGI) are blocked:
-        positionLimits = view["raw"]["positions"]
-        portfolio_rows = Counter(row.get("figi", "") for row in portfolioResponse["positions"])
-        single_complete_limit = {}
-        tradable_reservations = defaultdict(int)
-        freeBalances = defaultdict(int)
-        for section in ("securities", "futures"):
-            for item in positionLimits.get(section, []):
-                figi = item["figi"]
-                single_complete_limit[figi] = (
-                    figi not in single_complete_limit and "blocked" in item and "balance" in item
-                    and not item.get("exchangeBlocked")
-                )
-                blocked = abs(int(item.get("blocked", 0)))
-
-                if blocked:
-                    reservations = view["stat"]["blockedInstruments"]
-                    reservations[figi] = reservations.get(figi, 0) + blocked
-
-                    if not item.get("exchangeBlocked"):
-                        tradable_reservations[figi] += blocked
-
-                if item.get("exchangeBlocked") or "balance" in item:
-                    freeBalances[figi] += 0 if item.get("exchangeBlocked") else int(item["balance"])
-
-        pendingLots = defaultdict(int)
-        for order in view["raw"]["orders"]:
-            remaining = int(order["lotsRequested"]) - int(order.get("lotsExecuted", 0))
-            pendingLots[(order["figi"], order["direction"])] += max(0, remaining)
-
-        view["stat"]["blockedRUB"] = view["stat"]["blockedCurrencies"].get("rub", 0.)
-
-        # Every amount used as a RUB subtotal or denominator must be in the same currency.
-        for field in ("totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds",
-                      "totalAmountEtf", "totalAmountFutures", "totalAmountSp", "totalAmountOptions"):
-            currency = (portfolioResponse.get(field) or {}).get("currency")
-
-            if currency and currency.lower() != "rub":
-                raise ValueError(f"Overview requires {field} in RUB")
-
-        subtotal = _CashNanos(portfolioResponse.get("totalAmountCurrencies"))
-
-        if subtotal is None:
-            raise ValueError("Overview requires a complete totalAmountCurrencies value")
-
-        view["stat"]["allCurrenciesCostRUB"] = subtotal / NANOS_PER_UNIT
-        view["stat"]["sharesCostRUB"] = NanoToFloat(portfolioResponse["totalAmountShares"]["units"], portfolioResponse["totalAmountShares"]["nano"])
-        view["stat"]["bondsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountBonds"]["units"], portfolioResponse["totalAmountBonds"]["nano"])
-        view["stat"]["etfsCostRUB"] = NanoToFloat(portfolioResponse["totalAmountEtf"]["units"], portfolioResponse["totalAmountEtf"]["nano"])
-        view["stat"]["futuresCostRUB"] = NanoToFloat(portfolioResponse["totalAmountFutures"]["units"], portfolioResponse["totalAmountFutures"]["nano"])
-        # Include reported categories outside the legacy allocation tables in the fallback NAV.
-        reported_nav = _CashNanos(portfolioResponse.get("totalAmountPortfolio"))
-
-        if "totalAmountPortfolio" in portfolioResponse and reported_nav is None:
-            cash_complete = False
-
-        extra_totals = [_OptionalQuotation(portfolioResponse, field) or 0. for field in ("totalAmountSp", "totalAmountOptions")]
-        view["stat"]["portfolioCostRUB"] = reported_nav / NANOS_PER_UNIT if reported_nav is not None else (
-            view["stat"]["allCurrenciesCostRUB"] +
-            view["stat"]["sharesCostRUB"] +
-            view["stat"]["bondsCostRUB"] +
-            view["stat"]["etfsCostRUB"] +
-            view["stat"]["futuresCostRUB"] +
-            sum(extra_totals)
-        )
-
-        # --- calculating some portfolio statistics:
-        cash_costs = defaultdict(float)
-        nav = view["stat"]["portfolioCostRUB"]
-
-        for index, item in enumerate(portfolioResponse["positions"]):
-            is_cash = index in cash_instruments
-            kind = "currency" if is_cash else item.get("instrumentType")
-            figi = item.get("figi", "")
-
-            if is_cash:
-                instrument, native_nanos, cash_price, quote_currency = cash_instruments[index]
-
-            else:
-                if kind not in ("share", "etf", "bond", "futures"):
-                    continue
-
-                self._figi = figi
-
-                if not figi and item.get("ticker"):
-                    self._ticker = item["ticker"]
-                    self._figi = self.SearchByTicker().get("figi", "")
-
-                instrument = self.SearchByFIGI(requestPrice=False)
-
-            if instrument:
-                currency = (instrument["currency"] if kind in ("share", "etf", "futures") else instrument["nominal"]["currency"]).lower()
-                blocked = (view["stat"]["blockedCurrencies"].get(currency, 0) if is_cash
-                           else view["stat"]["blockedInstruments"].get(figi, 0))
-                volume = NanoToFloat(item["quantity"]["units"], item["quantity"]["nano"])  # available volume of instrument
-                reported_lots = _OptionalQuotation(item, "quantityLots")
-                lots = volume / instrument["lot"]
-
-                if item.get("instrumentType", "") in ("", "currency") and reported_lots is not None:
-                    lots = reported_lots
-
-                # Contradictory lot evidence must not reverse the observed currency holding.
-                if is_cash and currency in disputed_cash:
-                    lots = volume / instrument["lot"]
-
-                direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long
-                lotSize = instrument["lot"]
-                balance = freeBalances.get(figi)
-                portfolio_blocked = abs(_OptionalQuotation(item, "blockedLots") or 0)
-                exitDirection = "ORDER_DIRECTION_SELL" if lots >= 0 else "ORDER_DIRECTION_BUY"
-                pending = pendingLots[(figi, exitDirection)]
-                position_blocked = blocked if is_cash else tradable_reservations[figi]
-                reserved_units = position_blocked
-                confirmed_units = None
-
-                if kind in ("share", "bond", "etf", "futures") and lotSize > 1:
-                    # Standard balances and reservations are in securities. Some snapshots use lots.
-                    # Only increase a balance when a single matching position reconciles in lots.
-                    total = abs(balance) + position_blocked if balance is not None else None
-
-                    single_position = portfolio_rows[figi] == 1 and single_complete_limit.get(figi)
-
-                    if total == abs(volume):
-                        if single_position and balance * volume >= 0:
-                            confirmed_units = position_blocked
-
-                    else:
-                        reserved_units = position_blocked * lotSize
-
-                        if (total == abs(lots) and lots * lotSize == volume and balance * volume > 0
-                                and single_position
-                                and portfolio_blocked in (0, position_blocked, reserved_units)
-                                and pending in (0, position_blocked)):
-                            balance *= lotSize
-                            confirmed_units = reserved_units
-
-                # Keep the lot reservation whenever it fits the holding. A stale custody
-                # balance or one visible order can coincidentally match the same number in units.
-                # Only fall back to legacy units when lots cannot fit and another source agrees.
-                portfolio_units = portfolio_blocked * lotSize
-
-                # A stale quantityLots alone cannot prove that the lot reservation is impossible.
-                if (portfolio_blocked > abs(lots) and portfolio_units > abs(volume)
-                        and portfolio_blocked in (confirmed_units, pending * lotSize)):
-                    portfolio_units = portfolio_blocked
-
-                reserved_units = max(reserved_units, portfolio_units, pending * lotSize)
-
-                # A position read may lag a lot-size change. Show the new sizing
-                # but permit no close until the broker quantities reconcile.
-                inconsistent_lots = reported_lots is not None and reported_lots != lots
-                freeUnits = 0 if inconsistent_lots else max(0, abs(volume) - reserved_units)
-
-                if balance is not None:
-                    freeUnits = min(freeUnits, max(0, balance if lots >= 0 else -balance))
-
-                availableLots = max(0, int(min(abs(lots), freeUnits / lotSize)))
-
-                if item.get("blocked") or positionLimits.get("limitsLoadingInProgress"):
-                    availableLots = 0
-
-                if is_cash:
-                    if not reservations_known or currency in disputed_cash or not figi or not instrument["lotSizeKnown"]:
-                        availableLots = 0
-
-                    else:
-                        limit = _CashLotLimit(item, native_nanos, blocked_nanos.get(currency, 0), lotSize, pending)
-                        availableLots = min(availableLots, limit)
-
-                    curPrice = 1. if currency == "rub" else cash_price
-                    baseCurrencyName = "rub" if currency == "rub" else quote_currency
-
-                else:
-                    curPrice = _OptionalQuotation(item, "currentPrice")
-                    baseCurrencyName = (item.get("currentPrice") or {}).get("currency", "").lower()
-
-                average = _OptionalQuotation(item, "averagePositionPriceFifo")
-                profit = _OptionalQuotation(item, "expectedYield")
-                accrued = _OptionalQuotation(item, "currentNkd") or 0.
-                cost = (curPrice + accrued) * volume if curPrice is not None else None
-
-                quotes = view["raw"]["currenciesCurrentPrices"]
-                quote_code = baseCurrencyName or ("" if is_cash else currency)
-                rate = quotes.get(quote_code, {}).get("currentPrice")
-                costRUB = cost * rate if cost is not None and rate is not None else None
-                percentCostRUB = (100 * costRUB / nav if nav > 0 else 0.) if costRUB is not None else None
-                country_code, countryName = _PortfolioCountry(instrument)
-
-                percent_profit = None
-
-                if average is not None and profit is not None:
-                    percent_profit = 100 * profit / (average * volume) if average and volume else 0.
-
-                statData = {
-                    "source": sources[index],
-                    "countryCode": country_code,
-                    "figi": figi,  # FIGI from REST API "GetPortfolio" method
-                    "ticker": instrument["ticker"],  # ticker by FIGI
-                    "currency": currency,  # currency name rub, usd, eur etc. for instrument price
-                    "volume": volume,  # available volume of instrument
-                    "lots": lots,  # volume in lots of instrument
-                    "lotSize": lotSize,  # sizing terms used by this portfolio snapshot
-                    "availableLots": availableLots,  # whole lots available to close in this snapshot
-                    "direction": direction,  # direction of an instrument's position: short or long
-                    "blocked": None if is_cash and currency == UNKNOWN_CURRENCY else blocked,
-                    "currentPrice": curPrice,  # current instrument's price in basic asset
-                    "average": average,  # current average position price
-                    "cost": cost,  # current cost of all volume of instrument in basic asset
-                    "baseCurrencyName": baseCurrencyName,  # name of base currency (rub)
-                    "costRUB": costRUB,  # cost of instrument in ruble
-                    "percentCostRUB": percentCostRUB,  # instrument's part in percent of full portfolio cost in RUB
-                    "profit": profit,  # expected profit at current moment
-                    "percentProfit": percent_profit,  # expected percents of profit at current moment for this instrument
-                    "sector": instrument["sector"] if "sector" in instrument.keys() and instrument["sector"] else "other",
-                    "name": instrument["name"] if "name" in instrument.keys() else "",  # human-readable names of instruments
-                    "isoCurrencyName": instrument["isoCurrencyName"] if "isoCurrencyName" in instrument.keys() else "",  # ISO name for currencies only
-                    "country": countryName,
-                    "step": instrument["step"],  # minimum price increment
-                }
-
-                # saving statistics for every instrument:
-                if is_cash:
-                    statData["metadataResolved"] = instrument["metadataResolved"]
-                    statData["lotSize"] = instrument["lot"] if instrument["lotSizeKnown"] else None
-                    view["stat"]["Currencies"].append(statData)
-
-                    if currency != UNKNOWN_CURRENCY:
-                        previous_cost = cash_costs[currency]
-                        cash_costs[currency] = previous_cost + costRUB if previous_cost is not None and costRUB is not None else None
-
-                elif kind == "share":
-                    view["stat"]["Shares"].append(statData)
-
-                elif kind == "bond":
-                    view["stat"]["Bonds"].append(statData)
-
-                elif kind == "etf":
-                    view["stat"]["Etfs"].append(statData)
-
-                elif kind == "futures":
-                    view["stat"]["Futures"].append(statData)
-
-        # GetPositions can supply the base cash balance even when GetPortfolio omits its row (#71).
-        rub_fallback = "rub" not in cash_nanos and "rub" in money_nanos
-
-        # Deduct one aggregate reservation before projecting to legacy float fields.
-        for code, total in (money_nanos | cash_nanos).items():
-            blocked = blocked_nanos.get(code, 0) if reservations_known else None
-            free = total - blocked if blocked is not None and code not in disputed_cash else None
-            view["stat"]["fundsNanos"][code] = {"total": total, "blocked": blocked, "free": free}
-            volume = total / NANOS_PER_UNIT
-            available = free / NANOS_PER_UNIT if free is not None else None
-            total_cost = cash_costs.get(code)
-            free_cost = total_cost if free is not None else None
-
-            if code == "rub":
-                total_cost, free_cost = volume, available
-
-            elif blocked and free is not None:
-                rate = view["raw"]["currenciesCurrentPrices"].get(code, {}).get("currentPrice")
-                free_cost = total_cost - blocked / NANOS_PER_UNIT * rate if total_cost is not None and rate is not None else None
-
-            view["stat"]["funds"][code] = {
-                "total": volume,
-                "totalCostRUB": round(total_cost, 6) if code != "rub" and total_cost is not None else total_cost,
-                "free": available,
-                "freeCostRUB": round(free_cost, 6) if code != "rub" and free_cost is not None else free_cost,
-            }
-
-        # --- total changes in Russian Ruble:
-        view["stat"]["availableRUB"] = view["stat"]["funds"].get("rub", {}).get("total", 0.)
-
-        view["stat"]["totalChangesPercentRUB"] = NanoToFloat(view["raw"]["headers"]["expectedYield"]["units"], view["raw"]["headers"]["expectedYield"]["nano"]) if "expectedYield" in view["raw"]["headers"] else 0.
-        change_percent = view["stat"]["totalChangesPercentRUB"]
-        # A loss of 100% leaves the original capital indeterminate.
-        factor = 1 + change_percent / 100
-        change = nav - nav / factor if factor else None
-        view["stat"]["totalChangesRUB"] = change
-
-        # --- pending limit orders sector data:
-        uniquePendingOrdersFIGIs = set()  # unique FIGIs of pending limit orders to avoid many times price requests
-        uniquePendingOrders = {}  # unique instruments with FIGIs as dictionary keys
-
-        for item in view["raw"]["orders"]:
-            self._figi = item["figi"]
-
-            if item["figi"] not in uniquePendingOrdersFIGIs:
-                instrument = self.SearchByFIGI(requestPrice=True)  # full raw info about an instrument by FIGI, price requests only one time
-
-                uniquePendingOrdersFIGIs.add(item["figi"])
-                uniquePendingOrders[item["figi"]] = instrument
-
-            else:
-                instrument = uniquePendingOrders[item["figi"]]
-
-            if instrument:
-                action = TKS_ORDER_DIRECTIONS[item["direction"]]
-                orderType = TKS_ORDER_TYPES[item["orderType"]]
-                orderState = TKS_ORDER_STATES[item["executionReportStatus"]]
-                orderDate = item["orderDate"].replace("T", " ").replace("Z", "").split(".")[0]  # date in UTC format, e.g. "2022-12-31T23:59:59.123456Z"
-
-                # current instrument's price (last sellers order if you buy, and last buyers order if you sell):
-                if item["direction"] == "ORDER_DIRECTION_BUY":
-                    lastPrice = instrument["currentPrice"]["sell"][0]["price"] if instrument["currentPrice"]["sell"] else "N/A"
-
-                else:
-                    lastPrice = instrument["currentPrice"]["buy"][0]["price"] if instrument["currentPrice"]["buy"] else "N/A"
-
-                # requested price for order execution:
-                target = NanoToFloat(item["initialSecurityPrice"]["units"], item["initialSecurityPrice"]["nano"])
-
-                # necessary changes in percent to reach target from current price:
-                changes = 100 * (lastPrice - target) / target if lastPrice != "N/A" and target > 0 else 0
-
-                view["stat"]["orders"].append({
-                    "orderID": item["orderId"],  # orderId number parameter of current order
-                    "figi": item["figi"],  # FIGI identification
-                    "ticker": instrument["ticker"],  # ticker name by FIGI
-                    "lotsRequested": item["lotsRequested"],  # requested lots value
-                    "lotsExecuted": item["lotsExecuted"],  # how many lots are executed
-                    "currentPrice": lastPrice,  # current instrument's price for defined action
-                    "targetPrice": target,  # requested price for order execution in base currency
-                    "baseCurrencyName": item["initialSecurityPrice"]["currency"],  # name of base currency
-                    "percentChanges": changes,  # changes in percent to target from current price
-                    "currency": item["currency"],  # instrument's currency name
-                    "action": action,  # sell / buy / Unknown from TKS_ORDER_DIRECTIONS
-                    "type": orderType,  # type of order from TKS_ORDER_TYPES
-                    "status": orderState,  # order status from TKS_ORDER_STATES
-                    "date": orderDate,  # string with order date and time from UTC format (without nanoseconds part)
-                })
-
-        # --- stop orders sector data:
-        uniqueStopOrdersFIGIs = []  # unique FIGIs of stop orders to avoid many times price requests
-        uniqueStopOrders = {}  # unique instruments with FIGIs as dictionary keys
-
-        for item in view["raw"]["stopOrders"]:
-            self._figi = item["figi"]
-
-            if item["figi"] not in uniqueStopOrdersFIGIs:
-                instrument = self.SearchByFIGI(requestPrice=True)  # full raw info about instrument by FIGI, price requests only one time
-
-                uniqueStopOrdersFIGIs.append(item["figi"])
-                uniqueStopOrders[item["figi"]] = instrument
-
-            else:
-                instrument = uniqueStopOrders[item["figi"]]
-
-            if instrument:
-                action = TKS_STOP_ORDER_DIRECTIONS[item["direction"]]
-                orderType = TKS_STOP_ORDER_TYPES[item["orderType"]]
-                createDate = item["createDate"].replace("T", " ").replace("Z", "").split(".")[0]  # date in UTC format, e.g. "2022-12-31T23:59:59.123456Z"
-
-                # hack: server response can't contain "expirationTime" key if it is not "Until date" type of stop order
-                if "expirationTime" in item.keys():
-                    expType = TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE"]
-                    expDate = item["expirationTime"].replace("T", " ").replace("Z", "").split(".")[0]
-
-                else:
-                    expType = TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL"]
-                    expDate = TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED"]
-
-                # current instrument's price (last sellers order if you buy, and last buyers order if you sell):
-                if item["direction"] == "STOP_ORDER_DIRECTION_BUY":
-                    lastPrice = instrument["currentPrice"]["sell"][0]["price"] if instrument["currentPrice"]["sell"] else "N/A"
-
-                else:
-                    lastPrice = instrument["currentPrice"]["buy"][0]["price"] if instrument["currentPrice"]["buy"] else "N/A"
-
-                # requested price when stop-order executed:
-                target = NanoToFloat(item["stopPrice"]["units"], item["stopPrice"]["nano"])
-
-                # price for limit-order, set up when stop-order executed:
-                limit = NanoToFloat(item["price"]["units"], item["price"]["nano"])
-
-                # necessary changes in percent to reach target from current price:
-                changes = 100 * (lastPrice - target) / target if lastPrice != "N/A" and target > 0 else 0
-
-                view["stat"]["stopOrders"].append({
-                    "orderID": item["stopOrderId"],  # stopOrderId number parameter of current stop-order
-                    "figi": item["figi"],  # FIGI identification
-                    "ticker": instrument["ticker"],  # ticker name by FIGI
-                    "lotsRequested": item["lotsRequested"],  # requested lots value
-                    "currentPrice": lastPrice,  # current instrument's price for defined action
-                    "targetPrice": target,  # requested price for stop-order execution in base currency
-                    "limitPrice": limit,  # price for limit-order, set up when stop-order executed, 0 if market order
-                    "baseCurrencyName": item["stopPrice"]["currency"],  # name of base currency
-                    "percentChanges": changes,  # changes in percent to target from current price
-                    "currency": item["currency"],  # instrument's currency name
-                    "action": action,  # sell / buy / Unknown from TKS_STOP_ORDER_DIRECTIONS
-                    "type": orderType,  # type of order from TKS_STOP_ORDER_TYPES
-                    "expType": expType,  # expiration type of stop-order from TKS_STOP_ORDER_EXPIRATION_TYPES
-                    "createDate": createDate,  # string with created order date and time from UTC format (without nanoseconds part)
-                    "expDate": expDate,  # string with expiration order date and time from UTC format (without nanoseconds part)
-                })
-
-        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_nanos)
-
-        if not cash_complete or not reservations_known or any(extra_totals):
-            view["analytics"]["allocationComplete"] = False
-
-        # --- Prepare text statistics overview in human-readable:
-        if show or onlyFiles:
-            actualOnDate = datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)
-
-            change_value = "n/a" if change is None else f"{'+' if change > 0 else ''}{change:.2f} RUB"
-            change_text = f"* üí∏ **Changes:** {change_value} ({'+' if change_percent > 0 else ''}{change_percent:.2f}%)"
-
-            # Whatever the value `details`, header not changes:
-            info = [
-                "# üíº Client's portfolio\n\n",
-                "* üìÜ **Actual on date:** [{} UTC]\n".format(actualOnDate),
-                "* üìÑ **Account ID:** [{}]\n".format(self.accountId),
-            ]
-
-            if details in ["full", "positions", "digest"]:
-                info.extend([
-                    "* üí∞ **Portfolio cost:** {:.2f} RUB\n".format(view["stat"]["portfolioCostRUB"]),
-                    change_text + "\n\n",
-                ])
-
-            if details in ["full", "positions"]:
-                info.extend([
-                    "## üìà Open positions\n\n",
-                    "| Ticker [FIGI]               | Volume (blocked)                | Lots     | Curr. price  | Avg. price   | Current volume cost | Profit (%)                   |\n",
-                    "|-----------------------------|---------------------------------|----------|--------------|--------------|---------------------|------------------------------|\n",
-                ])
-
-                def _SplitStr(CostRUB: float = 0, typeStr: str = "", noTradeStr: str = "") -> list:
-                    """Start an asset class section with its RUB subtotal or a message for an empty position list."""
-
-                    return [
-                        "|                             |                                 |          |              |              |                     |                              |\n",
-                        "| {:<26} |                                 |          |              |              | {:>19} |                              |\n".format(
-                            noTradeStr if noTradeStr else typeStr,
-                            "" if noTradeStr else "**{:.2f} RUB**".format(CostRUB),
-                        ),
-                    ]
-
-                def _InfoStr(data: dict, isCurr: bool = False) -> str:
-                    """Format a position row with held and blocked quantities, prices, value and profit."""
-
-                    profit_text = "n/a"
-
-                    if data["profit"] is not None:
-                        profit = data["profit"]
-                        percent = data["percentProfit"]
-                        percent_text = "n/a" if percent is None else f"{'+' if percent > 0 else ''}{percent:.2f}%"
-                        profit_text = f"{'+' if profit > 0 else ''}{profit:.2f} {data['currency']} ({percent_text})"
-
-                    blocked = data["blocked"]
-                    blocked_text = f"{blocked:.2f}" if blocked is not None else "n/a"
-
-                    return "| {:<27} | {:>31} | {:<8} | {:>12} | {:>12} | {:>19} | {:<28} |\n".format(
-                        "{} [{}]".format(data["ticker"], data["figi"]),
-                        "{:.2f} ({}) {}".format(
-                            data["volume"],
-                            blocked_text,
-                            data["currency"],
-                        ) if isCurr else "{:.0f} ({:.0f})".format(
-                            data["volume"],
-                            data["blocked"],
-                        ),
-                        "‚Äî" if isCurr else "{:.4f}".format(data["lots"]).rstrip("0").rstrip("."),
-                        "{:.2f} {}".format(data["currentPrice"], data["baseCurrencyName"]) if data["currentPrice"] and data["currentPrice"] > 0 else "n/a",
-                        "{:.2f} {}".format(data["average"], data["baseCurrencyName"]) if data["average"] is not None and data["average"] > 0 else "n/a",
-                        "{:.2f} {}".format(data["cost"], data["baseCurrencyName"]) if data["cost"] is not None else "n/a",
-                        profit_text,
-                    )
-
-                # --- Show currencies section:
-                if view["stat"]["Currencies"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["allCurrenciesCostRUB"], typeStr="üíµ **Currencies:**"))
-                    for item in view["stat"]["Currencies"]:
-                        info.append(_InfoStr(item, isCurr=True))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="üíµ **Currencies:** no trades"))
-
-                # --- Show shares section:
-                if view["stat"]["Shares"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["sharesCostRUB"], typeStr="üìÉ **Shares:**"))
-
-                    for item in view["stat"]["Shares"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="üìÉ **Shares:** no trades"))
-
-                # --- Show bonds section:
-                if view["stat"]["Bonds"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["bondsCostRUB"], typeStr="üßæ **Bonds:**"))
-
-                    for item in view["stat"]["Bonds"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="üßæ **Bonds:** no trades"))
-
-                # --- Show etfs section:
-                if view["stat"]["Etfs"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["etfsCostRUB"], typeStr="üè¶ **Etfs:**"))
-
-                    for item in view["stat"]["Etfs"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="üè¶ **Etfs:** no trades"))
-
-                # --- Show futures section:
-                if view["stat"]["Futures"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["futuresCostRUB"], typeStr="‚è≥ **Futures:**"))
-
-                    for item in view["stat"]["Futures"]:
-                        if item["percentProfit"] is not None:
-                            item["percentProfit"] /= 10  # little hack for futures profit calculation
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="‚è≥ **Futures:** no trades"))
-
-            if details in ["full", "orders"]:
-                # --- Show pending limit orders section:
-                if view["stat"]["orders"]:
-                    info.extend([
-                        "\n## ‚è≥ Opened pending limit-orders: [{}]\n".format(len(view["stat"]["orders"])),
-                        "\n| Ticker [FIGI]               | Order ID       | Lots (exec.) | Current price (Œî%)      | Target        | Action    | Type      | Created, UTC            |\n",
-                        "|-----------------------------|----------------|--------------|-------------------------|---------------|-----------|-----------|-------------------------|\n",
-                    ])
-
-                    for item in view["stat"]["orders"]:
-                        info.append("| {:<27} | {:<14} | {:<12} | {:>23} | {:>13} | {:<9} | {:<9} | {:<23} |\n".format(
-                            "{} [{}]".format(item["ticker"], item["figi"]),
-                            item["orderID"],
-                            "{} ({})".format(item["lotsRequested"], item["lotsExecuted"]),
-                            "{} {} ({}{:.2f}%)".format(
-                                "{}".format(item["currentPrice"]) if isinstance(item["currentPrice"], str) else "{:.2f}".format(float(item["currentPrice"])),
-                                item["baseCurrencyName"],
-                                "+" if item["percentChanges"] > 0 else "",
-                                float(item["percentChanges"]),
-                            ),
-                            "{:.2f} {}".format(float(item["targetPrice"]), item["baseCurrencyName"]),
-                            item["action"],
-                            item["type"],
-                            item["date"],
-                        ))
-
-                else:
-                    info.append("\n## ‚è≥ Total pending limit-orders: [0]\n")
-
-                # --- Show stop orders section:
-                if view["stat"]["stopOrders"]:
-                    info.extend(["\n## üîî Opened stop-orders: [{}]\n".format(len(view["stat"]["stopOrders"]))])
-
-                    grouped = {}  # Group stop-orders by ticker [FIGI]
-
-                    for item in view["stat"]["stopOrders"]:
-                        key = "{} [{}]".format(item["ticker"], item["figi"])
-                        grouped.setdefault(key, []).append(item)
-
-                    for title, items in grouped.items():
-                        info.extend([
-                            "\n### {}\n".format(title),
-                            "\n| Stop order ID                        | Lots   | Current price (Œî%)       | Target          | Limit           | Action    | Type        | Expiry       | Created, UTC        | Expires, UTC        |\n",
-                            "|--------------------------------------|--------|--------------------------|-----------------|-----------------|-----------|-------------|--------------|---------------------|---------------------|\n",
-                        ])
-
-                        for item in items:
-                            info.append(
-                                "| {:<36} | {:<6} | {:>24} | {:>15} | {:>15} | {:<9} | {:<11} | {:<12} | {:<19} | {:<19} |\n".format(
-                                    item["orderID"],
-                                    item["lotsRequested"],
-                                    "{} {} ({}{:.2f}%)".format(item["currentPrice"] if isinstance(item["currentPrice"], str) else "{:.2f}".format(float(item["currentPrice"])), item["baseCurrencyName"], "+" if item["percentChanges"] > 0 else "", float(item["percentChanges"])),
-                                    "{:.4f} {}".format(float(item["targetPrice"]), item["baseCurrencyName"]),
-                                    "{:.4f} {}".format(float(item["limitPrice"]), item["baseCurrencyName"]) if item["limitPrice"] and item["limitPrice"] != item["targetPrice"] else TKS_ORDER_TYPES["ORDER_TYPE_MARKET"],
-                                    item["action"],
-                                    item["type"],
-                                    item["expType"],
-                                    item["createDate"],
-                                    item["expDate"],
-                                ))
-
-                else:
-                    info.append("\n## üîî Total stop-orders: [0]\n")
-
-            if details in ["full", "analytics"]:
-                if not view["analytics"]["allocationComplete"]:
-                    info.append("\n**Incomplete allocation.** Priced positions do not reconcile with the broker snapshot.\n")
-
-                # -- Show analytics section:
-                if view["stat"]["portfolioCostRUB"] > 0:
-                    info.extend([
-                        "\n# üìä Analytics\n\n"
-                        "* üìÜ **Actual on date:** [{} UTC]\n".format(actualOnDate),
-                        "* üí∞ **Current total portfolio cost:** {:.2f} RUB\n".format(view["stat"]["portfolioCostRUB"]),
-                        change_text + "\n",
-                        "\n## üéØ Portfolio distribution by assets\n"
-                        "\n| Type                               | Uniques | Percent  | Current cost       |\n",
-                        "|------------------------------------|---------|----------|--------------------|\n",
-                    ])
-
-                    for key in view["analytics"]["distrByAssets"].keys():
-                        if view["analytics"]["distrByAssets"][key]["cost"] != 0:
-                            info.append("| {:<34} | {:<7} | {:<8} | {:<18} |\n".format(
-                                key,
-                                view["analytics"]["distrByAssets"][key]["uniques"],
-                                "{:.2f}%".format(view["analytics"]["distrByAssets"][key]["percent"]),
-                                "{:.2f} rub".format(view["analytics"]["distrByAssets"][key]["cost"]),
-                            ))
-
-                    aSepLine = "|----------------------------------------------|----------|--------------------|\n"
-
-                    info.extend([
-                        "\n## üè¢ Portfolio distribution by companies\n"
-                        "\n| Company                                      | Percent  | Current cost       |\n",
-                        aSepLine,
-                    ])
-
-                    for company in view["analytics"]["distrByCompanies"].keys():
-                        if view["analytics"]["distrByCompanies"][company]["cost"] != 0:
-                            companyName = "{}{}".format(
-                                "[{}] ".format(view["analytics"]["distrByCompanies"][company]["ticker"]) if view["analytics"]["distrByCompanies"][company]["ticker"] else "",
-                                company,
-                            )
-                            info.append("| {:<44} | {:<8} | {:<18} |\n".format(
-                                companyName if len(companyName) <= 44 else "{}...".format(companyName[:41]),
-                                "{:.2f}%".format(view["analytics"]["distrByCompanies"][company]["percent"]),
-                                "{:.2f} rub".format(view["analytics"]["distrByCompanies"][company]["cost"]),
-                            ))
-
-                    info.extend([
-                        "\n## üõ†Ô∏è Portfolio distribution by sectors\n"
-                        "\n| Sector                                       | Percent  | Current cost       |\n",
-                        aSepLine,
-                    ])
-
-                    for sector in view["analytics"]["distrBySectors"].keys():
-                        if view["analytics"]["distrBySectors"][sector]["cost"] != 0:
-                            info.append("| {:<44} | {:<8} | {:<18} |\n".format(
-                                sector,
-                                "{:.2f}%".format(view["analytics"]["distrBySectors"][sector]["percent"]),
-                                "{:.2f} rub".format(view["analytics"]["distrBySectors"][sector]["cost"]),
-                            ))
-
-                    info.extend([
-                        "\n## üí± Portfolio distribution by currencies\n"
-                        "\n| Instruments currencies                       | Percent  | Current cost       |\n",
-                        aSepLine,
-                    ])
-
-                    for curr in view["analytics"]["distrByCurrencies"].keys():
-                        if view["analytics"]["distrByCurrencies"][curr]["cost"] != 0:
-                            info.append("| {:<44} | {:<8} | {:<18} |\n".format(
-                                "[{}] {}".format(curr, view["analytics"]["distrByCurrencies"][curr]["name"]),
-                                "{:.2f}%".format(view["analytics"]["distrByCurrencies"][curr]["percent"]),
-                                "{:.2f} rub".format(view["analytics"]["distrByCurrencies"][curr]["cost"]),
-                            ))
-
-                    info.extend([
-                        "\n## üåç Portfolio distribution by countries\n"
-                        "\n| Assets by country                            | Percent  | Current cost       |\n",
-                        aSepLine,
-                    ])
-
-                    for country in view["analytics"]["distrByCountries"].keys():
-                        if view["analytics"]["distrByCountries"][country]["cost"] != 0:
-                            info.append("| {:<44} | {:<8} | {:<18} |\n".format(
-                                country if len(country) <= 44 else "{}...".format(country[:41]),
-                                "{:.2f}%".format(view["analytics"]["distrByCountries"][country]["percent"]),
-                                "{:.2f} rub".format(view["analytics"]["distrByCountries"][country]["cost"]),
-                            ))
-
-            if details in ["full", "calendar"]:
-                # -- Show bonds payment calendar section:
-                if view["stat"]["Bonds"]:
-                    bondTickers = [item["ticker"] for item in view["stat"]["Bonds"]]
-                    view["analytics"]["bondsCalendar"] = self.ExtendBondsData(instruments=bondTickers, xlsx=False)
-                    info.append("\n" + self.ShowBondsCalendar(extBonds=view["analytics"]["bondsCalendar"], show=False))
-
-                else:
-                    info.append("\n# üìÖ Bond payments calendar\n\nNo bonds in the portfolio to create payments calendar\n")
-
-            infoText = "".join(info)
-
-            if show and not onlyFiles:
-                uLogger.info(infoText)
-
-            if details == "full" and self.overviewFile:
-                filename = self.overviewFile
-
-            elif details == "digest" and self.overviewDigestFile:
-                filename = self.overviewDigestFile
-
-            elif details == "positions" and self.overviewPositionsFile:
-                filename = self.overviewPositionsFile
-
-            elif details == "orders" and self.overviewOrdersFile:
-                filename = self.overviewOrdersFile
-
-            elif details == "analytics" and self.overviewAnalyticsFile:
-                filename = self.overviewAnalyticsFile
-
-            elif details == "calendar" and self.overviewBondsCalendarFile:
-                filename = self.overviewBondsCalendarFile
-
-            else:
-                filename = ""
-
-            if filename and (show or onlyFiles):
-                with open(filename, "w", encoding="UTF-8") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(f"üíº Client's portfolio saved to: [{os.path.abspath(filename)}]")
-
-                if self.useHTMLReports:
-                    htmlFilePath = filename.replace(".md", ".html") if filename.endswith(".md") else filename + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Client's portfolio", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê Portfolio information was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return view
-
-    def Deals(self, start: str = None, end: str = None, show: bool = False, showCancelled: bool = True, onlyFiles=False) -> tuple[list[dict], dict]:
-        """
-        Returns history operations between two given dates for current `accountId`.
-        An explicit empty list is a valid result. Missing or failed operation lists raise
-        IncompleteQuery. InvalidDateRange is raised before a broker request.
-        If `reportFile` string is not empty then also save human-readable report.
-        Shows some statistical data of closed positions.
-
-        :param start: see docstring in `TradeRoutines.GetDatesAsString()` method.
-        :param end: see docstring in `TradeRoutines.GetDatesAsString()` method.
-        :param show: if `True` then also prints all records to the console.
-        :param showCancelled: if `False` then remove information about cancelled operations from the deals report.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: original list of dictionaries with history of deals records from API ("operations" key):
-                 https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetOperations
-                 and dictionary with custom stats: operations in different currencies, withdrawals, incomes etc.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        startDate, endDate = _QueryDates(start, end)
-
-        if self.moreDebug:
-            uLogger.debug("Requesting history of operations. Please wait...")
-
-        # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetOperations
-        dealsURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations"
-        self.body = json.dumps({"accountId": self.accountId, "from": startDate, "to": endDate})
-        ops = _QueryRows(self.SendAPIRequest(dealsURL, reqType="POST"), "operations")
-        customStat = {}  # custom statistics in additional to responseJSON
-
-        # --- output report in human-readable format:
-        if self.reportFile and (show or onlyFiles):
-            splitLine1 = "|                            |                               |                              |                      |                        |\n"  # Summary section
-            splitLine2 = "|                     |              |              |            |           |                 |            |                                                                    |\n"  # Operations section
-            nextDay = ""
-
-            info = ["# üßæ Client's operations\n\n* üìÜ **Period:** from [{}] to [{}]\n\n## üìä Summary (operations executed only)\n\n".format(startDate.split("T")[0], endDate.split("T")[0])]
-
-            if len(ops) > 0:
-                customStat = {
-                    "opsCount": 0,  # total operations count
-                    "buyCount": 0,  # buy operations
-                    "sellCount": 0,  # sell operations
-                    "buyTotal": {"rub": 0.},  # Buy sums in different currencies
-                    "sellTotal": {"rub": 0.},  # Sell sums in different currencies
-                    "payIn": {"rub": 0.},  # Deposit brokerage account
-                    "payOut": {"rub": 0.},  # Withdrawals
-                    "divs": {"rub": 0.},  # Dividends income
-                    "coupons": {"rub": 0.},  # Coupon's income
-                    "brokerCom": {"rub": 0.},  # Service commissions
-                    "serviceCom": {"rub": 0.},  # Service commissions
-                    "marginCom": {"rub": 0.},  # Margin commissions
-                    "allTaxes": {"rub": 0.},  # Sum of withholding taxes and corrections
-                }
-
-                # --- calculating statistics depends on operations type in TKS_OPERATION_TYPES:
-                for item in ops:
-                    if item["state"] == "OPERATION_STATE_EXECUTED":
-                        payment = NanoToFloat(item["payment"]["units"], item["payment"]["nano"])
-
-                        # count buy operations:
-                        if "_BUY" in item["operationType"]:
-                            customStat["buyCount"] += 1
-
-                            if item["payment"]["currency"] in customStat["buyTotal"].keys():
-                                customStat["buyTotal"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["buyTotal"][item["payment"]["currency"]] = payment
-
-                        # count sell operations:
-                        elif "_SELL" in item["operationType"]:
-                            customStat["sellCount"] += 1
-
-                            if item["payment"]["currency"] in customStat["sellTotal"].keys():
-                                customStat["sellTotal"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["sellTotal"][item["payment"]["currency"]] = payment
-
-                        # count incoming operations:
-                        elif item["operationType"] in ["OPERATION_TYPE_INPUT", "OPERATION_TYPE_INPUT_SWIFT", "OPERATION_TYPE_INPUT_ACQUIRING", "OPERATION_TYPE_ACCRUING_VARMARGIN", "OPERATION_TYPE_INP_MULTI", "OPERATION_TYPE_OVER_INCOME"]:
-                            if item["payment"]["currency"] in customStat["payIn"].keys():
-                                customStat["payIn"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["payIn"][item["payment"]["currency"]] = payment
-
-                        # count withdrawals operations:
-                        elif item["operationType"] in ["OPERATION_TYPE_OUTPUT", "OPERATION_TYPE_OUTPUT_SWIFT", "OPERATION_TYPE_OUTPUT_ACQUIRING", "OPERATION_TYPE_OUT_MULTI"]:
-                            if item["payment"]["currency"] in customStat["payOut"].keys():
-                                customStat["payOut"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["payOut"][item["payment"]["currency"]] = payment
-
-                        # count dividends income:
-                        elif item["operationType"] in ["OPERATION_TYPE_DIVIDEND", "OPERATION_TYPE_DIVIDEND_TRANSFER", "OPERATION_TYPE_DIV_EXT"]:
-                            if item["payment"]["currency"] in customStat["divs"].keys():
-                                customStat["divs"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["divs"][item["payment"]["currency"]] = payment
-
-                        # count coupon's income:
-                        elif item["operationType"] in ["OPERATION_TYPE_COUPON", "OPERATION_TYPE_BOND_REPAYMENT_FULL", "OPERATION_TYPE_BOND_REPAYMENT"]:
-                            if item["payment"]["currency"] in customStat["coupons"].keys():
-                                customStat["coupons"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["coupons"][item["payment"]["currency"]] = payment
-
-                        # count broker commissions:
-                        elif item["operationType"] in ["OPERATION_TYPE_BROKER_FEE", "OPERATION_TYPE_SUCCESS_FEE", "OPERATION_TYPE_TRACK_MFEE", "OPERATION_TYPE_TRACK_PFEE", "OPERATION_TYPE_CASH_FEE", "OPERATION_TYPE_OUT_FEE", "OPERATION_TYPE_OUTPUT_PENALTY", "OPERATION_TYPE_ADVICE_FEE", "OPERATION_TYPE_OVER_COM"]:
-                            if item["payment"]["currency"] in customStat["brokerCom"].keys():
-                                customStat["brokerCom"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["brokerCom"][item["payment"]["currency"]] = payment
-
-                        # count service commissions:
-                        elif item["operationType"] in ["OPERATION_TYPE_SERVICE_FEE", "OPERATION_TYPE_ADVICE_FEE"]:
-                            if item["payment"]["currency"] in customStat["serviceCom"].keys():
-                                customStat["serviceCom"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["serviceCom"][item["payment"]["currency"]] = payment
-
-                        # count margin commissions:
-                        elif item["operationType"] in ["OPERATION_TYPE_MARGIN_FEE", "OPERATION_TYPE_WRITING_OFF_VARMARGIN"]:
-                            if item["payment"]["currency"] in customStat["marginCom"].keys():
-                                customStat["marginCom"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["marginCom"][item["payment"]["currency"]] = payment
-
-                        # count withholding taxes:
-                        elif "_TAX" in item["operationType"] or item["operationType"] == "OPERATION_TYPE_OUT_STAMP_DUTY":
-                            if item["payment"]["currency"] in customStat["allTaxes"].keys():
-                                customStat["allTaxes"][item["payment"]["currency"]] += payment
-
-                            else:
-                                customStat["allTaxes"][item["payment"]["currency"]] = payment
-
-                        else:
-                            continue
-
-                customStat["opsCount"] += customStat["buyCount"] + customStat["sellCount"]
-
-                # --- view "Actions" lines:
-                info.extend([
-                    "| Report sections            |                               |                              |                      |                        |\n",
-                    "|----------------------------|-------------------------------|------------------------------|----------------------|------------------------|\n",
-                    "| üõí **Actions:**            | Trades: {:<21} | Trading volumes              |                      |                        |\n".format(customStat["opsCount"]),
-                    "|                            |   Buy: {:<22} | {:<28} |                      |                        |\n".format(
-                        "{} ({:.1f}%)".format(customStat["buyCount"], 100 * customStat["buyCount"] / customStat["opsCount"]) if customStat["opsCount"] != 0 else 0,
-                        "  rub, buy: {:<16}".format("{:.2f}".format(customStat["buyTotal"]["rub"])) if customStat["buyTotal"]["rub"] != 0 else "  ‚Äî",
-                    ),
-                    "|                            |   Sell: {:<21} | {:<28} |                      |                        |\n".format(
-                        "{} ({:.1f}%)".format(customStat["sellCount"], 100 * customStat["sellCount"] / customStat["opsCount"]) if customStat["opsCount"] != 0 else 0,
-                        "  rub, sell: {:<13}".format("+{:.2f}".format(customStat["sellTotal"]["rub"])) if customStat["sellTotal"]["rub"] != 0 else "  ‚Äî",
-                    ),
-                ])
-
-                opsKeys = sorted(list(set(list(customStat["buyTotal"].keys()) + list(customStat["sellTotal"].keys()))))
-                for key in opsKeys:
-                    if key == "rub":
-                        continue
-
-                    info.extend([
-                        "|                            |                               | {:<28} |                      |                        |\n".format(
-                            "  {}, buy: {:<16}".format(key, "{:.2f}".format(customStat["buyTotal"][key]) if key and key in customStat["buyTotal"].keys() and customStat["buyTotal"][key] != 0 else 0)
-                        ),
-                        "|                            |                               | {:<28} |                      |                        |\n".format(
-                            "  {}, sell: {:<13}".format(key, "+{:.2f}".format(customStat["sellTotal"][key]) if key and key in customStat["sellTotal"].keys() and customStat["sellTotal"][key] != 0 else 0)
-                        ),
-                    ])
-
-                info.append(splitLine1)
-
-                def _InfoStr(data1: dict, data2: dict, data3: dict, data4: dict, cur: str = "") -> str:
-                    """Format four cash flow totals for one currency, showing a dash for zero or missing amounts."""
-
-                    return "|                            | {:<29} | {:<28} | {:<20} | {:<22} |\n".format(
-                            "  {}: {}{:.2f}".format(cur, "+" if data1[cur] > 0 else "", data1[cur]) if cur and cur in data1.keys() and data1[cur] != 0 else "  ‚Äî",
-                            "  {}: {}{:.2f}".format(cur, "+" if data2[cur] > 0 else "", data2[cur]) if cur and cur in data2.keys() and data2[cur] != 0 else "  ‚Äî",
-                            "  {}: {}{:.2f}".format(cur, "+" if data3[cur] > 0 else "", data3[cur]) if cur and cur in data3.keys() and data3[cur] != 0 else "  ‚Äî",
-                            "  {}: {}{:.2f}".format(cur, "+" if data4[cur] > 0 else "", data4[cur]) if cur and cur in data4.keys() and data4[cur] != 0 else "  ‚Äî",
-                    )
-
-                # --- view "Payments" lines:
-                info.append("| üí≥ **Payments:**           | Deposit on broker account     | Withdrawals                  | Dividends income     | Coupons income         |\n")
-                paymentsKeys = sorted(list(set(list(customStat["payIn"].keys()) + list(customStat["payOut"].keys()) + list(customStat["divs"].keys()) + list(customStat["coupons"].keys()))))
-
-                for key in paymentsKeys:
-                    info.append(_InfoStr(customStat["payIn"], customStat["payOut"], customStat["divs"], customStat["coupons"], key))
-
-                info.append(splitLine1)
-
-                # --- view "Commissions and taxes" lines:
-                info.append("| ü™ô **Commissions/taxes:**  | Broker commissions            | Service commissions          | Margin commissions   | All taxes/corrections  |\n")
-                comKeys = sorted(list(set(list(customStat["brokerCom"].keys()) + list(customStat["serviceCom"].keys()) + list(customStat["marginCom"].keys()) + list(customStat["allTaxes"].keys()))))
-
-                for key in comKeys:
-                    info.append(_InfoStr(customStat["brokerCom"], customStat["serviceCom"], customStat["marginCom"], customStat["allTaxes"], key))
-
-                info.extend([
-                    "\n## üßÆ All operations{}\n\n".format("" if showCancelled else " (without cancelled status)"),
-                    "| Date and time       | FIGI         | Ticker       | Asset      | Value     | Payment         | Status     | Operation type                                                     |\n",
-                    "|---------------------|--------------|--------------|------------|-----------|-----------------|------------|--------------------------------------------------------------------|\n",
-                ])
-
-            else:
-                info.append("Broker returned no operations during this period\n")
-
-            # --- view "Operations" section:
-            for item in ops:
-                if not showCancelled and TKS_OPERATION_STATES[item["state"]] == TKS_OPERATION_STATES["OPERATION_STATE_CANCELED"]:
-                    continue
-
-                else:
-                    self._figi = item["figi"]
-                    payment = NanoToFloat(item["payment"]["units"], item["payment"]["nano"])
-                    instrument = self.SearchByFIGI(requestPrice=False) if self._figi else {}
-
-                    # group of deals during one day:
-                    if nextDay and item["date"].split("T")[0] != nextDay:
-                        info.append(splitLine2)
-                        nextDay = ""
-
-                    else:
-                        nextDay = item["date"].split("T")[0]  # saving current day for splitting
-
-                    info.append("| {:<19} | {:<12} | {:<12} | {:<10} | {:<9} | {:>15} | {:<10} | {:<66} |\n".format(
-                        item["date"].replace("T", " ").replace("Z", "").split(".")[0],
-                        self._figi if self._figi else "‚Äî",
-                        instrument["ticker"] if instrument else "‚Äî",
-                        instrument["type"] if instrument else "‚Äî",
-                        item["quantity"] if int(item["quantity"]) > 0 else "‚Äî",
-                        "{}{:.2f} {}".format("+" if payment > 0 else "", payment, item["payment"]["currency"]) if payment != 0 else "‚Äî",
-                        TKS_OPERATION_STATES[item["state"]],
-                        TKS_OPERATION_TYPES[item["operationType"]],
-                    ))
-
-            infoText = "".join(info)
-
-            if show and not onlyFiles:
-                if self.moreDebug:
-                    uLogger.debug("Records about history of a client's operations successfully received")
-
-                uLogger.info(infoText)
-
-            if self.reportFile and (show or onlyFiles):
-                with open(self.reportFile, "w", encoding="UTF-8") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(f"üìÑ Operations report saved to file: [{os.path.abspath(self.reportFile)}]")
-
-                if self.useHTMLReports:
-                    htmlFilePath = self.reportFile.replace(".md", ".html") if self.reportFile.endswith(".md") else self.reportFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Client's operations", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê The report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return ops, customStat
-
-    def _DownloadHistoryBlock(self, blockStart, blockEnd, interval):
-        """
-        Internal method for downloading a single history block (used in threads).
-        """
-        # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetCandles
-        historyURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetCandles"
-
-        reqBody = json.dumps({
-            "instrumentId": self._figi,
-            "from": blockStart.strftime(TKS_DATE_TIME_FORMAT),
-            "to": blockEnd.strftime(TKS_DATE_TIME_FORMAT),
-            "interval": TKS_CANDLE_INTERVALS[interval][0]
-        })
-
-        if self.moreDebug:
-            threadName = threading.current_thread().name
-            uLogger.debug(f"Started downloading block [{blockStart} ‚Äî {blockEnd}] in thread [{threadName}]")
-
-        return blockStart, blockEnd, self.SendAPIRequest(historyURL, reqType="POST", methodName="GetCandles", _internalBody=reqBody)
-
-    def History(self, start: str = None, end: str = None, interval: str = "hour", onlyMissing: bool = False, csvSep: str = ",", show: bool = True) -> pd.DataFrame:
-        """
-        This method returns last history candles of the current instrument defined by `ticker` or `figi` (FIGI id).
-
-        History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`.
-        A valid empty history returns an empty frame with the usual columns. An incomplete
-        block raises IncompleteQuery before writing any file. Invalid ranges and intervals
-        raise InvalidDateRange before creating worker threads.
-        Warning! Broker server used ISO UTC time by default.
-
-        Set `historyFile` to write headerless UTF-8 CSV with LF endings. OHLC fields use
-        fixed-point wire quotations, with at least one decimal place. Saving leaves
-        the returned analytical floats untouched. With `onlyMissing`, retain the
-        existing decimal prices until the corresponding candle is replaced.
-
-        See also: `LoadHistory()` and `ShowHistoryChart()` methods.
-
-        :param start: see docstring in `TradeRoutines.GetDatesAsString()` method.
-        :param end: see docstring in `TradeRoutines.GetDatesAsString()` method.
-        :param interval: this is a candle interval. Current available values are `"1min"`, `"5min"`, `"15min"`,
-                         `"hour"`, `"day"`. Default: `"hour"`.
-        :param onlyMissing: if `True` then add only last missing candles, do not request all history length from `start`.
-                            False by default. Warning! History appends only from last candle to current time
-                            with always update last candle!
-        :param csvSep: separator if csv-file is used, `,` by default.
-        :param show: if `True` then also prints Pandas DataFrame to the console.
-        :return: Pandas DataFrame with prices history. Headers of columns are defined by default:
-                 `["date", "time", "open", "high", "low", "close", "volume"]`.
-        """
-
-        strStartDate, strEndDate = _HistoryDates(start, end, interval)
-        strStartDateOriginal = strStartDate  # Save original date
-
-        dtStart = datetime.strptime(strStartDate, TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc())  # datetime object from start time string
-        dtEnd = datetime.strptime(strEndDate, TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc())  # datetime object from end time string
-        if interval.lower() != "day":
-            dtEnd += timedelta(seconds=1)  # adds 1 sec for requests, because day end returned by `TradeRoutines.GetDatesAsString()` is 23:59:59
-
-        headers = ["date", "time", "open", "high", "low", "close", "volume"]  # sequence and names of column headers
-        price_columns = ["open", "high", "low", "close"]
-        history = None  # empty pandas object for history
-
-        if not (self._ticker or self._figi):
-            uLogger.error("‚ùå Either `ticker` or `figi` must be defined!")
-            raise Exception("Ticker or FIGI required")
-
-        if self._ticker and not self._figi:
-            instrumentByTicker = self.SearchByTicker(requestPrice=False)
-            self._figi = instrumentByTicker["figi"] if instrumentByTicker else ""
-
-        if self._figi and not self._ticker:
-            instrumentByFIGI = self.SearchByFIGI(requestPrice=False)
-            self._ticker = instrumentByFIGI["ticker"] if instrumentByFIGI else ""
-
-        tempOld = None  # pandas object for old history, if --only-missing key present
-        lastTime = None  # datetime object of last old candle in file
-
-        # If onlyMissing == True and history file exist ‚Äî load it and get date of the last candle:
-        if onlyMissing and self.historyFile is not None and self.historyFile and os.path.exists(self.historyFile):
-            try:
-                if show and self.moreDebug:
-                    uLogger.debug("--only-missing key present, add only last missing candles...")
-                    uLogger.debug("History file will be updated: [{}]".format(os.path.abspath(self.historyFile)))
-
-                tempOld = pd.read_csv(self.historyFile, sep=csvSep, header=None, names=headers,
-                                      dtype=dict.fromkeys(price_columns, str))
-                tempOld["__quotes"] = tempOld[price_columns].to_dict("records")
-                tempOld[price_columns] = tempOld[price_columns].astype(float)
-
-                tempOld["date"] = pd.to_datetime(tempOld["date"], format="%Y.%m.%d")  # load date "as is"
-                tempOld["date"] = tempOld["date"].dt.strftime("%Y.%m.%d")  # convert date to string
-                tempOld["time"] = pd.to_datetime(tempOld["time"], format="%H:%M")  # load time "as is"
-                tempOld["time"] = tempOld["time"].dt.strftime("%H:%M")  # convert time to string
-
-                if len(tempOld) > 0:
-                    lastTime = datetime.strptime(tempOld.date.iloc[-1] + " " + tempOld.time.iloc[-1], "%Y.%m.%d %H:%M").replace(tzinfo=tzutc())
-                    tempOld = tempOld[:-1]  # always remove possibly incomplete last candle
-
-                    # Update dtStart if only file is not empty:
-                    dtStart = datetime.strptime(strStartDate, TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc())
-                    dtStart = max(dtStart, lastTime)
-                    strStartDate = dtStart.strftime(TKS_DATE_TIME_FORMAT)
-
-                else:
-                    tempOld = None
-                    lastTime = None
-
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.debug(f"‚ö†Ô∏è An issue occurred while loading file [{os.path.abspath(self.historyFile)}] ‚Äî possibly due to incorrect format. It will be rewritten. Message: {e}")
-
-        if dtStart >= dtEnd:
-            raise InvalidDateRange("the resume point is outside the requested candle interval")
-
-        delta = dtEnd - dtStart  # current UTC time minus last time in file
-        deltaMinutes = delta.days * 1440 + delta.seconds // 60  # minutes between start and end dates
-
-        # calculate history length in candles:
-        length = deltaMinutes // TKS_CANDLE_INTERVALS[interval][1]
-        if deltaMinutes % TKS_CANDLE_INTERVALS[interval][1] > 0:
-            length += 1  # to avoid fraction time
-
-        # calculate data blocks count:
-        blocks = 1 if length < TKS_CANDLE_INTERVALS[interval][2] else 1 + length // TKS_CANDLE_INTERVALS[interval][2]
-
-        if show and self.moreDebug:
-            uLogger.debug("Original requested time period in local time: from [{}] to [{}]".format(start, end))
-            uLogger.debug("Requested time period is about from [{}] UTC to [{}] UTC".format(strStartDate, strEndDate))
-            uLogger.debug("Calculated history length: [{}], interval: [{}]".format(length, interval))
-            uLogger.debug("Data blocks, count: [{}], max candles in block: [{}]".format(blocks, TKS_CANDLE_INTERVALS[interval][2]))
-
-        responseJSONs = []  # raw history blocks of data
-        blockRanges = []
-        blockEnd = dtEnd
-
-        maxCandlesPerBlock = TKS_CANDLE_INTERVALS[interval][2]
-        minutesPerCandle = TKS_CANDLE_INTERVALS[interval][1]
-
-        # Calculate blocks for downloading:
-        for _ in range(blocks):
-            blockSize = min(length, maxCandlesPerBlock)
-            deltaMinutes = blockSize * minutesPerCandle
-            blockStart = blockEnd - timedelta(minutes=deltaMinutes)
-
-            if blockStart < dtStart:
-                blockStart = dtStart  # cut last tail
-
-            if blockStart < blockEnd:
-                blockRanges.append((blockStart, blockEnd))
-
-            blockEnd = blockStart
-            length -= blockSize
-
-        with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(blockRanges))) as executor:
-            futures = [executor.submit(self._DownloadHistoryBlock, bStart, bEnd, interval) for bStart, bEnd in blockRanges]
-
-            # Newer time windows win overlapping candles regardless of worker completion order.
-            for future in reversed(futures):
-                try:
-                    bStart, bEnd, responseJSON = future.result()
-
-                except Exception:
-                    # Reject outside the handler so broker details never enter the public error chain.
-                    responseJSON = None
-
-                rows = _QueryRows(responseJSON, "candles")
-
-                if start is not None and (start.lower() == "yesterday" or start == end) and interval == "day" and len(rows) > 1:
-                    rows = rows[:-1]
-
-                responseJSONs.extend(rows)
-
-        if responseJSONs:
-            tempHistory = pd.DataFrame(
-                data={
-                    "date": [pd.to_datetime(item["time"]).astimezone(tzutc()) for item in responseJSONs],
-                    "time": [pd.to_datetime(item["time"]).astimezone(tzutc()) for item in responseJSONs],
-                    "open": [NanoToFloat(item["open"]["units"], item["open"]["nano"]) for item in responseJSONs],
-                    "high": [NanoToFloat(item["high"]["units"], item["high"]["nano"]) for item in responseJSONs],
-                    "low": [NanoToFloat(item["low"]["units"], item["low"]["nano"]) for item in responseJSONs],
-                    "close": [NanoToFloat(item["close"]["units"], item["close"]["nano"]) for item in responseJSONs],
-                    "volume": [int(item["volume"]) for item in responseJSONs],
-                },
-                index=range(len(responseJSONs)),
-                columns=["date", "time", "open", "high", "low", "close", "volume"],
-            )
-            tempHistory["date"] = tempHistory["date"].dt.strftime("%Y.%m.%d")
-            tempHistory["time"] = tempHistory["time"].dt.strftime("%H:%M")
-
-            if self.historyFile is not None:
-                # Carry original quotations through sorting and de-duplication, outside the analytical columns.
-                tempHistory["__quotes"] = responseJSONs
-
-            # Drop duplicates in temp:
-            tempHistory.drop_duplicates(subset=["date", "time"], keep="last", inplace=True)
-            tempHistory.reset_index(drop=True, inplace=True)
-
-            # append only newest candles to old history if --only-missing key present:
-            if onlyMissing and tempOld is not None and lastTime is not None:
-                index = len(tempHistory)  # no need for append by default
-
-                for i, item in tempHistory.iterrows():
-                    curTime = datetime.strptime(item["date"] + " " + item["time"], "%Y.%m.%d %H:%M").replace(tzinfo=tzutc())
-
-                    if curTime >= lastTime:
-                        if show and self.moreDebug:
-                            uLogger.debug("History will be updated starting from the date: [{}]".format(curTime.strftime(TKS_PRINT_DATE_TIME_FORMAT)))
-
-                        index = i
-                        break
-
-                history = pd.concat([tempOld, tempHistory[index:]], ignore_index=True)
-
-                # Drop duplicates in temp:
-                history.drop_duplicates(subset=["date", "time"], keep="last", inplace=True)
-                history.reset_index(drop=True, inplace=True)
-
-            else:
-                history = tempHistory  # if no `--only-missing` key then load full data from server
-
-            # Sorting blocks by date and time:
-            history["__dt"] = pd.to_datetime(history["date"] + " " + history["time"], format="%Y.%m.%d %H:%M")
-            history.sort_values(by="__dt", inplace=True)
-            history.drop(columns=["__dt"], inplace=True)
-            history.reset_index(drop=True, inplace=True)
-
-            if self.historyFile is not None:
-                quotes = history.pop("__quotes")
-
-            if show and self.moreDebug:
-                uLogger.debug("Last 3 rows of received history:\n{}".format(pd.DataFrame.to_string(history[["date", "time", "open", "high", "low", "close", "volume"]][-3:], max_cols=20, index=False)))
-
-        if show:
-            if history is not None and not history.empty:
-                printCount = min(len(history), 10)
-
-                uLogger.info(
-                    f"üìä Loaded candlestick history between [{strStartDateOriginal.replace('T', ' ').replace('Z', '')}] UTC and "
-                    f"[{strEndDate.replace('T', ' ').replace('Z', '')}] UTC. Non-empty candles in history: [{len(history)}], showed last [{printCount}] candles:\n"
-                    f"{pd.DataFrame.to_string(history[['date', 'time', 'open', 'high', 'low', 'close', 'volume']][-printCount:], max_cols=20, index=False)}"
-                )
-
-            else:
-                uLogger.warning("‚ö†Ô∏è Received empty candles history. No data to display.")
-
-        if self.historyFile is not None:
-            if history is not None and not history.empty:
-                exported = history.copy()
-
-                for column in price_columns:
-                    exported[column] = [_PriceText(row[column], minimum=1) for row in quotes]
-
-                exported.to_csv(self.historyFile, sep=csvSep, index=False, header=False,
-                                encoding="utf-8", lineterminator="\n")
-
-                if show:
-                    uLogger.info(f"üìä Ticker [{self._ticker}], FIGI [{self._figi}], timeframe: [{interval}], candle history saved to file: [{os.path.abspath(self.historyFile)}]")
-
-            else:
-                if show:
-                    uLogger.warning("‚ö†Ô∏è Empty candles history received. File was not updated: [{}]".format(os.path.abspath(self.historyFile)))
-
-        else:
-            if show and self.moreDebug:
-                uLogger.debug("`--output` key is not defined. Parsed history was not saved to file, only a Pandas DataFrame was returned.")
-
-        return pd.DataFrame(columns=headers) if history is None else history
-
-    def LoadHistory(self, filePath: str, show: bool = True) -> pd.DataFrame:
-        """
-        Load candles history from csv-file and return Pandas DataFrame object.
-
-        See also: `History()` and `ShowHistoryChart()` methods.
-
-        :param filePath: path to csv-file to open.
-        :param show: if `True` then also prints Pandas DataFrame to the console.
-        :return: Pandas DataFrame with columns `["datetime", "open", "high", "low", "close", "volume"]`.
-                 Timestamps in broker-exported files represent UTC without a timezone suffix.
-        """
-        loadedHistory = None  # empty pandas object for history
-
-        if show and self.moreDebug:
-            uLogger.debug("Loading candles history. Please wait...")
-
-        if os.path.exists(filePath):
-            try:
-                loadedHistory = self.priceModel.LoadFromFile(filePath)
-
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.error("üìù Failed to load file [{}]! Possibly due to incorrect string format. Please check the file. Message: {}".format(os.path.abspath(filePath), e))
-
-            if show:
-                if loadedHistory is not None and not loadedHistory.empty:
-                    timeframe = FormatTimedelta(self.priceModel.timeframe)
-                    uLogger.info(
-                        f"üìä Loaded [{len(loadedHistory)}] rows of candle data, detected timeframe: [{timeframe}]. Showing last rows:\n"
-                        f"{pd.DataFrame.to_string(loadedHistory[-10:], max_cols=20)}"
-                    )
-
-                else:
-                    uLogger.warning(f"‚ö†Ô∏è Loaded empty candles history from file: [{os.path.abspath(filePath)}]")
-
-        else:
-            uLogger.error("üìÑ OHLCV-candles history file not found! Check the path: [{}]".format(filePath))
-
-        return loadedHistory
-
-    def ShowHistoryChart(self, candles: Union[str, pd.DataFrame] = None, interact: bool = True, openInBrowser: bool = False) -> None:
-        """
-        Render an HTML-file with interact or non-interact candlesticks chart. Candles may be path to the csv-file.
-
-        Self variable `htmlHistoryFile` can be use as html-file name to save interaction or non-interaction chart.
-        Default: `index.html` (both for interact and non-interact candlesticks chart).
-
-        See also: `History()` and `LoadHistory()` methods.
-
-        :param candles: string to csv-file with candles in OHLCV-model or like Pandas Dataframe object.
-        :param interact: if True (default), render an interactive chart. Otherwise embed a static SVG in HTML.
-        :param openInBrowser: if True then immediately open chart in default browser, otherwise only path to
-                              html-file prints to console. False by default, to avoid issues with `permissions denied` to html-file.
-        """
-        if isinstance(candles, str):
-            loaded_history = self.LoadHistory(filePath=candles)
-
-            if loaded_history is None or loaded_history.empty:
-                raise ValueError("No candles were loaded")
-
-        elif isinstance(candles, pd.DataFrame):
-            self.priceModel.SetPrices(candles, self._ticker)
-
-        else:
-            uLogger.error("‚ùå `candles` must be either a path string to a CSV file with OHLCV candles or a Pandas DataFrame object.")
-            raise Exception("Incorrect value")
-
-        self.priceModel.Render(self.htmlHistoryFile, interact=interact, view=openInBrowser)
-
-        uLogger.info(f"üìä Rendered candles chart: [{os.path.abspath(self.htmlHistoryFile)}]")
-
-    def _OrderAccepted(self, receipt: dict, id_field: str, request: dict) -> bool:
-        """Use only a matching acknowledgement as authority for a follow-up order."""
-
-        if (
-            not isinstance(receipt, dict) or "code" in receipt or "error" in receipt or id_field not in receipt
-            or receipt.get("executionReportStatus") in (
-                "EXECUTION_REPORT_STATUS_REJECTED", "EXECUTION_REPORT_STATUS_CANCELLED",
-            )
-        ):
-            if self._strict_order_receipts:
-                self._order_submission_failed = True
-
-            return False
-
-        identifier = receipt[id_field]
-
-        if (
-            not isinstance(identifier, str) or not identifier.strip() or identifier != identifier.strip()
-            or receipt.get("orderRequestId", request["orderId"]) != request["orderId"]
-            or receipt.get("accountId", request["accountId"]) != request["accountId"]
-            or receipt.get("figi", request["instrumentId"]) != request["instrumentId"]
-            or receipt.get("direction", request["direction"]) != request["direction"]
-        ):
-            raise UnresolvedOrder("Order acknowledgement does not match the submission. Reconcile before continuing.")
-
-        if id_field == "stopOrderId":
-            return True
-
-        # A confirmed full fill may omit lotsExecuted in legacy responses.
-        status = receipt.get("executionReportStatus")
-        requested = request["quantity"]
-        executed = receipt.get("lotsExecuted", requested if status == "EXECUTION_REPORT_STATUS_FILL" else 0)
-
-        if (
-            str(receipt.get("lotsRequested", requested)) != requested
-            or not re.fullmatch(r"[0-9]{1,19}", str(executed))
-        ):
-            raise UnresolvedOrder("Invalid lot count. Reconcile before continuing.")
-
-        filled = int(executed)
-
-        if not (
-            (status == "EXECUTION_REPORT_STATUS_NEW" and filled == 0)
-            or (status == "EXECUTION_REPORT_STATUS_FILL" and filled == int(requested))
-            or (status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and 0 < filled < int(requested))
-        ):
-            raise UnresolvedOrder("Inconsistent execution status or lot count. Reconcile before continuing.")
-
-        return True
-
-    def ReconcileOrder(self, request_id: str) -> dict:
-        """Read a market or limit order by its original request key, including after a restart.
-
-        Use the same account and environment as the original submission. A lookup miss
-        or ambiguous response raises UnresolvedOrder. Only repeat this read to check
-        again. A successful lookup returns the broker state, including its exchange ID,
-        without placing any orders or inferring the final commission.
-        """
-
-        _ValidateRequestId(request_id)
-
-        if not self.accountId:
-            raise ValueError("Account ID required")
-
-        url = self.server + "/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrderState"
-        payload = {"accountId": str(self.accountId), "orderId": request_id, "orderIdType": "ORDER_ID_TYPE_REQUEST"}
-
-        try:
-            state = self.SendAPIRequest(url, reqType="POST", _internalBody=payload)
-
-        except RuntimeError as error:
-            raise UnresolvedOrder("Order outcome unresolved. Repeat the lookup, never the submission.") from error
-
-        exchange_id = state.get("orderId")
-        status = state.get("executionReportStatus")
-
-        if (
-            "code" in state or "error" in state
-            or not isinstance(exchange_id, str)
-            or not exchange_id.strip()
-            or not isinstance(status, str)
-            or status not in TKS_ORDER_STATES
-            or status == "EXECUTION_REPORT_STATUS_UNSPECIFIED"
-            or state.get("orderRequestId", request_id) != request_id
-            or state.get("accountId", payload["accountId"]) != payload["accountId"]
-        ):
-            raise UnresolvedOrder("Order outcome unresolved. The broker did not confirm a matching order state.")
-
-        return state
-
-    def Trade(
-        self, operation: str, lots: int = 1, tp: float = 0., sl: float = 0., expDate: str = "Undefined",
-        *, request_id: str | None = None,
-    ) -> dict:
-        """
-        Universal method to create market order and make deal at the current price for current `accountId`. Returns JSON data with response.
-        If `tp` or `sl` > 0, then in additional will open stop-orders with "TP" and "SL" flags for `stopType` parameter.
-
-        See also: `Order()` docstring. More simple methods than `Trade()` are `Buy()` and `Sell()`.
-
-        :param operation: string "Buy" or "Sell".
-        :param lots: volume, integer count of lots >= 1.
-        :param tp: float > 0, target price for stop-order with "TP" type. It used as take profit parameter `targetPrice` in `self.Order()`.
-        :param sl: float > 0, target price for stop-order with "SL" type. It used as stop loss parameter `targetPrice` in `self.Order()`.
-        :param expDate: string "Undefined" by default or local date in the future,
-                        it is a string with format `%Y-%m-%d %H:%M:%S`.
-        :raises ValueError: invalid lots are rejected before instrument lookup or submission.
-        :param request_id: optional unique UUID string for a market or limit submission. Persist it
-                           before the first attempt. On restart call ReconcileOrder(request_id) only.
-        :return: JSON with response from broker server.
-        """
-
-        _RequireLots(lots)
-
-        if request_id is not None:
-            _ValidateRequestId(request_id)
-
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if operation is None or not operation or operation not in ("Buy", "Sell"):
-            uLogger.error("‚ùå Invalid `operation` value! Allowed values are: `Buy` or `Sell`.")
-            raise Exception("Incorrect value")
-
-        tp = _NativePrice(0 if tp is None else tp).value
-        sl = _NativePrice(0 if sl is None else sl).value
-
-        if tp < 0 or sl < 0:
-            raise ValueError("protective prices cannot be negative")
-
-        if not (self._ticker or self._figi):
-            uLogger.error("‚ùå Either `ticker` or `figi` must be defined!")
-            raise Exception("Ticker or FIGI required")
-
-        instrument = self._TradeInstrument()
-        self._ticker = instrument["ticker"]
-        self._figi = instrument["figi"]
-
-        # Validate protection before the entry and check expiration again at stop submission.
-        if tp > 0 or sl > 0:
-            _StopExpiry(expDate)
-
-        for price in (tp, sl):
-            if price > 0:
-                _OrderPrice(price, instrument)
-
-        uLogger.debug(
-            f"üõí Opening [{operation}] market order: "
-            f"ticker [{self._ticker}], FIGI [{self._figi}], lots [{lots}], "
-            f"TP [{tp}], SL [{sl}], "
-            f"expiration date of TP/SL orders [{expDate}]. Please wait..."
-        )
-
-        openTradeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
-        body = {
-            "instrumentId": self._figi,
-            "orderId": request_id or str(uuid4()),
-            "quantity": str(lots),
-            "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
-            "accountId": str(self.accountId),
-            "orderType": "ORDER_TYPE_MARKET",  # see: TKS_ORDER_TYPES
-        }
-        self.body = json.dumps(body)
-        response = self.SendAPIRequest(openTradeURL, reqType="POST", _internalBody=body)
-
-        if self._OrderAccepted(response, "orderId", body):
-            status = response.get("executionReportStatus", "unreported")
-            filled = int(response.get("lotsExecuted", lots if status == "EXECUTION_REPORT_STATUS_FILL" else 0))
-            uLogger.info(
-                f"üõí [{operation}] market order [{response['orderId']}], ticker [{self._ticker}], "
-                f"status [{status}], filled [{filled}/{lots}] lots."
-            )
-
-            if filled:
-                for field, label in (("totalOrderAmount", "Total order amount"), ("initialCommission", "Initial commission"),
-                                     ("executedOrderPrice", "Average execution price")):
-                    amount = _OptionalQuotation(response, field)
-
-                    if amount is not None:
-                        uLogger.info(f"{label}: [{amount:.4f} {response[field].get('currency', '')}]")
-
-            if tp > 0 or sl > 0:
-                if filled < lots:
-                    uLogger.warning(f"Protective stops can cover only the [{filled}] confirmed filled lots.")
-
-                    if self._strict_order_receipts:
-                        self._order_submission_failed = True
-
-                for stop_type, price in (("TP", tp), ("SL", sl)):
-                    if filled > 0 and price > 0:
-                        # The same ticker can identify a share and an ETF. Pin both stops to the fill.
-                        self._ticker, self._figi = "", instrument["figi"]
-                        self.Order(operation="Sell" if operation == "Buy" else "Buy", orderType="Stop",
-                                   lots=filled, targetPrice=price, limitPrice=price, stopType=stop_type, expDate=expDate)
-
-        else:
-            uLogger.warning(f"‚ö†Ô∏è Market order for ticker [{self._ticker}] lacks confirmation. Reconcile before further action.")
-
-        return response
-
-    def Buy(self, lots: int = 1, tp: float = 0., sl: float = 0., expDate: str = "Undefined") -> dict:
-        """
-        More simple method than `Trade()`. Create `Buy` market order and make deal at the current price. Returns JSON data with response.
-        If `tp` or `sl` > 0, then in additional will open stop-orders with "TP" and "SL" flags for `stopType` parameter.
-
-        See also: `Order()` and `Trade()` docstrings.
-
-        :param lots: volume, integer count of lots >= 1.
-        :param tp: float > 0, take profit price of stop-order.
-        :param sl: float > 0, stop loss price of stop-order.
-        :param expDate: it's a local date in the future.
-                        String has a format like this: `%Y-%m-%d %H:%M:%S`.
-        :return: JSON with response from broker server.
-        """
-        return self.Trade(operation="Buy", lots=lots, tp=tp, sl=sl, expDate=expDate)
-
-    def Sell(self, lots: int = 1, tp: float = 0., sl: float = 0., expDate: str = "Undefined") -> dict:
-        """
-        More simple method than `Trade()`. Create `Sell` market order and make deal at the current price. Returns JSON data with response.
-        If `tp` or `sl` > 0, then in additional will open stop-orders with "TP" and "SL" flags for `stopType` parameter.
-
-        See also: `Order()` and `Trade()` docstrings.
-
-        :param lots: volume, integer count of lots >= 1.
-        :param tp: float > 0, take profit price of stop-order.
-        :param sl: float > 0, stop loss price of stop-order.
-        :param expDate: it's a local date in the future.
-                        String has a format like this: `%Y-%m-%d %H:%M:%S`.
-        :return: JSON with response from broker server.
-        """
-        return self.Trade(operation="Sell", lots=lots, tp=tp, sl=sl, expDate=expDate)
-
-    def CloseTrades(self, instruments: list[str], portfolio: dict = None) -> None:
-        """
-        Close position of given instruments.
-
-        :param instruments: list of instruments defined by tickers or FIGIs that must be closed.
-        :param portfolio: pre-received dictionary with open trades, returned by `Overview()` method.
-                         This avoids unnecessary downloading data from the server.
-        """
-        if instruments is None or not instruments:
-            uLogger.error("‚ùå A list of tickers or FIGIs must be provided to use this method!")
-            raise Exception("Ticker or FIGI required")
-
-        if isinstance(instruments, str):
-            instruments = [instruments]
-
-        self._RefreshInstrumentCatalogue()
-        uniqueInstruments = self.GetUniqueFIGIs(instruments)
-        if uniqueInstruments:
-            if portfolio is None or not portfolio:
-                portfolio = self.Overview(show=False)
-
-            positions = [item for iType in TKS_INSTRUMENTS for item in portfolio["stat"][iType]]
-            for figi in uniqueInstruments:
-                # The same FIGI can have a separate, depository-blocked portfolio row.
-                matches = [item for item in positions if item["figi"] == figi]
-                if matches:
-                    # Only legacy rows may omit availableLots. Never promote a fractional close to one lot.
-                    if any(type(row.get("availableLots", 0)) is not int or row.get("availableLots", 0) < 0 for row in matches):
-                        uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
-                        continue
-
-                    instrument = max(matches, key=lambda item: item.get("availableLots", 0))
-
-                    lots = instrument.get("lots")
-                    volume = instrument.get("volume", lots)
-
-                    if (not all(type(value) is int or (type(value) is float and np.isfinite(value)) for value in (lots, volume))
-                            or not (lots > 0 and volume > 0 and instrument.get("direction") == "Long"
-                                    or lots < 0 and volume < 0 and instrument.get("direction") == "Short")
-                            or instrument.get("availableLots", 0) > abs(lots)):
-                        uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
-                        continue
-
-                    self._ticker = instrument["ticker"]
-                    self._figi = instrument["figi"]
-
-                    uLogger.debug("üì§ Closing trade of instrument: ticker [{}], FIGI[{}], lots [{}]{}. Please wait...".format(
-                        self._ticker,
-                        self._figi,
-                        int(instrument["lots"]),
-                        ", blocked [{}]".format(instrument["blocked"]) if instrument["blocked"] > 0 else "",
-                    ))
-
-                    tradeLots = instrument.get("availableLots")
-                    if tradeLots is None:
-                        # Historical caller-supplied snapshots use the original lot-based close contract.
-                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
-
-                    if tradeLots > 0:
-                        if self._instrument_cache is not None:
-                            current_terms = self._CatalogueTerms(self.iList, figi=figi)
-                            snapshot_lot = instrument.get("lotSize")
-
-                            if snapshot_lot is None and instrument.get("lots") and "volume" in instrument:
-                                snapshot_lot = instrument["volume"] / instrument["lots"]
-
-                            if not current_terms or current_terms["lot"] != snapshot_lot:
-                                raise RuntimeError("Instrument lot size changed. Please read a new portfolio before closing the position")
-
-                        if instrument["blocked"] > 0:
-                            uLogger.info(f"‚ÑπÔ∏è Reservation reported for [{self._ticker}]. Only [{tradeLots}] lots available to close the position.")
-
-                        # if direction is "Long" then we need sell, if direction is "Short" then we need buy:
-                        self._ticker = ""  # Trade must resolve this exact portfolio FIGI.
-                        self.Trade(operation="Sell" if instrument["direction"] == "Long" else "Buy", lots=tradeLots)
-
-                    else:
-                        uLogger.warning(f"‚ö†Ô∏è No available not blocked lots to close position for ticker [{self._ticker}]. All lots may be reserved by pending orders. Try again later or cancel some orders manually.")
-
-    def CloseAllTrades(self, iType: str, portfolio: dict = None) -> None:
-        """
-        Close all positions of given instruments with defined type.
-
-        :param iType: type of the instruments that be closed, it must be one of supported types in `TKS_INSTRUMENTS` list.
-        :param portfolio: pre-received dictionary with open trades, returned by `Overview()` method.
-                         This avoids unnecessary downloading data from the server.
-        """
-        if iType not in TKS_INSTRUMENTS:
-            uLogger.warning(f"‚ö†Ô∏è Instrument type must be one of the supported types: {', '.join(TKS_INSTRUMENTS)}. Given: [{iType}].")
-
-        else:
-            if portfolio is None or not portfolio:
-                portfolio = self.Overview(show=False)
-
-            figis = [item["figi"] for item in portfolio["stat"][iType]]
-            if self.moreDebug:
-                uLogger.debug("Instrument FIGIs with type [{}] that will be closed: {}".format(iType, figis))
-
-            if figis and portfolio:
-                self.CloseTrades(figis, portfolio)
-
-            else:
-                uLogger.info(f"‚ÑπÔ∏è Instrument tickers with type [{iType}] not found ‚Äî nothing to close.")
-
-    def Order(
-        self, operation: str, orderType: str, lots: int, targetPrice: float, limitPrice: float = 0.,
-        stopType: str = "Limit", expDate: str = "Undefined", *, request_id: str | None = None,
-    ) -> dict:
-        """
-        Universal method to create market or limit orders with all available parameters for current `accountId`.
-        See more simple methods: `BuyLimit()`, `BuyStop()`, `SellLimit()`, `SellStop()`.
-
-        If orderType is "Limit" then create pending limit-order below current price if operation is "Buy" and above
-        current price if operation is "Sell". A limit order has no expiration date, it lasts until the end of the trading day.
-
-        A marketable limit order may fill immediately at its limit price or better.
-        The execution report contains the broker's status and confirmed filled quantity.
-
-        If orderType is "Stop" then creates stop-order with any direction "Buy" or "Sell".
-        When current price will go up or down to target price value then broker opens a limit order.
-        Stop-order is opened with unlimited expiration date by default, or you can define expiration date with expDate parameter.
-
-        The connector sends the order once. After a network failure, verify the broker's order state before submitting again.
-
-        :param operation: string "Buy" or "Sell".
-        :param orderType: string "Limit" or "Stop".
-        :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
-                            Both bond stop-order prices take percentage points of outstanding nominal.
-        :param limitPrice: limit price >= 0. This parameter only makes sense for stop-order. If limitPrice = 0, then it set as targetPrice.
-                           Broker will create limit-order with price equal to limitPrice, when current price goes to target price of stop-order.
-        :param stopType: string "Limit" by default. This parameter only makes sense for stop-order. There are 3 stop-order types
-                         "SL", "TP", "Limit" for "Stop loss", "Take profit" and "Stop limit" types accordingly.
-                         Stop loss order always executed by market price.
-        :param expDate: string "Undefined" by default or local date in the future.
-                        String has a format like this: `%Y-%m-%d %H:%M:%S`.
-                        This date is converting to UTC format for server. This parameter only makes sense for stop-order.
-                        A limit order has no expiration date, it lasts until the end of the trading day.
-        :raises ValueError: invalid lots are rejected before instrument lookup or submission.
-        :param request_id: optional unique UUID string for a market or limit submission. Persist it
-                           before the first attempt. On restart call ReconcileOrder(request_id) only.
-        :return: JSON with response from broker server.
-        """
-
-        _RequireLots(lots)
-
-        if request_id is not None:
-            if orderType != "Limit":
-                raise ValueError("Only market and limit orders support request-key recovery")
-
-            _ValidateRequestId(request_id)
-
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if operation is None or not operation or operation not in ("Buy", "Sell"):
-            uLogger.error("‚ùå Invalid `operation` value! Allowed values are: `Buy` or `Sell`.")
-            raise Exception("Incorrect value")
-
-        if orderType is None or not orderType or orderType not in ("Limit", "Stop"):
-            uLogger.error("‚ùå Invalid `orderType` value! Allowed values are: `Limit` or `Stop`.")
-            raise Exception("Incorrect value")
-
-        targetPrice = _NativePrice(targetPrice).value
-        limitPrice = _NativePrice(0 if limitPrice is None else limitPrice).value
-
-        if targetPrice <= 0 or limitPrice < 0:
-            raise ValueError("target price must be positive and limit price non-negative")
-
-        if limitPrice == 0:
-            limitPrice = targetPrice
-
-        if stopType is None or not stopType or stopType not in ("SL", "TP", "Limit"):
-            stopType = "Limit"
-
-        expDateUTC = _StopExpiry(expDate) if orderType == "Stop" else ""
-
-        if not (self._ticker or self._figi):
-            uLogger.error("‚ùå Either `ticker` or `figi` must be defined!")
-            raise Exception("Ticker or FIGI required")
-
-        response = {}
-        instrument = self._TradeInstrument()
-        self._ticker = instrument["ticker"]
-        self._figi = instrument["figi"]
-
-        target_payload = _OrderPrice(targetPrice, instrument, limit_order=orderType == "Limit")
-
-        if orderType == "Limit":
-            uLogger.debug(
-                f"üìã Creating pending limit-order: "
-                f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}] "
-                f"and the target price [{targetPrice} {instrument['currency']}]. Please wait..."
-            )
-
-            openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
-            body = {
-                "instrumentId": self._figi,
-                "orderId": request_id or str(uuid4()),
-                "quantity": str(lots),
-                "price": target_payload,
-                "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
-                "accountId": str(self.accountId),
-                "orderType": "ORDER_TYPE_LIMIT",  # see: TKS_ORDER_TYPES
-            }
-            self.body = json.dumps(body)
-            response = self.SendAPIRequest(openOrderURL, reqType="POST", _internalBody=body)
-
-            if self._OrderAccepted(response, "orderId", body):
-                uLogger.info(
-                    f"üìã Limit-order [{response['orderId']}], ticker [{self._ticker}], FIGI [{self._figi}], "
-                    f"action [{operation}], lots [{lots}], target price [{targetPrice} {instrument['currency']}], "
-                    f"broker status [{response.get('executionReportStatus', 'unreported')}]."
-                )
-
-            else:
-                uLogger.warning("‚ö†Ô∏è Limit order lacks confirmation. Reconcile before further action.")
-
-        if orderType == "Stop":
-            quote_unit = "points" if _IsBond(instrument) else instrument["currency"]
-            uLogger.debug(
-                f"üîî Creating stop-order: "
-                f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                f"target price [{targetPrice} {quote_unit}], "
-                f"limit price [{limitPrice} {quote_unit}], "
-                f"stop-order type [{stopType}] and local expiration date [{expDate}]. Please wait..."
-            )
-
-            openOrderURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/PostStopOrder"
-            stopOrderType = "STOP_ORDER_TYPE_STOP_LOSS" if stopType == "SL" else "STOP_ORDER_TYPE_TAKE_PROFIT" if stopType == "TP" else "STOP_ORDER_TYPE_STOP_LIMIT"
-
-            body = {
-                "instrumentId": self._figi,
-                "orderId": str(uuid4()),
-                "quantity": str(lots),
-                "price": _OrderPrice(limitPrice, instrument),
-                "stopPrice": target_payload,
-                "direction": "STOP_ORDER_DIRECTION_BUY" if operation == "Buy" else "STOP_ORDER_DIRECTION_SELL",  # see: TKS_STOP_ORDER_DIRECTIONS
-                "accountId": str(self.accountId),
-                "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE" if expDateUTC else "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",  # see: TKS_STOP_ORDER_EXPIRATION_TYPES
-                "stopOrderType": stopOrderType,  # see: TKS_STOP_ORDER_TYPES
-            }
-
-            if expDateUTC:
-                body["expireDate"] = expDateUTC
-
-            self.body = json.dumps(body)
-            response = self.SendAPIRequest(openOrderURL, reqType="POST", _internalBody=body)
-
-            if self._OrderAccepted(response, "stopOrderId", body):
-                uLogger.info(
-                    f"üîî Stop-order [{response['stopOrderId']}] was created: "
-                    f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
-                    f"target price [{targetPrice} {quote_unit}], "
-                    f"limit price [{limitPrice} {quote_unit}], "
-                    f"stop-order type [{TKS_STOP_ORDER_TYPES[stopOrderType]}] and "
-                    f"expiration date [{datetime.strptime(expDateUTC, TKS_DATE_TIME_FORMAT_EXT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if expDateUTC else TKS_STOP_ORDER_EXPIRATION_TYPES['STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED']}] UTC"
-                )
-
-            else:
-                uLogger.warning(
-                    "‚ö†Ô∏è Stop order lacks confirmation. Reconcile before further action."
-                )
-
-        return response
-
-    def BuyLimit(self, lots: int, targetPrice: float) -> dict:
-        """
-        Create pending `Buy` limit-order (below current price). You must specify only 2 parameters:
-        `lots` and `target price` to open buy limit-order. A marketable limit order may fill immediately at its limit price or better.
-        See also: `Order()` docstring.
-
-        :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
-        :return: JSON with response from broker server.
-        """
-        return self.Order(operation="Buy", orderType="Limit", lots=lots, targetPrice=targetPrice)
-
-    def BuyStop(self, lots: int, targetPrice: float, limitPrice: float = 0., stopType: str = "Limit", expDate: str = "Undefined") -> dict:
-        """
-        Create `Buy` stop-order. You must specify at least 2 parameters: `lots` `target price` to open buy stop-order.
-        In additional you can specify 3 parameters for buy stop-order: `limit price` >=0, `stop type` = Limit|SL|TP,
-        `expiration date` = Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`. When current price will go up or down to
-        target price value then broker opens a limit order. See also: `Order()` docstring.
-
-        :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
-        :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
-                           with price equal to limitPrice, when current price goes to target price of buy stop-order.
-        :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
-                         for "Stop loss", "Take profit" and "Stop limit" types accordingly.
-        :param expDate: string "Undefined" by default or local date in the future.
-                        String has a format like this: `%Y-%m-%d %H:%M:%S`.
-                        This date is converting to UTC format for server.
-        :return: JSON with response from broker server.
-        """
-        return self.Order(operation="Buy", orderType="Stop", lots=lots, targetPrice=targetPrice, limitPrice=limitPrice, stopType=stopType, expDate=expDate)
-
-    def SellLimit(self, lots: int, targetPrice: float) -> dict:
-        """
-        Create pending `Sell` limit-order (above current price). You must specify only 2 parameters:
-        `lots` and `target price` to open sell limit-order. A marketable limit order may fill immediately at its limit price or better.
-        See also: `Order()` docstring.
-
-        :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
-        :return: JSON with response from broker server.
-        """
-        return self.Order(operation="Sell", orderType="Limit", lots=lots, targetPrice=targetPrice)
-
-    def SellStop(self, lots: int, targetPrice: float, limitPrice: float = 0., stopType: str = "Limit", expDate: str = "Undefined") -> dict:
-        """
-        Create `Sell` stop-order. You must specify at least 2 parameters: `lots` `target price` to open sell stop-order.
-        In addition, you can specify 3 parameters in sell stop-order: `limit price` >=0, `stop type` = Limit|SL|TP,
-        `expiration date` = Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`. When current price will go up or down to
-        target price value then broker opens a limit order. See also: `Order()` docstring.
-
-        :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
-        :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
-                           with price equal to limitPrice, when current price goes to target price of sell stop-order.
-        :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
-                         for "Stop loss", "Take profit" and "Stop limit" types accordingly.
-        :param expDate: string "Undefined" by default or local date in the future.
-                        String has a format like this: `%Y-%m-%d %H:%M:%S`.
-                        This date is converting to UTC format for server.
-        :return: JSON with response from broker server.
-        """
-        return self.Order(operation="Sell", orderType="Stop", lots=lots, targetPrice=targetPrice, limitPrice=limitPrice, stopType=stopType, expDate=expDate)
-
-    def CloseOrders(self, orderIDs: list, allOrdersIDs: list = None, allStopOrdersIDs: list = None) -> None:
-        """
-        Cancel order or list of orders by its `orderId` or `stopOrderId` for current `accountId`.
-
-        :param orderIDs: list of integers with `orderId` or `stopOrderId`.
-        :param allOrdersIDs: pre-received lists of all active pending limit orders.
-                             This avoids unnecessary downloading data from the server.
-        :param allStopOrdersIDs: pre-received lists of all active stop orders.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if orderIDs:
-            if allOrdersIDs is None:
-                rawOrders = self.RequestPendingOrders()
-                allOrdersIDs = [item["orderId"] for item in rawOrders]  # all pending limit orders ID
-
-            if allStopOrdersIDs is None:
-                rawStopOrders = self.RequestStopOrders()
-                allStopOrdersIDs = [item["stopOrderId"] for item in rawStopOrders]  # all stop orders ID
-
-            for orderID in orderIDs:
-                idInPendingOrders = orderID in allOrdersIDs
-                idInStopOrders = orderID in allStopOrdersIDs
-
-                if not (idInPendingOrders or idInStopOrders):
-                    uLogger.warning(
-                        f"‚ö†Ô∏è Order not found by ID: [{orderID}]. "
-                        f"Perhaps it has already been cancelled? "
-                        f"Check the current status using the `--overview` key."
-                    )
-                    if self._strict_order_receipts:
-                        self._order_submission_failed = True
-                    continue
-
-                else:
-                    if idInPendingOrders:
-                        if self.moreDebug:
-                            uLogger.debug("Cancelling pending order with ID: [{}]. Please wait...".format(orderID))
-
-                        # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_CancelOrder
-                        self.body = json.dumps({"accountId": self.accountId, "orderId": orderID})
-                        closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
-
-                        if _CancellationConfirmed(responseJSON):
-                            if self.moreDebug:
-                                uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
-
-                            uLogger.info(f"‚ùé Pending order with ID [{orderID}] was successfully cancelled.")
-
-                        else:
-                            if self._strict_order_receipts:
-                                self._order_submission_failed = True
-                            uLogger.warning(
-                                f"‚ö†Ô∏è Unknown issue occurred while cancelling pending order with ID [{orderID}]. "
-                                "Reconcile the order state before any further action."
-                            )
-
-                    elif idInStopOrders:
-                        if self.moreDebug:
-                            uLogger.debug("Cancelling stop order with ID: [{}]. Please wait...".format(orderID))
-
-                        # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/StopOrdersService/StopOrdersService_CancelStopOrder
-                        self.body = json.dumps({"accountId": self.accountId, "stopOrderId": orderID})
-                        closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
-
-                        if _CancellationConfirmed(responseJSON):
-                            if self.moreDebug:
-                                uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
-
-                            uLogger.info(f"‚ùé Stop order with ID [{orderID}] was successfully cancelled.")
-
-                        else:
-                            if self._strict_order_receipts:
-                                self._order_submission_failed = True
-                            uLogger.warning(
-                                f"‚ö†Ô∏è Unknown issue occurred while cancelling stop order with ID [{orderID}]. "
-                                "Reconcile the order state before any further action."
-                            )
-
-                    else:
-                        continue
-
-    def CloseAllOrders(self) -> None:
-        """
-        Gets a list of open pending and stop orders and cancel it all.
-        """
-        rawOrders = self.RequestPendingOrders()
-        allOrdersIDs = [item["orderId"] for item in rawOrders]  # all pending limit orders ID
-        lenOrders = len(allOrdersIDs)
-
-        rawStopOrders = self.RequestStopOrders()
-        allStopOrdersIDs = [item["stopOrderId"] for item in rawStopOrders]  # all stop orders ID
-        lenSOrders = len(allStopOrdersIDs)
-
-        if lenOrders > 0 or lenSOrders > 0:
-            uLogger.debug(
-                f"üîé Found [{lenOrders}] pending orders and [{lenSOrders}] stop orders. Attempting to cancel all ‚Äî please wait..."
-            )
-
-            self.CloseOrders(allOrdersIDs + allStopOrdersIDs, allOrdersIDs, allStopOrdersIDs)
-
-        else:
-            uLogger.info("‚ÑπÔ∏è No active orders found ‚Äî nothing to cancel.")
-
-    def CloseAll(self, *args) -> None:
-        """
-        Close all available (not blocked) opened trades and orders.
-
-        Also, you can select one or more keywords case-insensitive:
-        `orders`, `shares`, `bonds`, `etfs` and `futures` from `TKS_INSTRUMENTS` enum to specify trades type.
-
-        Currency positions you must close manually using buy or sell operations, `CloseTrades()` or `CloseAllTrades()` methods.
-        """
-
-        if len(args) == 0:
-            if self.moreDebug:
-                uLogger.debug("Closing all available (not blocked) opened trades and orders. Currency positions you must closes manually using buy or sell operations! Please wait...")
-
-            self.CloseAllOrders()  # close all pending and stop orders
-
-            overview = self.Overview(show=False)
-            for iType in TKS_INSTRUMENTS:
-                if iType != "Currencies":
-                    self.CloseAllTrades(iType, overview)  # close all positions of instruments with same type without currencies
-
-        else:
-            if self.moreDebug:
-                uLogger.debug("Closing all available {}. Currency positions you must closes manually using buy or sell operations! Please wait...".format(list(args)))
-
-            lowerArgs = [x.lower() for x in args]
-
-            if "orders" in lowerArgs:
-                self.CloseAllOrders()  # close all pending and stop orders
-
-            overview = self.Overview(show=False)
-            for iType in TKS_INSTRUMENTS:
-                if iType.lower() in lowerArgs and iType != "Currencies":
-                    self.CloseAllTrades(iType, overview)  # close all positions of instruments with same type without currencies
-
-    def CloseAllByTicker(self, instrument: str) -> None:
-        """
-        Close all available (not blocked) opened trades and orders for one instrument defined by its ticker.
-
-        This method searches opened trade and orders of instrument throw all portfolio and then use
-        `CloseTrades()` and `CloseOrders()` methods to close trade and cancel all orders for that instrument.
-
-        See also: `IsInLimitOrders()`, `GetLimitOrderIDs()`, `IsInStopOrders()`, `GetStopOrderIDs()`, `CloseTrades()` and `CloseOrders()`.
-
-        :param instrument: string with ticker.
-        """
-        if instrument is None or not instrument:
-            uLogger.error("‚ùå Variable `ticker` must be defined to use this method!")
-            raise Exception("Ticker required")
-
-        self._ticker = self.aliases.get(instrument, instrument)
-        resolved = self.SearchByTicker()
-
-        if resolved:
-            self.CloseAllByFIGI(resolved["figi"])
-            self._ticker, self._figi = resolved["ticker"], resolved["figi"]
-
-    def CloseAllByFIGI(self, instrument: str) -> None:
-        """
-        Close all available (not blocked) opened trades and orders for one instrument defined by its FIGI id.
-
-        This method searches opened trade and orders of instrument throw all portfolio and then use
-        `CloseTrades()` and `CloseOrders()` methods to close trade and cancel all orders for that instrument.
-
-        See also: `IsInLimitOrders()`, `GetLimitOrderIDs()`, `IsInStopOrders()`, `GetStopOrderIDs()`, `CloseTrades()` and `CloseOrders()`.
-
-        :param instrument: string with FIGI id.
-        """
-        if instrument is None or not instrument:
-            uLogger.error("‚ùå Variable `figi` must be defined to use this method!")
-            raise Exception("FIGI required")
-
-        overview = self.Overview(show=False)  # get user portfolio with all open trades info
-
-        self._ticker = ""
-        self._figi = instrument  # try to set instrument as FIGI id
-
-        limitAll = [item["orderID"] for item in overview["stat"]["orders"]]  # list of all pending limit order IDs
-        stopAll = [item["orderID"] for item in overview["stat"]["stopOrders"]]  # list of all stop order IDs
-
-        if limitAll and self.IsInLimitOrders(portfolio=overview):
-            if self.moreDebug:
-                uLogger.debug("Closing all opened pending limit orders for the instrument with FIGI [{}]. Please wait...")
-
-            self.CloseOrders(orderIDs=self.GetLimitOrderIDs(portfolio=overview), allOrdersIDs=limitAll, allStopOrdersIDs=stopAll)
-
-        if stopAll and self.IsInStopOrders(portfolio=overview):
-            if self.moreDebug:
-                uLogger.debug("Closing all opened stop orders for the instrument with FIGI [{}]. Please wait...")
-
-            self.CloseOrders(orderIDs=self.GetStopOrderIDs(portfolio=overview), allOrdersIDs=limitAll, allStopOrdersIDs=stopAll)
-
-        if limitAll or stopAll:
-            overview = self.Overview(show=False)
-            self._ticker, self._figi = "", instrument
-
-        if self.IsInPortfolio(portfolio=overview):
-            if self.moreDebug:
-                uLogger.debug("Closing all available (not blocked) opened trade for the instrument with FIGI [{}]. Please wait...")
-
-            self.CloseTrades(instruments=[instrument], portfolio=overview)
-
-    @staticmethod
-    def ParseOrderParameters(operation, **inputParameters):
-        """
-        Parse input dictionary of strings with order parameters and return dictionary with parameters to open all orders.
-
-        :param operation: string "Buy" or "Sell".
-        :param inputParameters: this is dict of strings that looks like this
-               `{"lots": "L_int,...", "prices": "P_float,..."}` where
-               "lots" key: one or more lot values (integer numbers) to open with every limit-order
-               "prices" key: one or more prices to open limit-orders
-               Counts of values in lots and prices lists must be equals!
-        :return: list of dictionaries with all lots and prices to open orders that looks like this `[{"lot": lots_1, "price": price_1}, {...}, ...]`
-        """
-        # TODO: update order grid work with api v2
-        pass
-        # uLogger.debug("Input parameters: {}".format(inputParameters))
-        #
-        # if operation is None or not operation or operation not in ("Buy", "Sell"):
-        #     uLogger.error("You must define operation type: 'Buy' or 'Sell'!")
-        #     raise Exception("Incorrect value")
-        #
-        # if "l" in inputParameters.keys():
-        #     inputParameters["lots"] = inputParameters.pop("l")
-        #
-        # if "p" in inputParameters.keys():
-        #     inputParameters["prices"] = inputParameters.pop("p")
-        #
-        # if "lots" not in inputParameters.keys() or "prices" not in inputParameters.keys():
-        #     uLogger.error("Both of 'lots' and 'prices' keys must be defined to open grid orders!")
-        #     raise Exception("Incorrect value")
-        #
-        # lots = [int(item.strip()) for item in inputParameters["lots"].split(",")]
-        # prices = [float(item.strip()) for item in inputParameters["prices"].split(",")]
-        #
-        # if len(lots) != len(prices):
-        #     uLogger.error("'lots' and 'prices' lists must have equal length of values!")
-        #     raise Exception("Incorrect value")
-        #
-        # uLogger.debug("Extracted parameters for orders:")
-        # uLogger.debug("lots = {}".format(lots))
-        # uLogger.debug("prices = {}".format(prices))
-        #
-        # # list of dictionaries with order's parameters: [{"lot": lots_1, "price": price_1}, {...}, ...]
-        # result = [{"lot": lots[item], "price": prices[item]} for item in range(len(prices))]
-        # uLogger.debug("Order parameters: {}".format(result))
-        #
-        # return result
-
-    def IsInPortfolio(self, portfolio: dict = None) -> bool:
-        """
-        Checks if instrument is in the user's portfolio. Instrument must be defined by `ticker` (highly priority) or `figi`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: `True` if portfolio contains open position with given instrument, `False` otherwise.
-        """
-        result = False
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened positions list...".format(self._ticker))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["ticker"] == self._ticker:
-                        result = True
-                        break
-
-            if result:
-                uLogger.debug("üßê Instrument with ticker [{}] is present in open positions".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in open positions".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened positions list...".format(self._figi))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["figi"] == self._figi:
-                        result = True
-                        break
-
-            if result:
-                uLogger.debug("üßê Instrument with FIGI [{}] is present in open positions".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in open positions".format(self._figi))
-
-        else:
-            uLogger.debug("‚ö†Ô∏è Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
-
-    def GetInstrumentFromPortfolio(self, portfolio: dict = None) -> dict:
-        """
-        Returns instrument from the user's portfolio if it presents there.
-        Instrument must be defined by `ticker` (highly priority) or `figi`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: dict with instrument if portfolio contains open position with this instrument, `None` otherwise.
-        """
-        result = None
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened positions list...".format(self._ticker))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["ticker"] == self._ticker:
-                        result = instrument
-
-                        uLogger.debug("üßê Instrument with ticker [{}] and FIGI [{}] is present in open positions".format(self._ticker, instrument["figi"]))
-
-                        break
-
-            if not result and self.moreDebug:
-                uLogger.debug("Instrument with ticker [{}] not found in open positions".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened positions list...".format(self._figi))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["figi"] == self._figi:
-                        result = instrument
-
-                        uLogger.debug("üßê Instrument with ticker [{}] and FIGI [{}] is present in open positions".format(self._ticker, instrument["figi"]))
-
-                        break
-
-            if not result and self.moreDebug:
-                uLogger.debug("Instrument with FIGI [{}] not found in open positions".format(self._figi))
-
-        else:
-            uLogger.debug("‚ö†Ô∏è Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
-
-    def IsInLimitOrders(self, portfolio: dict = None) -> bool:
-        """
-        Checks if instrument is in the limit orders list. Instrument must be defined by `ticker` (highly priority) or `figi`.
-
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: `True` if limit orders list contains some limit orders for the instrument, `False` otherwise.
-        """
-        result = False
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened pending limit orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["ticker"] == self._ticker:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("üßê Instrument with ticker [{}] is present in limit orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in limit orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened pending limit orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["figi"] == self._figi:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("üßê Instrument with FIGI [{}] is present in limit orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in limit orders list".format(self._figi))
-
-        else:
-            uLogger.debug("‚ö†Ô∏è Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
-
-    def GetLimitOrderIDs(self, portfolio: dict = None) -> list[str]:
-        """
-        Returns list with all `orderID`s of opened pending limit orders for the instrument.
-        Instrument must be defined by `ticker` (highly priority) or `figi`.
-
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: list with `orderID`s of limit orders.
-        """
-        result = []
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened pending limit orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["ticker"] == self._ticker:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("üßê Instrument with ticker [{}] is present in limit orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in limit orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened pending limit orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["figi"] == self._figi:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("üßê Instrument with FIGI [{}] is present in limit orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in limit orders list".format(self._figi))
-
-        else:
-            uLogger.debug("‚ö†Ô∏è Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
-
-    def IsInStopOrders(self, portfolio: dict = None) -> bool:
-        """
-        Checks if instrument is in the stop orders list. Instrument must be defined by `ticker` (highly priority) or `figi`.
-
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: `True` if stop orders list contains some stop orders for the instrument, `False` otherwise.
-        """
-        result = False
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened stop orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["ticker"] == self._ticker:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("üßê Instrument with ticker [{}] is present in stop orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in stop orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching FIGI [{}] throw opened stop orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["figi"] == self._figi:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("üßê Instrument with FIGI [{}] is present in stop orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in stop orders list".format(self._figi))
-
-        else:
-            uLogger.debug("‚ö†Ô∏è Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
-
-    def GetStopOrderIDs(self, portfolio: dict = None) -> list[str]:
-        """
-        Returns list with all `orderID`s of opened stop orders for the instrument.
-        Instrument must be defined by `ticker` (highly priority) or `figi`.
-
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: list with `orderID`s of stop orders.
-        """
-        result = []
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened stop orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["ticker"] == self._ticker:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("üßê Instrument with ticker [{}] is present in stop orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in stop orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching FIGI [{}] throw opened stop orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["figi"] == self._figi:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("üßê Instrument with FIGI [{}] is present in stop orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in stop orders list".format(self._figi))
-
-        else:
-            uLogger.debug("‚ö†Ô∏è Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
-
-    def RequestLimits(self) -> dict:
-        """
-        Method for obtaining the available funds for withdrawal for current `accountId`.
-
-        See also:
-        - REST API for limits: https://tinkoff.github.io/investAPI/swagger-ui/#/OperationsService/OperationsService_GetWithdrawLimits
-        - `OverviewLimits()` method
-
-        :return: dict with raw data from server that contains free funds for withdrawal. Example of dict:
-                 `{"money": [{"currency": "rub", "units": "100", "nano": 290000000}, {...}], "blocked": [...], "blockedGuarantee": [...]}`.
-                 Here `money` is an array of portfolio currency positions, `blocked` is an array of blocked currency
-                 positions of the portfolio and `blockedGuarantee` is locked money under collateral for futures.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        if self.moreDebug:
-            uLogger.debug("Requesting funds for withdrawal. Please wait...")
-
-        self.body = json.dumps({"accountId": self.accountId})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OperationsService/GetWithdrawLimits"
-        rawLimits = self.SendAPIRequest(portfolioURL, reqType="POST")
-
-        if self.moreDebug:
-            uLogger.debug("Records about available funds for withdrawal successfully received")
-
-        return rawLimits
-
-    def OverviewLimits(self, show: bool = False, onlyFiles=False) -> dict:
-        """
-        Method for parsing and show table with available funds for withdrawal for current `accountId`.
-
-        See also: `RequestLimits()`.
-
-        :param show: if `False` then only dictionary returns, if `True` then also print withdrawal limits to log.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: dict with raw parsed data from server and some calculated statistics about it.
-        """
-        if self.accountId is None or not self.accountId:
-            uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-            raise Exception("Account ID required")
-
-        rawLimits = self.RequestLimits()  # raw response with current available funds for withdrawal
-
-        view = {
-            "rawLimits": rawLimits,
-            "limits": {  # parsed data for every currency:
-                "money": {  # this is an array of portfolio currency positions
-                    item["currency"]: NanoToFloat(item["units"], item["nano"]) for item in rawLimits["money"]
-                },
-                "blocked": {  # this is an array of blocked currency
-                    item["currency"]: NanoToFloat(item["units"], item["nano"]) for item in rawLimits["blocked"]
-                },
-                "blockedGuarantee": {  # this is locked money under collateral for futures
-                    item["currency"]: NanoToFloat(item["units"], item["nano"]) for item in rawLimits["blockedGuarantee"]
-                },
-            },
-        }
-
-        # --- Prepare text table with limits in human-readable format:
-        if show or onlyFiles:
-            info = [
-                "# Withdrawal limits\n\n",
-                "* **Actual on date:** [{} UTC]\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "* **Account ID:** [{}]\n".format(self.accountId),
-            ]
-
-            if view["limits"]["money"]:
-                info.extend([
-                    "\n| Currencies | Total         | Available for withdrawal | Blocked for trade | Futures guarantee |\n",
-                    "|------------|---------------|--------------------------|-------------------|-------------------|\n",
-                ])
-
-            else:
-                info.append("\nNo withdrawal limits\n")
-
-            for curr in view["limits"]["money"].keys():
-                blocked = view["limits"]["blocked"][curr] if curr in view["limits"]["blocked"].keys() else 0
-                blockedGuarantee = view["limits"]["blockedGuarantee"][curr] if curr in view["limits"]["blockedGuarantee"].keys() else 0
-                availableMoney = view["limits"]["money"][curr] - (blocked + blockedGuarantee)
-
-                infoStr = "| {:<10} | {:<13} | {:<24} | {:<17} | {:<17} |\n".format(
-                    "[{}]".format(curr),
-                    "{:.2f}".format(view["limits"]["money"][curr]),
-                    "{:.2f}".format(availableMoney),
-                    "{:.2f}".format(view["limits"]["blocked"][curr]) if curr in view["limits"]["blocked"].keys() else "‚Äî",
-                    "{:.2f}".format(view["limits"]["blockedGuarantee"][curr]) if curr in view["limits"]["blockedGuarantee"].keys() else "‚Äî",
-                )
-
-                if curr == "rub":
-                    info.insert(5, infoStr)  # hack: insert "rub" at the first position in table and after headers
-
-                else:
-                    info.append(infoStr)
-
-            infoText = "".join(info)
-
-            if show and not onlyFiles:
-                uLogger.info(infoText)
-
-            if self.withdrawalLimitsFile and (show or onlyFiles):
-                with open(self.withdrawalLimitsFile, "w", encoding="UTF-8") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(f"üìÑ Client's withdrawal limits saved to file: [{os.path.abspath(self.withdrawalLimitsFile)}]")
-
-                if self.useHTMLReports:
-                    htmlFilePath = self.withdrawalLimitsFile.replace(".md", ".html") if self.withdrawalLimitsFile.endswith(".md") else self.withdrawalLimitsFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Withdrawal limits", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê The report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return view
-
-    def RequestAccounts(self) -> dict:
-        """
-        Method for requesting all brokerage accounts (`accountId`s) of current user detected by `token`.
-
-        See also:
-        - REST API: https://tinkoff.github.io/investAPI/swagger-ui/#/UsersService/UsersService_GetAccounts
-        - What does account fields mean: https://tinkoff.github.io/investAPI/users/#account
-        - `OverviewUserInfo()` method
-
-        :return: dict with raw data from server that contains accounts info. Example of dict:
-                 `{"accounts": [{"id": "20000xxxxx", "type": "ACCOUNT_TYPE_TINKOFF", "name": "TKSBrokerAPI account",
-                   "status": "ACCOUNT_STATUS_OPEN", "openedDate": "2018-05-23T00:00:00Z",
-                   "closedDate": "1970-01-01T00:00:00Z", "accessLevel": "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS"}, ...]}`.
-                 If `closedDate="1970-01-01T00:00:00Z"` it means that account is active now.
-        """
-        if self.moreDebug:
-            uLogger.debug("Requesting brokerage accounts of current user detected by its token. Please wait...")
-
-        self.body = json.dumps({})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetAccounts"
-        rawAccounts = self.SendAPIRequest(portfolioURL, reqType="POST")
-
-        if self.moreDebug:
-            uLogger.debug("Records about accounts successfully received")
-
-        return rawAccounts
-
-    def RequestUserInfo(self) -> dict:
-        """
-        Method for requesting common user information.
-
-        See also:
-        - REST API: https://tinkoff.github.io/investAPI/swagger-ui/#/UsersService/UsersService_GetInfo
-        - What does user info fields mean: https://tinkoff.github.io/investAPI/users/#getinforequest
-        - What does `qualified_for_work_with` field mean: https://tinkoff.github.io/investAPI/faq_users/#qualified_for_work_with
-        - `OverviewUserInfo()` method
-
-        :return: dict with raw data from server that contains user's information. Example of dict:
-                 `{"premStatus": true, "qualStatus": false, "qualifiedForWorkWith": ["bond", "foreign_shares", "leverage",
-                   "russian_shares", "structured_income_bonds"], "tariff": "premium"}`.
-        """
-        if self.moreDebug:
-            uLogger.debug("Requesting common user information. Please wait...")
-
-        self.body = json.dumps({})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetInfo"
-        rawUserInfo = self.SendAPIRequest(portfolioURL, reqType="POST")
-
-        if self.moreDebug:
-            uLogger.debug("Records about current user successfully received")
-
-        return rawUserInfo
-
-    def RequestMarginStatus(self, accountId: str = None) -> dict:
-        """
-        Method for requesting margin calculation for defined account ID.
-
-        See also:
-        - REST API: https://tinkoff.github.io/investAPI/swagger-ui/#/UsersService/UsersService_GetMarginAttributes
-        - What does margin fields mean: https://tinkoff.github.io/investAPI/users/#getmarginattributesresponse
-        - `OverviewUserInfo()` method
-
-        :param accountId: string with numeric account ID. If `None`, then used class field `accountId`.
-        :return: dict with raw data from server that contains margin calculation. If margin is disabled then returns empty dict.
-                 Example of responses:
-                 status code 400: `{"code": 3, "message": "account margin status is disabled", "description": "30051" }`, returns: `{}`.
-                 status code 200: `{"liquidPortfolio": {"currency": "rub", "units": "7175", "nano": 560000000},
-                                    "startingMargin": {"currency": "rub", "units": "6311", "nano": 840000000},
-                                    "minimalMargin": {"currency": "rub", "units": "3155", "nano": 920000000},
-                                    "fundsSufficiencyLevel": {"units": "1", "nano": 280000000},
-                                    "amountOfMissingFunds": {"currency": "rub", "units": "-863", "nano": -720000000}}`.
-        """
-        if accountId is None or not accountId:
-            if self.accountId is None or not self.accountId:
-                uLogger.error("‚ùå Variable `accountId` must be defined to use this method!")
-                raise Exception("Account ID required")
-
-            else:
-                accountId = self.accountId  # use `self.accountId` (main ID) by default
-
-        if self.moreDebug:
-            uLogger.debug("Requesting margin calculation. Please wait...")
-
-        self.body = json.dumps({"accountId": accountId})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetMarginAttributes"
-        rawMargin = self.SendAPIRequest(portfolioURL, reqType="POST")
-
-        if rawMargin.get("code") == 3 and "30051" in (str(rawMargin.get("description")), str(rawMargin.get("message"))):
-            uLogger.debug("üö´ Margin status is disabled")
-            rawMargin = {}
-
-        else:
-            if self.moreDebug:
-                uLogger.debug("Records with margin calculation successfully received")
-
-        return rawMargin
-
-    def RequestTariffLimits(self) -> dict:
-        """
-        Method for requesting limits of current tariff (connections, API methods etc.) of current user detected by `token`.
-
-        See also:
-        - REST API: https://tinkoff.github.io/investAPI/swagger-ui/#/UsersService/UsersService_GetUserTariff
-        - What does fields in tariff mean: https://tinkoff.github.io/investAPI/users/#getusertariffrequest
-        - Unary limit: https://tinkoff.github.io/investAPI/users/#unarylimit
-        - Stream limit: https://tinkoff.github.io/investAPI/users/#streamlimit
-        - `OverviewUserInfo()` method
-
-        :return: dict with raw data from server that contains limits of current tariff. Example of dict:
-                 `{"unaryLimits": [{"limitPerMinute": 0, "methods": ["methods", "methods"]}, ...],
-                   "streamLimits": [{"streams": ["streams", "streams"], "limit": 6}, ...]}`.
-        """
-        if self.moreDebug:
-            uLogger.debug("Requesting limits of current tariff. Please wait...")
-
-        self.body = json.dumps({})
-        portfolioURL = self.server + r"/tinkoff.public.invest.api.contract.v1.UsersService/GetUserTariff"
-        rawTariffLimits = self.SendAPIRequest(portfolioURL, reqType="POST")
-
-        if self.moreDebug:
-            uLogger.debug("Records with limits of current tariff successfully received")
-
-        return rawTariffLimits
-
-    def RequestBondCoupons(self, iJSON: dict) -> dict:
-        """
-        Requesting bond payment calendar from official placement date to maturity date. If these dates are unknown
-        then requesting dates `"from": "1970-01-01T00:00:00.000Z"` and `"to": "2099-12-31T23:59:59.000Z"`.
-        All dates are in UTC timezone.
-
-        REST API: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService/InstrumentsService_GetBondCoupons
-        Documentation:
-        - request: https://tinkoff.github.io/investAPI/instruments/#getbondcouponsrequest
-        - response: https://tinkoff.github.io/investAPI/instruments/#coupon
-
-        See also: `ExtendBondsData()`.
-
-        :param iJSON: raw json data of a bond from broker server, example `iJSON = self.iList["Bonds"][self._ticker]`
-                      If raw iJSON is not data of bond then server returns an error [400] with message:
-                      `{"code": 3, "message": "instrument type is not bond", "description": "30048"}`.
-        :return: dictionary with bond payment calendar. Response example
-                 `{"events": [{"figi": "TCS00A101YV8", "couponDate": "2023-07-26T00:00:00Z", "couponNumber": "12",
-                   "fixDate": "2023-07-25T00:00:00Z", "payOneBond": {"currency": "rub", "units": "7", "nano": 170000000},
-                   "couponType": "COUPON_TYPE_CONSTANT", "couponStartDate": "2023-04-26T00:00:00Z",
-                   "couponEndDate": "2023-07-26T00:00:00Z", "couponPeriod": 91}, {...}, ...]}`
-        """
-        if iJSON["figi"] is None or not iJSON["figi"]:
-            uLogger.error("‚ùå Field `figi` in `iJSON` must be defined to use this method!")
-            raise Exception("FIGI required")
-
-        startDate = iJSON["placementDate"] if "placementDate" in iJSON.keys() else "1970-01-01T00:00:00.000Z"
-        endDate = iJSON["maturityDate"] if "maturityDate" in iJSON.keys() else "2099-12-31T23:59:59.000Z"
-
-        if self.moreDebug:
-            uLogger.debug("Requesting bond payment calendar, {}FIGI: [{}], from: [{}], to: [{}]. Please wait...".format(
-                "ticker: [{}], ".format(iJSON["ticker"]) if "ticker" in iJSON.keys() else "", self._figi, startDate, endDate,
-            ))
-
-        self.body = json.dumps({"instrumentId": iJSON["figi"], "from": startDate, "to": endDate})
-        calendarURL = self.server + r"/tinkoff.public.invest.api.contract.v1.InstrumentsService/GetBondCoupons"
-        calendar = self.SendAPIRequest(calendarURL, reqType="POST")
-
-        if calendar == {"code": 3, "message": "instrument type is not bond", "description": "30048"}:
-            uLogger.warning("‚ö†Ô∏è Instrument type is not `bond`.")
-
-        else:
-            if self.moreDebug:
-                uLogger.debug("Records about bond payment calendar successfully received")
-
-        return calendar
-
-    def _CollectBond(
-        self, instrument: dict, *, settlement: CalendarDate | None = None,
-        legacy_estimates: bool = False, assume_entitled: bool = False,
-    ) -> dict:
-        """Attach quotes and coupons to exactly the listing whose terms the caller displays."""
-
-        CheckBondSource(instrument)
-        self._figi = instrument["figi"]
-        as_of = settlement or datetime.now(tzutc()).date()
-
-        return EnrichBond(
-            instrument, self._ReadOrderBook(), self.RequestBondCoupons(iJSON=instrument),
-            settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
-        )
-
-    # noinspection PyTypeChecker
-    def ExtendBondsData(
-        self, instruments: list[str] | str, xlsx: bool = False, *, settlement: CalendarDate | None = None,
-        legacy_estimates: bool = False, assume_entitled: bool = False,
-    ) -> pd.DataFrame:
-        """
-        Read one order book and coupon calendar per unique bond. Return one row per listing.
-
-        :param instruments: One ticker or FIGI, or a list of identifiers.
-        :param xlsx: Write the same columns to the configured workbook. Decimal metrics use
-            numeric cells at 15 significant digits. The returned table keeps full precision.
-        :param settlement: Valuation date for the supplied marks and accruals. The default uses
-            the UTC observation date. Changing this date does not retrieve historical prices.
-        :param legacy_estimates: Add deprecated coupon-only ratios, never effective yields.
-        :param assume_entitled: Assume entitlement only where the coupon record date is absent.
-        :return: Prices per security in nominalCurrency, yields in percentage points, dates
-            and per-metric status and reason. Missing cash flows cannot imply zero coupons.
-            Client tests and client-specific margin terms require a scoped snapshot.
-        """
-
-        if not instruments:
-            raise ValueError("Ticker or FIGI required")
-
-        if settlement is not None and type(settlement) is not CalendarDate:
-            raise TypeError("settlement must be a calendar date")
-
-        if type(legacy_estimates) is not bool or type(assume_entitled) is not bool:
-            raise TypeError("bond valuation switches require explicit booleans")
-
-        if legacy_estimates:
-            warn(
-                "couponsYield and currentYield are deprecated coupon-only estimates. "
-                "Use yield_to_maturity_pct for annual effective yield.",
-                DeprecationWarning, stacklevel=2,
-            )
-
-        observed = datetime.now(tzutc())
-        as_of = settlement or observed.date()
-        rows = []
-
-        for figi in self.GetUniqueFIGIs([instruments] if isinstance(instruments, str) else instruments):
-            self._figi = figi
-            instrument = self.SearchByFIGI(requestPrice=False)
-
-            if not instrument or instrument.get("type") != "Bonds":
-                continue
-
-            if instrument.get("figi") != figi:
-                raise ValueError("bond lookup returned a different listing")
-
-            row = self._CollectBond(
-                instrument, settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
-            )
-            row["actualDateTime"] = observed.strftime(TKS_DATE_TIME_FORMAT)
-            row["settlement_basis"] = "explicit" if settlement else "observation_date_utc"
-            rows.append(row)
-
-        # Keep Decimal and missing integer observations intact in heterogeneous batches.
-        bonds = pd.DataFrame(rows, dtype=object, index=[row["ticker"] for row in rows])
-
-        # Saving bonds from Pandas DataFrame to XLSX sheet:
-        if xlsx and self.bondsXLSXFile:
-            with pd.ExcelWriter(
-                    path=self.bondsXLSXFile,
-                    date_format=TKS_DATE_FORMAT,
-                    datetime_format=TKS_DATE_TIME_FORMAT,
-                    mode="w",
-            ) as writer:
-                # pandas 2 and 3 disagree on whether a Decimal is a string or a number in Excel.
-                exported = pd.DataFrame(
-                    {name: [_BondExcelValue(name, value) for value in series] for name, series in bonds.items()},
-                    index=bonds.index, dtype=object,
-                )
-
-                exported.to_excel(
-                    writer,
-                    sheet_name="Extended bonds data",
-                    index=True,
-                    freeze_panes=(1, 1),
-                )  # saving as XLSX-file with freeze first row and column as headers
-
-            uLogger.info(f"üìÑ XLSX file with extended bond data saved for further use by data scientists or market analysts: [{os.path.abspath(self.bondsXLSXFile)}]")
-
-        return bonds
-
-    def CreateBondsCalendar(self, extBonds: pd.DataFrame, xlsx: bool = False) -> pd.DataFrame:
-        """
-        Creates bond payments calendar as Pandas DataFrame, and also save it to the XLSX-file, `calendar.xlsx` by default.
-
-        WARNING! This is too long operation if a lot of bonds requested from broker server.
-
-        See also: `ShowBondsCalendar()`, `ExtendBondsData()`.
-
-        :param extBonds: Pandas DataFrame object returns by `ExtendBondsData()` method and contains
-                        extended information about bonds: main info, current prices, bond payment calendar,
-                        coupon data and effective yields where supported.
-                        If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param xlsx: if True then also exports Pandas DataFrame to file `calendarFile` + `".xlsx"`, `calendar.xlsx` by default,
-                     for further used by data scientists or stock analytics.
-        :return: Pandas DataFrame with only bond payments calendar data. Fields mean: https://tinkoff.github.io/investAPI/instruments/#coupon
-        """
-        if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
-            extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=False)
-
-        if self.moreDebug:
-            uLogger.debug("Generating bond payments calendar data. Please wait...")
-
-        colNames = ["Due (date only)", "Payment date", "FIGI", "Ticker", "Name", "No.", "Value", "Currency", "Coupon type", "Period", "End registry date", "Coupon start date", "Coupon end date"]
-        colID = ["paid", "couponDate", "figi", "ticker", "name", "couponNumber", "payOneBond", "payCurrency", "couponType", "couponPeriod", "fixDate", "couponStartDate", "couponEndDate"]
-        # Historical column "paid" is a date flag only. No execution evidence is available here.
-        calendar = None
-        observed = datetime.now(tzutc())
-
-        for bond in extBonds.iterrows():
-            for item in bond[1]["calendar"]:
-                cData = {
-                    "paid": observed >= datetime.strptime(item["couponDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()),
-                    "couponDate": item["couponDate"],
-                    "figi": bond[1]["figi"],
-                    "ticker": bond[1]["ticker"],
-                    "name": bond[1]["name"],
-                    "couponNumber": item["couponNumber"],
-                    "payOneBond": item["payOneBond"],
-                    "payCurrency": item["payCurrency"],
-                    "couponType": item["couponType"],
-                    "couponPeriod": item["couponPeriod"],
-                    "fixDate": item["fixDate"],
-                    "couponStartDate": item["couponStartDate"],
-                    "couponEndDate": item["couponEndDate"],
-                }
-
-                if calendar is None:
-                    calendar = pd.DataFrame(data=pd.DataFrame.from_records(data=[cData], columns=colID))
-
-                else:
-                    calendar = pd.concat([calendar, pd.DataFrame.from_records(data=[cData], columns=colID)], axis=0, ignore_index=True)
-
-        if calendar is not None:
-            calendar = calendar.sort_values(by=["couponDate"], axis=0, ascending=True)  # sort all payments for all bonds by payment date
-
-            # Saving calendar from Pandas DataFrame to XLSX sheet:
-            if xlsx:
-                xlsxCalendarFile = self.calendarFile.replace(".md", ".xlsx") if self.calendarFile.endswith(".md") else self.calendarFile + ".xlsx"
-
-                with pd.ExcelWriter(
-                        path=xlsxCalendarFile,
-                        date_format=TKS_DATE_FORMAT,
-                        datetime_format=TKS_DATE_TIME_FORMAT,
-                        mode="w",
-                ) as writer:
-                    humanReadable = calendar.copy(deep=True)
-                    humanReadable["couponDate"] = humanReadable["couponDate"].apply(lambda x: x.split("T")[0])
-                    humanReadable["fixDate"] = humanReadable["fixDate"].apply(lambda x: x.split("T")[0])
-                    humanReadable["couponStartDate"] = humanReadable["couponStartDate"].apply(lambda x: x.split("T")[0])
-                    humanReadable["couponEndDate"] = humanReadable["couponEndDate"].apply(lambda x: x.split("T")[0])
-                    humanReadable.columns = colNames  # human-readable column names
-
-                    humanReadable.to_excel(
-                        writer,
-                        sheet_name="Bond payments calendar",
-                        index=False,
-                        freeze_panes=(1, 2),
-                    )  # saving as XLSX-file with freeze first row and column as headers
-
-                    del humanReadable  # release df in memory
-
-                uLogger.info(f"üìÑ XLSX file with bond payment calendar saved for further use by data scientists or market analysts: [{os.path.abspath(xlsxCalendarFile)}]")
-
-        return calendar
-
-    def ShowBondsCalendar(self, extBonds: pd.DataFrame, show: bool = True, onlyFiles=False) -> str:
-        """
-        Show bond payments calendar as a table. One row in input `bonds` dataframe contains one bond.
-        Also, creates Markdown file with calendar data, `calendar.md` by default.
-
-        See also: `ShowInstrumentInfo()`, `RequestBondCoupons()`, `CreateBondsCalendar()` and `ExtendBondsData()`.
-
-        :param extBonds: Pandas DataFrame object returns by `ExtendBondsData()` method and contains
-                        extended information about bonds: main info, current prices, bond payment calendar,
-                        coupon data and effective yields where supported.
-                        If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param show: if `True` then also printing bonds payment calendar to the console,
-                     otherwise save to file `calendarFile` only. `False` by default.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: multilines text in Markdown format with bonds payment calendar as a table.
-        """
-        if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
-            extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=show or onlyFiles)
-
-        infoText = "# üìÖ Bond payments calendar\n\n"
-
-        calendar = self.CreateBondsCalendar(extBonds, xlsx=onlyFiles)  # generate Pandas DataFrame with full calendar data
-
-        if not (calendar is None or calendar.empty):
-            splitLine = "|       |                 |              |              |     |               |           |        |                   |\n"
-
-            info = [
-                "* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "Due marks a scheduled date that has arrived. Payment is unverified.\n\n",
-                "| Due   | Payment date    | FIGI         | Ticker       | No. | Value         | Type      | Period | End registry date |\n",
-                "|-------|-----------------|--------------|--------------|-----|---------------|-----------|--------|-------------------|\n",
-            ]
-
-            newMonth = False
-            notOneBond = calendar["figi"].nunique() > 1
-            for i, bond in enumerate(calendar.iterrows()):
-                if newMonth and notOneBond:
-                    info.append(splitLine)
-
-                info.append(
-                    "| {:<5} | {:<15} | {:<12} | {:<12} | {:<3} | {:<13} | {:<9} | {:<6} | {:<17} |\n".format(
-                        "  ‚àö" if bond[1]["paid"] else "  ‚Äî",
-                        bond[1]["couponDate"].split("T")[0],
-                        bond[1]["figi"],
-                        bond[1]["ticker"],
-                        bond[1]["couponNumber"],
-                        "{} {}".format(
-                            format(bond[1]["payOneBond"], ".6f").rstrip("0").rstrip(".") if pd.notna(bond[1]["payOneBond"]) else "N/A",
-                            bond[1]["payCurrency"],
-                        ),
-                        bond[1]["couponType"],
-                        bond[1]["couponPeriod"],
-                        bond[1]["fixDate"].split("T")[0],
-                    )
-                )
-
-                if i < len(calendar.values) - 1:
-                    curDate = datetime.strptime(bond[1]["couponDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc())
-                    nextDate = datetime.strptime(calendar["couponDate"].values[i + 1], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc())
-                    newMonth = False if curDate.month == nextDate.month else True
-
-                else:
-                    newMonth = False
-
-            infoText += "".join(info)
-
-            if show and not onlyFiles:
-                uLogger.info("{}".format(infoText))
-
-            if self.calendarFile is not None and (show or onlyFiles):
-                with open(self.calendarFile, "w", encoding="UTF-8") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(f"üìÑ Bond payment calendar saved to file: [{os.path.abspath(self.calendarFile)}]")
-
-                if self.useHTMLReports:
-                    htmlFilePath = self.calendarFile.replace(".md", ".html") if self.calendarFile.endswith(".md") else self.calendarFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Bond payments calendar", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê The bond payment calendar was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        else:
-            infoText += "No data\n"
-
-        return infoText
-
-    def OverviewAccounts(self, show: bool = False, onlyFiles=False) -> dict:
-        """
-        Method for parsing and show simple table with all available user accounts.
-
-        See also: `RequestAccounts()` and `OverviewUserInfo()` methods.
-
-        :param show: if `False` then only dictionary with accounts data returns, if `True` then also print it to log.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: dict with parsed accounts data received from `RequestAccounts()` method. Example of dict:
-                 `view = {"rawAccounts": {rawAccounts from RequestAccounts() method...},
-                          "stat": {"accountId string": {"type": "Tinkoff brokerage account", "name": "Test - 1",
-                                                        "status": "Opened and active account", "opened": "2018-05-23 00:00:00",
-                                                        "closed": "‚Äî", "access": "Full access" }, ...}}`
-        """
-        rawAccounts = self.RequestAccounts()  # Raw responses with accounts
-
-        if not isinstance(rawAccounts.get("accounts"), list):
-            raise _ReportError("GetAccounts", rawAccounts)
-
-        # This is an array of dict with user accounts, its `accountId`s and some parsed data:
-        accounts = {
-            item["id"]: {
-                "type": TKS_ACCOUNT_TYPES.get(item["type"], item["type"]),
-                "name": item["name"],
-                "status": TKS_ACCOUNT_STATUSES.get(item["status"], item["status"]),
-                "opened": isoparse(item["openedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                "closed": isoparse(item["closedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if item.get("closedDate") and item["closedDate"] != "1970-01-01T00:00:00Z" else "‚Äî",
-                "access": TKS_ACCESS_LEVELS.get(item["accessLevel"], item["accessLevel"]),
-            } for item in rawAccounts["accounts"]
-        }
-
-        # Raw and parsed data with some fields replaced in "stat" section:
-        view = {
-            "rawAccounts": rawAccounts,
-            "stat": accounts,
-        }
-
-        # --- Prepare simple text table with only accounts data in human-readable format:
-        if show or onlyFiles:
-            info = [
-                "# User accounts\n\n",
-                "* **Actual date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "| Account ID   | Type                      | Status                    | Name                           |\n",
-                "|--------------|---------------------------|---------------------------|--------------------------------|\n",
-            ]
-
-            for account in view["stat"].keys():
-                info.extend([
-                    "| {:<12} | {:<25} | {:<25} | {:<30} |\n".format(
-                        account,
-                        view["stat"][account]["type"],
-                        view["stat"][account]["status"],
-                        view["stat"][account]["name"],
-                    )
-                ])
-
-            infoText = "".join(info)
-
-            if show and not onlyFiles:
-                uLogger.info(infoText)
-
-            if self.userAccountsFile and (show or onlyFiles):
-                with open(self.userAccountsFile, "w", encoding="UTF-8") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(f"üìÑ User accounts information saved to file: [{os.path.abspath(self.userAccountsFile)}]")
-
-                if self.useHTMLReports:
-                    htmlFilePath = self.userAccountsFile.replace(".md", ".html") if self.userAccountsFile.endswith(".md") else self.userAccountsFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="User accounts", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê User accounts report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return view
-
-    # noinspection PyTypeChecker
-    def OverviewUserInfo(self, show: bool = False, onlyFiles=False) -> dict:
-        """
-        Method for parsing and show all available user's data (`accountId`s, common user information, margin status and tariff connections limit).
-
-        In each margin record, `diff` is the broker's `amountOfMissingFunds`. The historical `missing` key
-        holds the selected account's total cash in that currency, including reserved funds. It remains
-        `None` for other accounts or when the balance is unavailable.
-
-        See also: `OverviewAccounts()`, `RequestAccounts()`, `RequestUserInfo()`, `RequestMarginStatus()` and `RequestTariffLimits()` methods.
-
-        :param show: if `False` then only dictionary returns, if `True` then also print user's data to log.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
-        :return: dict with raw parsed data from server and some calculated statistics about it.
-        """
-
-        overview = self.Overview(show=False)
-        rawUserInfo = self.RequestUserInfo()  # Raw response with common user info
-        overviewAccount = self.OverviewAccounts(show=False)  # Raw and parsed accounts data
-        rawAccounts = overviewAccount["rawAccounts"]  # Raw response with user accounts data
-        accounts = overviewAccount["stat"]  # Dict with only statistics about user accounts
-        rawMargins = {account: self.RequestMarginStatus(accountId=account) for account in accounts.keys()}  # Raw response with margin calculation for every account ID
-        rawTariffLimits = self.RequestTariffLimits()  # Raw response with limits of current tariff
-
-        for method, response in (("GetInfo", rawUserInfo), ("GetUserTariff", rawTariffLimits)):
-            if "code" in response:
-                raise _ReportError(method, response)
-
-        userInfo = {
-            "premium": {True: "Yes", False: "No"}.get(rawUserInfo.get("premStatus"), "n/a"),
-            "qualified": {True: "Yes", False: "No"}.get(rawUserInfo.get("qualStatus"), "n/a"),
-            "allowed": [TKS_QUALIFIED_TYPES.get(item, item) for item in rawUserInfo.get("qualifiedForWorkWith", [])],
-            "tariff": rawUserInfo.get("tariff") or "n/a",
-        }
-
-        margins = {}
-        for accountId, margin in rawMargins.items():
-            if "code" in margin:
-                raise _ReportError("GetMarginAttributes", margin)
-
-            if margin:
-                currency = margin.get("liquidPortfolio", {}).get("currency")
-                # The portfolio snapshot belongs only to the selected account.
-                funds = overview["stat"]["funds"].get(currency, {}) if accountId == self.accountId else {}
-                margins[accountId] = {
-                    "currency": currency,
-                    "liquid": _OptionalQuotation(margin, "liquidPortfolio"),
-                    "start": _OptionalQuotation(margin, "startingMargin"),
-                    "min": _OptionalQuotation(margin, "minimalMargin"),
-                    "diff": _OptionalQuotation(margin, "amountOfMissingFunds"),
-                    "level": _OptionalQuotation(margin, "fundsSufficiencyLevel"),
-                    "missing": funds.get("total"),
-                }
-
-            else:
-                margins[accountId] = {}  # Margin trading is disabled for this account.
-
-        unary = {}
-        for item in rawTariffLimits.get("unaryLimits", []):
-            unary.setdefault(item["limitPerMinute"], []).extend(item.get("methods", []))
-
-        stream = {}
-        for item in rawTariffLimits.get("streamLimits", []):
-            stream.setdefault(item["limit"], []).extend(item.get("streams", []))
-
-        # This is dict with parsed limits of current tariff (connections, API methods etc.):
-        limits = {
-            "unary": unary,
-            "stream": stream,
-        }
-
-        # Raw and parsed data as an output result:
-        view = {
-            "rawUserInfo": rawUserInfo,
-            "rawAccounts": rawAccounts,
-            "rawMargins": rawMargins,
-            "rawTariffLimits": rawTariffLimits,
-            "stat": {
-                "overview": overview,
-                "userInfo": userInfo,
-                "accounts": accounts,
-                "margins": margins,
-                "limits": limits,
-            },
-        }
-
-        # --- Prepare text table with user information in human-readable format:
-        if show or onlyFiles:
-            info = [
-                "# Full user information\n\n",
-                "* **Actual date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "## Common information\n\n",
-                "* **Qualified user:** {}\n".format(view["stat"]["userInfo"]["qualified"]),
-                "* **Tariff name:** {}\n".format(view["stat"]["userInfo"]["tariff"]),
-                "* **Premium user:** {}\n".format(view["stat"]["userInfo"]["premium"]),
-                "* **Allowed to work with instruments:**\n{}\n".format("".join(["  - {}\n".format(item) for item in view["stat"]["userInfo"]["allowed"]])),
-                "\n## User accounts\n\n",
-            ]
-
-            for account in view["stat"]["accounts"].keys():
-                info.extend([
-                    "### ID: [{}]\n\n".format(account),
-                    "| Parameters           | Values                                                       |\n",
-                    "|----------------------|--------------------------------------------------------------|\n",
-                    "| Account type:        | {:<60} |\n".format(view["stat"]["accounts"][account]["type"]),
-                    "| Account name:        | {:<60} |\n".format(view["stat"]["accounts"][account]["name"]),
-                    "| Account status:      | {:<60} |\n".format(view["stat"]["accounts"][account]["status"]),
-                    "| Access level:        | {:<60} |\n".format(view["stat"]["accounts"][account]["access"]),
-                    "| Date opened:         | {:<60} |\n".format(view["stat"]["accounts"][account]["opened"]),
-                    "| Date closed:         | {:<60} |\n".format(view["stat"]["accounts"][account]["closed"]),
-                ])
-
-                if margins[account]:
-                    margin = margins[account]
-                    info.append("| Margin status:       | Enabled                                                      |\n")
-                    for label, key in (
-                        ("Liquid portfolio", "liquid"), ("Margin starting", "start"),
-                        ("Margin minimum", "min"), ("Margin difference", "diff"),
-                        ("Sufficiency level", "level"), ("Total cash balance", "missing"),
-                    ):
-                        value = margin[key]
-                        if value is None:
-                            formatted = "n/a"
-                        elif key == "level":
-                            formatted = f"{value:.2f} ({value * 100:.2f}%)"
-                        else:
-                            amount = f"{value:.2f}" if key == "missing" else str(value)
-                            formatted = f"{amount} {margin['currency'] or 'n/a'}"
-                        info.append(f"| - {label + ':':<18} | {formatted:<60} |\n")
-                    info.append("\n")
-
-                else:
-                    info.append("| Margin status:       | Disabled                                                     |\n\n")
-
-            info.extend([
-                "\n## Current user tariff limits\n",
-                "\n### See also\n",
-                "* Tinkoff limit policy: https://tinkoff.github.io/investAPI/limits/\n",
-                "* Tinkoff Invest API: https://tinkoff.github.io/investAPI/\n",
-                "  - More about REST API requests: https://tinkoff.github.io/investAPI/swagger-ui/\n",
-                "  - More about gRPC requests for stream connections: https://tinkoff.github.io/investAPI/grpc/\n",
-                "\n### Unary limits\n",
-            ])
-
-            if unary:
-                for key, values in sorted(unary.items()):
-                    info.append("\n* Max requests per minute: {}\n".format(key))
-
-                    for value in values:
-                        info.append("  - {}\n".format(value))
-
-            else:
-                info.append("\nNot available\n")
-
-            info.append("\n### Stream limits\n")
-
-            if stream:
-                for key, values in sorted(stream.items()):
-                    info.append("\n* Max stream connections: {}\n".format(key))
-
-                    for value in values:
-                        info.append("  - {}\n".format(value))
-
-            else:
-                info.append("\nNot available\n")
-
-            infoText = "".join(info)
-
-            if show and not onlyFiles:
-                uLogger.info(infoText)
-
-            if self.userInfoFile and (show or onlyFiles):
-                with open(self.userInfoFile, "w", encoding="UTF-8") as fH:
-                    fH.write(infoText)
-
-                uLogger.info(f"üìÑ User data saved to file: [{os.path.abspath(self.userInfoFile)}]")
-
-                if self.useHTMLReports:
-                    htmlFilePath = self.userInfoFile.replace(".md", ".html") if self.userInfoFile.endswith(".md") else self.userInfoFile + ".html"
-                    with open(htmlFilePath, "w", encoding="UTF-8") as fH:
-                        fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="User info", commonCSS=COMMON_CSS, markdown=infoText))
-
-                    uLogger.info(f"üåê User data report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
-
-        return view
-
-
-class InvalidDateRange(ValueError):
-    """The requested UTC interval cannot form a valid broker query."""
-
-
-class IncompleteQuery(RuntimeError):
-    """An incomplete result cannot be represented as a successful empty collection."""
-
-
-def _QueryDates(start: str | None, end: str | None) -> tuple[str, str]:
-    """Normalize documented aliases while rejecting ignored or reversed boundaries."""
-
-    explicit = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
-
-    if end is not None and not all(isinstance(value, str) and re.fullmatch(explicit, value) for value in (start, end)):
-        raise InvalidDateRange("an explicit end requires two YYYY-MM-DD dates")
-
-    if start is not None and not (
-        isinstance(start, str)
-        and (re.fullmatch(explicit, start) or re.fullmatch(r"-[1-9][0-9]*", start)
-             or start.lower() in ("today", "yesterday", "week", "month", "year"))
-    ):
-        raise InvalidDateRange("invalid UTC start date")
-
-    first, last = GetDatesAsString(start, end, userFormat=TKS_DATE_FORMAT, outputFormat=TKS_DATE_TIME_FORMAT)
-
-    if len(first) != 20 or len(last) != 20 or first >= last:
-        raise InvalidDateRange("dates must exist and the start must not follow the end")
-
-    return first, last
-
-
-def _HistoryDates(start: str | None, end: str | None, interval: str) -> tuple[str, str]:
-    """Reject unsupported intervals and out-of-bounds dates before starting any worker."""
-
-    if not isinstance(interval, str) or interval not in TKS_CANDLE_INTERVALS or interval == "Undefined":
-        raise InvalidDateRange("unsupported candle interval")
-
-    first, last = _QueryDates(start, end)
-
-    if first < "1970-01-01" or (interval != "day" and last.startswith("9999-12-31")):
-        raise InvalidDateRange("history boundaries are outside the supported UTC range")
-
-    return first, last
-
-
-def _QueryRows(payload: dict | None, key: str) -> list[dict]:
-    """Only an explicit list of records, including an empty one, is a complete result."""
-
-    if not isinstance(payload, dict) or "code" in payload or not isinstance(payload.get(key), list):
-        raise IncompleteQuery(f"expected a successful broker response with a {key} list")
-
-    if not all(isinstance(row, dict) for row in payload[key]):
-        raise IncompleteQuery(f"invalid record in {key}")
-
-    if key == "candles":
-        for row in payload[key]:
-            if not row.get("time") or "volume" not in row:
-                raise IncompleteQuery("candle timestamp or volume is missing")
-
-            for column in ("open", "high", "low", "close"):
-                if not isinstance(row.get(column), dict) or not {"units", "nano"}.issubset(row[column]):
-                    raise IncompleteQuery("candle quotation is missing")
-
-    return payload[key]
-
-
-def _HistoryAutoUpdaterWrapper(task: dict) -> None:
-    """
-    Internal wrapper used in `HistoryAutoUpdater()` for parallel history loading of a single ticker.
-
-    :param task: Dictionary with keys:
-                 - 'ticker': ticker symbol.
-                 - 'kwargs': arguments passed to `TinkoffBrokerServer` class and `History()` method.
-    """
-    try:
-        ticker = task["ticker"]
-        kwargs = task["kwargs"]
-        token = kwargs.pop("token", "")
-        accountId = kwargs.pop("accountId", None)
-        useCache = kwargs.pop("useCache", True)
-        sandbox = kwargs.pop("sandbox", False)
-        outputDir = kwargs.pop("outputDir", None) or "./history"
-        filename = f"{ticker}_{kwargs['interval']}.csv"
-
-        # Init class for updating history with Tinkoff Broker:
-        historyUpdater = TinkoffBrokerServer(token, accountId, useCache, sandbox=sandbox)
-
-        historyUpdater.ticker = ticker
-        historyUpdater.historyFile = str(Path(outputDir) / filename)
-        historyUpdater.History(**kwargs)
-
-    except Exception as e:
-        uLogger.debug(tb.format_exc())
-        uLogger.error(f"‚ùå Error in history updater thread for [{task.get('ticker')}]: {e}")
-
-
-def HistoryAutoUpdater(
-        tickersList: Union[list, str],
-        dateStart: str = "-3",
-        outputDir: str = None,
-        crontabExpr: str = "*/5 10-23 * * 1-5",
-        waitAfterIteration: int = 60,
-        waitNext: int = 1,
-        **kwargs
-) -> None:
-    """
-    Periodically updates history for a list of tickers using cron expression and multithreading.
-    This method blocks execution in an infinite loop. Can be used for --auto-update mode.
-
-    Required fields for history update must be passed via **kwargs and will be forwarded to self.History().
-
-    Example:
-        HistoryAutoUpdater(
-            tickersList=["GAZP", "SBER"],
-            crontabExpr="*/2 10-18,19-23 * * 0-6",
-            timeToSleep=300,
-            interval="hour",
-            onlyMissing=True,
-            show=True,
-            csvSep=","
-        )
-
-    :param tickersList: List of ticker symbols to update.
-    :param dateStart: This is `start` parameter from `TinkoffBrokerServer.History()` method. Default is `-3`.
-                      See also `TradeRoutines.GetDatesAsString()` method.
-    :param outputDir: Output directory where history files are stored. Default is `None` mean current workdir.
-    :param crontabExpr: Cron-style schedule string (evaluated by pycron). Default is `*/5 10-23 * * 1-5`.
-                        See example at https://crontab.guru/#*/5_10-23_*_*_1-5
-    :param waitAfterIteration: Delay in seconds after each iteration completed, default is `60` seconds.
-    :param waitNext: Technical pause (in seconds) between two crontab checks, default is `1` second.
-    :param kwargs: All additional keyword arguments are passed to the `History()` method of the `TinkoffBrokerServer()` class, include token and accountId.
-    """
-    if isinstance(tickersList, str):
-        tickersList = [tickersList]
-
-    kwargs["start"] = dateStart if dateStart is not None else "-3"
-    kwargs.setdefault("interval", "hour")
-    _HistoryDates(kwargs["start"], kwargs.get("end"), kwargs["interval"])
-
-    if not tickersList or any(not isinstance(item, str) or not item.strip() for item in tickersList):
-        raise ValueError("history auto-update requires an instrument")
-
-    try:
-        kwargs["show"] = False  # Silent mode for the `History()` method
-
-        # Create a dir for history files or using the current directory:
-        outputDir = Path(outputDir) if outputDir else Path.cwd()
-        outputDir.mkdir(parents=True, exist_ok=True)
-        kwargs["outputDir"] = str(outputDir)  # A dir for history files
-
-        uLogger.info(f"üìä Auto-update history loop started... Tickers: [{len(tickersList)}], cron: [{crontabExpr}], dir: [{str(outputDir.resolve())}]")
-
-        iteration = 0
-        while True:
-            if pycron.is_now(crontabExpr):
-                iteration += 1
-
-                uLogger.debug(f"üïì Cron matched. Iteration [{iteration}]: starting history update for all tickers...")
-
-                paramsCollection = [{"ticker": ticker, "kwargs": kwargs.copy()} for ticker in tickersList]
-                with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(tickersList))) as executor:
-                    executor.map(_HistoryAutoUpdaterWrapper, paramsCollection)
-
-                uLogger.info(f"‚úÖ History update iteration [{iteration}] completed. Technical sleep for {waitAfterIteration} seconds...")
-
-                sleep(waitAfterIteration)  # Wait for the next working cycle
-
-                uLogger.info(f"‚è≥ Wait for the next iteration...")
-
-            else:
-                sleep(waitNext)  # Wait for the next crontab check
-
-    except KeyboardInterrupt:
-        uLogger.warning("‚ö†Ô∏è HistoryAutoUpdater stopped by user")
-
-    except BaseException as be:
-        uLogger.debug(tb.format_exc())
-        uLogger.error("‚ùå HistoryAutoUpdater error: {}".format(be))
-
-
-class Args:
-    """
-    If the `Main ()` function is imported as module, then this class used to convert arguments from **kwargs as object.
-    """
-    def __init__(self, **kwargs):
-        """Expose keyword arguments passed to Main as attributes."""
-
-        self.__dict__.update(kwargs)
-
-    def __getattr__(self, item):
-        """Return None for a command-line option omitted by the caller."""
-
-        return None
-
-
-class _OrderArguments(Action):
-    """Preserve the original argument list and reject repeated trading options."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        """Prevent a later, empty option from hiding an invalid explicit size."""
-
-        if getattr(namespace, self.dest, None) is not None:
-            parser.error("Repeated order option. Specify lots only once.")
-
-        setattr(namespace, self.dest, values)
-
-
-def _ValidateCommandPrice(value, field: str, *, allow_zero: bool = False, check_wire: bool = True) -> None:
-    """Validate decimal input and any wire representation that requires no instrument metadata."""
-
-    minimum = "non-negative" if allow_zero else "positive"
-    message = f"Invalid {field}. Supply a {minimum} finite decimal price."
-
-    try:
-        price = Decimal(value)
-
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError(message) from None
-
-    if not price.is_finite() or price < 0 or (not allow_zero and price == 0):
-        raise ValueError(message)
-
-    if check_wire and price != 0:
-        try:
-            EncodeQuotation(Quotation(price, "native"))
-
-        except (InvalidOperation, ValueError):
-            raise ValueError(f"Invalid {field}. Supply a price representable in signed 64-bit units and billionths.") from None
-
-
-def _CommandLots(args: Args | Namespace) -> int | None:
-    """Validate the opening command and return its lot count before broker initialization."""
-
-    commands = (
-        ("--trade", args.trade, 1, 5, 1),
-        ("--buy", args.buy, 0, 4, 0),
-        ("--sell", args.sell, 0, 4, 0),
-        ("--order", args.order, 4, 7, 2),
-        ("--buy-limit", args.buy_limit, 2, 2, 0),
-        ("--sell-limit", args.sell_limit, 2, 2, 0),
-        ("--buy-stop", args.buy_stop, 2, 5, 0),
-        ("--sell-stop", args.sell_stop, 2, 5, 0),
-    )
-    selected = [command for command in commands if command[1] is not None]
-
-    if not selected:
-        return None
-
-    closing = getattr(args, "close_trade", False) or any(
-        getattr(args, name, None) is not None for name in ("close_order", "close_orders", "close_trades", "close_all")
-    )
-
-    if len(selected) > 1 or closing:
-        raise ValueError("Conflicting order options. Specify a single order or position action.")
-
-    option, values, minimum, maximum, index = selected[0]
-
-    if not isinstance(values, (tuple, list)) or not minimum <= len(values) <= maximum:
-        count = str(minimum) if minimum == maximum else f"{minimum} to {maximum}"
-
-        raise ValueError(f"{option} requires {count} arguments. See --help for the argument order.")
-
-    if option in ("--trade", "--order") and values[0] not in ("Buy", "Sell"):
-        raise ValueError(f"Invalid {option} direction. Specify Buy or Sell.")
-
-    if option == "--order" and values[1] not in ("Limit", "Stop"):
-        raise ValueError("Invalid --order type. Specify Limit or Stop.")
-
-    if len(values) == index:
-        return 1
-
-    raw = values[index]
-
-    if type(raw) is str and re.fullmatch(r"[+]?[0-9]{1,19}", raw):
-        raw = int(raw)
-
-    lots = _RequireLots(raw, warn=False)
-    prices = values[index + 1:]
-
-    if option in ("--trade", "--buy", "--sell"):
-        for value, field in zip(prices, ("take-profit price", "stop-loss price")):
-            _ValidateCommandPrice(value, field, allow_zero=True)
-
-    else:
-        stop_order = option in ("--buy-stop", "--sell-stop") or (option == "--order" and values[1] == "Stop")
-        _ValidateCommandPrice(prices[0], "target price")
-
-        if len(prices) > 1:
-            # The generic limit command historically accepts an unused stop-limit price.
-            _ValidateCommandPrice(prices[1], "limit price", allow_zero=True, check_wire=stop_order)
-
-        if stop_order and len(prices) > 2 and prices[2] not in (None, "", "Limit", "SL", "TP"):
-            raise ValueError(f"Invalid {option} stop type. Specify Limit, SL or TP.")
-
-    return lots
-
-
-def ParseArgs() -> Namespace:
-    """Parse command line keys and report malformed selected search patterns as usage errors."""
-
-    parser = _SearchArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
-
-    parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
-    parser.usage = "\n/as module/ python TKSBrokerAPI.py [some options] [one command]\n/as CLI tool/ tksbrokerapi [some options] [one command]"
-
-    # --- options:
-
-    parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
-    parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox for all requests (requires a Sandbox token).")
-    parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://developer.tbank.ru/invest/intro/intro/token")
-    parser.add_argument("--account-id", type=str, default=None, help="Option: string with an user numeric account ID in Tinkoff Broker. It can be found in any broker's reports (see the contract number). Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.")
-
-    parser.add_argument("--ticker", "-t", type=str, help="Option: instrument's ticker, e.g. `IBM`, `YNDX`, `GOOGL` etc. Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR`.")
-    parser.add_argument("--figi", "-f", type=str, help="Option: instrument's FIGI, e.g. `BBG006L8G4H1` (for `YNDX`).")
-
-    parser.add_argument("--depth", type=int, default=1, help="Option: Depth of Market (DOM) can be >=1, 1 by default.")
-    parser.add_argument("--no-cancelled", "--no-canceled", action="store_true", default=False, help="Option: remove information about cancelled operations from the deals report by the `--deals` key. `False` by default.")
-
-    parser.add_argument("--output", type=str, default=None, help="Option: replace default paths to output files or dirs for some commands. If `None` then used default files or dirs.")
-    parser.add_argument("--html", "--HTML", action="store_true", default=False, help="Option: if key present then TKSBrokerAPI generate also HTML reports from Markdown. False by default.")
-
-    parser.add_argument("--interval", type=str, default="hour", help="Option: available values are `1min`, `5min`, `15min`, `hour` and `day`. Used only with `--history` key. This is time period of one candle. Default: `hour` for every history candles.")
-    parser.add_argument("--only-missing", action="store_true", default=False, help="Option: if history file define by `--output` key then add only last missing candles, do not request all history length. `False` by default.")
-    parser.add_argument("--csv-sep", type=str, default=",", help="Option: separator if csv-file is used, `,` by default.")
-    parser.add_argument("--crontab", type=str, default="*/5 10-23 * * 1-5", help="Option: crontab expression in pycron format. Default: every 5 min during 10:00‚Äì23:55 on weekdays.")
-    parser.add_argument("--date-start", "-ds", type=str, default="-3", help="Option: start date to load with `--history-auto-updater`, e.g. `2025-01-02` or `-1` (yesterday). Default: `-3`.")
-    parser.add_argument("--wait-after-iteration", "-wa",  type=int, default=60, help="Option: delay in seconds after each iteration completed, default: 60.")
-    parser.add_argument("--wait-next", "-wn", type=int, default=1, help="Option: pause in seconds between cron checks, default: 1.")
-
-    parser.add_argument("--debug-level", "--log-level", "--verbosity", "-v", type=int, default=20, help="Option: showing STDOUT messages of minimal debug level, e.g. 10 = DEBUG, 20 = INFO, 30 = WARNING, 40 = ERROR, 50 = CRITICAL. INFO (20) by default.")
-    parser.add_argument("--log-file", metavar="PATH", help="Write a rotating diagnostic log in addition to the console. Disabled by default.")
-    parser.add_argument("--more", "--more-debug", action="store_true", default=False, help="Include extra diagnostic details. Use --verbosity 10 for debug output.")
-    parser.add_argument("--tag", type=str, default="", help="Option: identification TKSBrokerAPI tag in log messages to simplify debugging when platform instances runs in parallel mode. Default: `""` (empty string).")
-
-    # --- commands:
-
-    parser.add_argument("--version", "--ver", action="store_true", help="Action: shows current semantic version, looks like `major.minor.buildnumber`. If TKSBrokerAPI not installed via pip, then used local build number `.dev0`.")
-
-    parser.add_argument("--list", "-l", action="store_true", help="Action: get and print all available instruments and some information from broker server. Also, you can define `--output` key to save list of instruments to file, default: `instruments.md`.")
-    parser.add_argument("--list-xlsx", "-x", action="store_true", help="Action: get all available instruments from server for current account and save raw data into xlsx-file for further used by data scientists or stock analytics, default: `dump.xlsx`.")
-    parser.add_argument("--bonds-xlsx", "-b", type=str, nargs="*", help="Action: get all available bonds if only key present or list of bonds with FIGIs or tickers and transform it to the wider Pandas DataFrame with more information about bonds: main info, current prices, bonds payment calendar, coupon data and effective yields where supported. And then export data to XLSX-file, default: `ext-bonds.xlsx` or you can change it with `--output` key. WARNING! This is too long operation if a lot of bonds requested from broker server.")
-    parser.add_argument("--search", "-s", type=str, nargs=1, help="Search ticker, FIGI or name with a case-insensitive regular expression. Use --search-literal for literal text. Use --output to set the report path (default search-results.md).")
-    parser.add_argument("--search-literal", metavar="TEXT", help="Search ticker, FIGI or name for a case-insensitive literal substring. Choose one search option per command. Use --output to set the report path (default search-results.md).")
-    parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. `--ticker` key or `--figi` key must be defined!")
-    parser.add_argument("--calendar", "-c", type=str, nargs="*", help="Action: show bonds payment calendar as a table. Calendar build for one or more tickers or FIGIs, or for all bonds if only key present. If the `--output` key present then calendar saves to file, default: `calendar.md`. Also, created XLSX-file with bond payments calendar for further used by data scientists or stock analytics, `calendar.xlsx` by default. WARNING! This is too long operation if a lot of bonds requested from broker server.")
-    parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. `--ticker` key or `--figi` key must be defined!")
-    parser.add_argument("--prices", "-p", type=str, nargs="+", help="Action: get and print current prices for list of given instruments (by it's tickers or by FIGIs). WARNING! This is too long operation if you request a lot of instruments! Also, you can define `--output` key to save list of prices to file, default: `prices.md`.")
-
-    parser.add_argument("--overview", "-o", action="store_true", help="Action: shows all open positions, orders and some statistics. Also, you can define `--output` key to save this information to file, default: `overview.md`.")
-    parser.add_argument("--overview-digest", action="store_true", help="Action: shows a short digest of the portfolio status. Also, you can define `--output` key to save this information to file, default: `overview-digest.md`.")
-    parser.add_argument("--overview-positions", action="store_true", help="Action: shows only open positions. Also, you can define `--output` key to save this information to file, default: `overview-positions.md`.")
-    parser.add_argument("--overview-orders", action="store_true", help="Action: shows only sections of open limits and stop orders. Also, you can define `--output` key to save orders to file, default: `overview-orders.md`.")
-    parser.add_argument("--overview-analytics", action="store_true", help="Action: shows only the analytics section and the distribution of the portfolio by various categories. Also, you can define `--output` key to save this information to file, default: `overview-analytics.md`.")
-    parser.add_argument("--overview-calendar", action="store_true", help="Action: shows only the bonds calendar section (if these present in portfolio). Also, you can define `--output` key to save this information to file, default: `overview-calendar.md`.")
-
-    parser.add_argument("--deals", "-d", type=str, nargs="*", help="Action: show all deals between two given dates. Start day may be an integer number: -1, -2, -3 days ago. Also, you can use keywords: `today`, `yesterday` (-1), `week` (-7), `month` (-30) and `year` (-365). Dates format must be: `%%Y-%%m-%%d`, e.g. 2020-02-03. With `--no-cancelled` key information about cancelled operations will be removed from the deals report. Also, you can define `--output` key to save all deals to file, default: `deals.md`.")
-    parser.add_argument("--history",  "--get-history",  "-gh", type=str, nargs="*", help="Action: get last history candles of the current instrument defined by `--ticker` or `--figi` (FIGI id) keys. History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`. This action may be used together with the `--render-chart` key. Also, you can define `--output` key to save history candlesticks to file.")
-    parser.add_argument("--load-history", "-lh", type=str, help="Action: try to load history candles from given csv-file as a Pandas Dataframe and print it in to the console. This action may be used together with the `--render-chart` key.")
-    parser.add_argument("--render-chart", type=str, help="Action: render candlesticks chart. This key may only used with `--history` or `--load-history` together. Action has 1 parameter with two possible string values: `interact` (`i`) or `non-interact` (`ni`).")
-    parser.add_argument("--history-auto-updater", "-hu", type=str, nargs="*", metavar="TICKER", help="Action: run auto-updater loop for downloading history of multiple instruments in parallel using cron. Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. Used together with options: `--interval`, `--only-missing`, `--csv-sep`, `--show`, `--token`, `--account-id`. Also accepts cron-specific params: `--crontab`, `--wait-after-iteration`, `--wait-next`, `--date-start`.")
-
-    parser.add_argument("--trade", action=_OrderArguments, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
-    parser.add_argument("--buy", action=_OrderArguments, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
-    parser.add_argument("--sell", action=_OrderArguments, nargs="*", help="Action: immediately open SELL market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
-
-    parser.add_argument("--order", action=_OrderArguments, nargs="*", help="Action: universal action to open limit or stop-order in any directions. You must specify 4-7 parameters: [direction `Buy` or `Sell`] [order type `Limit` or `Stop`] [lots] [target price] [maybe for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]]. See examples in readme.")
-    parser.add_argument("--buy-limit", action=_OrderArguments, nargs=2, help="Action: open pending BUY limit-order (below current price). You must specify only 2 parameters: [lots] [target price] to open BUY limit-order. A marketable limit order may fill immediately at its limit price or better.")
-    parser.add_argument("--sell-limit", action=_OrderArguments, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
-    parser.add_argument("--buy-stop", action=_OrderArguments, nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
-    parser.add_argument("--sell-stop", action=_OrderArguments, nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
-    # parser.add_argument("--buy-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending BUY limit-orders (below current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
-    # parser.add_argument("--sell-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending SELL limit-orders (above current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
-
-    parser.add_argument("--close-order", "--cancel-order", type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
-    parser.add_argument("--close-orders", "--cancel-orders", type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
-    parser.add_argument("--close-trade", "--cancel-trade", action="store_true", help="Action: close only one position for instrument defined by `--ticker` (high priority) or `--figi` keys, including for currencies tickers.")
-    parser.add_argument("--close-trades", "--cancel-trades", type=str, nargs="+", help="Action: close positions for list of tickers or FIGIs, including for currencies tickers or FIGIs.")
-    parser.add_argument("--close-all", "--cancel-all", type=str, nargs="*", help="Action: close all available (not blocked) opened trades and orders, excluding for currencies. Also you can select one or more keywords case insensitive to specify trades type: `orders`, `shares`, `bonds`, `etfs` and `futures`, but not `currencies`. Currency positions you must closes manually using `--buy`, `--sell`, `--close-trade` or `--close-trades` operations. If the `--close-all` key present with the `--ticker` or `--figi` keys, then positions and all open limit and stop orders for the specified instrument are closed.")
-
-    parser.add_argument("--limits", "--withdrawal-limits", "-w", action="store_true", help="Action: show table of funds available for withdrawal for current `accountId`. You can change `accountId` with the key `--account-id`. Also, you can define `--output` key to save this information to file, default: `limits.md`.")
-    parser.add_argument("--user-info", "-u", action="store_true", help="Action: show all available user's data (`accountId`s, common user information, margin status and tariff connections limit). Also, you can define `--output` key to save this information to file, default: `user-info.md`.")
-    parser.add_argument("--account", "--accounts", "-a", action="store_true", help="Action: show simple table with all available user accounts. Also, you can define `--output` key to save this information to file, default: `accounts.md`.")
-
-    cmdArgs = parser.parse_args()
-
-    try:
-        _CommandLots(cmdArgs)
-
-    except ValueError as error:
-        parser.error(str(error))
-
-    return cmdArgs
-
-
-def _CommandSearchPattern(args: Args | Namespace) -> str | None:
-    """Select one query and return the regular expression for the existing matcher."""
-
-    literal = getattr(args, "search_literal", None)
-    expression = args.search
-
-    if literal is not None and expression is not None:
-        raise _InvalidSearchOptions("Choose either --search or --search-literal.")
-
-    if args.version or args.history_auto_updater is not None or args.list or args.list_xlsx or args.bonds_xlsx is not None:
-        return None
-
-    if literal is not None:
-        if not isinstance(literal, str):
-            raise _InvalidSearchOptions("Literal instrument search requires text.")
-
-        return re.escape(literal)
-
-    if expression is None or (isinstance(expression, (tuple, list)) and not expression):
-        return None
-
-    if isinstance(expression, (tuple, list)):
-        expression = expression[0]
-
-    if not isinstance(expression, str):
-        raise _InvalidSearchOptions("Instrument search requires a regular expression as text.")
-
-    _CompileInstrumentSearch(expression)
-
-    return expression
-
-
-class _SearchArgumentParser(ArgumentParser):
-    """Check selected search semantics after argparse handles help and syntax."""
-
-    def parse_args(self, args: Sequence[str] | None = None, namespace: Namespace | None = None) -> Namespace:
-        """Report a malformed search pattern without initializing the command."""
-
-        parsed = super().parse_args(args, namespace)
-
-        try:
-            _CommandSearchPattern(parsed)
-
-        except (InvalidSearchPattern, _InvalidSearchOptions) as error:
-            self.error(str(error))
-
-        return parsed
-
-
-def Main(**kwargs):
-    """
-    Run a keyword command and return its status, or parse the CLI and exit with that status.
-
-    See examples:
-    - in english: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
-    - in russian: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md
-
-    [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
-    """
-
-    if kwargs:
-        return DebugWrapper(Args(**kwargs))
-
-    if sys.argv[1:2] == ["overview"]:
-        from tksbrokerapi.overview import _RunCommand
-
-        raise SystemExit(_RunCommand(sys.argv[2:]))
-
-    raise SystemExit(DebugWrapper(ParseArgs()))
-
-
-def DebugWrapper(args: Args | Namespace) -> int:
-    """Run one legacy command from `Args` or `ParseArgs()` with isolated diagnostics.
-
-    This executes the selected action, including orders. Return its status or
-    2 if logging cannot start. Release command-owned handlers on every exit and
-    propagate interruptions without logging a successful completion.
-    """
-
-    try:
-        log_token = uLog._StartCommand(args.log_file, args.debug_level, args.tag)
-
-    except (OSError, ValueError, TypeError):
-        uLogger.error("Cannot initialize the requested log. Check its path, permissions and verbosity.")
-
-        return 2
-
-    try:
-        start = datetime.now(tzutc())
-
-        if args.more:
-            uLogger.debug("=-" * 50)
-
-        uLogger.debug("üöÄ TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
-                      start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                      start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
-
-        try:
-            exit_code = _RunLegacyCommand(args)
-
-            if exit_code != 0:
-                uLogger.error("TKSBrokerAPI command failed with exit code %s.", exit_code)
-
-            elif args.more:
-                uLogger.debug("All operations were finished success (summary code is 0).")
-
-            return exit_code
-
-        finally:
-            finish = datetime.now(tzutc())
-            uLogger.debug("üïí TKSBrokerAPI Platform work duration: [%s]", finish - start)
-            uLogger.debug("üõ¨ TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
-                          finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                          finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
-
-            if args.more:
-                uLogger.debug("=-" * 50)
-
-    finally:
-        uLog._EndCommand(log_token)
-
-
-def _RunLegacyCommand(args: Args | Namespace) -> int:
-    """Return one legacy command status without owning the caller's file handlers."""
-
-    exitCode = 0
-
-    # trying to calculate full current version:
-    buildVersion = __version__
-    try:
-        v = version("tksbrokerapi")
-        buildVersion = v if v.startswith(buildVersion) else buildVersion + ".dev0"  # set version as major.minor.dev0 if run as local build or local script
-
-    except Exception:
-        buildVersion = __version__ + ".dev0"  # if an errors occurred then also set version as major.minor.dev0
-
-    uLogger.debug("‚öôÔ∏è TKSBrokerAPI Platform version used: v{}".format(buildVersion))
-    if args.more:
-        uLogger.debug("Host CPU count: [{}]".format(CPU_COUNT))
-
-    try:
-        search_pattern = _CommandSearchPattern(args)
-
-    except (InvalidSearchPattern, _InvalidSearchOptions) as error:
-        uLogger.error("%s", error)
-
-        return 255
-
-    try:
-        command_lots = _CommandLots(args)
-
-    except ValueError as error:
-        uLogger.warning("%s", error)
-
-        return 255
-
-    try:
-        if args.version:
-            print(
-                f"‚öôÔ∏è TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
-                f"\n\nTechnologies ¬∑ Knowledge ¬∑ Science"
-            )
-            uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
-
-        else:
-            # Init class for trading with Tinkoff Broker:
-            trader = TinkoffBrokerServer(
-                token=args.token,
-                accountId=args.account_id,
-                useCache=not args.no_cache,
-                sandbox=args.sandbox,
-            )
-
-            trader._strict_order_receipts = True
-
-            if args.tag is not None:
-                trader.tag = args.tag  # Identification TKSBrokerAPI tag in log messages to simplify debugging when platform instances runs in parallel mode
-
-            # --- set some options:
-
-            if args.more:
-                trader.moreDebug = True  # enables more debug information in class TinkoffBrokerServer class
-                trader.rateLimiter.moreDebug = True  # enables more debug information in RateLimiter class
-
-                uLogger.warning(
-                    "Extra diagnostics enabled. "
-                    "Use `--verbosity 10` to print them directly to console."
-                )
-
-            if args.html:
-                trader.useHTMLReports = True
-
-            if args.ticker:
-                ticker = str(args.ticker).upper()  # Tickers may be upper case only
-
-                if ticker in trader.aliasesKeys:
-                    trader.ticker = trader.aliases[ticker]  # Replace some tickers with its aliases
-
-                else:
-                    trader.ticker = ticker
-
-            if args.figi:
-                trader.figi = str(args.figi)  # FIGIs are case-sensitive ‚Äî do not convert case.
-
-            if args.depth is not None:
-                trader.depth = args.depth
-
-            # --- do one command:
-
-            if args.history_auto_updater is not None:
-                HistoryAutoUpdater(
-                    tickersList=args.history_auto_updater,
-                    dateStart=args.date_start,
-                    outputDir=args.output,
-                    crontabExpr=args.crontab,
-                    waitAfterIteration=args.wait_after_iteration,
-                    waitNext=args.wait_next,
-                    token=args.token,
-                    accountId=args.account_id,
-                    useCache=not args.no_cache,
-                    sandbox=args.sandbox,
-                    interval=args.interval,
-                    onlyMissing=args.only_missing,
-                    csvSep=args.csv_sep,
-                )  # Run auto updater in infinite mode
-
-            elif args.list:
-                if args.output is not None:
-                    trader.instrumentsFile = args.output
-
-                trader.ShowInstrumentsInfo(show=True)
-
-            elif args.list_xlsx:
-                trader.DumpInstrumentsAsXLSX(forceUpdate=False)
-
-            elif args.bonds_xlsx is not None:
-                if args.output is not None:
-                    trader.bondsXLSXFile = args.output
-
-                if len(args.bonds_xlsx) == 0:
-                    trader.ExtendBondsData(instruments=trader.iList["Bonds"].keys(), xlsx=True)  # request bonds with all available tickers
-
-                else:
-                    trader.ExtendBondsData(instruments=args.bonds_xlsx, xlsx=True)  # request list of given bonds
-
-            elif search_pattern is not None:
-                if args.output is not None:
-                    trader.searchResultsFile = args.output
-
-                trader.SearchInstruments(pattern=search_pattern, show=True)
-
-            elif args.info:
-                if not (args.ticker or args.figi):
-                    uLogger.error("‚ùå Either `--ticker` or `--figi` key must be defined for this operation!")
-                    raise Exception("Ticker or FIGI required")
-
-                if args.output is not None:
-                    trader.infoFile = args.output
-
-                if args.ticker:
-                    trader.SearchByTicker(requestPrice=True, show=True)  # show info and current prices by ticker name
-
-                else:
-                    trader.SearchByFIGI(requestPrice=True, show=True)  # show info and current prices by FIGI id
-
-            elif args.calendar is not None:
-                if args.output is not None:
-                    trader.calendarFile = args.output
-
-                if len(args.calendar) == 0:
-                    bondsData = trader.ExtendBondsData(instruments=trader.iList["Bonds"].keys(), xlsx=False)  # request bonds with all available tickers
-
-                else:
-                    bondsData = trader.ExtendBondsData(instruments=args.calendar, xlsx=False)  # request list of given bonds
-
-                trader.ShowBondsCalendar(extBonds=bondsData, show=True, onlyFiles=False)  # shows bonds payment calendar only
-
-            elif args.price:
-                if not (args.ticker or args.figi):
-                    uLogger.error("‚ùå Either `--ticker` key or `--figi` key must be defined for this operation!")
-                    raise Exception("Ticker or FIGI required")
-
-                trader.GetCurrentPrices(show=True)
-
-            elif args.prices is not None:
-                if args.output is not None:
-                    trader.pricesFile = args.output
-
-                trader.GetListOfPrices(instruments=args.prices, show=True)  # WARNING: too long wait for a lot of instruments prices
-
-            elif args.overview:
-                if args.output is not None:
-                    trader.overviewFile = args.output
-
-                trader.Overview(show=True, details="full")
-
-            elif args.overview_digest:
-                if args.output is not None:
-                    trader.overviewDigestFile = args.output
-
-                trader.Overview(show=True, details="digest")
-
-            elif args.overview_positions:
-                if args.output is not None:
-                    trader.overviewPositionsFile = args.output
-
-                trader.Overview(show=True, details="positions")
-
-            elif args.overview_orders:
-                if args.output is not None:
-                    trader.overviewOrdersFile = args.output
-
-                trader.Overview(show=True, details="orders")
-
-            elif args.overview_analytics:
-                if args.output is not None:
-                    trader.overviewAnalyticsFile = args.output
-
-                trader.Overview(show=True, details="analytics")
-
-            elif args.overview_calendar:
-                if args.output is not None:
-                    trader.overviewBondsCalendarFile = args.output
-
-                trader.Overview(show=True, details="calendar")
-
-            elif args.deals is not None:
-                if args.output is not None:
-                    trader.reportFile = args.output
-
-                if 0 <= len(args.deals) < 3:
-                    trader.Deals(
-                        start=args.deals[0] if len(args.deals) >= 1 else None,
-                        end=args.deals[1] if len(args.deals) == 2 else None,
-                        show=True,  # Always show deals report in console
-                        showCancelled=not args.no_cancelled,  # If --no-cancelled key then remove cancelled operations from the deals report. False by default.
-                    )
-
-                else:
-                    uLogger.error("‚ùå You must specify 0 to 2 values after `--deals`: `[DATE_START] [DATE_END]`.")
-                    raise Exception("Incorrect value")
-
-            elif args.history is not None:
-                if args.output is not None:
-                    trader.historyFile = args.output
-
-                if 0 <= len(args.history) < 3:
-                    dataReceived = trader.History(
-                        start=args.history[0] if len(args.history) >= 1 else None,
-                        end=args.history[1] if len(args.history) == 2 else None,
-                        interval="hour" if args.interval is None or not args.interval else args.interval,
-                        onlyMissing=False if args.only_missing is None or not args.only_missing else args.only_missing,
-                        csvSep="," if args.csv_sep is None or not args.csv_sep else args.csv_sep,
-                        show=True,  # shows all downloaded candles in console
-                    )
-
-                    if args.render_chart is not None and dataReceived is not None and not dataReceived.empty:
-                        iChart = False if args.render_chart.lower() == "ni" or args.render_chart.lower() == "non-interact" else True
-
-                        trader.ShowHistoryChart(
-                            candles=dataReceived,
-                            interact=iChart,
-                            openInBrowser=False,  # False by default, to avoid issues with `permissions denied` to html-file.
-                        )
-
-                else:
-                    uLogger.error("‚ùå You must specify 0 to 2 values after `--history`: `[DATE_START] [DATE_END]`.")
-                    raise Exception("Incorrect value")
-
-            elif args.load_history is not None:
-                histData = trader.LoadHistory(filePath=args.load_history)  # load data from file and show history in console
-
-                if histData is None or histData.empty:
-                    raise ValueError("No candles were loaded")
-
-                if args.render_chart is not None:
-                    iChart = False if args.render_chart.lower() == "ni" or args.render_chart.lower() == "non-interact" else True
-                    trader.ticker = os.path.basename(args.load_history)  # use filename as ticker name for PriceGenerator's chart
-
-                    trader.ShowHistoryChart(
-                        candles=histData,
-                        interact=iChart,
-                        openInBrowser=False,  # False by default, to avoid issues with `permissions denied` to html-file.
-                    )
-
-            elif args.trade is not None:
-                trader.Trade(
-                    operation=args.trade[0],
-                    lots=command_lots,
-                    tp=Decimal(args.trade[2]) if len(args.trade) >= 3 else 0.,
-                    sl=Decimal(args.trade[3]) if len(args.trade) >= 4 else 0.,
-                    expDate=args.trade[4] if len(args.trade) == 5 else "Undefined",
-                )
-
-            elif args.buy is not None:
-                trader.Buy(
-                    lots=command_lots,
-                    tp=Decimal(args.buy[1]) if len(args.buy) >= 2 else 0.,
-                    sl=Decimal(args.buy[2]) if len(args.buy) >= 3 else 0.,
-                    expDate=args.buy[3] if len(args.buy) == 4 else "Undefined",
-                )
-
-            elif args.sell is not None:
-                trader.Sell(
-                    lots=command_lots,
-                    tp=Decimal(args.sell[1]) if len(args.sell) >= 2 else 0.,
-                    sl=Decimal(args.sell[2]) if len(args.sell) >= 3 else 0.,
-                    expDate=args.sell[3] if len(args.sell) == 4 else "Undefined",
-                )
-
-            elif args.order is not None:
-                trader.Order(
-                    operation=args.order[0],
-                    orderType=args.order[1],
-                    lots=command_lots,
-                    targetPrice=Decimal(args.order[3]),
-                    limitPrice=Decimal(args.order[4]) if len(args.order) >= 5 else 0.,
-                    stopType=args.order[5] if len(args.order) >= 6 else "Limit",
-                    expDate=args.order[6] if len(args.order) == 7 else "Undefined",
-                )
-
-            elif args.buy_limit:
-                trader.BuyLimit(lots=command_lots, targetPrice=Decimal(args.buy_limit[1]))
-
-            elif args.sell_limit:
-                trader.SellLimit(lots=command_lots, targetPrice=Decimal(args.sell_limit[1]))
-
-            elif args.buy_stop is not None:
-                trader.BuyStop(
-                    lots=command_lots,
-                    targetPrice=Decimal(args.buy_stop[1]),
-                    limitPrice=Decimal(args.buy_stop[2]) if len(args.buy_stop) >= 3 else 0.,
-                    stopType=args.buy_stop[3] if len(args.buy_stop) >= 4 else "Limit",
-                    expDate=args.buy_stop[4] if len(args.buy_stop) == 5 else "Undefined",
-                )
-
-            elif args.sell_stop is not None:
-                trader.SellStop(
-                    lots=command_lots,
-                    targetPrice=Decimal(args.sell_stop[1]),
-                    limitPrice=Decimal(args.sell_stop[2]) if len(args.sell_stop) >= 3 else 0.,
-                    stopType=args.sell_stop[3] if len(args.sell_stop) >= 4 else "Limit",
-                    expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
-                )
-
-            # elif args.buy_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.buy_order_grid) == 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Buy", **dict(kw.split('=') for kw in args.buy_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Buy", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending BUY limit-orders (below current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
-            #
-            # elif args.sell_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.sell_order_grid) >= 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Sell", **dict(kw.split('=') for kw in args.sell_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Sell", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending SELL limit-orders (above current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
-
-            elif args.close_order is not None:
-                trader.CloseOrders(args.close_order)  # close only one order
-
-            elif args.close_orders is not None:
-                trader.CloseOrders(args.close_orders)  # close list of orders
-
-            elif args.close_trade:
-                if not (args.ticker or args.figi):
-                    uLogger.error("‚ùå Either `--ticker` or `--figi` key must be defined for this operation!")
-                    raise Exception("Ticker or FIGI required")
-
-                if args.ticker:
-                    trader.CloseTrades([str(args.ticker).upper()])  # close only one trade by ticker (priority)
-
-                else:
-                    trader.CloseTrades([str(args.figi)])  # FIGIs are case-sensitive ‚Äî must be used as-is
-
-            elif args.close_trades is not None:
-                trader.CloseTrades(args.close_trades)  # close trades for list of tickers
-
-            elif args.close_all is not None:
-                if args.ticker:
-                    trader.CloseAllByTicker(instrument=str(args.ticker).upper())
-
-                elif args.figi:
-                    trader.CloseAllByFIGI(instrument=str(args.figi))  # Preserve FIGI case (do not modify).
-
-                else:
-                    trader.CloseAll(*args.close_all)
-
-            elif args.limits:
-                if args.output is not None:
-                    trader.withdrawalLimitsFile = args.output
-
-                trader.OverviewLimits(show=True)
-
-            elif args.user_info:
-                if args.output is not None:
-                    trader.userInfoFile = args.output
-
-                trader.OverviewUserInfo(show=True)
-
-            elif args.account:
-                if args.output is not None:
-                    trader.userAccountsFile = args.output
-
-                trader.OverviewAccounts(show=True)
-
-            else:
-                uLogger.error("üî¥ No command to execute! You must specify one of the supported commands. See help: `--help`.")
-                raise Exception("No command to execute")
-
-            if trader._order_submission_failed is True:
-                exitCode = 1
-
-    except Exception as error:
-        # Configuration and transport exceptions may contain credentials, even without --more.
-        uLogger.debug("CLI operation failed (%s).", type(error).__name__)
-        trace = tb.format_exc()
-
-        for e in ["socket.gaierror", "nodename nor servname provided", "or not known", "NewConnectionError", "[Errno 8]", "Failed to establish a new connection"]:
-            if e in trace:
-                uLogger.error("üì° Check your Internet connection! Failed to establish connection to broker server!")
-                break
-
-        uLogger.debug("üõ†Ô∏è Please, check existing issues or request a new one at https://github.com/Tim55667757/TKSBrokerAPI/issues")
-        exitCode = 255  # an error occurred, must be open a ticket for this issue
-
-    return exitCode
-
-
-if __name__ == "__main__":
-    Main()
+Y™Áäx-ÆÈ‹j◊ù¢Îi∫⁄+äßj[hëÈ‹¢ÈÌ◊m¸„îËµ©h∫⁄n∂XßzÕH»JãH€Ÿ[ôŒà]ãNJãBà»]]‹éà[]\à⁄[][[ÇÇàààÇèHôYèHöŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYà\ôŸ]Hóÿõ[ö»èè[Y»‹òœHöŒãÀ‹ò]Àô⁄]Xù\Ÿ\ò€€ù[ùò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTK€X\›\ãŸÿ‹À€YYXK’‘–úõ⁄Ÿ\êTKSŸ€À[ô[€ãúô»à[Hï‘–úõ⁄Ÿ\êTKSŸ€»à⁄YHçŒàœèÿOÇÇääï
+äôX⁄õ€Ÿ⁄Y\»0≠»
+äí äõõ›€YŸH0≠»
+äî äò⁄Y[òŸBÇñ»VŸ⁄YùJŒãÀÿòYŸ[ãõô]ÿòYŸKŸ⁄YùŸ€ò]KŸ‹ôY[äWJŒãÀﬁ[€€[€ô^KúùKŸù[ôòZ\ŸKÕ”ﬁPY”ôÿç”KååÃLLJBÇëõ‹à‹ùõ€[»ôXY»[àãû[\‹ù[ùô\›úõ€H\»[Ÿ[KàŸYH‹ÿúõ⁄Ÿ\ò\Kù[ùô\›ï[ùô\›õ‹àHŸ\‹⁄[€àYôXﬁX€H[ôôXY‹ùõ€[ 
+XÇÇääï‘–úõ⁄Ÿ\êTJäà\»HòY[ô»]õ‹õHõ‹à]]€X][€à[ô⁄[\YûZ[ô»H[\[Y[ù][€àŸàòY[ô»ÿŸ[ò\ö[‹Àò\»Ÿ[\»€‹ö⁄[ô»⁄][ö€Ÿôà[ùô\›THŸ\ùô\àöXHHëT’õ›ÿ€€àH‘–úõ⁄Ÿ\êTH]õ‹õHX^HôH\ŸY[à€»ÿ^\ŒÇôúõ€HH€€ú€€K]\»HöX⁄Ÿ^\»[ô€€[X[ôÀ‹à[›Hÿ[à\ŸH]\»]€à[Ÿ[H⁄]]€à[\‹ùÇÇï‘–úõ⁄Ÿ\êTH[›‹»[›H»]]€X]Hõ›][ôHòY[ô»‹\ò][€ú»[ô[\[Y[ù[›\àòY[ô»ÿŸ[ò\ö[‹À‹àù\›ôXŸZ]ôBùHôXŸ\‹ÿ\ûH[ôõ‹õX][€àúõ€HHúõ⁄Ÿ\ãà]\»X\ﬁH[õ›Y⁄»[ùY‹ò]H[ù»ò\ö[›\»“K–—]]€X][€àﬁ\›[\ÀÇÇîŸYH[€ŒÇãH”‹[àHúõ⁄Ÿ\òYŸHXÿ€›[ùJŒãÀ›››Àùò[öÀúùK⁄[ùô\›ÿXÿ€›[ù BãH
+äï‘–úõ⁄Ÿ\êTH]õ‹õHÿ›[Y[ù][€éääàŒãÀŸù^ûûK]X⁄õ€Ÿ⁄Y\Àò€€K’‘–úõ⁄Ÿ\êTKŸÿ‹À›‹ÿúõ⁄Ÿ\ò\K’‘–úõ⁄Ÿ\êTKö[ãH
+äê”H^[\\ŒääàŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõY›\ÿYŸKY^[\\¬ãH
+äï\ŸY€€ú›[ù»\ôH[àH‘—[ù[\»[Ÿ[NääàŒãÀŸù^ûûK]X⁄õ€Ÿ⁄Y\Àò€€K’‘–úõ⁄Ÿ\êTKŸÿ‹À›‹ÿúõ⁄Ÿ\ò\K’‘—[ù[\Àö[ãH’R[ùô\›TWJŒãÀŸ]ô[‹\ãùò[öÀúùK⁄[ùô\›⁄[ùõÀ⁄[ùõÀ BãH’R[ùô\›ëT’THÿ›[Y[ù][€óJŒãÀŸ]ô[‹\ãùò[öÀúùK⁄[ùô\›⁄[ùõÀŸ]ô[‹\ã‹õ›ÿ€€À‹ô\›\JBãH
+äí›»»[\[Y[ùòY[ô»ÿŸ[ò\ö[»[à]€éääàŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõY€[Ÿ[KZ[\‹ùÇñ’\⁄[ô»H‘–úõ⁄Ÿ\êTH]õ‹õWJŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõY€[Ÿ[KZ[\‹ù
+Kû[›Hÿ[à[\[Y[ù[ûHòY[ô»ÿŸ[ò\ö[»[à]€ãàX[ûHﬁ\›[H\ŸYõ‹àXZ⁄[ô»òY[ô»X⁄\⁄[€ú»Xõ›]ù^Z[ô»‹àŸ[[ô¬äX⁄öXÿ[[ò[\⁄\Àô]\ò[ô]€‹ö‹À\ú⁄[ô»ô\‹ù»‹àòX⁄⁄[ô»›\àòY\ú¯†&Hò[úÿX›[€ú Kù][›H›[ôYYù»\ôõ‹õHòY[ô»‹\ò][€úŒàXŸH‹ô\úÀ‹[à[ô€‹ŸHò[úÿX›[€úÀàH‘–úõ⁄Ÿ\êTX[Ÿ[H⁄[X›\»[Çö[ù\õYYX\ûHô]ŸY[àH€ŸH⁄]HòY[ô»Ÿ⁄X»[ôŸ\ùöXŸ\»[ôúò\›ùX›\ôHŸàH[ö€Ÿôà[ùô\›Y[ù»úõ⁄Ÿ\ãò\»Ÿ[\»[ôHõ›][ôH\⁄‹»[à[›\àúõ⁄Ÿ\òYŸHXÿ€›[ùÇÇèHôYèHöŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYà\ôŸ]Hóÿõ[ö»èè[Y»‹òœHöŒãÀŸ⁄]Xãò€€K’[MMMççÕÕMÀ’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹À€YYXK’‘–úõ⁄Ÿ\êTKYõ›Àúôœ‹ò]œ]ùYHà[Hï‘–úõ⁄Ÿ\êTKYõ›»à⁄YHçŒàœèÿOÇÇïHÿ⁄[YHŸàòYHÿŸ[ò\ö[»]]€X][€à⁄]‘–úõ⁄Ÿ\êTH\»ô\ûH⁄[\NÇåKà[›H€€YH\⁄]Húö[X[ùòY[ô»[€‹ö]KÇåãà‹ö]H]›€à›\ûH›\[àHõ‹õHŸà€€YH⁄[ôŸà[à‹àòY[ô»ÿŸ[ò\ö[ÀÇåÀà]]€X]HÿŸ[ò\ö[»\»H]€àÿ‹ö\\⁄[ô»‘–úõ⁄Ÿ\êTKÇçà‘–úõ⁄Ÿ\êTHZŸ\»ÿ\ôHŸà[H€‹ö»⁄]H[ö€Ÿôà[ùô\›Y[ù»úõ⁄Ÿ\à[ôúò\›ùX›\ôKÇçKàõŸö]BÇêù]⁄\ôH»Ÿ]\»òúö[X[ùòY[ô»[€‹ö]Hè»H‘–úõ⁄Ÿ\êTH]õ‹õH⁄[[€»[[›H€€ôHHõÿõ[BõŸàÿùZ[ö[ô»ö[X\ûKúò]»à]H€àòY[ô»[ú›ù[Y[ù»
+⁄\ô\Àõ€ôÀù[ôÀù]\ô\»[ô›\úô[ò⁄Y\ Húõ€HHúõ⁄Ÿ\ÇúŸ\ùô\ãõ‹àZ\àù]\ôH[ò[\⁄\»[à[ûH[ò[]Xÿ[€€€€ùô[öY[ùõ‹à[›Kà»»\ÀHY]Ÿ»ŸàH‘–úõ⁄Ÿ\êTBõ[Ÿ[Hõ›öYHHXö[]H»^[ô[ôÿ]ôH]H[à€\‹⁄X»õ‹õX]Œà÷[ô‘’à
+õ‹à[ò[\⁄\»[à‹ôXY⁄Y]Y]‹ú KìX\öŸ›€à
+õ‹àôXYXö[]JK[ô[ô\»]Qúò[YH
+õ‹à]Hÿ⁄Y[ù\›»[ô›ÿ⁄»[ò[\› KÇÇïHúò]»à]Hÿ[àôH[û][ô»]ÿÿ[àôHÿùZ[ôYJŒãÀŸ]ô[‹\ãùò[öÀúùK⁄[ùô\›⁄[ùõÀŸ]ô[‹\ã‹õ›ÿ€€À‹ô\›\JHúõ€HHúõ⁄Ÿ\â‹¬úŸ\ùô\ãàYù\à^[ôÀ\»]Hÿ[àôH\ŸY»ùZ[õ‹à^[\KHÿ€€ú€€Y]Y^[Y[ùÿ[[ô\óJŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYÿùZ[XKXõ€ô\^[Y[ùXÿ[[ô\äBôõ‹àõ€ô»[ôÿ[›[]HZ\àÿ€›\€à[ô›\úô[ùZY[◊JŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYŸŸ]Y^[ôYXõ€ôÀY]JKõ‹à[›Hÿ[àŸ[ô\ò]H[ò[]X‹»Xõ›]H›]\»ŸàH\Ÿ\â‹»‹ùõ€[»[ôHŸ\›öXù][€àŸà\‹Ÿ]◊JŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYŸŸ]]KX›\úô[ù\‹ùõ€[ÀX[ôX\‹Ÿ]X[ÿÿ][€ã\›]\›X‹ BòûH\\À€€\[öY\À[ô\›öY\À›\úô[ò⁄Y\À[ô€›[ùöY\Àà[àY][€ã[›Hÿ[à›€õÿY⁄\›‹öXÿ[]WJŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYŸ›€õÿYZ\›‹öXÿ[Y]KZ[ã[⁄›ãXÿ[ô\ÀYõ‹õX]
+Bõ€àHöXŸ\»Ÿà[ûH[ú›ù[Y[ù\»“’ãXÿ[ô\›X⁄‹ÀÇÇèHôYèHöŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYà\ôŸ]Hóÿõ[ö»èè[Y»‹òœHöŒãÀŸ⁄]Xãò€€K’[MMMççÕÕMÀ’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹À€YYXK’‘–úõ⁄Ÿ\êTKY^[ôY]KYõ›Àúôœ‹ò]œ]ùYHà[Hï‘–úõ⁄Ÿ\êTKY^[ôY]KYõ›»à⁄YHçŒàœèÿOÇÇí›»]H\»^[ôY[ô\ŸY[à‘–úõ⁄Ÿ\êTH]õ‹õNÇåKà[›Hô\]Y\›H]H[›HôYYúõ€HH[ö€Ÿôà[ùô\›Y[ù»úõ⁄Ÿ\àŸ\ùô\éÇàH[à\»[Ÿ[K[[‹›[Y]Ÿ»ô]\õàúò]»à]Húõ€HHŸ\ùô\à[àHõ‹õHŸàH]€àX›[€ò\ûKÇåãà[à^H\ôHõÿŸ\‹ŸY[ô^[ôYÇàH⁄]ò\ö[›\»›]\›X‹À\ò[Y]\ú»[ô€€YH[ò[]Xÿ[ô\‹ùÀÇåÀàYù\à]H]H\»›‹ôY[àHõ‹õH›Z]XõHõ‹àù\ù\à[ò[\⁄\ŒÇàH[‹›ŸàHY]Ÿ»ô]\õà^[ôY]H[àHõ‹õHŸàH]€àX›[€ò\ûH‹à[ô\»]Qúò[YN¬àHYà[›H][ò⁄YH‘–úõ⁄Ÿ\êTH]õ‹õH[àH€€ú€€K[àH]H⁄[ôHÿ]ôY[à÷‘’à‹àX\öŸ›€àõ‹õX]ÀÇçàô^[›Hÿ[àÿYH]H[ù»[ò[]Xÿ[ﬁ\›[H[ô\ŸHò\ö[›\»]H[ò[\⁄\»Y]Ÿ»»ö[ô[ôY⁄Y⁄à\[ô[ò⁄Y\À€‹úô[][€úÀXZŸHôYX›[€ú»[ô›YŸŸ\›\›\⁄\ÀÇçKàù\ù\ãò\ŸY€à]H[ò[\⁄\À[›H€€YH\⁄]Hÿ[YHòúö[X[ùòY[ô»[€‹ö]HãÇçãà]]€X]HHòY[ô»ÿŸ[ò\ö[»
+Xÿ€‹ô[ô»»Hô]ö[›\»ÿ⁄[YJKÇçÀàõŸö]BàààÇÇà»€‹\öY⁄
+ HåçH⁄[Z[[à[]\àX[ú›\õ›öX⁄à¬à»XŸ[úŸY[ô\àH\X⁄HXŸ[úŸKô\ú⁄[€àãå
+HìXŸ[úŸHäN¬à»[›HX^Hõ›\ŸH\»ö[H^Ÿ\[à€€\X[òŸH⁄]HXŸ[úŸKÇà»[›HX^HÿùZ[àH€‹HŸàHXŸ[úŸH]à¬à»ãÀ›››Àò\X⁄Kõ‹ôÀ€XŸ[úŸ\À”P—Sî—KLãåà¬à»[õ\‹»ô\]Z\ôYûH\XÿXõH]»‹àY‹ôYY»[à‹ö][ôÀ€Ÿùÿ\ôBà»\›öXù]Y[ô\àHXŸ[úŸH\»\›öXù]Y€à[àêT»T»àêT“TÀà»“U’U–TîêSïQT»‘à””ëUS”î»—àSñH“SëZ]\à^ô\‹»‹à[\YYÇà»ŸYHHXŸ[úŸHõ‹àH‹X⁄YöX»[ô›XYŸH€›ô\õö[ô»\õZ\‹⁄[€ú»[ôà»[Z]][€ú»[ô\àHXŸ[úŸKÇÇÇà»›[ô\ôXúò\ûH[\‹ùŒÇö[\‹ùﬁ\¬ö[\‹ù‹¬ö[\‹ùôBö[\‹ùú€€Çö[\‹ùòXŸXòX⁄»\»Çö[\‹ùôXY[ô¬ôúõ€H€‹H[\‹ù€‹H\»ÿ€‹Bôúõ€H]][YH[\‹ùUÀ]][YH\»Ÿ]][YBôúõ€H\[ô»[\‹ùÿ\›ôúõ€H[YH[\‹ù€Y\[€õ›€öX¬ôúõ€H]ZY[\‹ùURQ]ZYôúõ€H\ô‹\úŸH[\‹ùX›[€ã\ô›[Y[ù\úŸ\ã\ô›[Y[ù\Q\úõ‹ãò[Y\‹XŸBôúõ€H]][YH[\‹ù]H\»ÿ[[ô\ë]Bôúõ€Hÿ\õö[ô‹»[\‹ùÿ\õÇôúõ€H€€X›[€úÀòXò»[\‹ùŸ\]Y[òŸBôúõ€Hù[ò›€€»[\‹ùùWÿÿX⁄Bôúõ€H]Xà[\‹ù]ôúõ€H[\ö[H[\‹ù[\‹ò\ûQ\ôX›‹ûBôúõ€H€€X›[€ú»[\‹ù€›[ù\ãYò][X›ôúõ€HX⁄[X[[\‹ùX⁄[X[[ùò[Y‹\ò][€ãì’Së“Só—UëSãÿÿ[€€ù^ôúõ€HX][\‹ù[ôúõ€H[\‹ùXãõY]Y]H[\‹ùô\ú⁄[€Çôúõ€H][\õÿŸ\‹⁄[ô»[\‹ù‹Wÿ€›[ùÇà»\ô\\ùHXúò\ûH[\‹ùŒÇö[\‹ùù[\H\»úö[\‹ùô\]Y\›¬ôúõ€H]]][ú\úŸ\à[\‹ù\€‹\úŸBôúõ€H]]][ùà[\‹ù]][YWÿ[XöY›[›\À]][YWŸ^\›Àõÿÿ[ôúõ€HXZ€Àù[\]H[\‹ù[\]H»XZ€»[\]\»õ‹à]€à
+ŒãÀ›››ÀõXZ€›[\]\Àõ‹ôÀ KàXZ€»\»H[\]HXúò\ûHõ›öY\»⁄[\Hﬁ[ù^[ôX^[][H\ôõ‹õX[òŸKÇôúõ€H€€ò›\úô[ùôù]\ô\»[\‹ùôXY€€^X›]‹Çö[\‹ùX‹õ€ÇÇà»YH›\úô[ù\àõ‹àHÿÿ[ù[éÇúX⁄ÿYŸQ\àH‹Àú]òXú‹]
+‹Àú]öõ⁄[ä‹Àú]ô\õò[YJ◊Ÿö[W◊ KããàäJBöYàX⁄ÿYŸQ\àõ›[àﬁ\Àú]Çàﬁ\Àú]ö[úŸ\ù
+X⁄ÿYŸQ\äBÇà»ÿÿ[\Xÿ][€à[\‹ùŒÇôúõ€H‹ÿúõ⁄Ÿ\ò\Kò€€õôX›‹úÀù[ùô\›òõ€ôŸ[úöX⁄Y[ù[\‹ùõ€ôòY[ô—õY‹À⁄X⁄–õ€ô€›\òŸKX€ŸPõ€ô[€ô^K[úöX⁄õ€ôôúõ€H‹ÿúõ⁄Ÿ\ò\Kö[ú›ù[Y[ùÿÿX⁄H[\‹ù[ú›ù[Y[ùÿX⁄Bôúõ€H‹ÿúõ⁄Ÿ\ò\Kö\›‹ûWÿ⁄\ù[\‹ù\›‹ûP⁄\ùôúõ€H‹ÿúõ⁄Ÿ\ò\KòXÿ€›[ùŸ\ÿ€›ô\ûH[\‹ùXÿ€›[ùŸ[X›[€ë\úõ‹ãô\€€ôPXÿ€›[ùôúõ€H‹ÿúõ⁄Ÿ\ò\Kò€€õôX›‹úÀò€€ùòX›[\‹ù[ùö\õ€õY[ùôúõ€H‹ÿúõ⁄Ÿ\ò\Kò€€õôX›‹úÀù[ùô\›òXÿ€›[ù»[\‹ùX€ŸPXÿ€›[ù¬ôúõ€H‹ÿúõ⁄Ÿ\ò\Kò€€õôX›‹úÀù[ùô\›ú][›][€ú»[\‹ùX€ŸS[€ô^KX€ŸT][›][€ã[ò€ŸS‹ô\îöXŸK[ò€ŸT][›][€Çôúõ€H‹ÿúõ⁄Ÿ\ò\Kô€XZ[ãõ[€ô^H[\‹ù€X[êõ€ôò[YK][›][€ãX⁄‘õ›[ô[ô¬ôúõ€H‹ÿúõ⁄Ÿ\ò\Kï[\]\»[\‹ù
+à»€€YH[][\]\»\ŸYûHô\‹ù[ô»Y]Ÿ»[à‘–úõ⁄Ÿ\êTH]õ‹õBôúõ€H‹ÿúõ⁄Ÿ\ò\Kï‘—[ù[\»[\‹ù
+à»H›Ÿà€€ú›[ù»úõ€H[ù[\»ŸX›[€úŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK¬ôúõ€H‹ÿúõ⁄Ÿ\ò\KïòYTõ›][ô\»[\‹ù
+à»\»Xúò\ûH€€ùZ[ú»€€YHY]Ÿ»\ŸYûHòYHÿŸ[ò\ö[‹»[\[Y[ùY⁄]‘–úõ⁄Ÿ\êTH]õ‹õBö[\‹ù‹ÿúõ⁄Ÿ\ò\Kï[öSŸŸŸ\à\»SŸ»»ŸŸŸ\àõ‹à‘–úõ⁄Ÿ\êTH]õ‹õBÇôúõ€H‹ÿúõ⁄Ÿ\ò\Kó›ô\ú⁄[€à[\‹ù◊›ô\ú⁄[€ó◊¬ôúõ€H‹ÿúõ⁄Ÿ\ò\KóÿŸ\ùYöXÿ]\»[\‹ù‹ö]Pò[ö’ù\›ù[ôH\»’‹ö]Pò[ö’ù\›ù[ôBôúõ€H‹ÿúõ⁄Ÿ\ò\Kö›ò[ú‹‹ù[\‹ù–ÿ\\ôSYÿXﬁTô\‹€úŸBôúõ€H‹ÿúõ⁄Ÿ\ò\Kúô]ûH[\‹ù\‘ô]ûXXõUò[ú‹‹ù\úõ‹ãPV‘ëUñW—SVKëPQ’TìÀëUñPPìW‘’UT—TÀô]ûT€XﬁBôúõ€H‹ÿúõ⁄Ÿ\ò\Kù[ùô\›[\‹ù[ùô\›\»[ùô\›ÇÇôúõ€H‹ÿúõ⁄Ÿ\ò\Kùò[ú‹‹ùŸ\úõ‹ú»[\‹ù€\‹⁄YûR\úõ‹Çôúõ€H‹ÿúõ⁄Ÿ\ò\Kùò[ú‹‹ùŸ\úõ‹ú»[\‹ù
+à\úŸTò]S[Z]XY\úÀà\úŸT›XÿŸ\‹‘^[ÿYàò]S[Z]XY\úÀàò[ú‹‹ù\úõ‹ãàò[ú‹‹ù\úõ‹í⁄[ôäBôúõ€H‹ÿúõ⁄Ÿ\ò\Kó‹‹ùõ€[»[\‹ù
+àêSì‘◊‘Tó’SíUïPìW—íQ“KïPìW”êSQKSí”ì’”ó–’TîëSê÷Kà–ÿ\⁄[[›[ùÀ–ÿ\⁄[ú›ù[Y[ù–ÿ\⁄›[Z]–ÿ\⁄ò[õ‹À–›\úô[òﬁP€ŸK‘‹ùõ€[–[ÿÿ][€úÀ‘‹ùõ€[–€›[ùûKäBÇÇà»KKH€€[[€àX⁄öXÿ[\ò[Y]\úŒÇÇùSŸŸŸ\àHSŸÀï[öSŸŸŸ\ÇùSŸŸŸ\ãõ]ô[HL»XùY»]ô[ûHYò][õ‹à‘–úõ⁄Ÿ\êTH]õ‹õBùSŸŸŸ\ãö[ô\ú÷ÃKõ]ô[Hå»[ôõ»]ô[ûHYò][õ‹à’’UŸà‘–úõ⁄Ÿ\êTH]õ‹õBÇê‘W–”’SïH‹Wÿ€›[ù
+
+H»‹›	‹»ôX[‘H€›[ùê‘W’T–Q—T»H‘W–”’SïHHYà‘W–”’SïàH[ŸHH»›»X[ûH‘\»⁄[ôH\ŸYõ‹à\ò[[ÿ[›[][€ú¬ÇÇêùWÿÿX⁄JX^⁄^ôOLJBôYà–ò[ö’ù\›\ôX›‹ûJ
+HOà[\‹ò\ûQ\ôX›‹ûNÇàààê€€Xö[ôHHô\]Y\›»–Hõ€›»[ôHR[ùô\›õ€›[àHö]ò]HõÿŸ\‹À[ÿÿ[\ôX›‹ûKàààÇÇà\ôX›‹ûHH[\‹ò\ûQ\ôX›‹ûJôYö^Hù‹ÿúõ⁄Ÿ\ò\KXÿKHäBà’‹ö]Pò[ö’ù\›ù[ôJ\ôX›‹ûKõò[YJBÇàô]\õà\ôX›‹ûBÇÇôYà–õ€ô^Ÿ[ò[YJ€€[[éà›ãò[YNàÿöôX›
+HOàÿöôX›Çàààë⁄]ôH[ô\»^X⁄]Ÿ[\\»⁄]›]⁄[ô⁄[ô»H^X›—»]KàààÇÇàYà\⁄[ú›[òŸJò[YKX⁄[X[
+NÇàYàõ›ò[YKö\◊Ÿö[ö]J
+NÇàô]\õàõ€ôBÇà»ô\Ÿ\ùôH›][Ÿã\ò[ôŸHÿúŸ\ùò][€ú»\»^[ú›XYŸà⁄[[ùH[Z][ô»[ôö[ö]H‹àô\õÀÇàYàò[YH[ôõ›X⁄[X[
+åãååçLÃŒNLÃôKLÃäHHò[YKò€‹WÿXú 
+HHX⁄[X[
+éKéNNNNNNNNNNNNNYLÃ»äNÇàô]\õà›äò[YJBÇà⁄]ÿÿ[€€ù^
+õ›[ô[ôœTì’Së“Só—UëSäNÇàô]\õàõÿ]
+õ‹õX]
+ò[YKãåMY»äJBÇàYà€€[[à[à
+ö\‹›YT⁄^ôHãö\‹›YT⁄^ôT[àäH[ô\Jò[YJH\»[ù[ôò[YHèHL
+äåMNÇàô]\õà›äò[YJBÇàô]\õàò[YBÇÇôYà–õ€ô][›SXô[
+⁄[ùÀõ€Z[ò[
+ã\ÿ‹öXôNàõ€€Hò[ŸJHOà›éÇàààëõ‹õX]€ôH\òŸ[ùYŸH[ô]»X]⁄[ô»€X[àÿ\⁄[[›[ù\àõ€ôàààÇÇàûNÇà][›HH][›][€ä›ä⁄[ù Kú\òŸ[ùäBÇà^Ÿ\ò[YQ\úõ‹éÇàô]\õàìã–HÇÇàYà][›Kùò[YHHÇàô]\õàìã–HÇÇà^Hõ‹õX]
+][›Kùò[YKôàäBÇàYàãàà[à^Çà^H^úú›ö\
+åäKúú›ö\
+ãàäBÇàXô[Hàû›^IHŸàõ€Z[ò[öXŸHàYà\ÿ‹öXôH[ŸHàû›^IHÇÇàYàõ€Z[ò[\»õ›õ€ôH[ôõ€Z[ò[ò[[›[ùàÇàÿ\⁄H€X[êõ€ôò[YJ][›Kõ€Z[ò[
+BàXô[
+œHàà
+ÿÿ\⁄ò[[›[ùãåôüHÿÿ\⁄ò›\úô[òﬁKõ›Ÿ\ä
+_JHÇÇàô]\õàXô[ÇÇôYà—õY”Xô[
+ò[YNàÿöôX›
+HOà›éÇàààíŸY\[ö€õ›€à[ú›ù[Y[ùõY‹»\›[ò›úõ€H^X⁄]\õZ\‹⁄[€ú»‹àô\›öX›[€úÀàààÇÇàYà\Jò[YJH\»õ›õ€€Çàô]\õàìã–HÇÇàô]\õàñY\»àYàò[YH[ŸHìõ»ÇÇÇôYà”ò]]ôTöXŸJò[YNàõÿ]X⁄[X[[ù›äHOà][›][€éÇàààîô\Ÿ\ùôHX⁄[X[^[ô\ŸHH⁄‹ù\›õ›[ô]ö\^õ‹àYÿXﬁHõÿ]ÀàààÇÇàô]\õà][›][€ä›äò[YJHYà\⁄[ú›[òŸJò[YKõÿ]
+H[ŸHò[YKõò]]ôHäBÇÇôYà“\–õ€ô
+[ú›ù[Y[ùàX›
+HOàõ€€ÇàààîôX€Ÿ€ö^ôHHÿ][Ÿ»ŸX›[€à[ôHëT’[ú›ù[Y[ù\KàààÇÇàô]\õà[ú›ù[Y[ùôŸ]
+ù\HäHOHêõ€ô»à‹à[ú›ù[Y[ùôŸ]
+ö[ú›ù[Y[ù\HäHOHòõ€ôÇÇÇôYà”‹ô\îöXŸJàò[YNàõÿ]X⁄[X[[ù›ã[ú›ù[Y[ùàX›
+ã[Z]€‹ô\éàõ€€Hò[ŸKäHOàX›‹›ã›à[ùNÇàààïò[Y]HHÿ[\ã\›\YYöXŸH[àH[ö]»ŸàH\›[ò][€àîÀÇÇàHõ€ô[Z]\Ÿ\»€X[àÿ\⁄\àõ€ôà]»ò]»X⁄»\»[à\òŸ[ùYŸBà⁄[ùÀàõ›öY[»ŸàHõ€ô›‹\ŸHH‹öY⁄[ò[⁄[ù»[ú›XYÇàààÇÇàöXŸHH”ò]]ôTöXŸJò[YJBÇàYàöXŸKùò[YHHÇàòZ\ŸHò[YQ\úõ‹äõ‹ô\àöXŸH]\›ôH‹⁄]]ôHäBÇàYà[ú›ù[Y[ùôŸ]
+õZ[îöXŸR[ò‹ô[Y[ùäH\»õ›õ€ôNÇàX⁄»HX€ŸT][›][€ä[ú›ù[Y[ù»õZ[îöXŸR[ò‹ô[Y[ùóK[ö]\öXŸKù[ö]
+BÇà[Yàú›\à[à[ú›ù[Y[ùÇàX⁄»H”ò]]ôTöXŸJ[ú›ù[Y[ù»ú›\óJBÇà[Yà“\–õ€ô
+[ú›ù[Y[ù
+NÇàòZ\ŸHò[YQ\úõ‹äòõ€ôöXŸHò[Y][€àô\]Z\ô\»H⁄[ùX⁄»äBÇà[ŸNÇà»YÿXﬁHÿ][Ÿ‹»⁄]›]X⁄»Y]Y]Hÿ[à€õH[ôõ‹òŸH⁄\ôHôX⁄\⁄[€ãÇàX⁄»H”ò]]ôTöXŸJåYKNHäBÇàYà[Z]€‹ô\à[ô“\–õ€ô
+[ú›ù[Y[ù
+NÇàYà[ú›ù[Y[ùôŸ]
+õõ€Z[ò[äH\»õ€ôNÇàòZ\ŸHò[YQ\úõ‹äòõ€ô[Z]öXŸHò[Y][€àô\]Z\ô\»H›\úô[ùõ€Z[ò[äBÇàõ€Z[ò[HX€ŸS[€ô^J[ú›ù[Y[ù»õõ€Z[ò[óJBà›\úô[òﬁHH[ú›ù[Y[ùôŸ]
+ò›\úô[òﬁHäBÇàYàõ›\⁄[ú›[òŸJ›\úô[òﬁK›äH‹àõ€Z[ò[ò›\úô[òﬁHOH›\úô[òﬁKù\\ä
+NÇàòZ\ŸHò[YQ\úõ‹äòõ€ôõ€Z[ò[[ôŸ][Y[ù›\úô[ò⁄Y\»]\›X]⁄äBÇàÿ\⁄›X⁄»H€X[êõ€ôò[YJ][›][€äX⁄Àùò[YKú\òŸ[ùäKõ€Z[ò[
+BàöXŸHH][›][€äöXŸKùò[YKÿ\⁄›X⁄Àò›\úô[òﬁJBàX⁄»H][›][€äÿ\⁄›X⁄Àò[[›[ùÿ\⁄›X⁄Àò›\úô[òﬁJBÇàô]\õà[ò€ŸS‹ô\îöXŸJöXŸKX⁄œ]X⁄Àõ›[ô[ôœUX⁄‘õ›[ô[ôÀëVP’
+BÇÇôYà”‹[€ò[][›][€äôX€‹ôàX›öY[à›äHOà‹[€ò[Ÿõÿ]NÇàààîôXY[à‹[€ò[ëT’][›][€ãô\Ÿ\ùö[ô»HYôô\ô[òŸHô]ŸY[àZ\‹⁄[ô»[ôô\õÀàààÇÇàò[YHHôX€‹ôôŸ]
+öY[
+BÇàYàò[YH\»õ€ôNÇàô]\õàõ€ôBÇàô]\õàò[õ’—õÿ]
+ò[YKôŸ]
+ù[ö]»ã
+Kò[YKôŸ]
+õò[õ»ã
+JBÇÇò€\‹»[ùò[YŸX\ò⁄]\õäò[YQ\úõ‹äNÇàààê[à[ú›ù[Y[ùŸX\ò⁄]\õà€›[õ›ôH€€\[Y\»HôY›[\à^ô\‹⁄[€ãàààÇÇÇò€\‹»“[ùò[YŸX\ò⁄‹[€ú ò[YQ\úõ‹äNÇàààêHŸX\ò⁄€€[X[ô›\YY[ò€€\]XõH‹à[ú›\‹ùY]Y\ûH\ô›[Y[ùÀàààÇÇÇôYà–€€\[R[ú›ù[Y[ùŸX\ò⁄
+]\õéà›äHOàôKî]\õñ‹›óNÇàààîô\Ÿ\ùôHôYŸ^X]⁄[ô»⁄]›]^‹⁄[ô»H€›\òŸH]\õà[àH€€\[\à\úõ‹ãàààÇÇà€€\[YàôKî]\õñ‹›óHõ€ôHHõ€ôBÇàYà\⁄[ú›[òŸJ]\õã›äNÇàûNÇà€€\[YHôKò€€\[J]\õãôKíQ”ì‘ëP–T—JBÇà^Ÿ\
+ôKî]\õë\úõ‹ã›ô\ôõ›—\úõ‹ãôX›\ú⁄[€ë\úõ‹äNÇà€€\[YHõ€ôBÇàYà€€\[Y\»õ€ôNÇàòZ\ŸH[ùò[YŸX\ò⁄]\õäí[ùò[Y[ú›ù[Y[ùŸX\ò⁄ôY›[\à^ô\‹⁄[€àäBÇàô]\õà€€\[YÇÇò€\‹»[úô\€€ôY‹ô\äù[ù[YQ\úõ‹äNÇàààïHúõ⁄Ÿ\à\»õ›€€ôö\õYYH›]€€YHŸà[àX\õY\à‹ô\àô\]Y\›àààÇÇÇôYà–ÿ[òŸ[][€ê€€ôö\õYY
+ôXŸZ\àX›
+HOàõ€€Çàààîô\]Z\ôHHúõ⁄Ÿ\à[Y\›[\⁄]H[YHõ€ôH[ôõ»€€ùòYX›‹ûH\úõ‹ãàààÇÇàYàõ›\⁄[ú›[òŸJôXŸZ\X›
+H‹àò€ŸHà[àôXŸZ\‹àô\úõ‹àà[àôXŸZ\Çàô]\õàò[ŸBÇà[Y\›[\HôXŸZ\ôŸ]
+ù[YHäBÇàYàõ›\⁄[ú›[òŸJ[Y\›[\›äNÇàô]\õàò[ŸBÇàûNÇàô]\õà]][YKôúõ€Z\€Ÿõ‹õX]
+[Y\›[\
+Kù]€ŸôúŸ]
+
+H\»õ›õ€ôBÇà^Ÿ\ò[YQ\úõ‹éÇàô]\õàò[ŸBÇÇôYà‘›‹^\ûJò[YNà›àõ€ôJHOà›éÇàààîô\]Z\ôH€ôH[ò[XöY›[›\»ù]\ôHÿÿ[[ú›[ù‹àH€€Ÿ][Xÿ[òŸ[[ú›ùX›[€ãàààÇÇàYàò[YH\»õ€ôH‹àò[YH[à
+àãï[ôYö[ôYäNÇàô]\õààÇÇàYàõ›\⁄[ú›[òŸJò[YK›äNÇàòZ\ŸHò[YQ\úõ‹äö[ùò[Y›‹^\ò][€àäBÇàûNÇàÿÿ[H]][YKú›ú[YJò[YK‘◊‘íSï—UW’SQW—ì‘ìPU
+Kúô\XŸJö[ôõœ]õÿÿ[
+
+JBÇàYàõ›]][YWŸ^\› ÿÿ[
+H‹à]][YWÿ[XöY›[›\ ÿÿ[
+NÇàòZ\ŸHò[YQ\úõ‹äò[XöY›[›\»‹àZ\‹⁄[ô»ÿÿ[[YHäBÇà[ú›[ùHÿÿ[ò\›[Y^õ€ôJù] 
+JBÇà^Ÿ\
+ò[YQ\úõ‹ã›ô\ôõ›—\úõ‹ã‘—\úõ‹äNÇàòZ\ŸHò[YQ\úõ‹äö[ùò[Y›‹^\ò][€àäHúõ€Hõ€ôBÇàYà[ú›[ùH]][YKõõ› ù] 
+JNÇàòZ\ŸHò[YQ\úõ‹äú›‹^\ò][€à]\›ôH[àHù]\ôHäBÇàô]\õà[ú›[ùú›ôù[YJ‘◊—UW’SQW—ì‘ìPU—V
+BÇÇôYà‘ô\]Z\ôS› ›ŒàÿöôX›
+ãÿ\õéàõ€€HùYJHOà[ùÇàààîôZôX›[ùò[Yúõ⁄Ÿ\à[ùç⁄^ô\»⁄]›]õ›[ô[ôÀ€Ÿ\ò⁄[€à‹àHò[òX⁄»‹ô\ãàààÇÇàYà\J› H\»õ›[ù‹àõ›HH›»Hääçå»HNÇàY\‹ÿYŸHHí[ùò[Y›Àà›\HH‹⁄]]ôH[ùYŸ\à⁄][àH⁄Y€ôYçXö]ò[ôŸKàÇÇàYàÿ\õéÇàSŸŸŸ\ãùÿ\õö[ô Y\‹ÿYŸJBÇàòZ\ŸHò[YQ\úõ‹äY\‹ÿYŸJBÇàô]\õà›¬ÇÇôYà’ò[Y]Tô\]Y\›Y
+ô\]Y\›⁄Yà›äHOàõ€ôNÇàààêXÿŸ\€õHHÿ[õ€öXÿ[URQ€»H\ú⁄\›YŸ^H[ô⁄\ôHò[YH[ÿ^\»X]⁄àààÇÇàYàõ›\⁄[ú›[òŸJô\]Y\›⁄Y›äH‹à›äURQ
+ô\]Y\›⁄Y
+JHOHô\]Y\›⁄YÇàòZ\ŸHò[YQ\úõ‹äêHÿ[õ€öXÿ[‹ô\àô\]Y\›URQ\»ô\]Z\ôYäBÇÇôYà‘öXŸU^
+ò[YKZ[ö[][Nà[ùHäHOà›éÇàààëõ‹õX]öXŸ\»⁄]›]‹õ›\[ô»‹à^€ô[ùÀô]Z[ö[ô»^X›⁄\ôH[ôX⁄[X[ò[Y\ÀÇÇàô\‹ùöXŸ\»⁄›»]X\›€»X⁄[X[XŸ\Ààÿ[ôHöXŸ\»ŸY\]X\›à€ôHXŸHõ‹à^\›[ô»‘’àôXY\úÀàô[[›ôHö[ò\ûHõ⁄\ŸH€õH⁄][à€ôBàõÿ][ôÀ\⁄[ù›\ŸàHúõ⁄Ÿ\à][›][€à[àö[[€ùÀÇàààÇÇàYàò[YH\»õ€ôNÇàô]\õàìã–HÇÇàYà\⁄[ú›[òŸJò[YKX›
+NÇàò[õ›[ö]»H[ù
+ò[YV»ù[ö]»óJH
+àWÃÃÃ
+»[ù
+ò[YV»õò[õ»óJBàù[Xô\àHX⁄[X[
+àû€ò[õ›[ö]ﬂYKNHäBÇà[Yà\⁄[ú›[òŸJò[YK
+õÿ]úôõÿ][ô JNÇàöXŸHHõÿ]
+ò[YJBàôX\ô\›‹][›HHõ›[ô
+öXŸKJBàù[Xô\àHX⁄[X[
+›äôX\ô\›‹][›HYàXú öXŸHHôX\ô\›‹][›JHH[
+öXŸJH[ŸHò[YJJBÇà[ŸNÇàù[Xô\àHX⁄[X[
+›äò[YJJBÇàYàõ›ù[Xô\ãö\◊Ÿö[ö]J
+NÇàô]\õàìã–HÇÇà⁄€KÀúòX›[€àHõ‹õX]
+ù[Xô\àYàù[Xô\à[ŸHX⁄[X[
+
+KôàäKú\ù][€äãàäBàúòX›[€àHúòX›[€ãúú›ö\
+åäKõù\›
+Z[ö[][KåäBÇàô]\õààû›⁄€_KûŸúòX›[€üHàYàúòX›[€à[ŸH⁄€BÇÇôYà—XY€õ‹›X”Y]Ÿ
+Y]Ÿà›äHOà›éÇàààìŸ»€õ›€àî»ò[Y\»€õKà›\›€H[ô⁄[ù]»X^H€€ùZ[à‹ôY[ùX[ÀàààÇÇàô]\õàY]ŸYà\JY]Ÿ
+H\»›à[ô
+Y]Ÿ[à‘◊”QU—”SRU»‹àY]Ÿ[à‘◊“Sî’ïSQSï H[ŸHò›\›€H[ô⁄[ùÇÇÇò€\‹»ò]S[Z]\éÇàààê€€‹ô[ò]Hö^Y\ã[Y]Ÿô\]Y\›⁄[ô›‹»X‹õ‹‹»ÿ[\ú»Ÿà€ôH€Y[ùàààÇÇàYà◊⁄[ö]◊ Ÿ[ãY]Ÿ[Z]ŒàX›‹›ã[ùJNÇàààÇà[ö]X[^ôHò]S[Z]\à⁄]⁄]ô[àY]Ÿ[Z]»
+ô\]Y\›»\àZ[ù]JKÇÇàú\ò[HY]Ÿ[Z]ŒàX›‹›ã[ùH⁄]\ã[Y]ŸîH[Z]ÀÇàààÇàŸ[ãõY]Ÿ[Z]»HY]Ÿ[Z]¬àààî\ã[Y]ŸîH[Z]ÀàààÇÇàŸ[ãò€›[ù\ú»HYò][X›
+[ù
+Bàààìù[Xô\àŸàô\]Y\›»Ÿ[ù\àY]Ÿ[àH›\úô[ù⁄[ô›ÀàààÇÇàŸ[ãù[Y\›[\»HYò][X›
+õÿ]
+Bàààï[Y\›[\
+[€õ›€öX HŸàH›\ùŸà›\úô[ù⁄[ô›»\àY]ŸàààÇÇàŸ[ãô]ô[ù»HYò][X›
+ôXY[ôÀë]ô[ù
+Bàààîﬁ[ò⁄õ€ö^ò][€à]ô[ùõ‹àXX⁄Y]Ÿ»€€‹ô[ò]HÿZ][ôÀàààÇÇàŸ[ãõ[‹ôQXùY»Hò[ŸBàààë[òXõ\»[‹ôHXùY»[ôõ‹õX][€à[à\»€\‹Ààò[ŸXûHYò][àààÇÇàYà⁄X⁄‘ò]S[Z]
+Ÿ[ãY]Ÿò[YNà›äHOàõ€ôNÇàààÇà⁄X⁄»YàHô\]Y\›õ‹àHY]Ÿÿ[àõÿŸYYàÿZ]YàôYYYÇÇàú\ò[HY]Ÿò[YNà›à⁄]HY]Ÿò[YKÇàààÇàõ›»H[€õ›€öX 
+Bà[Z]HŸ[ãõY]Ÿ[Z]ÀôŸ]
+Y]Ÿò[YKŸ[ãõY]Ÿ[Z]÷»ôYò][óJBÇàYàŸ[ãù[Y\›[\÷€Y]Ÿò[YWHOHåÇàŸ[ãù[Y\›[\÷€Y]Ÿò[YWHHõ›¬à[\ŸYHåÇà[ŸNÇà[\ŸYHõ›»HŸ[ãù[Y\›[\÷€Y]Ÿò[YWBÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY àñ‘ò]S[Z]\óH⁄X⁄⁄[ô»Y]ŸIﬁ◊—XY€õ‹›X”Y]Ÿ
+Y]Ÿò[YJ_IŒà€›[ù\è^‹Ÿ[ãò€›[ù\ú÷€Y]Ÿò[YW_K[\ŸY^Ÿ[\ŸYãåôü\À[Z]^€[Z]HäBÇà»ô\Ÿ]€›[ù\ú»YàH[YH⁄[ô›»\»\‹ŸYÇàYà[\ŸYàååÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY àñ‘ò]S[Z]\óHô\Ÿ][ô»⁄[ô›»õ‹àY]ŸIﬁ◊—XY€õ‹›X”Y]Ÿ
+Y]Ÿò[YJ_I»Yù\àŸ[\ŸYãåôü\ÀàäBÇàŸ[ãò€›[ù\ú÷€Y]Ÿò[YWHHàŸ[ãù[Y\›[\÷€Y]Ÿò[YWHHõ›¬àŸ[ãô]ô[ù÷€Y]Ÿò[YWKúŸ]
+
+BàŸ[ãô]ô[ù÷€Y]Ÿò[YWKò€X\ä
+BÇà»YàH[Z]\»^ŸYYYÿZ]€€‹\ò]]ô[NÇàYàŸ[ãò€›[ù\ú÷€Y]Ÿò[YWHèH[Z]Çà]ô[ùHŸ[ãô]ô[ù÷€Y]Ÿò[YWBÇàYà]ô[ùö\◊‹Ÿ]
+
+NÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY àñ‘ò]S[Z]\óHY]ŸIﬁ◊—XY€õ‹›X”Y]Ÿ
+Y]Ÿò[YJ_I»\»ÿZ][ô»€à]ô[ùúõ€H[õ›\àôXYããàäBÇà]ô[ùùÿZ]
+
+BÇà[ŸNÇàÿZ][YHHX^
+åååH[\ŸY
+BÇàSŸŸŸ\ãôXùY àñ‘ò]S[Z]\óH<'Â)H[Z]ôXX⁄Yõ‹àY]ŸIﬁ◊—XY€õ‹›X”Y]Ÿ
+Y]Ÿò[YJ_IÀàÿZ][ô»›ÿZ][YNãåôü\ÀããàäBÇà€Y\
+ÿZ][YJBÇàŸ[ãò€›[ù\ú÷€Y]Ÿò[YWHHàŸ[ãù[Y\›[\÷€Y]Ÿò[YWHH[€õ›€öX 
+BÇà]ô[ùúŸ]
+
+Bà]ô[ùò€X\ä
+BÇàŸ[ãò€›[ù\ú÷€Y]Ÿò[YWH
+œHBÇàYà[ôTŸ\ùô\îò]S[Z]
+Ÿ[ãY]Ÿò[YNà›ãÿZ][YNà[ù
+HOàõ€ôNÇàààÇà[ôHŸ\ùô\ãY[ôõ‹òŸYò]H[Z]\⁄[ô»€€‹\ò]]ôHÿZ][ôÀÇÇàú\ò[HY]Ÿò[YNà›à⁄]HY]Ÿò[YKÇàú\ò[HÿZ][YNà[ù[YH[àŸX€€ô»»ÿZ]ôYõ‹ôHô]ûZ[ô»Hô\]Y\›ÇàààÇàSŸŸŸ\ãôXùY àñ‘ò]S[Z]\óH<'Â)HŸ\ùô\ãY[ôõ‹òŸY[Z]õ‹àY]ŸIﬁ◊—XY€õ‹›X”Y]Ÿ
+Y]Ÿò[YJ_IÀÿZ][YO^›ÿZ][Y_\ÀàäBÇà]ô[ùHŸ[ãô]ô[ù÷€Y]Ÿò[YWBÇàYà]ô[ùö\◊‹Ÿ]
+
+NÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY àñ‘ò]S[Z]\óHY]ŸIﬁ◊—XY€õ‹›X”Y]Ÿ
+Y]Ÿò[YJ_I»ÿZ][ô»€à]ô[ùöYŸŸ\ôYûHŸ\ùô\à[Z]ããàäBÇà]ô[ùùÿZ]
+
+BÇà[ŸNÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY àñ‘ò]S[Z]\óH€Y\[ô»›ÿZ][Y_\»YH»Ÿ\ùô\àò]H[Z]õ‹àY]ŸIﬁ◊—XY€õ‹›X”Y]Ÿ
+Y]Ÿò[YJ_IÀàäBÇà€Y\
+ÿZ][YJBÇàŸ[ãò€›[ù\ú÷€Y]Ÿò[YWHHàŸ[ãù[Y\›[\÷€Y]Ÿò[YWHH[€õ›€öX 
+BÇà]ô[ùúŸ]
+
+Bà]ô[ùò€X\ä
+BÇÇôYà‘ô\‹ù\úõ‹äY]Ÿà›ã^[ÿYàX›
+HOàù[ù[YQ\úõ‹éÇàààë\ÿ‹öXôHHòZ[Yô\‹ù⁄]›]€‹Z[ô»[ùù\›Yúõ⁄Ÿ\àöY[»[ù»[à^Ÿ\[€ãàààÇÇàYà^[ÿYôŸ]
+ò€ŸHäHOHMéÇàôX\€€àHê]][ùXÿ][€à⁄Ÿ[à\»Z\‹⁄[ô»‹à[ùò[YàYàY]ŸOHëŸ]Xÿ€›[ù»à[ŸHö[ùò[Y⁄Ÿ[àÇÇà[ŸNÇàôX\€€àHòúõ⁄Ÿ\àô\]Y\›òZ[Y‹àô]\õôY[ò€€\]H]HÇÇàô]\õàù[ù[YQ\úõ‹äàû€Y]ŸNà‹ôX\€€üHäBÇÇò€\‹»[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\éÇàààÇà\»€\‹»[\[Y[ù»Y]Ÿ»»€‹ö»⁄][ö€Ÿôàúõ⁄Ÿ\àŸ\ùô\ãÇÇà^[\\»»€‹ö»⁄]TNàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK¬ÇàXõ›]⁄Ÿ[òàŒãÀŸ]ô[‹\ãùò[öÀúùK⁄[ùô\›⁄[ùõÀ⁄[ùõÀ›⁄Ÿ[ÇàààÇà‹›öX›€‹ô\ó‹ôXŸZ\»Hò[ŸBà⁄[ú›ù[Y[ùÿÿX⁄HHõ€ôBà€‹ô\ó‹›XõZ\‹⁄[€óŸòZ[YHò[ŸBÇàYà◊⁄[ö]◊ Ÿ[ã⁄Ÿ[éà›ãXÿ€›[ùYà›àHõ€ôK\ŸPÿX⁄Nàõ€€HùYKYò][ÿX⁄Nà‹[€ò[‹›óHHõ€ôKà[‹ôQXùYŒàõ€€Hò[ŸK
+ãÿ[ôõﬁàõ€€Hò[ŸJHOàõ€ôNÇàààÇàXZ[à€\‹»[ö]ÇÇàú\ò[H⁄Ÿ[éàôX\ô\à⁄Ÿ[àõ‹à[ö€Ÿôà[ùô\›TKà]ÿ[àôHŸ]úõ€H[ùö\õ€õY[ùò\öXXõH‘◊–TW’“—SòÇàú\ò[HXÿ€›[ùYà›ö[ô»⁄]ù[Y\öX»\Ÿ\àXÿ€›[ùQ[à[ö€Ÿôàúõ⁄Ÿ\ãà]ÿ[àôHõ›[ô[àúõ⁄Ÿ\â‹»ô\‹ùÀÇà[€À\»ò\öXXõHÿ[àôHŸ]úõ€H[ùö\õ€õY[ùò\öXXõH‘◊–P–”’Sï“QÇàú\ò[H\ŸPÿX⁄Nàô]\ŸHŸ^I‹»[ú›ù[Y[ùÿ][Ÿ›YHûHYò][àŸ]ò[ŸX»ô\]Y\›HôYúô\⁄]›\ù\Çàú\ò[HYò][ÿX⁄Nà[ú›ù[Y[ùÿX⁄H]àYò][»»[\öú€€ò[àõŸX›[€à[ô[\úÿ[ôõﬁöú€€ò[àHÿ[ôõﬁÇà\ŸHHYXÿ]YÿX⁄H]\à[ùö\õ€õY[ùÇàú\ò[Hÿ[ôõﬁà\ŸHHR[ùô\›ÿ[ôõﬁõ‹à]ô\ûHô\]Y\›[ò€Y[ô»[ö]X[[ú›ù[Y[ù›€õÿYÀÇàú\ò[H[‹ôQXùYŒàYàùYX[òXõ\»]Z[YXùYÀ[]ô[ŸŸ⁄[ô»õ‹àTHô\]Y\›À]HõÿŸ\‹⁄[ôÀà\›‹ûHŸY€Y[ù][€ã[ô›\à[ù\õò[›YŸ\Àà\ŸYù[õ‹à]ô[‹Y[ù[ôXY€õ‹›X‹ÀÇàò[ŸXûHYò][ÇàààÇàŸ[ãõ[‹ôQXùY»H[‹ôQXùY¬àààë[òXõ\»[‹ôHXùY»[ôõ‹õX][€à[à\»€\‹À›X⁄\»ô]ô\]Y\›[ôô\‹€úŸHXY\ú»[à[Y]ŸÀàò[ŸXûHYò][àààÇÇàŸ[ãúò]S[Z]\àHò]S[Z]\äY]Ÿ[Z]œU‘◊”QU—”SRU H»[ö]ò]S[Z]\àÿöôX›»€‹ö»⁄]‘◊”QU—”SRUÿàààîò]S[Z]\àÿöôX›»€‹ö»⁄]⁄]ô[àY]Ÿ[Z]»
+ô\]Y\›»\àZ[ù]JHúõ€H‘◊”QU—”SRUÿàààÇÇàŸ[ãóÿ€€€›€ó€ÿ⁄»HôXY[ôÀìÿ⁄ 
+BàŸ[ãóÿ€€€›€úŒàX›‹›ã\VŸõÿ]ò]S[Z]XY\ú◊WHHﬂBÇàYà⁄Ÿ[à\»õ€ôH‹àõ›⁄Ÿ[éÇàûNÇàŸ[ãù⁄Ÿ[àHàûﬂHãôõ‹õX]
+‹Àô[ùö\õ€ñ»ï‘◊–TW’“—SàóJBàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY êôX\ô\à⁄Ÿ[àõ‹à[ö€Ÿôà‹[êTHŸ]\úõ€H[ùö\õ€õY[ùò\öXXõH‘◊–TW’“—SòàŸYHŒãÀŸ]ô[‹\ãùò[öÀúùK⁄[ùô\›⁄[ùõÀ⁄[ùõÀ›⁄Ÿ[àäBÇà^Ÿ\Ÿ^Q\úõ‹éÇàSŸŸŸ\ãô\úõ‹ä∏ßcZ\‹⁄[ô»K]⁄Ÿ[ò€€[X[ô[[ôH\ô›[Y[ù‹à[ùö\õ€õY[ùò\öXXõH‘◊–TW’“—SòàŸYHŒãÀŸ]ô[‹\ãùò[öÀúùK⁄[ùô\›⁄[ùõÀ⁄[ùõÀ›⁄Ÿ[àäBàòZ\ŸH^Ÿ\[€äï⁄Ÿ[àô\]Z\ôYäBÇà[ŸNÇàŸ[ãù⁄Ÿ[àH⁄Ÿ[à»Y⁄Hö[‹ö]H[à[ùö\õ€õY[ùò\öXXõH	’‘◊–TW’“—Sâ¬àYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY êôX\ô\à⁄Ÿ[àõ‹à[ö€Ÿôà‹[êTHŸ]\úõ€H€\‹»ò\öXXõH⁄Ÿ[òäBÇàYàXÿ€›[ùY\»õ€ôH‹àõ›Xÿ€›[ùYÇàûNÇàŸ[ãòXÿ€›[ùYHàûﬂHãôõ‹õX]
+‹Àô[ùö\õ€ñ»ï‘◊–P–”’Sï“QóJBàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY êXÿ€›[ù€€ôöY›\ôYúõ€H[ùö\õ€õY[ùò\öXXõH‘◊–P–”’Sï“QäBÇà^Ÿ\Ÿ^Q\úõ‹éÇàŸ[ãòXÿ€›[ùYHõ€ôBàSŸŸŸ\ãôXùY ∏¶®;Ó#»KXXÿ€›[ùZYŸ^H‹à[ùö\õ€õY[ùò\öXXõH‘◊–P–”’Sï“Q\»õ›Yö[ôYà€€YH‹\ò][€ú»X^HôH[ò]òZ[XõH
+›ô\ùöY]ÀòY[ôÀ] KàäBÇà[ŸNÇàŸ[ãòXÿ€›[ùYHXÿ€›[ùY»Y⁄Hö[‹ö]H[à[ùö\õ€õY[ùò\öXXõH	’‘◊–P–”’Sï“Q	¬àYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY êXÿ€›[ù€€ôöY›\ôYúõ€H€\‹»ò\öXXõHXÿ€›[ùYäBÇàŸ[ãùô\ú⁄[€àH◊›ô\ú⁄[€ó◊¬àààê›\úô[ù‘–úõ⁄Ÿ\êTH]õ‹õHô\ú⁄[€éàXZõ‹ãõZ[õ‹ãù]HùZ[ù[Xô\àYö[ôH]HùZ[\Ÿ\ùô\à€õKÇÇà]\›ô\ú⁄[€éàŒãÀ‹\Kõ‹ôÀ‹õ⁄ôX››‹ÿúõ⁄Ÿ\ò\K¬àààÇÇàŸ[ãó›Y»HàÇàààíY[ùYöXÿ][€à‘–úõ⁄Ÿ\êTHY»[àŸ»Y\‹ÿYŸ\»»⁄[\YûHXùYŸ⁄[ô»⁄[à]õ‹õH[ú›[òŸ\»ù[ú»[à\ò[[[ŸKàYò][ààò
+[\H›ö[ô KàààÇÇàŸ[ãó‹ôX⁄\⁄[€àH»ôX⁄\⁄[€ã⁄Y€ú»Yù\à€€[XKKôÀààõ‹à[ú›ù[Y[ù»ZŸHìõ‹à[ú›ù[Y[ù»ZŸHT—ïPãYàLH[à]]»]X›]⁄[àÿY]KYö[BÇàŸ[ãò[X\Ÿ\»H‘◊’P“—Tó–SPT—T¬àààî€€YH[X\Ÿ\»[ú›XYŸôöX⁄X[X⁄Ÿ\úÀÇÇàŸYH[€Œà‘—[ù[\Àï‘◊’P“—Tó–SPT—TÿàààÇÇàŸ[ãò[X\Ÿ\“Ÿ^\»HŸ[ãò[X\Ÿ\ÀöŸ^\ 
+H»ôKXÿ[»€õHö\ú›[YH]€\‹»[ö]ÇàŸ[ãô^€YHH‘◊’P“—Tî◊”‘ó—íQ“W—V”QQ»€€YHX⁄Ÿ\ú»‹àíQ“\»òZ\ŸY^Ÿ\[€àX\õY\à⁄[à]Ÿ[ô»»Ÿ\ùô\ã]\»⁄HŸH^€YH\ôBÇàŸ[ãó›X⁄Ÿ\àHàÇàààî›ö[ô»⁄]X⁄Ÿ\ãKôÀà””—”àX⁄Ÿ\ú»X^HôH\\àÿ\ŸH€õKÇÇà\ŸH[X\»õ‹àT—U’”X⁄[\H\»T—UTó‘ïPó◊’”X\»UTò]ÀÇà[‹ôHX⁄Ÿ\ú»[X\Ÿ\»\ôNà‘—[ù[\Àï‘◊’P“—Tó–SPT—TÿÇÇàŸYH[€ŒàŸX\ò⁄ûUX⁄Ÿ\ä
+XŸX\ò⁄[ú›ù[Y[ù 
+XÇàààÇÇàŸ[ãóŸöY⁄HHàÇàààî›ö[ô»⁄]íQ“KKôÀàX⁄Ÿ\à””—”\»íQ“HêëÃTÃŒRñòàíQ“\»X^HôH\\àÿ\ŸH€õKÇÇàŸYH[€ŒàŸX\ò⁄ûQíQ“J
+XŸX\ò⁄[ú›ù[Y[ù 
+XÇàààÇÇàŸ[ãô\HBàààë\ŸàX\öŸ]
+”JHÿ[àôHèHKàYò][àKà]\ŸY⁄]K\öXŸXŸ^H»⁄›⁄[ô»”H⁄]›\úô[ùöXŸ\»õ‹à⁄]ô[ú»X⁄Ÿ\à‹àíQ“KÇÇàŸYH[€ŒàŸ]›\úô[ùöXŸ\ 
+XÇàààÇÇàŸ[ãúŸ\ùô\àH‘◊‘–Sëì÷‘ëT’’TìYàÿ[ôõﬁ[ŸH‘◊‘ì—P’S”ó‘ëT’’TìàààïR[ùô\›ëT’ò\ŸHTìŸ[X›YôYõ‹ôHHö\ú›ô\]Y\›àõŸX›[€à\»HYò][ÇÇàŸYH[€ŒàTHY]ŸŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK»›[ö€ŸôãZ[ùô\›X\WÃH[ôŸ[ôTTô\]Y\›
+
+XÇàààÇÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY êúõ⁄Ÿ\àTHŸ\ùô\éàﬂHãôõ‹õX]
+Ÿ[ãúŸ\ùô\äJBÇàŸ[ãù[Y[›]HMBàààîŸ\ùô\à‹\ò][€ú»[Y[›][àŸX€€ôÀàYò][àMXÇÇàŸYH[€ŒàŸ[ôTTô\]Y\›
+
+XÇàààÇÇàŸ[ãúô]ûHH¬àààìX^[][Hô]öY\»Yù\àHö\ú›][\õ‹à[›€\›YôXYÀàYò][àÿX^[][NàLÇÇàŸ]»õ‹àH⁄[ô€H][\àòY[ô»[ô[ö€õ›€à‹\ò][€ú»[ÿ^\»\ŸH€ôH][\ÇÇàŸYH[€ŒàŸ[ôTTô\]Y\›
+
+XÇàààÇÇàŸ[ãú]\ŸHH¬àààí[ö]X[ôXYô]ûH[^H[àŸX€€ôÀàYò][àÿàH[^H›Xõ\»\»åŸX€€ôÀÇÇàŸYH[€ŒàŸ[ôTTô\]Y\›
+
+XÇàààÇÇàŸ[ãöXY\ú»H¬àê€€ù[ùU\Héàò\Xÿ][€ã⁄ú€€àãàòXÿŸ\éàò\Xÿ][€ã⁄ú€€àãàê]]‹ö^ò][€àéàêôX\ô\àﬂHãôõ‹õX]
+Ÿ[ãù⁄Ÿ[äKàûX\[ò[YHéàï[MMMççÕÕMÀï‘–úõ⁄Ÿ\êTHãàBàààÇàXY\ú»⁄X⁄Ÿ[ô[à]ô\ûHô\]Y\›»úõ⁄Ÿ\àŸ\ùô\ãàX\ŸK»õ›⁄[ôŸH]BàYò][à»ê€€ù[ùU\Héàò\Xÿ][€ã⁄ú€€àãòXÿŸ\éàò\Xÿ][€ã⁄ú€€àãê]]‹ö^ò][€àéàêôX\ô\àﬁ[›\ó›⁄Ÿ[üHãûX\[ò[YHéàï[MMMççÕÕMÀï‘–úõ⁄Ÿ\êTHüXÇÇàŸYH[€ŒàŸ[ôTTô\]Y\›
+
+XÇàààÇÇàŸ[ãòõŸHHõ€ôBàààîô\]Y\›õŸH⁄X⁄Ÿ[ô»úõ⁄Ÿ\àŸ\ùô\ãàYò][àõ€ôXÇÇàŸYH[€ŒàŸ[ôTTô\]Y\›
+
+XÇàààÇÇàŸ[ãù\ŸRSô\‹ù»Hò[ŸBàààÇàYàùYX[à‘–úõ⁄Ÿ\êTHŸ[ô\ò]H[€»Sô\‹ù»úõ€HX\öŸ›€ãàò[ŸXûHYò][ÇààŸYH[€ŒàXZ€»[\]\»õ‹à]€à
+ŒãÀ›››ÀõXZ€›[\]\Àõ‹ôÀ KàXZ€»\»H[\]HXúò\ûHõ›öY\»⁄[\Hﬁ[ù^[ôX^[][H\ôõ‹õX[òŸKÇàààÇÇàŸ[ãö\›‹ûQö[HHõ€ôBàààëù[]»H›]]ö[H⁄\ôH\›‹ûHÿ[ô\»⁄[ôHÿ]ôY‹à\]YàYò][àõ€ôX]YX[à]ô]\õú»€õH[ô\»]Qúò[YKÇÇàŸYH[€Œà\›‹ûJ
+XÇàààÇÇàŸ[ãö[\›‹ûQö[HHö[ô^ö[Çàààëù[]»H[ö[H⁄\ôHô[ô\ôYÿ[ô\»⁄\ù›‹ôYàYò][à[ô^ö[ÇÇàŸYH[€Œà⁄›“\›‹ûP⁄\ù
+
+XÇàààÇÇàŸ[ãö[ú›ù[Y[ù—ö[HHö[ú›ù[Y[ùÀõYÇàààëö[[ò[YH⁄\ôHù[]òZ[XõH»\Ÿ\à[ú›ù[Y[ù»\›⁄[ôHÿ]ôYàYò][à[ú›ù[Y[ùÀõYÇÇàŸYH[€Œà⁄›“[ú›ù[Y[ù“[ôõ 
+XÇàààÇÇàŸ[ãúŸX\ò⁄ô\›[—ö[HHúŸX\ò⁄\ô\›[ÀõYÇàààëö[[ò[YH⁄][õ›[ô[ú›ù[Y[ù»ŸX\ò⁄YûH\ùŸà]»X⁄Ÿ\ãíQ“H‹àò[YKàYò][àŸX\ò⁄\ô\›[ÀõYÇÇàŸYH[€ŒàŸX\ò⁄[ú›ù[Y[ù 
+XÇàààÇÇàŸ[ãúöXŸ\—ö[HHúöXŸ\ÀõYÇàààëö[[ò[YH⁄\ôHöXŸ\»ŸàŸ[X›Y[ú›ù[Y[ù»⁄[ôHÿ]ôYàYò][àöXŸ\ÀõYÇÇàŸYH[€ŒàŸ]\›ŸîöXŸ\ 
+XÇàààÇÇàŸ[ãö[ôõ—ö[HHö[ôõÀõYÇàààëö[[ò[YH⁄\ôHöXŸ\»ŸàŸ[X›Y[ú›ù[Y[ù»⁄[ôHÿ]ôYàYò][àöXŸ\ÀõYÇÇàŸYH[€Œà⁄›“[ú›ù[Y[ù“[ôõ 
+Xô\]Y\›õ€ô€›\€ú 
+X[ôô\]Y\›òY[ô‘›]\ 
+XÇàààÇÇàŸ[ãòõ€ô÷÷ö[HHô^Xõ€ôÀûﬁÇàààëö[[ò[YH⁄\ôH⁄Y\à[ô\»]Qúò[YH⁄][‹ôH[ôõ‹õX][€àXõ›]õ€ôŒàXZ[à[ôõÀ›\úô[ùöXŸ\Ààõ€ô»^[Y[ùÿ[[ô\ã€€YH›]\›X‹»⁄[ôH›‹ôYàYò][à^Xõ€ôÀûﬁÇÇàŸYH[€Œà^[ôõ€ô—]J
+XÇàààÇÇàŸ[ãòÿ[[ô\ëö[HHòÿ[[ô\ãõYÇàààëö[[ò[YH⁄\ôHõ€ô»^[Y[ùÿ[[ô\à⁄[ôHÿ]ôYàYò][àÿ[[ô\ãõYÇàà[ô\»]Yúò[YH⁄]€õHõ€ô»^[Y[ùÿ[[ô\à[€»⁄[ôH›‹ôY»Yò][ö[Hÿ[[ô\ãûﬁÇÇàŸYH[€Œà‹ôX]Põ€ô–ÿ[[ô\ä
+X⁄›–õ€ô–ÿ[[ô\ä
+X⁄›“[ú›ù[Y[ù[ôõ 
+Xô\]Y\›õ€ô€›\€ú 
+X[ô^[ôõ€ô—]J
+XÇàààÇÇàŸ[ãõ›ô\ùöY]—ö[HHõ›ô\ùöY]ÀõYÇàààëö[[ò[YH⁄\ôH›\úô[ù‹ùõ€[À‹[àòY\»[ô‹ô\ú»⁄[ôHÿ]ôYàYò][à›ô\ùöY]ÀõYÇÇàŸYH[€Œà›ô\ùöY] 
+Xô\]Y\›‹ùõ€[ 
+Xô\]Y\›‹⁄][€ú 
+Xô\]Y\›[ô[ô”‹ô\ú 
+X[ôô\]Y\››‹‹ô\ú 
+XÇàààÇÇàŸ[ãõ›ô\ùöY]—YŸ\›ö[HHõ›ô\ùöY]ÀYYŸ\›õYÇàààëö[[ò[YH⁄\ôH⁄‹ùYŸ\›ŸàH‹ùõ€[»›]\»⁄[ôHÿ]ôYàYò][à›ô\ùöY]ÀYYŸ\›õYÇÇàŸYH[€Œà›ô\ùöY] 
+X⁄]\ò[Y]\à]Z[œHôYŸ\›òÇàààÇÇàŸ[ãõ›ô\ùöY]‘‹⁄][€ú—ö[HHõ›ô\ùöY]À\‹⁄][€úÀõYÇàààëö[[ò[YH⁄\ôH€õH‹[à‹⁄][€úÀ⁄]›]]ô\û][ô»[ŸH⁄[ôHÿ]ôYàYò][à›ô\ùöY]À\‹⁄][€úÀõYÇÇàŸYH[€Œà›ô\ùöY] 
+X⁄]\ò[Y]\à]Z[œHú‹⁄][€ú»òÇàààÇÇàŸ[ãõ›ô\ùöY]”‹ô\ú—ö[HHõ›ô\ùöY]À[‹ô\úÀõYÇàààëö[[ò[YH⁄\ôH‹[à[Z]»[ô›‹‹ô\ú»⁄[ôHÿ]ôYàYò][à›ô\ùöY]À[‹ô\úÀõYÇÇàŸYH[€Œà›ô\ùöY] 
+X⁄]\ò[Y]\à]Z[œHõ‹ô\ú»òÇàààÇÇàŸ[ãõ›ô\ùöY]–[ò[]X‹—ö[HHõ›ô\ùöY]ÀX[ò[]X‹ÀõYÇàààëö[[ò[YH⁄\ôH€õHH[ò[]X‹»ŸX›[€à[ôH\›öXù][€àŸàH‹ùõ€[»ûHò\ö[›\»ÿ]Y€‹öY\»⁄[ôHÿ]ôYàYò][à›ô\ùöY]ÀX[ò[]X‹ÀõYÇÇàŸYH[€Œà›ô\ùöY] 
+X⁄]\ò[Y]\à]Z[œHò[ò[]X‹»òÇàààÇÇàŸ[ãõ›ô\ùöY]–õ€ô–ÿ[[ô\ëö[HHõ›ô\ùöY]ÀXÿ[[ô\ãõYÇàààëö[[ò[YH⁄\ôH€õHHõ€ô»ÿ[[ô\àŸX›[€à⁄[ôHÿ]ôYàYò][à›ô\ùöY]ÀXÿ[[ô\ãõYÇÇàŸYH[€Œà›ô\ùöY] 
+X⁄]\ò[Y]\à]Z[œHòÿ[[ô\àòÇàààÇÇàŸ[ãúô\‹ùö[HHôX[ÀõYÇàààëö[[ò[YH⁄\ôH\›‹ûHŸàX[»[ôòYH›]\›X‹»⁄[ôHÿ]ôYàYò][àX[ÀõYÇÇàŸYH[€ŒàX[ 
+XÇàààÇÇàŸ[ãù⁄]ò]ÿ[[Z]—ö[HHõ[Z]ÀõYÇàààëö[[ò[YH⁄\ôHXõHŸàù[ô»]òZ[XõHõ‹à⁄]ò]ÿ[⁄[ôHÿ]ôYàYò][à[Z]ÀõYÇÇàŸYH[€Œà›ô\ùöY]”[Z] 
+X[ôô\]Y\›[Z] 
+XÇàààÇÇàŸ[ãù\Ÿ\í[ôõ—ö[HHù\Ÿ\ãZ[ôõÀõYÇàààëö[[ò[YH⁄\ôH[]òZ[XõH\Ÿ\â‹»]H
+Xÿ€›[ùYÀ€€[[€à\Ÿ\à[ôõ‹õX][€ãX\ô⁄[à›]\»[ô\öYôà€€õôX›[€ú»[Z]
+H⁄[ôHÿ]ôYàYò][à\Ÿ\ãZ[ôõÀõYÇÇàŸYH[€Œà›ô\ùöY]’\Ÿ\í[ôõ 
+Xô\]Y\›Xÿ€›[ù 
+Xô\]Y\›\Ÿ\í[ôõ 
+Xô\]Y\›X\ô⁄[î›]\ 
+X[ôô\]Y\›\öYôì[Z] 
+XÇàààÇÇàŸ[ãù\Ÿ\êXÿ€›[ù—ö[HHòXÿ€›[ùÀõYÇàààëö[[ò[YH⁄\ôH⁄[\HXõH⁄][]òZ[XõH\Ÿ\àXÿ€›[ù»
+Xÿ€›[ùY H⁄[ôHÿ]ôYàYò][àXÿ€›[ùÀõYÇÇàŸYH[€Œà›ô\ùöY]–Xÿ€›[ù 
+Xô\]Y\›Xÿ€›[ù 
+XÇàààÇÇàYò][ÿÿX⁄W€ò[YHHô[\úÿ[ôõﬁöú€€ààYàÿ[ôõﬁ[ŸHô[\öú€€àÇàŸ[ãöS\›[\ö[HHYò][ÿX⁄HYà\⁄[ú›[òŸJYò][ÿX⁄K›äH[ôYò][ÿX⁄H[ŸHYò][ÿÿX⁄W€ò[YBàààëö[[ò[YH⁄\ôHò]»]HXõ›]⁄\ô\À›\úô[ò⁄Y\Àõ€ôÀ]ú»[ôù]\ô\»⁄[ôH›‹ôYàYò][à[\öú€€òÇÇà[ô\»]Yúò[YH⁄]ò]»[ú›ù[Y[ù»]H[€»⁄[ôH›‹ôY»Yò][ö[H[\ûﬁÇÇàŸYH[€Œà[\[ú›ù[Y[ù 
+X[ô[\[ú›ù[Y[ù–\÷÷
+
+XÇàààÇÇàŸ[ãöS\›Hõ€ôH»[ö]S\›õ‹àò]»[ú›ù[Y[ù»]BàààëX›[€ò\ûH⁄]ò]»]HXõ›]⁄\ô\À›\úô[ò⁄Y\Àõ€ôÀ]ú»[ôù]\ô\»úõ€Húõ⁄Ÿ\àŸ\ùô\ãà]]À]\][ô»[ôÿ]ö[ô»[\»HS\›[\ö[XÇààŸYH[€Œà\›[ô 
+X[\[ú›ù[Y[ù 
+XÇàààÇÇàŸ[ãó⁄[ú›ù[Y[ùÿÿX⁄HH[ú›ù[Y[ùÿX⁄JŸ[ãöS\›[\ö[JBàŸ[ãöS\›HŸ[ãó⁄[ú›ù[Y[ùÿÿX⁄KìÿY
+Ÿ[ãì\›[ôÀõ‹òŸO[õ›\ŸPÿX⁄JBÇàŸ[ãúöXŸS[Ÿ[H\›‹ûP⁄\ù
+
+Bàààêÿ[ôH\›‹ûH[ô⁄\ùY\\àòX⁄ŸYûHöXŸQŸ[ô\ò]‹ãÇÇàŸYH[€ŒàÿY\›‹ûJ
+X⁄›“\›‹ûP⁄\ù
+
+X[ôHöXŸQŸ[ô\ò]‹àõ⁄ôX›àŒãÀŸ⁄]Xãò€€K’[MMMççÕÕMÀ‘öXŸQŸ[ô\ò]‹ÇàààÇÇàõ‹\ùBàYàY Ÿ[äHOà›éÇàààíY[ùYöXÿ][€à‘–úõ⁄Ÿ\êTHY»[àŸ»Y\‹ÿYŸ\»»⁄[\YûHXùYŸ⁄[ô»⁄[à]õ‹õH[ú›[òŸ\»ù[ú»[à\ò[[[ŸKàYò][ààò
+[\H›ö[ô KàààÇàô]\õàŸ[ãó›Y¬ÇàYÀúŸ]\ÇàYàY Ÿ[ãò[YJNÇàààîŸ]\àõ‹àY[ùYöXÿ][€à‘–úõ⁄Ÿ\êTHY»[àŸ»Y\‹ÿYŸ\»»⁄[\YûHXùYŸ⁄[ô»⁄[à]õ‹õH[ú›[òŸ\»ù[ú»[à\ò[[[ŸKàYò][ààò
+[\H›ö[ô KàààÇàŸ[ãó›Y»H›äò[YJBÇàYàSŸÀó–””SPSë”—ÀôŸ]
+
+H\»õ›õ€ôNÇàô]\õÇÇàYàŸ[ãó›YŒÇàõ‹à[ô\à[àSŸŸŸ\ãö[ô\úŒÇà[ô\ãúŸ]õ‹õX]\äSŸÀõŸŸ⁄[ôÀëõ‹õX]\äSŸÀôõ‹õX]›ö[ô’⁄]YÀôõ‹õX]
+Yœ\Ÿ[ãó›Y JJBÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY àê›\›€H‘–úõ⁄Ÿ\êTHY»ÿ\»Ÿ]à‹Ÿ[ãó›YﬂHäBÇà[ŸNÇàõ‹à[ô\à[àSŸŸŸ\ãö[ô\úŒÇà[ô\ãúŸ]õ‹õX]\äSŸÀõŸŸ⁄[ôÀëõ‹õX]\äSŸÀôõ‹õX]›ö[ô JBÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY ëYò][ŸŸŸ\àõ‹õX]\»\ŸYäBÇàõ‹\ùBàYàX⁄Ÿ\äŸ[äHOà›éÇàààî›ö[ô»⁄]X⁄Ÿ\ãKôÀà””—”àX⁄Ÿ\ú»X^HôH\\àÿ\ŸH€õKÇÇà\ŸH[X\»õ‹àT—U’”X⁄[\H\»T—UTó‘ïPó◊’”X\»UTò]ÀÇà[‹ôHX⁄Ÿ\ú»[X\Ÿ\»\ôNà‘—[ù[\Àï‘◊’P“—Tó–SPT—TÿÇÇàŸYH[€ŒàŸX\ò⁄ûUX⁄Ÿ\ä
+XŸX\ò⁄[ú›ù[Y[ù 
+XÇàààÇàô]\õàŸ[ãó›X⁄Ÿ\ÇÇàX⁄Ÿ\ãúŸ]\ÇàYàX⁄Ÿ\äŸ[ãò[YJNÇàààîŸ]\àõ‹à›ö[ô»⁄]X⁄Ÿ\ãKôÀà””—”àX⁄Ÿ\ú»X^HôH\\àÿ\ŸH€õKÇÇà\ŸH[X\»õ‹àT—U’”X⁄[\H\»T—UTó‘ïPó◊’”X\»UTò]ÀÇà[‹ôHX⁄Ÿ\ú»[X\Ÿ\»\ôNà‘—[ù[\Àï‘◊’P“—Tó–SPT—TÿÇÇàŸYH[€ŒàŸX\ò⁄ûUX⁄Ÿ\ä
+XŸX\ò⁄[ú›ù[Y[ù 
+XÇàààÇàŸ[ãó›X⁄Ÿ\àH›äò[YJKù\\ä
+H»X⁄Ÿ\ú»X^HôH\\àÿ\ŸH€õBÇàõ‹\ùBàYàöY⁄JŸ[äHOà›éÇàààÇà›ö[ô»⁄]íQ“HY[ùYöY\ãàíQ“\»\ôHÿ\ŸK\Ÿ[ú⁄]]ôH[ô]\›ôH\ŸY\»õ›öYYÇÇà^[\NàX⁄Ÿ\à””—”\»íQ“HêëÃTÃŒRñòÇÇàŸYH[€ŒàŸX\ò⁄ûQíQ“J
+XŸX\ò⁄[ú›ù[Y[ù 
+XÇàààÇàô]\õàŸ[ãóŸöY⁄BÇàöY⁄KúŸ]\ÇàYàöY⁄JŸ[ãò[YJNÇàààÇàŸ]\àõ‹àíQ“KàíQ“\»\ôHÿ\ŸK\Ÿ[ú⁄]]ôH[ô]\›ôH›‹ôY^X›H\»õ›öYYÇÇà»õ›\Hÿ\ŸH€€ùô\ú⁄[€à»]õ⁄YúôXZ⁄[ô»Y[ùYöXÿ][€à[àH[ö€Ÿôà[ùô\›TKÇÇàŸYH[€ŒàŸX\ò⁄ûQíQ“J
+XŸX\ò⁄[ú›ù[Y[ù 
+XÇàààÇàŸ[ãóŸöY⁄HH›äò[YJH»ô\Ÿ\ùôHíQ“Hÿ\ŸH\ÀZ\ÀÇÇàYà‘\úŸRî””äŸ[ãò]—]OHûﬂHäHOàX›ÇàààÇà\úŸHî””àúõ€HHô\‹€úŸH›ö[ôÀÇÇàú\ò[Hò]—]Nà\»\»H›ö[ô»⁄]î””ãYõ‹õX]Y^Çàúô]\õéàî””à
+X›[€ò\ûJK\úŸYúõ€HŸ\ùô\àô\‹€úŸH›ö[ôÀàYà[à\úõ‹àÿÿ›\úôY[àô]\õú»[\HX›ﬂXÇàààÇÇàûNÇàô]\õàú€€ãõÿY ò]—]JBÇà^Ÿ\
+ò[YQ\úõ‹ã\Q\úõ‹ãôX›\ú⁄[€ë\úõ‹äNÇàSŸŸŸ\ãôXùY í[ùò[Yî””à[àHYÿXﬁHô\‹€úŸKàô]\õö[ô»[à[\HÿöôX›àäBÇàô]\õàﬂBÇàYà”ÿúŸ\ùôTŸ\ùô\ë[^JŸ[ãY]Ÿà›ãô\‹€úŸNàô\]Y\›Àîô\‹€úŸJHOàõÿ]ÇàààîXõ\⁄éHXY[ô\»ôYõ‹ôHX⁄Y[ô»⁄]\à\»ô\]Y\›X^Hô]ûKàààÇÇà[ù»H\úŸTò]S[Z]XY\ú ô\‹€úŸKöXY\ú Bàô\Ÿ]H[ùÀúô\Ÿ]ÿYù\àYà[ùÀúô[XZ[ö[ô»OH[ŸHõ€ôBà[^HHõÿ]
+ö[ôàäHYà[ùÀô^Ÿ\‹⁄]ôWŸ[^H[ŸHX^
+[ùÀúô]ûWÿYù\à‹àô\Ÿ]‹à
+BÇàYàô\‹€úŸKú›]\◊ÿ€ŸHOHéH[ô[^NÇà»[úô\ô\Ÿ[ùXõH[ù»õÿ⁄»€õH\»Y]Ÿõ‹àHYô][YHŸà\»€Y[ùÇàXY[ôHH[€õ›€öX 
+H
+»[^BÇà⁄]Ÿ[ãóÿ€€€›€ó€ÿ⁄ŒÇàô]ö[›\»HŸ[ãóÿ€€€›€úÀôŸ]
+Y]Ÿ
+BÇàYàô]ö[›\»\»õ€ôH‹àXY[ôHàô]ö[›\÷ÃNÇàŸ[ãóÿ€€€›€ú÷€Y]ŸHHXY[ôK[ù¬Çàô]\õà[^BÇàYà’ÿZ]õ‹ê€€€›€äŸ[ãY]Ÿà›ã‹\ò][€éà‹[€ò[‹›óKùYŸ]àõÿ]ÿZ]Y›[ù[àõÿ]
+HOàõ€ôNÇàààîô\‹X›€€ò›\úô[ù^[ú⁄[€ú»⁄][àH›\úô[ù][\	‹»Xú€€]HÿZ]ùYŸ]àààÇÇà⁄[HùYNÇà⁄]Ÿ[ãóÿ€€€›€ó€ÿ⁄ŒÇà›\úô[ùHŸ[ãóÿ€€€›€úÀôŸ]
+Y]Ÿ
+BÇàYà›\úô[ù\»õ€ôNÇàô]\õÇÇàXY[ôK[ù»H›\úô[ùàõ›»H[€õ›€öX 
+BÇàYàXY[ôHHõ›ŒÇà[Ÿ[ãóÿ€€€›€ú÷€Y]ŸBÇàô]\õÇÇàYàXY[ôHàùYŸ]‹àXY[ôHHÿZ]Y›[ù[ÇàòZ\ŸHò[ú‹‹ù\úõ‹äò[ú‹‹ù\úõ‹í⁄[ôîêUW”SRU›]\◊ÿ€ŸOMéK‹\ò][€è[‹\ò][€ãò]W€[Z]Z[ù BÇà€Y\
+XY[ôHHõ› BàÿZ]Y›[ù[HXY[ôBÇàYà‘Ÿ[ô⁄]ô]ûJŸ[ã\õŸ[ôõŸKô\]Y\›€‹[€úÀõ›W€Y]Ÿ‹\ò][€èSõ€ôJHOàô\]Y\›Àîô\‹€úŸNÇàààîô]ûHò[ú⁄Y[ùôXYòZ[\ô\»[ôô\Ÿ\ùôHHö[ò[ô\‹€úŸH‹à^Ÿ\[€ãàààÇÇà€XﬁHHô]ûT€XﬁJ\õŸ[ãúô]ûKŸ[ãú]\ŸJBà][\Hà»€õ›€àÿ[ôõﬁî‹»ÿ[à⁄\ôHHÿÿ[Yò][][›H⁄]›]⁄\ö[ô»HéKÇà»õ‹õX[^ôHH€€€›€àŸ^H€õKàô]ûT€XﬁH›[]ò[X]\»H‹öY⁄[ò[TìÇàõ›]HH\õú\ù][€äè»äVÃKú\ù][€äà»äVÃKúú›ö\
+ã»äBàY]ŸHõ›]Kúú‹]
+ã»ãJVÀLWHYàõ›]H[àëPQ’Tì»[ŸH‹\ò][€à‹àõ›W€Y]ŸàùYŸ]H[€õ›€öX 
+H
+»PV‘ëUñW—SVBàÿZ]Y›[ù[Hõÿ]
+ãZ[ôàäBÇà⁄[HùYNÇà][\
+œHBàŸ[ãó’ÿZ]õ‹ê€€€›€äY]Ÿ‹\ò][€ãùYŸ]ÿZ]Y›[ù[
+BàŸ[ãúò]S[Z]\ãê⁄X⁄‘ò]S[Z]
+õ›W€Y]Ÿ
+Bà»ÿÿ[][›HYZ\‹⁄[€àÿ[à€Y\⁄[HHY\àôXŸZ]ô\»[õ›\àéKÇàŸ[ãó’ÿZ]õ‹ê€€€›€äY]Ÿ‹\ò][€ãùYŸ]ÿZ]Y›[ù[
+BÇàûNÇàô\‹€úŸHHŸ[ô
+\õXY\úœ\Ÿ[ãöXY\úÀ]OXõŸK[Y[›]\Ÿ[ãù[Y[›]
+äúô\]Y\›€‹[€ú BÇà^Ÿ\ô\]Y\›Àîô\]Y\›^Ÿ\[€à\»\úõ‹éÇàYà\úõ‹ãúô\‹€úŸH\»õ›õ€ôH[ô\úõ‹ãúô\‹€úŸKú›]\◊ÿ€ŸHOHéNÇàŸ[ãó”ÿúŸ\ùôTŸ\ùô\ë[^JY]Ÿ\úõ‹ãúô\‹€úŸJBÇàôX\€€àH\J\úõ‹äKó◊€ò[YW◊¬à[^HH€XﬁKë[^J][\\‘ô]ûXXõUò[ú‹‹ù\úõ‹ä\úõ‹äJBÇàYà[^H\»õ€ôNÇàSŸŸŸ\ãôXùY êúõ⁄Ÿ\àô\]Y\››‹YYù\à	Y][\
+ K\›òZ[\ôNà	\»ã][\ôX\€€äBÇàòZ\ŸBÇà[ŸNÇà›]\»Hô\‹€úŸKú›]\◊ÿ€ŸBÇàYà›]\»õ›[àëUñPPìW‘’UT—TŒÇàô]\õàô\‹€úŸBÇàôX\€€àHàí‹›]\ﬂHÇà[^HH€XﬁKë[^J][\ùYKŸ[ãó”ÿúŸ\ùôTŸ\ùô\ë[^JY]Ÿô\‹€úŸJJBÇàYà[^H\»õ€ôNÇàSŸŸŸ\ãôXùY êúõ⁄Ÿ\àô\]Y\››‹YYù\à	Y][\
+ K\›òZ[\ôNà	\»ã][\ôX\€€äBÇàô]\õàô\‹€úŸBÇàSŸŸŸ\ãôXùY îô]ûZ[ô»	\»Yù\à	\»
+	Y…Y
+H[à	Y»»ã—XY€õ‹›X”Y]Ÿ
+õ›W€Y]Ÿ
+KôX\€€ã][\€XﬁKúô]öY\À[^JBà›\ùH[€õ›€öX 
+BàùYŸ]H›\ù
+»PV‘ëUñW—SVBàÿZ]Y›[ù[H›\ù
+»[^BÇàYà[^HàÇà€Y\
+[^JBÇàYàŸ[ôTTô\]Y\›
+àŸ[ã\õà›ãô\U\Nà›àHë—UãY]Ÿò[YNà‹[€ò[‹›óHHõ€ôKà⁄[ù\õò[õŸNà‹[€ò[’[ö[€ñŸX››óWHHõ€ôK
+ã›öX›àõ€€Hò[ŸKà
+HOàX›ÇàààÇàŸ[ô—U‹à‘’ô\]Y\›»úõ⁄Ÿ\àŸ\ùô\à[ôôXŸZ]ôHî””àÿöôX›ÇÇàŸ[ãöXY\éà]\›ôHYö[ö[ô»⁄]X›[€ò\ûHŸàXY\úÀÇàŸ[ãòõŸNàYàYö[ôH[à\ŸY\»ô\]Y\›õŸKàõ€ôHûHYò][ÇàŸ[ãù[Y[›]à€ÿò[ô\]Y\›[Y[›]MHŸX€€ô»ûHYò][ÇÇàú\ò[H\õà\õ⁄]ëT’ô\]Y\›Çàú\ò[Hô\U\NàŸ[ôë—Uà‹àî‘’àô\]Y\›àë—UàûHYò][Çàú\ò[HY]Ÿò[YNà‹[€ò[X[ùX[›ô\úöYHõ‹àëT’Y]Ÿò[YH
+\ŸYõ‹àõ›[ô KÇàú\ò[H⁄[ù\õò[õŸNà»ì’\ŸH\»ò\öXXõH[à[›\àÿ‹ö\»H\»\»XùY»ò\öXXõHõ‹à[ù\õò[\ŸY€õKÇàú\ò[H›öX›àô\]Z\ôHHûî””àÿöôX›[ôòZ\ŸHò[ú‹‹ù\úõ‹à€àòZ[\ôKàô\Ÿ\ùò][€à[ô‹ô\Çà›]HôXY»[ÿ^\»\H\»€€ùòX›à›\àYÿXﬁHÿ[»ô\Ÿ\ùôHZ\à‹öY⁄[ò[àòZ[\ôH^[ÿY»[õ\‹»›öX›\»Ÿ]à›XÿŸ\‹Ÿù[‹ô\à›XõZ\‹⁄[€ú»ô\]Z\ôHBà€€\]Hî””àÿöôX›àôY\ôX›»[ÿ^\»òZ\ŸHò[ú‹‹ù\úõ‹ãÇàúô]\õéàô\‹€úŸHî””à
+X›[€ò\ûJHúõ€Húõ⁄Ÿ\ãÇàààÇÇàŸ[ôH»ë—Uéàô\]Y\›ÀôŸ]î‘’éàô\]Y\›Àú‹›KôŸ]
+ô\U\Kù\\ä
+JBÇàYàŸ[ô\»õ€ôNÇàòZ\ŸHò[YQ\úõ‹äí[ùò[Yô\]Y\›\Kà[›ŸYY]Ÿ»\ôH—U[ô‘’àäBÇà»€õH€õ›€àî‹»ô[€ô»[àXY€õ‹›X‹ÀàH›\›€HTìX^H€€ùZ[à‹ôY[ùX[»]ô[à[à]»]Çàú◊€Y]ŸH\õú\ù][€äè»äVÃKú\ù][€äà»äVÃKúú›ö\
+ã»äKúú‹]
+ã»ãJVÀLWBàX[ô]‹ûHH
+ëŸ]‹ùõ€[»ãëŸ]‹⁄][€ú»ãëŸ]‹ô\ú»ãëŸ]›‹‹ô\ú»ãëŸ]‹ô\î›]HäBà›öX››ò[ú‹‹ùH›öX›‹àú◊€Y]Ÿ[àX[ô]‹ûBà‹\ò][€àHú◊€Y]ŸYàú◊€Y]Ÿ[à‘◊”QU—”SRU»‹àú◊€Y]Ÿ[à‘◊“Sî’ïSQSï»‹àú◊€Y]Ÿ[àX[ô]‹ûH[ŸHõ€ôBàõ›W€Y]ŸHY]Ÿò[YH‹à‹\ò][€à‹àôYò][ÇÇàYà[ûJ][H[à\õõ‹à][H[àŸ[ãô^€YJNÇàYà›öX››ò[ú‹‹ùÇàòZ\ŸHò[ú‹‹ù\úõ‹äò[ú‹‹ù\úõ‹í⁄[ôëV”QQ‹\ò][€è[‹\ò][€äBÇàô]\õàﬂBÇàõŸHHŸ[ãòõŸHYà⁄[ù\õò[õŸH\»õ€ôH[ŸH⁄[ù\õò[õŸBÇàYà\⁄[ú›[òŸJõŸKX›
+NÇàõŸHHú€€ãô[\ õŸJBÇàô\]Y\›€‹[€ú»H»ò[›◊‹ôY\ôX›»éàò[ŸKö€⁄‹»éà»úô\‹€úŸHéà–ÿ\\ôSYÿXﬁTô\‹€úŸ__BÇàYà\õ[àëPQ’Tì»[ôŸ]]äŸ[ãóÿ€WÿXÿ€›[ù‹ôXYãò[ŸJH\»ùYNÇàô\]Y\›€‹[€ú÷»ò]]óHH“ŸY\Xÿ€›[ùôX\ô\ÇÇàYà\õú›\ù›⁄]
+
+‘◊‘ì—P’S”ó‘ëT’’Tì
+»ã»ã‘◊‘–Sëì÷‘ëT’’Tì
+»ã»äJNÇàYàõ›
+‹Àô[ùö\õ€ãôŸ]
+îëTUQT’◊––W–ïSëHäH‹à‹Àô[ùö\õ€ãôŸ]
+ê’Tì––W–ïSëHäJNÇàù\›Ÿ\ôX›‹ûHH–ò[ö’ù\›\ôX›‹ûJ
+Bàô\]Y\›€‹[€ú÷»ùô\öYûHóHH›ä]
+ù\›Ÿ\ôX›‹ûKõò[YKòÿKú[HäJBÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY êúõ⁄Ÿ\àô\]Y\›à	\»	\»ãô\U\Kù\\ä
+K‹\ò][€à‹àò›\›€H[ô⁄[ùäBÇà[ù\úù\YHò[ŸBÇàûNÇàô\‹€úŸHHŸ[ãó‘Ÿ[ô⁄]ô]ûJ\õŸ[ôõŸKô\]Y\›€‹[€úÀõ›W€Y]Ÿ‹\ò][€äBÇà^Ÿ\ô\]Y\›Àîô\]Y\›^Ÿ\[€à\»\úõ‹éÇàô\‹€úŸHH\úõ‹ãúô\‹€úŸBà[ù\úù\YHùYBÇà^Ÿ\^Ÿ\[€éÇàYà›öX››ò[ú‹‹ùÇàòZ\ŸBÇàSŸŸŸ\ãôXùY ìYÿXﬁHúõ⁄Ÿ\àô\]Y\›òZ[YôYõ‹ôHHô\‹€úŸHÿ\»]òZ[XõKàäBÇàô]\õàﬂBÇà»»õ›⁄Z[à[à^Ÿ\[€à€€ùZ[ö[ô»ô\]Y\›]Z[»»HXõX»XY€õ‹›XÀÇàYàô\‹€úŸH\»õ€ôNÇàYà›öX››ò[ú‹‹ùÇàòZ\ŸHò[ú‹‹ù\úõ‹äò[ú‹‹ù\úõ‹í⁄[ôìëU”‘íÀ‹\ò][€è[‹\ò][€äBÇàô]\õàﬂBÇà›]\»Hô\‹€úŸKú›]\◊ÿ€ŸBàò]W€[Z]H\úŸTò]S[Z]XY\ú ô\‹€úŸKöXY\ú BÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY êúõ⁄Ÿ\àô\‹€úŸNà	\»ã›]\ BÇàYàåH›]\»ÃÇàYà›öX››ò[ú‹‹ù[ôú◊€Y]ŸOHëŸ]Xÿ€›[ù»à[ô
+›]\»OHå‹àê€€ù[ùTò[ôŸHà[àô\‹€úŸKöXY\ú NÇà»H\ùX[\ôX›‹ûHÿ[õõ›\›Xõ\⁄›»X[ûHXÿ€›[ù»H⁄Ÿ[àÿ[àXÿŸ\‹ÀÇàòZ\ŸHò[ú‹‹ù\úõ‹äàò[ú‹‹ù\úõ‹í⁄[ôíSïêSQ‘VS–Q›]\◊ÿ€ŸO\›]\À‹\ò][€è[‹\ò][€ãò]W€[Z]\ò]W€[Z]à
+BÇàYà[ù\úù\YÇàYà›öX››ò[ú‹‹ùÇàòZ\ŸHò[ú‹‹ù\úõ‹äàò[ú‹‹ù\úõ‹í⁄[ôíSïêSQ‘VS–Q›]\◊ÿ€ŸO\›]\À‹\ò][€è[‹\ò][€ãò]W€[Z]\ò]W€[Z]à
+BÇàô]\õàﬂBÇàYàò]W€[Z]úô[XZ[ö[ô»OH[ôò]W€[Z]úô\Ÿ]ÿYù\à\»õ›õ€ôH[ôò]W€[Z]úô\Ÿ]ÿYù\àHPV‘ëUñW—SVNÇàŸ[ãúò]S[Z]\ãí[ôTŸ\ùô\îò]S[Z]
+õ›W€Y]Ÿò]W€[Z]úô\Ÿ]ÿYù\äBÇà‹ô\ó‹ô\HHú◊€Y]Ÿ[à
+î‹›‹ô\àãî‹››‹‹ô\àäH[ôåH›]\»ÃÇàYà›öX››ò[ú‹‹ù‹à‹ô\ó‹ô\H‹àÃH›]\»Çà»\úŸHH‹öY⁄[ò[û]\Ààô\]Y\›…»^õ‹\ùH⁄[[ùHô\XŸ\»[ùò[YUãNÇà^[ÿYHô\‹€úŸKò€€ù[ùYàåH›]\»Ã[ŸHààÇÇàô]\õà\úŸT›XÿŸ\‹‘^[ÿY
+^[ÿY›]\◊ÿ€ŸO\›]\À‹\ò][€è[‹\ò][€ãò]W€[Z]\ò]W€[Z]
+BÇàYà[ù\úù\YÇà»ô]ô\à\⁄»ô\]Y\›»»ôXYHô[XZ[ô\àŸàHòZ[YYÿXﬁH\úõ‹à[ùô[‹KÇàô]\õàﬂBÇàYà›]\»OHNÇàSŸŸŸ\ãùÿ\õö[ô ê]][ùXÿ][€à⁄Ÿ[à\»Z\‹⁄[ô»‹à[ùò[YàäBÇà[Yà›]\»OHŒÇàSŸŸŸ\ãùÿ\õö[ô í[ú›YôöX⁄Y[ùö]ö[YŸ\»»\ôõ‹õH\»‹\ò][€ãàäBÇà[YàLH›]\»åÇàSŸŸŸ\ãô\úõ‹äêúõ⁄Ÿ\àô]\õôY	\Ààã›]\ BÇàX€ŸYHŸ[ãó‘\úŸRî””äò]—]O\ô\‹€úŸKù^
+BÇàYà
+õ›åH›]\»Ã[ôú◊€Y]Ÿ[à
+î‹›‹ô\àãî‹››‹‹ô\àäBà[ô\⁄[ú›[òŸJX€ŸYX›
+H[ô
+õ‹ô\íYà[àX€ŸY‹àú›‹‹ô\íYà[àX€ŸY
+JNÇàòZ\ŸH€\‹⁄YûR\úõ‹ä›]\À‹\ò][€è[‹\ò][€ãò]W€[Z]\ò]W€[Z]
+BÇàô]\õàX€ŸYÇàYà“U\]\äŸ[ãU\Nà›äHOà\NÇàààÇàô\]Y\›[ú›ù[Y[ùûH\Húõ€HŸ\ùô\ãàŸYH]òZ[XõHTHY]Ÿ»õ‹à[ú›ù[Y[ùŒÇà›\úô[ò⁄Y\ŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK»À“[ú›ù[Y[ù‘Ÿ\ùöXŸK“[ú›ù[Y[ù‘Ÿ\ùöXŸW–›\úô[ò⁄Y\¬à⁄\ô\ŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK»À“[ú›ù[Y[ù‘Ÿ\ùöXŸK“[ú›ù[Y[ù‘Ÿ\ùöXŸW‘⁄\ô\¬àõ€ôŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK»À“[ú›ù[Y[ù‘Ÿ\ùöXŸK“[ú›ù[Y[ù‘Ÿ\ùöXŸW–õ€ô¬à]úŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK»À“[ú›ù[Y[ù‘Ÿ\ùöXŸK“[ú›ù[Y[ù‘Ÿ\ùöXŸW—]ú¬àù]\ô\ŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK»À“[ú›ù[Y[ù‘Ÿ\ùöXŸK“[ú›ù[Y[ù‘Ÿ\ùöXŸW—ù]\ô\¬Çàú\ò[HU\Nà\HŸàH[ú›ù[Y[ù]]\›ôH€ôHŸà›\‹ùY\\»[à‘◊“Sî’ïSQSï»\›Çàúô]\õéà\H⁄]U\Hò[YH[ô\›Ÿà]òZ[XõH[ú›ù[Y[ù»Ÿà›\úô[ù\Hõ‹àYö[ôY\Ÿ\à⁄Ÿ[ãÇàààÇàô\›[H◊BÇàYàU\H[à‘◊“Sî’ïSQSïŒÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY îô\]Y\›[ô»ﬁﬂWH\›àX\ŸHÿZ]ããàãôõ‹õX]
+U\JJBÇà»[[ú›ù[Y[ù»]ôHHÿ[YHõŸH[àTHåàô\]Y\›ŒÇàŸ[ãòõŸHHú€€ãô[\ »ö[ú›ù[Y[ù›]\»éàíSî’ïSQSï‘’UT◊’Sî‘P“QíQQüJH»[ù[Nà“Sî’ïSQSï‘’UT◊’Sî‘P“QíQQSî’ïSQSï‘’UT◊–êT—KSî’ïSQSï‘’UT◊–SBà[ú›ù[Y[ùTìHŸ[ãúŸ\ùô\à
+»àã›[ö€ŸôãúXõXÀö[ùô\›ò\Kò€€ùòX›ùåKí[ú›ù[Y[ù‘Ÿ\ùöXŸKﬁﬂHãôõ‹õX]
+U\JBàô\‹€úŸHHŸ[ãîŸ[ôTTô\]Y\›
+[ú›ù[Y[ùTìô\U\OHî‘’äBàô\›[Hô\‹€úŸKôŸ]
+ö[ú›ù[Y[ù»äBÇàYàò€ŸHà[àô\‹€úŸH‹àõ›\⁄[ú›[òŸJô\›[\›
+NÇàòZ\ŸHù[ù[YQ\úõ‹äàê€›[õ›ô]öY]ôHH⁄U\_H[ú›ù[Y[ùÿ][Ÿ›YHäBÇàô]\õàU\Kô\›[ÇàYà“U‹ò\\äŸ[ã›ÿ\ô‹ NÇàààÇà‹ò\\àù[ú»[ú›ù[Y[ù	‹»\]HY]Ÿ“U\]\ä
+XÇà]	‹»H€‹öÿ\õ›[ôõ‹à\⁄[ô»][\õÿŸ\‹⁄[ô»⁄]›ÿ\ô‹ÀàŸYNàŒãÀ‹›X⁄€›ô\ôõ›Àò€€KÿKÃÕçŒNLåÇàààÇàô]\õàŸ[ãó“U\]\ä
+äö›ÿ\ô‹ BÇàYà\›[ô Ÿ[äHOàX›ÇàààÇàŸ]»î””à⁄]ò]»]HXõ›]⁄\ô\À›\úô[ò⁄Y\Àõ€ôÀUúÀ[ôù]\ô\»úõ€Húõ⁄Ÿ\àŸ\ùô\ãÇÇàúô]\õéàX›[€ò\ûH⁄][]òZ[XõHúõ⁄Ÿ\à[ú›ù[Y[ùŒà›\úô[ò⁄Y\À⁄\ô\Àõ€ôÀUúÀ[ôù]\ô\ÀÇàààÇàYàŸ[ãõ[‹ôQXùYŒÇàSŸŸŸ\ãôXùY îô\]Y\›[ô»]òZ[XõH[ú›ù[Y[ù»õ‹àH›\úô[ùXÿ€›[ùàX\ŸHÿZ]ããàäBàSŸŸŸ\ãôXùY ê‘H\ÿYŸ\»õ‹à\ò[[ô\]Y\›ŒàﬁﬂWHãôõ‹õX]
+‘W’T–Q—T JBÇà»\ŸH\ò[Y]\ú»\ôH[úŸ\ùY[ù»Hô\]Y\›ŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK»À“[ú›ù[Y[ù‘Ÿ\ùöXŸBà»U\H\»H[ú›ù[Y[ù\K]]\›ôH€ôHŸàH›\‹ùY\\»\›Y[à‘◊“Sî’ïSQSïÀÇàT\ò[\»Hﬁ»öU\HéàU\_Hõ‹àU\H[à‘◊“Sî’ïSQSï◊BÇà»‹ôX]HHôXY€€[ôù[à\]\»[à\ò[[[ŸBà⁄]ôXY€€^X›]‹äX^›€‹öŸ\úœP‘W’T–Q—T H\»^X›]‹éÇà\›[ô»H\›
+^X›]‹ãõX\
+Ÿ[ãó“U‹ò\\ãT\ò[\ JBÇà»X›[€ò\ûH⁄][]òZ[XõHúõ⁄Ÿ\à[ú›ù[Y[ù¬à»][VÃH\»öU\Hé»][VÃWH\»H\›Ÿà]òZ[XõH[ú›ù[Y[ù»úõ€HH“U‹ò\\ä
+HY]ŸàS\›H⁄][VÃNà⁄[ú›ù[Y[ù»ùX⁄Ÿ\àóNà[ú›ù[Y[ùõ‹à[ú›ù[Y[ù[à][VÃW_Hõ‹à][H[à\›[ôﬂBÇà»ÿ[›[]HHZ[ö[][HöXŸH[ò‹ô[Y[ù
+›\
+Hõ‹à[[ú›ù[Y[ù»[ôŸ]H[ú›ù[Y[ù	‹»\Bàõ‹àU\H[àS\›öŸ^\ 
+NÇàõ‹àX⁄Ÿ\à[àS\›⁄U\WNÇàS\›⁄U\WV›X⁄Ÿ\óV»ù\HóHHU\BÇàYàS\›⁄U\WV›X⁄Ÿ\óKôŸ]
+õZ[îöXŸR[ò‹ô[Y[ùäNÇàS\›⁄U\WV›X⁄Ÿ\óV»ú›\óHHò[õ’—õÿ]
+àS\›⁄U\WV›X⁄Ÿ\óV»õZ[îöXŸR[ò‹ô[Y[ùóV»ù[ö]»óKàS\›⁄U\WV›X⁄Ÿ\óV»õZ[îöXŸR[ò‹ô[Y[ùóV»õò[õ»óKà
+BÇà[ŸNÇàS\›⁄U\WV›X⁄Ÿ\óV»ú›\óHH»X⁄»»]õ⁄YZ\‹⁄[ô»ò[YHõ‹à€€YH[ú›ù[Y[ùÀKôÀãù]\ô\¬Çàô]\õàS\›ÇàYà[\[ú›ù[Y[ù–\÷÷
+Ÿ[ãõ‹òŸU\]Nàõ€€Hò[ŸJHOàõ€ôNÇàààÇà‹ôX]\»÷Yõ‹õX]Y[\ö[H⁄]ò]»]HŸà[ú›ù[Y[ù»»ù\ù\à\ŸYûH]Hÿ⁄Y[ù\›»‹à›ÿ⁄»[ò[]X‹ÀÇÇàŸYH[€Œà[\[ú›ù[Y[ù 
+X\›[ô 
+XÇÇàú\ò[Hõ‹òŸU\]NàYàùYX[à]ö\ú›\]\»]H⁄]\›[ô 
+XY]Ÿà›\ù⁄\ŸHù\›ÿ]ô\»^\›S\›\»÷Yö[H
+Yò][à[\ûﬁ
+HÇàààÇàYàŸ[ãöS\›[\ö[H\»õ€ôH‹àõ›Ÿ[ãöS\›[\ö[NÇàSŸŸŸ\ãô\úõ‹ä∏ßc›]][\ö[[ò[YH]\›ôHYö[ôYHäBàòZ\ŸH^Ÿ\[€äëö[[ò[YHô\]Z\ôYäBÇàYàõ›Ÿ[ãöS\›‹àõ‹òŸU\]NÇàŸ[ãë[\[ú›ù[Y[ù õ‹òŸU\]OUùYJBÇàﬁ[\ö[HHŸ[ãöS\›[\ö[Kúô\XŸJãöú€€àããûﬁäHYàŸ[ãöS\›[\ö[Kô[ô›⁄]
+ãöú€€àäH[ŸHŸ[ãöS\›[\ö[H
+»ãûﬁÇÇà»ÿ]ôH\»÷⁄]Ÿ\\ò]Y⁄Y]»õ‹à]ô\ûH\HŸà[ú›ù[Y[ùŒÇà⁄]ë^Ÿ[‹ö]\äà]^ﬁ[\ö[Kà]WŸõ‹õX]U‘◊—UW—ì‘ìPUà]][YWŸõ‹õX]U‘◊—UW’SQW—ì‘ìPUà[ŸOHù»ãà
+H\»‹ö]\éÇàõ‹àU\H[à‘◊“Sî’ïSQSïŒÇààHë]Qúò[YKôúõ€WŸX›
+]O\Ÿ[ãöS\›⁄U\WK‹öY[ùHö[ô^äH»Ÿ[ô\ò]H[ô\»ÿöôX›úõ€HŸ[ãöS\›X›[€ò\ûBààHñ‹€‹ùY
+äWH»€‹ùYûH€€[[àò[Y\¬ààHãõX\
+à[XôH][Nàò[õ’—õÿ]
+][V»ù[ö]»óK][V»õò[õ»óJHYà\⁄[ú›[òŸJ][KX›
+H[ôù[ö]»à[à][KöŸ^\ 
+H[ôõò[õ»à[à][KöŸ^\ 
+H[ŸH][KàòWÿX›[€èHöY€õ‹ôHãà
+H»€€ùô\ù[ô»ù[Xô\ú»úõ€Hò[õÀ]\H»õÿ][à]ô\ûHŸ[àãù◊Ÿ^Ÿ[
+à‹ö]\ãà⁄Y]€ò[YOZU\KàúôY^ôW‹[ô\œJKJKà
+H»ÿ]ö[ô»\»÷Yö[H⁄]úôY^ôHö\ú›õ›»[ô€€[[à\»XY\ú¬ÇàSŸŸŸ\ãö[ôõ àº'‰‚à÷ö[H⁄][ú›ù[Y[ù»[\ÿ]ôYõ‹àù\ù\à\ŸHûH]Hÿ⁄Y[ù\›»‹à›ÿ⁄»[ò[\›Œàﬁ€‹Àú]òXú‹]
+ﬁ[\ö[J_WHäBÇàYà[\[ú›ù[Y[ù Ÿ[ãõ‹òŸU\]Nàõ€€HùYJHOà›éÇàààÇàôXŸZ]ô\»[ôô]\õú»X›X[ò]»]HXõ›]⁄\ô\À›\úô[ò⁄Y\Àõ€ôÀ]ú»[ôù]\ô\»úõ€Húõ⁄Ÿ\àŸ\ùô\Çà\⁄[ô»\›[ô 
+XY]ŸàYàS\›[\ö[X›ö[ô»\»õ›[\H[à[€»ÿ]ôH[ôõ‹õX][€à»\»ö[KÇÇàŸYH[€Œà[\[ú›ù[Y[ù–\÷÷
+
+X\›[ô 
+XÇÇàú\ò[Hõ‹òŸU\]NàYàùYX[àôYúô\⁄H⁄\ôYÿ][Ÿ›YH⁄]\›[ô 
+XÇà›\ù⁄\ŸKÿ]ôHS\›⁄]›]⁄[ô⁄[ô»Hÿ][Ÿ›YI‹»ô]öY]ò[[Y\›[\Çàúô]\õéàŸ\öX[^ôYî””àõ‹õX]Y›ò⁄]ù[]HŸà[ú›ù[Y[ùÀ[€»ÿ]ôY»HK[›]]î””ãYö[KÇàààÇàYàŸ[ãöS\›[\ö[H\»õ€ôH‹àõ›Ÿ[ãöS\›[\ö[NÇàSŸŸŸ\ãô\úõ‹ä∏ßc›]][\ö[[ò[YH]\›ôHYö[ôYHäBàòZ\ŸH^Ÿ\[€äëö[[ò[YHô\]Z\ôYäBÇà\ôŸ]ÿÿX⁄HHŸ[ãó⁄[ú›ù[Y[ùÿÿX⁄BÇàYà\ôŸ]ÿÿX⁄H\»õ€ôH‹à\ôŸ]ÿÿX⁄Kú]OH]
+Ÿ[ãöS\›[\ö[JKúô\€€ôJ
+NÇà\ôŸ]ÿÿX⁄HH[ú›ù[Y[ùÿX⁄JŸ[ãöS\›[\ö[JBÇàYàõ‹òŸU\]H‹àõ›Ÿ[ãöS\›ÇàŸ[ãó⁄[ú›ù[Y[ùÿÿX⁄HH\ôŸ]ÿÿX⁄BàŸ[ãöS\›H\ôŸ]ÿÿX⁄KìÿY
+Ÿ[ãì\›[ôÀõ‹òŸOUùYJBÇàô]\õàú€€ãô[\ Ÿ[ãöS\›[ô[ùM[›◊€ò[èQò[ŸJBÇà»H€ôK[Ÿôà^‹ù]\›õ›\ÿ€€õôX›H€Y[ùúõ€H]»⁄\ôYÿ][Ÿ›YKÇàô]\õà\ôŸ]ÿÿX⁄Kîÿ]ôJŸ[ãöS\›Ÿ[ãó⁄[ú›ù[Y[ùÿÿX⁄H‹à\ôŸ]ÿÿX⁄JBÇàYà‘ôYúô\⁄[ú›ù[Y[ùÿ][Ÿ›YJŸ[äHOàõ€ôNÇàààîﬁ[ò⁄õ€ö^ôH]ôH⁄^ö[ô»]H⁄]H⁄\ôYÿX⁄HôYõ‹ôH\⁄[ô»]àààÇÇàYàŸ[ãó⁄[ú›ù[Y[ùÿÿX⁄H\»õ›õ€ôNÇàŸ[ãöS\›HŸ[ãó⁄[ú›ù[Y[ùÿÿX⁄KìÿY
+Ÿ[ãì\›[ô BÇàYà–ÿ][Ÿ›YU\õ\ Ÿ[ãÿ][Ÿ›YNàX›X⁄Ÿ\éà›àHàãöY⁄Nà›àHàäHOàX›ÇàààîôXYY[ù]H[ô‹ô\à\õ\»⁄]›]]]][ô»€Y[ùŸ[X›[€ãàààÇÇàõ‹àŸX›[€à[à
+î⁄\ô\»ãê›\úô[ò⁄Y\»ãêõ€ô»ãë]ú»ãëù]\ô\»äNÇà[ú›ù[Y[ù»Hÿ][Ÿ›YKôŸ]
+ŸX›[€ãﬂJBÇàYàX⁄Ÿ\éÇàõ›»H[ú›ù[Y[ùÀôŸ]
+X⁄Ÿ\äBÇà[ŸNÇàõ›»Hô^
+
+][Hõ‹à][H[à[ú›ù[Y[ùÀùò[Y\ 
+HYà][KôŸ]
+ôöY⁄HäHOHöY⁄JKõ€ôJBÇàYàõ›ŒÇà»Hõ€ô	‹»€X[àÿ\⁄X⁄»[€»\[ô»€à]»›]›[ô[ô»õ€Z[ò[ÇàöY[»H
+ôöY⁄HãùX⁄Ÿ\àãùZYãö\⁄[àãú›\ãõ›ãõZ[îöXŸR[ò‹ô[Y[ùãò›\úô[òﬁHäBÇà\õ\»HŸöY[àõ›ÀôŸ]
+öY[
+Hõ‹àöY[[àöY[ﬂBà\õ\÷»úŸX›[€àóHHŸX›[€ÇÇàYàŸX›[€àOHêõ€ô»éÇà\õ\÷»õõ€Z[ò[óHHõ›ÀôŸ]
+õõ€Z[ò[äBÇàô]\õà\õ\¬Çàô]\õàﬂBÇàYà’òYR[ú›ù[Y[ù
+Ÿ[äHOàX›ÇàààîôZôX›H⁄[ôŸHŸàY[ù]H‹à⁄^ö[ô»\õ\»ôYõ‹ôH‹à\ö[ô»H][›Hô\]Y\›àààÇÇàX⁄Ÿ\ãöY⁄HHŸ[ãó›X⁄Ÿ\ãŸ[ãóŸöY⁄Bàô]ö[›\»HŸ[ãöS\›YàŸ[ãó⁄[ú›ù[Y[ùÿÿX⁄H\»õ›õ€ôH[ŸHõ€ôBÇàYà⁄X⁄’\õ\ 
+HOàõ€ôNÇàààê€€\\ôH⁄]Hÿ[\â‹»‹öY⁄[ò[Ÿ[X›[€à]ô[àYà€⁄›\Ÿ]»HX⁄Ÿ\ãàààÇÇàŸ[ãó‘ôYúô\⁄[ú›ù[Y[ùÿ][Ÿ›YJ
+BÇàYàô]ö[›\»\»õ›õ€ôH[ôô]ö[›\»\»õ›Ÿ[ãöS\›Çà€›\õ\»HŸ[ãó–ÿ][Ÿ›YU\õ\ ô]ö[›\ÀX⁄Ÿ\ãöY⁄JBàô]◊›\õ\»HŸ[ãó–ÿ][Ÿ›YU\õ\ Ÿ[ãöS\›X⁄Ÿ\ãöY⁄JBÇàYà€›\õ\»OHô]◊›\õ\ŒÇàòZ\ŸHù[ù[YQ\úõ‹äí[ú›ù[Y[ù\õ\»⁄[ôŸYà⁄X⁄»H›\úô[ù›⁄^ôH[ôöXŸH\õ\»ôYõ‹ôH›XõZ][ô»[à‹ô\àäBÇà⁄X⁄’\õ\ 
+BÇàYàô]ö[›\»\»õ›õ€ôH[ôX⁄Ÿ\à[ôöY⁄NÇàŸ[X›YHŸ[ãó–ÿ][Ÿ›YU\õ\ Ÿ[ãöS\›X⁄Ÿ\äBÇàYàŸ[X›Y[ôŸ[X›Y»ôöY⁄HóHOHöY⁄NÇàòZ\ŸHù[ù[YQ\úõ‹äïX⁄Ÿ\à[ôíQ“H»õ›Y[ùYûHHÿ[YH[ú›ù[Y[ùäBÇà[ú›ù[Y[ùHŸ[ãîŸX\ò⁄ûUX⁄Ÿ\äô\]Y\›öXŸOUùYJHYàX⁄Ÿ\à[ŸHŸ[ãîŸX\ò⁄ûQíQ“Jô\]Y\›öXŸOUùYJBà⁄X⁄’\õ\ 
+BÇàô]\õà[ú›ù[Y[ùÇàYà⁄›“[ú›ù[Y[ù[ôõ Ÿ[ãRî””éàX›⁄›Œàõ€€HùYK€õQö[\œQò[ŸJHOà›éÇàààÇà⁄›»[ôõ‹õX][€àXõ›]€ôH[ú›ù[Y[ùYö[ôYûHú€€à]H[ôö[ù»][àX\öŸ›€àõ‹õX]ÇÇàŸYH[€ŒàŸX\ò⁄ûUX⁄Ÿ\ä
+XŸX\ò⁄ûQíQ“J
+Xô\]Y\›õ€ô€›\€ú 
+X^[ôõ€ô—]J
+X⁄›–õ€ô–ÿ[[ô\ä
+X[ôô\]Y\›òY[ô‘›]\ 
+XÇÇàú\ò[HRî””éàú€€à]HŸà[ú›ù[Y[ù^[\NàRî””àHŸ[ãöS\›»î⁄\ô\»óV‹Ÿ[ãó›X⁄Ÿ\óXàú\ò[H⁄›ŒàYàùYX[à[€»ö[ù[ô»[ôõ‹õX][€àXõ›][ú›ù[Y[ù[ô]»›\úô[ùöXŸKÇàú\ò[H€õQö[\ŒàYàùYX[à»õ›⁄›»X\öŸ›€àXõH[àH€€ú€€Kù]€õHŸ[ô\ò]\»ô\‹ùö[\ÀÇàúô]\õéà][[[ô\»^[àX\öŸ›€àõ‹õX]⁄][ôõ‹õX][€àXõ›]€ôH[ú›ù[Y[ùÇàààÇà‹][ôHHüàÇà[ôõ’^HàÇÇàYàRî””à\»õ›õ€ôH[ôRî””à[ô\⁄[ú›[òŸJRî””ãX›
+NÇàYàRî””ãôŸ]
+ù\HäHOHêõ€ô»éÇà⁄X⁄–õ€ô€›\òŸJRî””äBÇàòY[ô◊‹›]\»HRî””ãôŸ]
+ùòY[ô‘›]\»äBà^⁄[ôŸHHRî””ãôŸ]
+úôX[^⁄[ôŸHäBà^⁄[ôŸW€Xô[H‘◊‘ëPS—V“Së—TÀôŸ]
+^⁄[ôŸK^⁄[ôŸHYà^⁄[ôŸH\»õ›õ€ôH[ŸHìã–HäBà[ôõ»H¬àà»XZ[à[ôõ‹õX][€óóàãàäà
+äêX›X[€à]NääàﬁﬂHU◊Wóàãôõ‹õX]
+]][YKõõ› ù] 
+JKú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+JKàü\ò[Y]\ú»ò[Y\»àãàüKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK_KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK_àãàüX⁄Ÿ\éàŒèMHàãôõ‹õX]
+Rî””ñ»ùX⁄Ÿ\àóJKàüù[ò[YNàŒèMHàãôõ‹õX]
+Rî””ñ»õò[YHóJKàBÇàYàúŸX›‹àà[àRî””ãöŸ^\ 
+H[ôRî””ñ»úŸX›‹àóNÇà[ôõÀò\[ô
+üŸX›‹éàŒèMHàãôõ‹õX]
+Rî””ñ»úŸX›‹àóJJBÇàYàò€›[ùûSŸîö\⁄»à[àRî””ãöŸ^\ 
+H[ôRî””ñ»ò€›[ùûSŸîö\⁄»óH[ôò€›[ùûSŸîö\⁄”ò[YHà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ò€›[ùûSŸîö\⁄”ò[YHóNÇà[ôõÀò\[ô
+ü€›[ùûHŸà[ú›ù[Y[ùàŒèMHàãôõ‹õX]
+äﬂJHﬂHãôõ‹õX]
+Rî””ñ»ò€›[ùûSŸîö\⁄»óKRî””ñ»ò€›[ùûSŸîö\⁄”ò[YHóJJJBÇà[ôõÀô^[ô
+¬à‹][ôKàüíQ“H
+ö[ò[ò⁄X[[ú›ù[Y[ù€ÿò[Y[ùYöY\äNàŒèMHàãôõ‹õX]
+Rî””ñ»ôöY⁄HóJKàüôX[^⁄[ôŸH—^⁄[ôŸHŸX›[€óNàŒèMHàãôõ‹õX]
+àûﬂHﬁﬂWHãôõ‹õX]
+^⁄[ôŸW€Xô[Rî””ãôŸ]
+ô^⁄[ôŸHãìã–HäJBà
+KàJBÇàYàö\⁄[àà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ö\⁄[àóNÇà[ôõÀò\[ô
+üT“Sà
+[ù\õò][€ò[ŸX›\ö]Y\»Y[ùYöXÿ][€àù[Xô\äNàŒèMHàãôõ‹õX]
+Rî””ñ»ö\⁄[àóJJBÇàYàò€\‹–€ŸHà[àRî””ãöŸ^\ 
+NÇà[ôõÀò\[ô
+ü€\‹»€ŸH
+^⁄[ôŸHŸX›[€à⁄\ôH[ú›ù[Y[ù\»òYY
+NàŒèMHàãôõ‹õX]
+Rî””ñ»ò€\‹–€ŸHóJJBÇà[ôõÀô^[ô
+¬à‹][ôKàü›\úô[ùúõ⁄Ÿ\àŸX›\ö]HòY[ô»›]\ŒàŒèMHàãôõ‹õX]
+à‘◊’êQSë◊‘’UT—TÀôŸ]
+òY[ô◊‹›]\À›äòY[ô◊‹›]\ HYàòY[ô◊‹›]\»\»õ›õ€ôH[ŸHìã–HäBà
+Kà‹][ôKàüù^H‹\ò][€ú»[›ŸYàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ãôŸ]
+òù^P]òZ[XõQõY»äJJKàüÿ[H‹\ò][€ú»[›ŸYàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ãôŸ]
+úŸ[]òZ[XõQõY»äJJKàü⁄‹ù‹⁄][€ú»[›ŸYàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ãôŸ]
+ú⁄‹ù[òXõYõY»äJJKàJBÇàYàRî””ñ»ôöY⁄HóNÇàŸ[ãóŸöY⁄HHRî””ñ»ôöY⁄HóBà›]\»HŸ[ãîô\]Y\›òY[ô‘›]\ 
+BÇàYàRî””ãôŸ]
+ù\HäHOHêõ€ô»éÇà›]\»Hõ€ôòY[ô—õY‹ Rî””ã›]\ BÇàRî””àHRî””à›]\¬Çà[ôõÀô^[ô
+¬à‹][ôKàü[Z]‹ô\ú»[›ŸYàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ãôŸ]
+õ[Z]‹ô\ê]òZ[XõQõY»äJJKàüX\öŸ]‹ô\ú»[›ŸYàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ãôŸ]
+õX\öŸ]‹ô\ê]òZ[XõQõY»äJJKàüTHòYH[›ŸYàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ãôŸ]
+ò\UòYP]òZ[XõQõY»äJJKàJBÇà[ôõÀò\[ô
+‹][ôJBÇàYàù\Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ù\HóNÇà[ôõÀò\[ô
+ü\HŸàH[ú›ù[Y[ùàŒèMHàãôõ‹õX]
+Rî””ñ»ù\HóJJBÇàYàú⁄\ôU\Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ú⁄\ôU\HóNÇà[ôõÀò\[ô
+ü⁄\ôH\NàŒèMHàãôõ‹õX]
+‘◊‘“TëW’TT÷⁄Rî””ñ»ú⁄\ôU\HóWJJBÇàYàôù]\ô\’\Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ôù]\ô\’\HóNÇà[ôõÀò\[ô
+üù]\ô\»\NàŒèMHàãôõ‹õX]
+Rî””ñ»ôù]\ô\’\HóJJBÇàYàö\—]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ö\—]HóNÇà[ôõÀò\[ô
+üT»]NàŒèMHàãôõ‹õX]
+Rî””ñ»ö\—]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàúô[X\ŸY]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»úô[X\ŸY]HóNÇà[ôõÀò\[ô
+üô[X\ŸY]NàŒèMHàãôõ‹õX]
+Rî””ñ»úô[X\ŸY]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàúôXò[[ò⁄[ô—úô\Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»úôXò[[ò⁄[ô—úô\HóNÇà[ôõÀò\[ô
+üôXò[[ò⁄[ô»úô\]Y[òﬁNàŒèMHàãôõ‹õX]
+Rî””ñ»úôXò[[ò⁄[ô—úô\HóJJBÇàYàôõÿ›\’\Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ôõÿ›\’\HóNÇà[ôõÀò\[ô
+üõÿ›\⁄[ô»\NàŒèMHàãôõ‹õX]
+Rî””ñ»ôõÿ›\’\HóJJBÇàYàò\‹Ÿ]\Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ò\‹Ÿ]\HóNÇà[ôõÀò\[ô
+ü\‹Ÿ]\NàŒèMHàãôõ‹õX]
+Rî””ñ»ò\‹Ÿ]\HóJJBÇàYàòò\⁄X–\‹Ÿ]à[àRî””ãöŸ^\ 
+H[ôRî””ñ»òò\⁄X–\‹Ÿ]óNÇà[ôõÀò\[ô
+üò\⁄X»\‹Ÿ]àŒèMHàãôõ‹õX]
+Rî””ñ»òò\⁄X–\‹Ÿ]óJJBÇàYàòò\⁄X–\‹Ÿ]⁄^ôHà[àRî””ãöŸ^\ 
+H[ôRî””ñ»òò\⁄X–\‹Ÿ]⁄^ôHóNÇà[ôõÀò\[ô
+üò\⁄X»\‹Ÿ]⁄^ôNàŒèMHàãôõ‹õX]
+ûŒãåôüHãôõ‹õX]
+ò[õ’—õÿ]
+›äRî””ñ»òò\⁄X–\‹Ÿ]⁄^ôHóV»ù[ö]»óJKRî””ñ»òò\⁄X–\‹Ÿ]⁄^ôHóV»õò[õ»óJJJJBÇàYàö\€–›\úô[òﬁSò[YHà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ö\€–›\úô[òﬁSò[YHóNÇà[ôõÀò\[ô
+üT”»›\úô[òﬁHò[YNàŒèMHàãôõ‹õX]
+Rî””ñ»ö\€–›\úô[òﬁSò[YHóJJBÇàYàò›\úô[òﬁHà[àRî””ãöŸ^\ 
+NÇà[ôõÀò\[ô
+ü^[Y[ù›\úô[òﬁNàŒèMHàãôõ‹õX]
+Rî””ñ»ò›\úô[òﬁHóJJBÇàYàRî””ñ»ù\HóHOHêõ€ô»éÇàõ€Z[ò[HX€ŸPõ€ô[€ô^JRî””ãõõ€Z[ò[äBÇàYàõ€Z[ò[\»õ›õ€ôNÇà[ôõÀò\[ô
+üõ€Z[ò[›\úô[òﬁNàŒèMHàãôõ‹õX]
+õ€Z[ò[ò›\úô[òﬁKõ›Ÿ\ä
+JJBÇàYàôö\ú›òYQ]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ôö\ú›òYQ]HóNÇà[ôõÀò\[ô
+üö\ú›òYH]NàŒèMHàãôõ‹õX]
+Rî””ñ»ôö\ú›òYQ]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàõ\›òYQ]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»õ\›òYQ]HóNÇà[ôõÀò\[ô
+ü\›òYH]NàŒèMHàãôõ‹õX]
+Rî””ñ»õ\›òYQ]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàô^\ò][€ë]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ô^\ò][€ë]HóNÇà[ôõÀò\[ô
+ü]HŸà^\ò][€éàŒèMHàãôõ‹õX]
+Rî””ñ»ô^\ò][€ë]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàú›]TôY—]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ú›]TôY—]HóNÇà[ôõÀò\[ô
+ü›]HôY⁄\›ò][€à]NàŒèMHàãôõ‹õX]
+Rî””ñ»ú›]TôY—]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàúXŸ[Y[ù]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»úXŸ[Y[ù]HóNÇà[ôõÀò\[ô
+üXŸ[Y[ù]NàŒèMHàãôõ‹õX]
+Rî””ñ»úXŸ[Y[ù]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàõX]\ö]Q]Hà[àRî””ãöŸ^\ 
+H[ôRî””ñ»õX]\ö]Q]HóNÇà[ôõÀò\[ô
+üX]\ö]H]NàŒèMHàãôõ‹õX]
+Rî””ñ»õX]\ö]Q]HóKúô\XŸJïãàäKúô\XŸJñàãàäJJBÇàYàú\ú]X[õY»à[àRî””éÇà[ôõÀò\[ô
+àü\ú]X[õ€ôà◊—õY”Xô[
+Rî””ñ…‹\ú]X[õY…◊JNèMHàäBÇàYàõ›—õY»à[àRî””à[ô
+Rî””ñ»ù\HóHOHêõ€ô»à‹àRî””ñ»õ›—õY»óH\»ùYJNÇà[ôõÀò\[ô
+àü›ô\ã]KX€›[ù\à
+’ HŸX›\ö]Y\Œà◊—õY”Xô[
+Rî””ñ…€›—õY…◊JNèMHàäBÇàQ^Hõ€ôBàYàRî””ñ»ù\HóHOHêõ€ô»éÇà⁄^ôHHàû⁄Rî””ãôŸ]
+	⁄\‹›YT⁄^ôIÀ	”ã–I _H»⁄Rî””ãôŸ]
+	⁄\‹›YT⁄^ôT[âÀ	”ã–I _HÇà\àHàû€õ€Z[ò[ò[[›[ùãåôüH€õ€Z[ò[ò›\úô[òﬁKõ›Ÿ\ä
+_HàYàõ€Z[ò[[ŸHìã–HÇà[ôõÀô^[ô
+¬à‹][ôKààüõ€ô\‹›YH
+⁄^ôH»[äNà‹⁄^ôNèMHàãààüõ€Z[ò[öXŸH
+L	JNà‹\éèMHàãàJBÇàYàôõÿ][ô–€›\€ëõY»à[àRî””ãöŸ^\ 
+NÇà[ôõÀò\[ô
+üõÿ][ô»€›\€éàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ñ»ôõÿ][ô–€›\€ëõY»óJJJBÇàYàò[[‹ù^ò][€ëõY»à[àRî””ãöŸ^\ 
+NÇà[ôõÀò\[ô
+ü[[‹ù^ò][€éàŒèMHàãôõ‹õX]
+—õY”Xô[
+Rî””ñ»ò[[‹ù^ò][€ëõY»óJJJBÇà[ôõÀò\[ô
+‹][ôJBÇàYàò€›\€î]X[ù]T\ñYX\àà[àRî””ãöŸ^\ 
+H[ôRî””ñ»ò€›\€î]X[ù]T\ñYX\àóNÇà[ôõÀò\[ô
+üù[Xô\àŸà€›\€à^[Y[ù»\àYX\éàŒèMHàãôõ‹õX]
+Rî””ñ»ò€›\€î]X[ù]T\ñYX\àóJJBÇàYàRî””ñ»ôöY⁄HóNÇàöX⁄[ô»HŸ[ãó–€€X›õ€ô
+Rî””äBàQ^Hë]Qúò[YJ‹öX⁄[ô◊K\O[ÿöôX›[ô^V⁄Rî””ñ»ùX⁄Ÿ\àóWJBÇàõ‹àŸ^KXô[[à
+à
+ô^\◊›◊€X]\ö]Hãêÿ[[ô\à^\»»X]\ö]HäKà
+ò€›\€ó‹ò]W‹›ãê€€ùòX›X[€›\€àò]HäKà
+ò›\úô[ùÿ€›\€óﬁZY[‹›ãìô^€›\€à»€X[àöXŸHäKà
+ûZY[›◊€X]\ö]W‹›ãëYôôX›]ôH[õùX[ZY[»X]\ö]HäKà
+NÇàò[YHHöX⁄[ô÷⁄Ÿ^WBÇàYàöX⁄[ô÷⁄Ÿ^H
+»ó‹›]\»óHOHò]òZ[XõHéÇà\‹^HHàï[ò]òZ[XõH
+‹öX⁄[ô÷⁄Ÿ^H
+»	◊‹ôX\€€â◊_JHÇÇà[ŸNÇà\‹^HHàû›ò[YNãçüIHàYàŸ^Kô[ô›⁄]
+ó‹›äH[ŸH›äò[YJBÇà[ôõÀò\[ô
+àü€Xô[èNHŸ\‹^NèMHàäBÇàYàòX⁄Uò[YHà[àRî””éÇàXÿ‹ùYYHX€ŸPõ€ô[€ô^JRî””ãòX⁄Uò[YHäBà\‹^HHàûÿXÿ‹ùYYò[[›[ùãåôüHÿXÿ‹ùYYò›\úô[òﬁKõ›Ÿ\ä
+_HàYàXÿ‹ùYY[ŸHìã–HÇà[ôõÀò\[ô
+àü›\úô[ùXÿ›[][]Y€›\€à[ò€€YH
+P“JNàŸ\‹^NèMHàäBÇàYàRî””ãôŸ]
+ò›\úô[ùöXŸHäH[ôRî””ñ»ù\HóHOHêõ€ô»éÇà»ŸY\HX\ö»[ôUH€àHÿ[YHõ€⁄ÀàH€»⁄Y\»€€YHúõ€HH›\YY\Çà[ôõÀò\[ô
+‹][ôJBàX\ö»HQ^ö[ÿ÷ÃHYàQ^\»õ›õ€ôH[ôõ›Q^ô[\H[ŸHﬂBàõ€⁄»HRî””ñ»ò›\úô[ùöXŸHóBàŸ[Hõ€⁄÷»úŸ[óVÃV»úöXŸHóHYàõ€⁄ÀôŸ]
+úŸ[äH[ŸHõ€ôBàù^HHõ€⁄÷»òù^HóVÃV»úöXŸHóHYàõ€⁄ÀôŸ]
+òù^HäH[ŸHõ€ôBà⁄[ôŸHHX\öÀôŸ]
+ò⁄[ôŸ\»äBà€‹ŸHHX\öÀôŸ]
+ò€‹ŸTöXŸT\òŸ[ùäBà\›HX\öÀôŸ]
+õ\›öXŸT\òŸ[ùäBÇàYàX\öÀôŸ]
+ò€X[ó‹öXŸW‹ôX\€€àäHOHò›\úô[òﬁW€Z\€X]⁄éÇàõ€Z[ò[Hõ€ôBÇà»H›\YY\‹^H][›Hÿ[àö[[àXúŸ[ùX\öÀà]ô]ô\àôYY»HUHÿ[›[][€ãÇàYà€‹ŸH\»õ€ôNÇà€‹ŸHHõ€⁄ÀôŸ]
+ò€‹ŸTöXŸHäBÇàYà\›\»õ€ôNÇà\›Hõ€⁄ÀôŸ]
+õ\›öXŸHäBÇàõ‹àXô[\‹^H[à
+à
+îô]ö[›\»€‹ŸHöXŸHŸàH[ú›ù[Y[ùã–õ€ô][›SXô[
+€‹ŸKõ€Z[ò[\ÿ‹öXôOUùYJJKà
+ì\›X[öXŸHŸàH[ú›ù[Y[ùã–õ€ô][›SXô[
+\›õ€Z[ò[\ÿ‹öXôOUùYJJKà
+ê⁄[ôŸ\»ô]ŸY[à\›X[öXŸH[ô\›€‹ŸHãìã–HàYà⁄[ôŸH\»õ€ôH[ŸHàûÿ⁄[ôŸNãåôüIHäKà
+ê›\úô[ù[Z]öXŸKZ[à»X^ãà»ãöõ⁄[äà–õ€ô][›SXô[
+X\öÀôŸ]
+⁄YJKõ€Z[ò[
+Hõ‹à⁄YH[à
+õ[Z]›€î\òŸ[ùãõ[Z]\\òŸ[ùäBà
+JKà
+êX›X[öXŸKŸ[»ù^Hãà»ãöõ⁄[ä–õ€ô][›SXô[
+⁄YKõ€Z[ò[
+Hõ‹à⁄YH[à
+Ÿ[ù^JJJKà
+NÇà[ôõÀò\[ô
+àü€Xô[
+»	ŒâŒèNHŸ\‹^NèMHàäBÇà[YàRî””ãôŸ]
+ò›\úô[ùöXŸHäNÇà[ôõÀò\[ô
+‹][ôJBÇà›\úô[òﬁHHRî””ñ»ò›\úô[òﬁHóHYàò›\úô[òﬁHà[àRî””ãöŸ^\ 
+H[ŸHàà»õ€Z[ò[›\úô[òﬁHõ‹àõ€ôÀ›\ù⁄\ŸH›\úô[òﬁHŸà[ú›ù[Y[ùà›\îöXŸTŸ[HRî””ñ»ò›\úô[ùöXŸHóV»úŸ[óVÃV»úöXŸHóHYàRî””ñ»ò›\úô[ùöXŸHóV»úŸ[óH[ŸHà›\îöXŸPù^HHRî””ñ»ò›\úô[ùöXŸHóV»òù^HóVÃV»úöXŸHóHYàRî””ñ»ò›\úô[ùöXŸHóV»òù^HóH[ŸHÇà[ôõÀô^[ô
+¬àüô]ö[›\»€‹ŸHöXŸHŸàH[ú›ù[Y[ùàŒèMHàãôõ‹õX]
+ûﬂ^ﬂHãôõ‹õX]
+à;ﬂŒ9∂âûÀk∫wµÁ\»HŸ[ãîô\]Y\›Xÿ€›[ù 
+H»ò]»ô\‹€úŸ\»⁄]Xÿ€›[ù¬ÇàYàõ›\⁄[ú›[òŸJò]–Xÿ€›[ùÀôŸ]
+òXÿ€›[ù»äK\›
+NÇàòZ\ŸH‘ô\‹ù\úõ‹äëŸ]Xÿ€›[ù»ãò]–Xÿ€›[ù BÇàXÿ€›[ù»H⁄][V»öYóNà–Xÿ€›[ù]Z[ ][JHõ‹à][H[àò]–Xÿ€›[ù÷»òXÿ€›[ù»ó_BÇà»ò]»[ô\úŸY]H⁄]€€YHöY[»ô\XŸY[àú›]àŸX›[€éÇàöY]»H¬àúò]–Xÿ€›[ù»éàò]–Xÿ€›[ùÀàú›]éàXÿ€›[ùÀàBÇà»KKHô\\ôH⁄[\H^XõH⁄]€õHXÿ€›[ù»]H[à[X[ã\ôXYXõHõ‹õX]ÇàYà⁄›»‹à€õQö[\ŒÇàY›⁄YHLÇÇàYàŸ[ãúŸ\ùô\àOH‘◊‘–Sëì÷‘ëT’’TìÇàõ‹àXÿ€›[ù⁄Y[àXÿ€›[ùŒÇàY›⁄YHX^
+Y›⁄Y[ä›äXÿ€›[ù⁄Y
+JJBÇà[ôõ»H¬àà»\Ÿ\àXÿ€›[ù◊óàãàäà
+äêX›X[]NääàﬁﬂHU◊Wóàãôõ‹õX]
+]][YKõõ› ù] 
+JKú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+JKààü…–Xÿ€›[ùQ	Œè⁄Y›⁄Y_H\H›]\»ò[YHàãààü…ÀI»
+à
+Y›⁄Y
+»ä__KKKKKKKKKKKKKKKKKKKKKKKKKK_KKKKKKKKKKKKKKKKKKKKKKKKKK_KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK_àãàBÇàõ‹àXÿ€›[ù⁄YöY[»[àXÿ€›[ùÀö][\ 
+NÇàò[YHHàãöõ⁄[ä›äöY[÷»õò[YHóJKú‹][ô\ 
+JKúô\XŸJüãàóäBà[ôõÀò\[ô
+àüÿXÿ€›[ù⁄Yè⁄Y›⁄Y_HŸöY[÷…›\I◊Nèç_HŸöY[÷…‹›]\…◊Nèç_H€ò[YNèÃHàäBÇà[ôõ’^Hàãöõ⁄[ä[ôõ BÇàYà⁄›»[ôõ›€õQö[\ŒÇàSŸŸŸ\ãö[ôõ [ôõ’^
+BÇàYàŸ[ãù\Ÿ\êXÿ€›[ù—ö[H[ô
+⁄›»‹à€õQö[\ NÇà⁄]‹[äŸ[ãù\Ÿ\êXÿ€›[ù—ö[Kù»ã[ò€Ÿ[ôœHïUãNäH\»íÇàíù‹ö]J[ôõ’^
+BÇàSŸŸŸ\ãö[ôõ àº'‰·\Ÿ\àXÿ€›[ù»[ôõ‹õX][€àÿ]ôY»ö[Nàﬁ€‹Àú]òXú‹]
+Ÿ[ãù\Ÿ\êXÿ€›[ù—ö[J_WHäBÇàYàŸ[ãù\ŸRSô\‹ùŒÇà[ö[T]HŸ[ãù\Ÿ\êXÿ€›[ù—ö[Kúô\XŸJãõYããö[äHYàŸ[ãù\Ÿ\êXÿ€›[ù—ö[Kô[ô›⁄]
+ãõYäH[ŸHŸ[ãù\Ÿ\êXÿ€›[ù—ö[H
+»ãö[Çà⁄]‹[ä[ö[T]ù»ã[ò€Ÿ[ôœHïUãNäH\»íÇàíù‹ö]J[\]J^SPRSó“Sëì◊’STUJKúô[ô\äXZ[ï]OHï\Ÿ\àXÿ€›[ù»ã€€[[€ê‘‘œP””SS”ó–‘‘ÀX\öŸ›€èZ[ôõ’^
+JBÇàSŸŸŸ\ãö[ôõ àº'„$\Ÿ\àXÿ€›[ù»ô\‹ùÿ\»[€»ÿ]ôY\»[àSö[Nàﬁ€‹Àú]òXú‹]
+[ö[T]
+_WHäBÇàô]\õàöY]¬Çà»õ⁄[ú‹X›[€àU\P⁄X⁄Ÿ\ÇàYà›ô\ùöY]’\Ÿ\í[ôõ Ÿ[ã⁄›Œàõ€€Hò[ŸK€õQö[\œQò[ŸJHOàX›ÇàààÇàY]Ÿõ‹à\ú⁄[ô»[ô⁄›»[]òZ[XõH\Ÿ\â‹»]H
+Xÿ€›[ùYÀ€€[[€à\Ÿ\à[ôõ‹õX][€ãX\ô⁄[à›]\»[ô\öYôà€€õôX›[€ú»[Z]
+KÇÇà[àXX⁄X\ô⁄[àôX€‹ôYôò\»Húõ⁄Ÿ\â‹»[[›[ùŸìZ\‹⁄[ô—ù[ôÿàH\›‹öXÿ[Z\‹⁄[ôÿŸ^Bà€»HŸ[X›YXÿ€›[ù	‹»›[ÿ\⁄[à]›\úô[òﬁK[ò€Y[ô»ô\Ÿ\ùôYù[ôÀà]ô[XZ[ú¬àõ€ôXõ‹à›\àXÿ€›[ù»‹à⁄[àHò[[òŸH\»[ò]òZ[XõKÇÇàŸYH[€Œà›ô\ùöY]–Xÿ€›[ù 
+Xô\]Y\›Xÿ€›[ù 
+Xô\]Y\›\Ÿ\í[ôõ 
+Xô\]Y\›X\ô⁄[î›]\ 
+X[ôô\]Y\›\öYôì[Z] 
+XY]ŸÀÇÇàú\ò[H⁄›ŒàYàò[ŸX[à€õHX›[€ò\ûHô]\õúÀYàùYX[à[€»ö[ù\Ÿ\â‹»]H»ŸÀÇàú\ò[H€õQö[\ŒàYàùYX[à»õ›⁄›»X\öŸ›€àXõH[àH€€ú€€Kù]€õHŸ[ô\ò]\»ô\‹ùö[\ÀÇàúô]\õéàX›⁄]ò]»\úŸY]Húõ€HŸ\ùô\à[ô€€YHÿ[›[]Y›]\›X‹»Xõ›]]ÇàààÇÇàô]\õà[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\ãó’\Ÿ\í[ôõ Ÿ[ã⁄›À€õQö[\ BÇàYà’\Ÿ\í[ôõ Ÿ[ã⁄›Œàõ€€€õWŸö[\Œàõ€€
+ãŸ[X›YàX›‹›ã›óHõ€ôHHõ€ôJHOàX›‹›ãÿöôX›NÇàààì[Z]H€ôK\⁄›ô\‹ù[ô]»X\ô⁄[àô\]Y\›»Hô\öYöYYXÿ€›[ùàààÇÇà›ô\ùöY]»HŸ[ãì›ô\ùöY] ⁄›œQò[ŸJBàò]’\Ÿ\í[ôõ»HŸ[ãîô\]Y\›\Ÿ\í[ôõ 
+BÇàYàŸ[X›Y\»õ€ôNÇà›ô\ùöY]–Xÿ€›[ùHŸ[ãì›ô\ùöY]–Xÿ€›[ù ⁄›œQò[ŸJBàò]–Xÿ€›[ù»H›ô\ùöY]–Xÿ€›[ù»úò]–Xÿ€›[ù»óBàXÿ€›[ù»H›ô\ùöY]–Xÿ€›[ù»ú›]óBÇà[ŸNÇàò]–Xÿ€›[ù»H»òXÿ€›[ù»éà‹Ÿ[X›Y_BàXÿ€›[ù»H‹Ÿ[ãòXÿ€›[ùYà–Xÿ€›[ù]Z[ Ÿ[X›Y
+_BÇàò]”X\ô⁄[ú»HÿXÿ€›[ùàŸ[ãîô\]Y\›X\ô⁄[î›]\ Xÿ€›[ùYXXÿ€›[ù
+Hõ‹àXÿ€›[ù[àXÿ€›[ùﬂBàò]’\öYôì[Z]»HŸ[ãîô\]Y\›\öYôì[Z] 
+H»ò]»ô\‹€úŸH⁄][Z]»Ÿà›\úô[ù\öYôÇÇàõ‹àY]Ÿô\‹€úŸH[à
+
+ëŸ][ôõ»ãò]’\Ÿ\í[ôõ K
+ëŸ]\Ÿ\ï\öYôàãò]’\öYôì[Z] JNÇàYàò€ŸHà[àô\‹€úŸNÇàòZ\ŸH‘ô\‹ù\úõ‹äY]Ÿô\‹€úŸJBÇà\Ÿ\í[ôõ»H¬àúô[Z][Héà’ùYNàñY\»ãò[ŸNàìõ»üKôŸ]
+ò]’\Ÿ\í[ôõÀôŸ]
+úô[T›]\»äKõãÿHäKàú]X[YöYYéà’ùYNàñY\»ãò[ŸNàìõ»üKôŸ]
+ò]’\Ÿ\í[ôõÀôŸ]
+ú]X[›]\»äKõãÿHäKàò[›ŸYéà’‘◊‘UPSQíQQ’TTÀôŸ]
+][K][JHõ‹à][H[àò]’\Ÿ\í[ôõÀôŸ]
+ú]X[YöYYõ‹ï€‹ö’⁄]ã◊JWKàù\öYôàéàò]’\Ÿ\í[ôõÀôŸ]
+ù\öYôàäH‹àõãÿHãàBÇàX\ô⁄[ú»HﬂBàõ‹àXÿ€›[ùYX\ô⁄[à[àò]”X\ô⁄[úÀö][\ 
+NÇàYàò€ŸHà[àX\ô⁄[éÇàòZ\ŸH‘ô\‹ù\úõ‹äëŸ]X\ô⁄[ê]öXù]\»ãX\ô⁄[äBÇàYàX\ô⁄[éÇà›\úô[òﬁHHX\ô⁄[ãôŸ]
+õ\]ZY‹ùõ€[»ãﬂJKôŸ]
+ò›\úô[òﬁHäBà»H‹ùõ€[»€ò\⁄›ô[€ô‹»€õH»HŸ[X›YXÿ€›[ùÇàù[ô»H›ô\ùöY]÷»ú›]óV»ôù[ô»óKôŸ]
+›\úô[òﬁKﬂJHYàXÿ€›[ùYOHŸ[ãòXÿ€›[ùY[ŸHﬂBàX\ô⁄[ú÷ÿXÿ€›[ùYHH¬àò›\úô[òﬁHéà›\úô[òﬁKàõ\]ZYéà”‹[€ò[][›][€äX\ô⁄[ãõ\]ZY‹ùõ€[»äKàú›\ùéà”‹[€ò[][›][€äX\ô⁄[ãú›\ù[ô”X\ô⁄[àäKàõZ[àéà”‹[€ò[][›][€äX\ô⁄[ãõZ[ö[X[X\ô⁄[àäKàôYôàéà”‹[€ò[][›][€äX\ô⁄[ãò[[›[ùŸìZ\‹⁄[ô—ù[ô»äKàõ]ô[éà”‹[€ò[][›][€äX\ô⁄[ãôù[ô‘›YôöX⁄Y[òﬁS]ô[äKàõZ\‹⁄[ô»éàù[ôÀôŸ]
+ù›[äKàBÇà[ŸNÇàX\ô⁄[ú÷ÿXÿ€›[ùYHHﬂH»X\ô⁄[àòY[ô»\»\ÿXõYõ‹à\»Xÿ€›[ùÇÇà[ò\ûHHﬂBàõ‹à][H[àò]’\öYôì[Z]ÀôŸ]
+ù[ò\ûS[Z]»ã◊JNÇà[ò\ûKúŸ]Yò][
+][V»õ[Z]\ìZ[ù]HóK◊JKô^[ô
+][KôŸ]
+õY]Ÿ»ã◊JJBÇà›ôX[HHﬂBàõ‹à][H[àò]’\öYôì[Z]ÀôŸ]
+ú›ôX[S[Z]»ã◊JNÇà›ôX[KúŸ]Yò][
+][V»õ[Z]óK◊JKô^[ô
+][KôŸ]
+ú›ôX[\»ã◊JJBÇà»\»\»X›⁄]\úŸY[Z]»Ÿà›\úô[ù\öYôà
+€€õôX›[€úÀTHY]Ÿ»]ÀäNÇà[Z]»H¬àù[ò\ûHéà[ò\ûKàú›ôX[Héà›ôX[KàBÇà»ò]»[ô\úŸY]H\»[à›]]ô\›[ÇàöY]»H¬àúò]’\Ÿ\í[ôõ»éàò]’\Ÿ\í[ôõÀàúò]–Xÿ€›[ù»éàò]–Xÿ€›[ùÀàúò]”X\ô⁄[ú»éàò]”X\ô⁄[úÀàúò]’\öYôì[Z]»éàò]’\öYôì[Z]Ààú›]éà¬àõ›ô\ùöY]»éà›ô\ùöY]Ààù\Ÿ\í[ôõ»éà\Ÿ\í[ôõÀàòXÿ€›[ù»éàXÿ€›[ùÀàõX\ô⁄[ú»éàX\ô⁄[úÀàõ[Z]»éà[Z]ÀàKàBÇà»KKHô\\ôH^XõH⁄]\Ÿ\à[ôõ‹õX][€à[à[X[ã\ôXYXõHõ‹õX]ÇàYà⁄›»‹à€õWŸö[\ŒÇà[ôõ»H¬àà»ù[\Ÿ\à[ôõ‹õX][€óóàãàäà
+äêX›X[]NääàﬁﬂHU◊Wóàãôõ‹õX]
+]][YKõõ› ù] 
+JKú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+JKàà»»€€[[€à[ôõ‹õX][€óóàãàäà
+äî]X[YöYY\Ÿ\éääàﬂWàãôõ‹õX]
+öY]÷»ú›]óV»ù\Ÿ\í[ôõ»óV»ú]X[YöYYóJKàäà
+äï\öYôàò[YNääàﬂWàãôõ‹õX]
+öY]÷»ú›]óV»ù\Ÿ\í[ôõ»óV»ù\öYôàóJKàäà
+äîô[Z][H\Ÿ\éääàﬂWàãôõ‹õX]
+öY]÷»ú›]óV»ù\Ÿ\í[ôõ»óV»úô[Z][HóJKàäà
+äê[›ŸY»€‹ö»⁄][ú›ù[Y[ùŒääóûﬂWàãôõ‹õX]
+àãöõ⁄[ä»àHﬂWàãôõ‹õX]
+][JHõ‹à][H[àöY]÷»ú›]óV»ù\Ÿ\í[ôõ»óV»ò[›ŸYóWJJKàóà»»\Ÿ\àXÿ€›[ù◊óàãàBÇàõ‹àXÿ€›[ù[àöY]÷»ú›]óV»òXÿ€›[ù»óKöŸ^\ 
+NÇà[ôõÀô^[ô
+¬àà»»»QàﬁﬂWWóàãôõ‹õX]
+Xÿ€›[ù
+Kàü\ò[Y]\ú»ò[Y\»àãàüKKKKKKKKKKKKKKKKKKKKK_KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK_àãàüXÿ€›[ù\NàŒèåHàãôõ‹õX]
+öY]÷»ú›]óV»òXÿ€›[ù»óVÿXÿ€›[ùV»ù\HóJKàüXÿ€›[ùò[YNàŒèåHàãôõ‹õX]
+öY]÷»ú›]óV»òXÿ€›[ù»óVÿXÿ€›[ùV»õò[YHóJKàüXÿ€›[ù›]\ŒàŒèåHàãôõ‹õX]
+öY]÷»ú›]óV»òXÿ€›[ù»óVÿXÿ€›[ùV»ú›]\»óJKàüXÿŸ\‹»]ô[àŒèåHàãôõ‹õX]
+öY]÷»ú›]óV»òXÿ€›[ù»óVÿXÿ€›[ùV»òXÿŸ\‹»óJKàü]H‹[ôYàŒèåHàãôõ‹õX]
+öY]÷»ú›]óV»òXÿ€›[ù»óVÿXÿ€›[ùV»õ‹[ôYóJKàü]H€‹ŸYàŒèåHàãôõ‹õX]
+öY]÷»ú›]óV»òXÿ€›[ù»óVÿXÿ€›[ùV»ò€‹ŸYóJKàJBÇàYàX\ô⁄[ú÷ÿXÿ€›[ùNÇàX\ô⁄[àHX\ô⁄[ú÷ÿXÿ€›[ùBà[ôõÀò\[ô
+üX\ô⁄[à›]\Œà[òXõYàäBàõ‹àXô[Ÿ^H[à
+à
+ì\]ZY‹ùõ€[»ãõ\]ZYäK
+ìX\ô⁄[à›\ù[ô»ãú›\ùäKà
+ìX\ô⁄[àZ[ö[][HãõZ[àäK
+ìX\ô⁄[àYôô\ô[òŸHãôYôàäKà
+î›YôöX⁄Y[òﬁH]ô[ãõ]ô[äK
+ï›[ÿ\⁄ò[[òŸHãõZ\‹⁄[ô»äKà
+NÇàò[YHHX\ô⁄[ñ⁄Ÿ^WBàYàò[YH\»õ€ôNÇàõ‹õX]YHõãÿHÇà[YàŸ^HOHõ]ô[éÇàõ‹õX]YHàû›ò[YNãåôüH
+›ò[YH
+àLãåôüIJHÇà[ŸNÇà[[›[ùHàû›ò[YNãåôüHàYàŸ^HOHõZ\‹⁄[ô»à[ŸH›äò[YJBàõ‹õX]YHàûÿ[[›[ùH€X\ô⁄[ñ…ÿ›\úô[òﬁI◊H‹à	€ãÿIﬂHÇà[ôõÀò\[ô
+àüH€Xô[
+»	ŒâŒèNHŸõ‹õX]YèåHàäBà[ôõÀò\[ô
+óàäBÇà[ŸNÇà[ôõÀò\[ô
+üX\ô⁄[à›]\Œà\ÿXõYóàäBÇà[ôõÀô^[ô
+¬àóà»»›\úô[ù\Ÿ\à\öYôà[Z]◊àãàóà»»»ŸYH[€◊àãàäà[ö€Ÿôà[Z]€XﬁNàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK€[Z]À◊àãàäà[ö€Ÿôà[ùô\›TNàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK◊àãààH[‹ôHXõ›]ëT’THô\]Y\›ŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TK‹›ÿYŸŸ\ã]ZK◊àãààH[‹ôHXõ›]‘î»ô\]Y\›»õ‹à›ôX[H€€õôX›[€úŒàŒãÀ›[ö€Ÿôãô⁄]Xãö[À⁄[ùô\›TKŸ‹úÀ◊àãàóà»»»[ò\ûH[Z]◊àãàJBÇàYà[ò\ûNÇàõ‹àŸ^Kò[Y\»[à€‹ùY
+[ò\ûKö][\ 
+JNÇà[ôõÀò\[ô
+óäàX^ô\]Y\›»\àZ[ù]NàﬂWàãôõ‹õX]
+Ÿ^JJBÇàõ‹àò[YH[àò[Y\ŒÇà[ôõÀò\[ô
+àHﬂWàãôõ‹õX]
+ò[YJJBÇà[ŸNÇà[ôõÀò\[ô
+óìõ›]òZ[XõWàäBÇà[ôõÀò\[ô
+óà»»»›ôX[H[Z]◊àäBÇàYà›ôX[NÇàõ‹àŸ^Kò[Y\»[à€‹ùY
+›ôX[Kö][\ 
+JNÇà[ôõÀò\[ô
+óäàX^›ôX[H€€õôX›[€úŒàﬂWàãôõ‹õX]
+Ÿ^JJBÇàõ‹àò[YH[àò[Y\ŒÇà[ôõÀò\[ô
+àHﬂWàãôõ‹õX]
+ò[YJJBÇà[ŸNÇà[ôõÀò\[ô
+óìõ›]òZ[XõWàäBÇà[ôõ’^Hàãöõ⁄[ä[ôõ BÇàYà⁄›»[ôõ›€õWŸö[\ŒÇàSŸŸŸ\ãö[ôõ [ôõ’^
+BÇàYàŸ[ãù\Ÿ\í[ôõ—ö[H[ô
+⁄›»‹à€õWŸö[\ NÇà⁄]‹[äŸ[ãù\Ÿ\í[ôõ—ö[Kù»ã[ò€Ÿ[ôœHïUãNäH\»íÇàíù‹ö]J[ôõ’^
+BÇàSŸŸŸ\ãö[ôõ àº'‰·\Ÿ\à]Hÿ]ôY»ö[Nàﬁ€‹Àú]òXú‹]
+Ÿ[ãù\Ÿ\í[ôõ—ö[J_WHäBÇàYàŸ[ãù\ŸRSô\‹ùŒÇà[ö[T]HŸ[ãù\Ÿ\í[ôõ—ö[Kúô\XŸJãõYããö[äHYàŸ[ãù\Ÿ\í[ôõ—ö[Kô[ô›⁄]
+ãõYäH[ŸHŸ[ãù\Ÿ\í[ôõ—ö[H
+»ãö[Çà⁄]‹[ä[ö[T]ù»ã[ò€Ÿ[ôœHïUãNäH\»íÇàíù‹ö]J[\]J^SPRSó“Sëì◊’STUJKúô[ô\äXZ[ï]OHï\Ÿ\à[ôõ»ã€€[[€ê‘‘œP””SS”ó–‘‘ÀX\öŸ›€èZ[ôõ’^
+JBÇàSŸŸŸ\ãö[ôõ àº'„$\Ÿ\à]Hô\‹ùÿ\»[€»ÿ]ôY\»[àSö[Nàﬁ€‹Àú]òXú‹]
+[ö[T]
+_WHäBÇàô]\õàöY]¬ÇÇôYà“ŸY\Xÿ€›[ùôX\ô\äô\]Y\›àô\]Y\›Àîô\\ôYô\]Y\›
+HOàô\]Y\›Àîô\\ôYô\]Y\›Çàààî›\H^X⁄]ô\]Y\›»]]€»õô]ò»ÿ[õõ›ô\XŸHH”HXÿ€›[ù⁄Ÿ[ãàààÇÇàô]\õàô\]Y\›ÇÇôYà–Xÿ€›[ù]Z[ ][NàX›‹›ã›óJHOàX›‹›ã›óNÇàààïò[ú€]HH\›YXÿ€›[ù‹àHô\öYöYY”Hõ›»[ù»ô\‹ùöY[ÀàààÇÇà⁄[ôH][KôŸ]
+ù\HäH‹à∏†%Çà‹[ôYH][KôŸ]
+õ‹[ôY]HäBà€‹ŸYH][KôŸ]
+ò€‹ŸY]HäBÇà»⁄X⁄»ôYõ‹ôH\€‹\úŸHõ‹»›Xã[ZX‹õ‹ŸX€€ôôX⁄\⁄[€ãÇàYà€‹ŸY[ôôKôù[X]⁄
+àåNMÃLKLUåå
+ŒóåÃK_JO Œñü
+Ãå
+Hã€‹ŸY
+NÇà€‹ŸYHõ€ôBÇàô]\õà¬àù\Héà‘◊–P–”’Sï’TTÀôŸ]
+⁄[ô⁄[ô
+Kàõò[YHéà][V»õò[YHóHYà][KôŸ]
+õò[YHäH\»õ›õ€ôH[ŸH∏†%ãàú›]\»éà‘◊–P–”’Sï‘’UT—TÀôŸ]
+][V»ú›]\»óK][V»ú›]\»óJKàõ‹[ôYéà\€‹\úŸJ‹[ôY
+Kò\›[Y^õ€ôJù] 
+JKú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+HYà‹[ôY[ŸH∏†%ãàò€‹ŸYéà\€‹\úŸJ€‹ŸY
+Kò\›[Y^õ€ôJù] 
+JKú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+HYà€‹ŸY[ŸH∏†%ãàòXÿŸ\‹»éà‘◊–P–—T‘◊”UëSÀôŸ]
+][V»òXÿŸ\‹”]ô[óK][V»òXÿŸ\‹”]ô[óJKàBÇÇò€\‹»[ùò[Y]Tò[ôŸJò[YQ\úõ‹äNÇàààïHô\]Y\›YU»[ù\ùò[ÿ[õõ›õ‹õHHò[Yúõ⁄Ÿ\à]Y\ûKàààÇÇÇò€\‹»[ò€€\]T]Y\ûJù[ù[YQ\úõ‹äNÇàààê[à[ò€€\]Hô\›[ÿ[õõ›ôHô\ô\Ÿ[ùY\»H›XÿŸ\‹Ÿù[[\H€€X›[€ãàààÇÇÇôYà‘]Y\ûQ]\ ›\ùà›àõ€ôK[ôà›àõ€ôJHOà\V‹›ã›óNÇàààìõ‹õX[^ôHÿ›[Y[ùY[X\Ÿ\»⁄[HôZôX›[ô»Y€õ‹ôY‹àô]ô\úŸYõ›[ô\öY\ÀàààÇÇà^X⁄]HàñÃNW^ÕKVÃNW^ÃüKVÃNW^ÃüHÇÇàYà[ô\»õ›õ€ôH[ôõ›[
+\⁄[ú›[òŸJò[YK›äH[ôôKôù[X]⁄
+^X⁄]ò[YJHõ‹àò[YH[à
+›\ù[ô
+JNÇàòZ\ŸH[ùò[Y]Tò[ôŸJò[à^X⁄][ôô\]Z\ô\»€»VVVKSSKQ]\»äBÇàYà›\ù\»õ›õ€ôH[ôõ›
+à\⁄[ú›[òŸJ›\ù›äBà[ô
+ôKôù[X]⁄
+^X⁄]›\ù
+H‹àôKôù[X]⁄
+àãVÃKNWVÃNWJàã›\ù
+Bà‹à›\ùõ›Ÿ\ä
+H[à
+ùŸ^HãûY\›\ô^HãùŸYZ»ãõ[€ùãûYX\àäJBà
+NÇàòZ\ŸH[ùò[Y]Tò[ôŸJö[ùò[YU»›\ù]HäBÇàö\ú›\›HŸ]]\–\‘›ö[ô ›\ù[ô\Ÿ\ëõ‹õX]U‘◊—UW—ì‘ìPU›]]õ‹õX]U‘◊—UW’SQW—ì‘ìPU
+BÇàYà[äö\ú›
+HOHå‹à[ä\›
+HOHå‹àö\ú›èH\›ÇàòZ\ŸH[ùò[Y]Tò[ôŸJô]\»]\›^\›[ôH›\ù]\›õ›õ€›»H[ôäBÇàô]\õàö\ú›\›ÇÇôYà“\›‹ûQ]\ ›\ùà›àõ€ôK[ôà›àõ€ôK[ù\ùò[à›äHOà\V‹›ã›óNÇàààîôZôX›[ú›\‹ùY[ù\ùò[»[ô›][ŸãXõ›[ô»]\»ôYõ‹ôH›\ù[ô»[ûH€‹öŸ\ãàààÇÇàYàõ›\⁄[ú›[òŸJ[ù\ùò[›äH‹à[ù\ùò[õ›[à‘◊––SëW“SïTïêS»‹à[ù\ùò[OHï[ôYö[ôYéÇàòZ\ŸH[ùò[Y]Tò[ôŸJù[ú›\‹ùYÿ[ôH[ù\ùò[äBÇàö\ú›\›H‘]Y\ûQ]\ ›\ù[ô
+BÇàYàö\ú›åNMÃLKLHà‹à
+[ù\ùò[OHô^Hà[ô\›ú›\ù›⁄]
+éNNNKLLãLÃHäJNÇàòZ\ŸH[ùò[Y]Tò[ôŸJö\›‹ûHõ›[ô\öY\»\ôH›]⁄YHH›\‹ùYU»ò[ôŸHäBÇàô]\õàö\ú›\›ÇÇôYà‘]Y\ûTõ›‹ ^[ÿYàX›õ€ôKŸ^Nà›äHOà\›ŸX›NÇàààì€õH[à^X⁄]\›ŸàôX€‹ôÀ[ò€Y[ô»[à[\H€ôK\»H€€\]Hô\›[àààÇÇàYàõ›\⁄[ú›[òŸJ^[ÿYX›
+H‹àò€ŸHà[à^[ÿY‹àõ›\⁄[ú›[òŸJ^[ÿYôŸ]
+Ÿ^JK\›
+NÇàòZ\ŸH[ò€€\]T]Y\ûJàô^X›YH›XÿŸ\‹Ÿù[úõ⁄Ÿ\àô\‹€úŸH⁄]H⁄Ÿ^_H\›äBÇàYàõ›[
+\⁄[ú›[òŸJõ›ÀX›
+Hõ‹àõ›»[à^[ÿY⁄Ÿ^WJNÇàòZ\ŸH[ò€€\]T]Y\ûJàö[ùò[YôX€‹ô[à⁄Ÿ^_HäBÇàYàŸ^HOHòÿ[ô\»éÇàõ‹àõ›»[à^[ÿY⁄Ÿ^WNÇàYàõ›õ›ÀôŸ]
+ù[YHäH‹àùõ€[YHàõ›[àõ›ŒÇàòZ\ŸH[ò€€\]T]Y\ûJòÿ[ôH[Y\›[\‹àõ€[YH\»Z\‹⁄[ô»äBÇàõ‹à€€[[à[à
+õ‹[àãöY⁄ãõ›»ãò€‹ŸHäNÇàYàõ›\⁄[ú›[òŸJõ›ÀôŸ]
+€€[[äKX›
+H‹àõ›»ù[ö]»ãõò[õ»üKö\‹›XúŸ]
+õ›÷ÿ€€[[óJNÇàòZ\ŸH[ò€€\]T]Y\ûJòÿ[ôH][›][€à\»Z\‹⁄[ô»äBÇàô]\õà^[ÿY⁄Ÿ^WBÇÇôYà“\›‹ûP]]’\]\ï‹ò\\ä\⁄ŒàX›
+HOà›éÇàààîô]\õà€ôHõ›[ôY›]€€YKà€õHHÿ⁄Y[\à›€ú»H€€[X[ôŸÀàààÇÇàûNÇàX⁄Ÿ\àH\⁄÷»ùX⁄Ÿ\àóBà‹[€ú»H\⁄÷»ö›ÿ\ô‹»óKò€‹J
+Bà⁄Ÿ[àH‹[€úÀú‹
+ù⁄Ÿ[àãàäBàXÿ€›[ù⁄YH‹[€úÀú‹
+òXÿ€›[ùYãõ€ôJBà\ŸWÿÿX⁄HH‹[€úÀú‹
+ù\ŸPÿX⁄HãùYJBàÿ[ôõﬁH‹[€úÀú‹
+úÿ[ôõﬁãò[ŸJBà\ôX›‹ûHH]
+‹[€úÀú‹
+õ›]]\àãõ€ôJH‹àãã⁄\›‹ûHäBà]H\ôX›‹ûH»àû›X⁄Ÿ\üWﬁ€‹[€ú÷…⁄[ù\ùò[	◊_Kò‹›àÇà€Y[ùH[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\ä⁄Ÿ[ãXÿ€›[ù⁄Y\ŸWÿÿX⁄Kÿ[ôõﬁ\ÿ[ôõﬁ
+Bà€Y[ùùX⁄Ÿ\àHX⁄Ÿ\Çà€Y[ùö\›‹ûQö[HH›ä]
+Bàô]ö[›\»H]ú›]
+
+HYà]ö\◊Ÿö[J
+H[ŸHõ€ôBà\›‹ûHH€Y[ùí\›‹ûJ
+äõ‹[€ú BÇàYà\⁄[ú›[òŸJ\›‹ûKë]Qúò[YJH[ô\›‹ûKô[\NÇàô]\õàô[\HÇÇà›\úô[ùH]ú›]
+
+BÇàYàõ››\úô[ùú›‹⁄^ôH‹àõ›]ö\◊Ÿö[J
+NÇàô]\õàôòZ[YÇÇà»ö[K[€õHY\\ú»]\›õ›öYH]öY[òŸHô^[€ô[à€‘’àúõ€H[àX\õY\àù[ãÇàYà\›‹ûH\»õ€ôH[ôô]ö[›\»\»õ›õ€ôH[ô
+à›\úô[ùú›€][YW€úÀ›\úô[ùú›‹⁄^ôK›\úô[ùú›⁄[õ¬à
+HOH
+ô]ö[›\Àú›€][YW€úÀô]ö[›\Àú›‹⁄^ôKô]ö[›\Àú›⁄[õ NÇàô]\õàôòZ[YÇÇàô]\õàù\]YÇÇà^Ÿ\^Ÿ\[€éÇà»õ›öY\à[ôö[\ﬁ\›[H^Ÿ\[€ú»ÿ[à€€ùZ[àö]ò]Hò[Y\À]ô[à[àòXŸXòX⁄‹ÀÇàô]\õàôòZ[YÇÇÇôYà”Ÿ“\›‹ûR]\ò][€ä]\ò][€éà[ùX⁄Ÿ\úŒà\›‹›óK›]€€Y\Œà\›‹›óJHOàõ€ôNÇàààîõ›]H‹ô\ôY\ã\ﬁ[Xõ€ô\›[»[ôH⁄[ô€H›[[X\ûHõ›Y⁄H\ô[ù€€[X[ôàààÇÇàõ‹à[ô^
+X⁄Ÿ\ã›]€€YJH[à[ù[Y\ò]Jö\
+X⁄Ÿ\úÀ›]€€Y\À›öX›UùYJK›\ùLJNÇàXô[HX⁄Ÿ\àYàôKôù[X]⁄
+àñ◊ÀêäÀW^ÃKçHãX⁄Ÿ\äH[ŸHàö][H⁄[ô^HÇÇàYà›]€€YHOHôòZ[YéÇàSŸŸŸ\ãô\úõ‹äë\úõ‹à[à\›‹ûH\]\àôXYõ‹à…\◊Kà⁄X⁄»Hﬁ[Xõ€]H€›\òŸH[ô›]]àãXô[
+BÇà[Yà›]€€YHOHô[\HéÇàSŸŸŸ\ãùÿ\õö[ô í\›‹ûHõ‹à…\◊H\»[\Kà‘’à[ò⁄[ôŸYàãXô[
+BÇà[ŸNÇàSŸŸŸ\ãö[ôõ í\›‹ûHõ‹à…\◊H‹ö][à»‘’ãàãXô[
+BÇà€›[ù»H€›[ù\ä›]€€Y\ Bà›[H[ä›]€€Y\ BÇàYà€›[ù÷»ôòZ[YóHOH›[ÇàŸÀ›]\»HSŸŸŸ\ãô\úõ‹ãôòZ[YÇÇà[Yà€›[ù÷»ù\]YóHOH›[ÇàŸÀ›]\»HSŸŸŸ\ãö[ôõÀò€€\]YÇÇà[ŸNÇàŸ»HSŸŸŸ\ãùÿ\õö[ô¬à›]\»Hô[\HàYà€›[ù÷»ô[\HóHOH›[[ŸHú\ùX[ÇÇàŸ àí\›‹ûH\]H]\ò][€à…YH	\Àà\]YIY[\OIYòZ[YIY›[IYãà]\ò][€ã›]\À€›[ù÷»ù\]YóK€›[ù÷»ô[\HóK€›[ù÷»ôòZ[YóK›[à
+BÇÇôYà\›‹ûP]]’\]\äàX⁄Ÿ\ú”\›à[ö[€ñ€\››óKà]T›\ùà›àHãL»ãà›]]\éà›àHõ€ôKà‹õ€ùXë^éà›àHäãÕHLLå»
+à
+àKMHãàÿZ]Yù\í]\ò][€éà[ùHåàÿZ]ô^à[ùHKà
+äö›ÿ\ô‹¬äHOàõ€ôNÇàààÇà\ö[ŸXÿ[H\]\»\›‹ûHõ‹àH\›ŸàX⁄Ÿ\ú»\⁄[ô»‹õ€à^ô\‹⁄[€à[ô][]ôXY[ôÀÇàHKZ\›‹ûKX]]À]\]\ò€€[X[ôù[ú»\»€‹[ù[[ù\úù\YÇÇàô\]Z\ôYöY[»õ‹à\›‹ûH\]H]\›ôH\‹ŸYöXH
+äö›ÿ\ô‹»[ô⁄[ôHõ‹ùÿ\ôY»Ÿ[ãí\›‹ûJ
+KÇÇà^[\NÇà\›‹ûP]]’\]\äàX⁄Ÿ\ú”\›V»ë–Vîãî–ëTàóKà‹õ€ùXë^èHäãÃàLLNNKLå»
+à
+àMàãà[YU‘€Y\LÃà[ù\ùò[Hö›\àãà€õSZ\‹⁄[ôœUùYKà⁄›œUùYKà‹›îŸ\HãÇà
+BÇàXX⁄ﬁX€HŸ‹»\]Y[\H[ôòZ[Y€›[ùÀà[à[\Hô\‹€úŸHX]ô\»H‘’Çà[ù›X⁄YàH€‹öŸ\àòZ[\ôHŸ\»õ››‹ù]\ôHﬁX€\ÀÇÇàú\ò[HX⁄Ÿ\ú”\›à\›ŸàX⁄Ÿ\àﬁ[Xõ€»»\]KÇàú\ò[H]T›\ùà\»\»›\ù\ò[Y]\àúõ€H[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\ãí\›‹ûJ
+XY]ŸàYò][\»LÿÇàŸYH[€»òYTõ›][ô\ÀëŸ]]\–\‘›ö[ô 
+XY]ŸÇàú\ò[H›]]\éà›]]\ôX›‹ûH⁄\ôH\›‹ûHö[\»\ôH›‹ôYàYò][\»õ€ôXYX[à›\úô[ù€‹öŸ\ãÇàú\ò[H‹õ€ùXë^éà‹õ€ã\›[Hÿ⁄Y[H›ö[ô»
+]ò[X]YûHX‹õ€äKàYò][\»
+ãÕHLLå»
+à
+àKMXÇàŸYH^[\H]ŒãÀÿ‹õ€ùXãô›\ùK» ãÕWÃLLå◊ ó óÃKMBàú\ò[HÿZ]Yù\í]\ò][€éà[^H[àŸX€€ô»Yù\àXX⁄]\ò][€à€€\]YYò][\»åŸX€€ôÀÇàú\ò[HÿZ]ô^àX⁄öXÿ[]\ŸH
+[àŸX€€ô Hô]ŸY[à€»‹õ€ùXà⁄X⁄‹ÀYò][\»XŸX€€ôÇàú\ò[H›ÿ\ô‹Œà[Y][€ò[Ÿ^]€‹ô\ô›[Y[ù»\ôH\‹ŸY»H\›‹ûJ
+XY]ŸŸàH[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\ä
+X€\‹À[ò€YH⁄Ÿ[à[ôXÿ€›[ùYÇàààÇàYôôX›]ôW‹›\ùH]T›\ùYà]T›\ù\»õ›õ€ôH[ŸHãL»ÇàYôôX›]ôW⁄[ù\ùò[H›ÿ\ô‹ÀôŸ]
+ö[ù\ùò[ãö›\àäBà’ò[Y]U\]\îô\]Y\›
+àX⁄Ÿ\úœ]X⁄Ÿ\ú”\›à‹õ€ùXèX‹õ€ùXë^ãà]W‹›\ùYYôôX›]ôW‹›\ùà]WŸ[ôZ›ÿ\ô‹ÀôŸ]
+ô[ôäKà[ù\ùò[YYôôX›]ôW⁄[ù\ùò[à‹›ó‹Ÿ\Z›ÿ\ô‹ÀôŸ]
+ò‹›îŸ\äKàÿZ]ÿYù\ó⁄]\ò][€è]ÿZ]Yù\í]\ò][€ãàÿZ]€ô^]ÿZ]ô^à
+BÇàYà\⁄[ú›[òŸJX⁄Ÿ\ú”\››äNÇàX⁄Ÿ\ú”\›H›X⁄Ÿ\ú”\›BÇà›ÿ\ô‹÷»ú›\ùóHHYôôX›]ôW‹›\ùà›ÿ\ô‹÷»ö[ù\ùò[óHHYôôX›]ôW⁄[ù\ùò[ÇàûNÇà›ÿ\ô‹÷»ú⁄›»óHHò[ŸH»⁄[[ù[ŸHõ‹àH\›‹ûJ
+XY]ŸÇà»‹ôX]HH\àõ‹à\›‹ûHö[\»‹à\⁄[ô»H›\úô[ù\ôX›‹ûNÇà›]]\àH]
+›]]\äHYà›]]\à[ŸH]ò›Ÿ
+
+Bà›]]\ãõZŸ\ä\ô[ùœUùYK^\›€⁄œUùYJBà›ÿ\ô‹÷»õ›]]\àóHH›ä›]]\äH»H\àõ‹à\›‹ûHö[\¬ÇàSŸŸŸ\ãö[ôõ àº'‰‚à]]À]\]H\›‹ûH€‹›\ùYããàX⁄Ÿ\úŒàﬁ€[äX⁄Ÿ\ú”\›
+_WK‹õ€éàﬁÿ‹õ€ùXë^üWK\éàﬁ‹›ä›]]\ãúô\€€ôJ
+J_WHäBÇà]\ò][€àHà⁄[HùYNÇàYàX‹õ€ãö\◊€õ› ‹õ€ùXë^äNÇà]\ò][€à
+œHBÇàSŸŸŸ\ãôXùY àº'Âd»‹õ€àX]⁄Yà]\ò][€àﬁ⁄]\ò][€üWNà›\ù[ô»\›‹ûH\]Hõ‹à[X⁄Ÿ\úÀããàäBÇà\⁄‹»Hﬁ»ùX⁄Ÿ\àéàX⁄Ÿ\ãö›ÿ\ô‹»éà›ÿ\ô‹ﬂHõ‹àX⁄Ÿ\à[àX⁄Ÿ\ú”\›BÇà⁄]ôXY€€^X›]‹äX^›€‹öŸ\úœ[Z[ä‘W’T–Q—TÀ[ä\⁄‹ JJH\»^X›]‹éÇà›]€€Y\»H\›
+^X›]‹ãõX\
+“\›‹ûP]]’\]\ï‹ò\\ã\⁄‹ JBÇà”Ÿ“\›‹ûR]\ò][€ä]\ò][€ãX⁄Ÿ\ú”\››]€€Y\ Bà€Y\
+ÿZ]Yù\í]\ò][€äH»ÿZ]õ‹àHô^€‹ö⁄[ô»ﬁX€BÇàSŸŸŸ\ãö[ôõ à∏£Ï»ÿZ]õ‹àHô^]\ò][€ãããàäBÇà[ŸNÇà€Y\
+ÿZ]ô^
+H»ÿZ]õ‹àHô^‹õ€ùXà⁄X⁄¬Çà^Ÿ\Ÿ^Xõÿ\ô[ù\úù\ÇàSŸŸŸ\ãùÿ\õö[ô ∏¶®;Ó#»\›‹ûP]]’\]\à›‹YûH\Ÿ\àäBÇà^Ÿ\^Ÿ\[€éÇàSŸŸŸ\ãô\úõ‹äí\›‹ûH]]À]\]HòZ[Yà⁄X⁄»H›]]\ôX›‹ûH[ôÿ⁄Y[KàäBÇàòZ\ŸBÇÇò€\‹»\ô‹ŒÇàààÇàYàHXZ[à
+
+Xù[ò›[€à\»[\‹ùY\»[Ÿ[K[à\»€\‹»\ŸY»€€ùô\ù\ô›[Y[ù»úõ€H
+äö›ÿ\ô‹»\»ÿöôX›ÇàààÇàYà◊⁄[ö]◊ Ÿ[ã
+äö›ÿ\ô‹ NÇàààë^‹ŸHŸ^]€‹ô\ô›[Y[ù»\‹ŸY»XZ[à\»]öXù]\ÀàààÇÇàŸ[ãó◊ŸX›◊Àù\]J›ÿ\ô‹ BÇàYà◊ŸŸ]]ó◊ Ÿ[ã][JNÇàààîô]\õàõ€ôHõ‹àH€€[X[ô[[ôH‹[€à€Z]YûHHÿ[\ãàààÇÇàô]\õàõ€ôBÇÇò€\‹»–Xÿ€›[ùŸ[X›‹äX›[€äNÇàààîôZôX›ô\X]YQ»⁄]›]X⁄⁄[ô»Z]\àò[YH[àH\úõ‹ãàààÇÇàYà◊ÿÿ[◊ Ÿ[ã\úŸ\ãò[Y\‹XŸKò[Y\À‹[€ó‹›ö[ôœSõ€ôJNÇàààîô\]Z\ôH€ôH[ò[XöY›[›\»Xÿ€›[ùŸ[X›‹àôYõ‹ôH€€ú›ùX›[ô»H€Y[ùàààÇÇàYàŸ]]äò[Y\‹XŸKŸ[ãô\›õ€ôJH\»õ›õ€ôNÇà\úŸ\ãô\úõ‹äî‹X⁄YûHKXXÿ€›[ùZY€õH€òŸKàäBÇàŸ]]äò[Y\‹XŸKŸ[ãô\›ò[Y\ BÇÇò€\‹»‘⁄[ô€P\ô›[Y[ù
+X›[€äNÇàààîôZôX›ô\X]YX›[€ú»[ôÿ⁄Y[H‹[€úÀ[ò€Y[ô»\]Z]ò[[ù[X\Ÿ\ÀàààÇÇàYà◊ÿÿ[◊ Ÿ[ã\úŸ\ãò[Y\‹XŸKò[Y\À‹[€ó‹›ö[ôœSõ€ôJNÇàààíŸY\^X⁄]ô\õŸ\»[ô[\H\ô›[Y[ù\›»\›[ò›úõ€H€Z]Y‹[€úÀàààÇÇàYàŸ[ãô\›[à\úŸ\ãú›\YY€‹[€úŒÇà\úŸ\ãô\úõ‹äàîô\X]Y‹[€à‹Ÿ[ãõ‹[€ó‹›ö[ô‹÷Ã_Kà‹X⁄YûH]€õH€òŸKàäBÇà\úŸ\ãú›\YY€‹[€úÀòY
+Ÿ[ãô\›
+BàŸ]]äò[Y\‹XŸKŸ[ãô\›ùYHYàŸ[ãõò\ô‹»OH[ŸHò[Y\ BÇÇôYà’ò[Y]P€€[X[ôöXŸJò[YKöY[à›ã
+ã[›◊ﬁô\õŒàõ€€Hò[ŸK⁄X⁄◊›⁄\ôNàõ€€HùYJHOàõ€ôNÇàààïò[Y]HX⁄[X[[ú][ô[ûH⁄\ôHô\ô\Ÿ[ù][€à]ô\]Z\ô\»õ»[ú›ù[Y[ùY]Y]KàààÇÇàZ[ö[][HHõõ€ã[ôYÿ]]ôHàYà[›◊ﬁô\õ»[ŸHú‹⁄]]ôHÇàY\‹ÿYŸHHàí[ùò[YŸöY[Kà›\HH€Z[ö[][_Hö[ö]HX⁄[X[öXŸKàÇÇàûNÇàöXŸHHX⁄[X[
+ò[YJBÇà^Ÿ\
+[ùò[Y‹\ò][€ã\Q\úõ‹ãò[YQ\úõ‹äNÇàòZ\ŸHò[YQ\úõ‹äY\‹ÿYŸJHúõ€Hõ€ôBÇàYàõ›öXŸKö\◊Ÿö[ö]J
+H‹àöXŸH‹à
+õ›[›◊ﬁô\õ»[ôöXŸHOH
+NÇàòZ\ŸHò[YQ\úõ‹äY\‹ÿYŸJBÇàYà⁄X⁄◊›⁄\ôH[ôöXŸHOHÇàûNÇà[ò€ŸT][›][€ä][›][€äöXŸKõò]]ôHäJBÇà^Ÿ\
+[ùò[Y‹\ò][€ãò[YQ\úõ‹äNÇàòZ\ŸHò[YQ\úõ‹äàí[ùò[YŸöY[Kà›\HHöXŸHô\ô\Ÿ[ùXõH[à⁄Y€ôYçXö][ö]»[ôö[[€ùÀàäHúõ€Hõ€ôBÇÇôYà–€€[X[ô› \ô‹Œà\ô‹»ò[Y\‹XŸJHOà[ùõ€ôNÇàààîôZôX›€€ôõX›[ô»òY[ô»€€[X[ô»[ôò[Y]H‹[ö[ô»›»ôYõ‹ôHúõ⁄Ÿ\à[ö]X[^ò][€ãàààÇÇà€€[X[ô»H
+à
+ãK]òYHã\ô‹ÀùòYKKKJKà
+ãKXù^Hã\ô‹Àòù^K
+Kà
+ãK\Ÿ[ã\ô‹ÀúŸ[
+Kà
+ãK[‹ô\àã\ô‹Àõ‹ô\ãÀäKà
+ãKXù^K[[Z]ã\ô‹Àòù^W€[Z]ãã
+Kà
+ãK\Ÿ[[[Z]ã\ô‹ÀúŸ[€[Z]ãã
+Kà
+ãKXù^K\›‹ã\ô‹Àòù^W‹›‹ãK
+Kà
+ãK\Ÿ[\›‹ã\ô‹ÀúŸ[‹›‹ãK
+Kà
+BàŸ[X›YHÿ€€[X[ôõ‹à€€[X[ô[à€€[X[ô»Yà€€[X[ôÃWH\»õ›õ€ôWBÇà€‹⁄[ô»H[ù
+õ€€
+\ô‹Àò€‹ŸW›òYJJH
+»›[JàŸ]]ä\ô‹Àò[YKõ€ôJH\»õ›õ€ôHõ‹àò[YH[à
+ò€‹ŸW€‹ô\àãò€‹ŸW€‹ô\ú»ãò€‹ŸW›òY\»ãò€‹ŸWÿ[äBà
+BÇàYàõ›Ÿ[X›Y[ôõ›€‹⁄[ôŒÇàô]\õàõ€ôBÇà»ŸY\\›‹öXÿ[ôXŸY[òŸHô]ŸY[àô\‹ùÀù]ô]ô\à⁄[[ùH⁄⁄\‹à^X›]HHòY[ô»X›[€ãÇàô\‹ù»H[ûJ
+à\ô‹Àùô\ú⁄[€ã\ô‹Àõ\›\ô‹Àõ\›ﬁﬁ\ô‹Àö[ôõÀ\ô‹ÀúöXŸK\ô‹Àõ›ô\ùöY]À\ô‹Àõ›ô\ùöY]◊ŸYŸ\›à\ô‹Àõ›ô\ùöY]◊‹‹⁄][€úÀ\ô‹Àõ›ô\ùöY]◊€‹ô\úÀ\ô‹Àõ›ô\ùöY]◊ÿ[ò[]X‹À\ô‹Àõ›ô\ùöY]◊ÿÿ[[ô\ãà\ô‹Àõ[Z]À\ô‹Àù\Ÿ\ó⁄[ôõÀ\ô‹ÀòXÿ€›[ùà
+JH‹à[ûJàŸ]]ä\ô‹Àò[YKõ€ôJH\»õ›õ€ôHõ‹àò[YH[à
+àö\›‹ûWÿ]]◊›\]\àãòõ€ô◊ﬁﬁãúŸX\ò⁄ãúŸX\ò⁄€]\ò[ãòÿ[[ô\àãàúöXŸ\»ãôX[»ãö\›‹ûHãõÿY⁄\›‹ûHãúô[ô\óÿ⁄\ùãà
+Bà
+BÇàYà[äŸ[X›Y
+H
+»€‹⁄[ô»àH‹àô\‹ùŒÇàòZ\ŸHò[YQ\úõ‹äê€€ôõX›[ô»€€[X[ôÀà‹X⁄YûHH⁄[ô€H‹ô\à‹à‹⁄][€àX›[€à⁄]›]›\à€€[X[ôÀàäBÇàYàõ›Ÿ[X›YÇàô]\õàõ€ôBÇà‹[€ãò[Y\ÀZ[ö[][KX^[][K[ô^HŸ[X›YÃBÇàYàõ›\⁄[ú›[òŸJò[Y\À
+\K\›
+JH‹àõ›Z[ö[][HH[äò[Y\ HHX^[][NÇà€›[ùH›äZ[ö[][JHYàZ[ö[][HOHX^[][H[ŸHàû€Z[ö[][_H»€X^[][_HÇÇàòZ\ŸHò[YQ\úõ‹äàû€‹[€üHô\]Z\ô\»ÿ€›[ùH\ô›[Y[ùÀàŸYHKZ[õ‹àH\ô›[Y[ù‹ô\ãàäBÇàYà‹[€à[à
+ãK]òYHããK[‹ô\àäH[ôò[Y\÷ÃHõ›[à
+êù^HãîŸ[äNÇàòZ\ŸHò[YQ\úõ‹äàí[ùò[Y€‹[€üH\ôX›[€ãà‹X⁄YûHù^H‹àŸ[àäBÇàYà‹[€àOHãK[‹ô\àà[ôò[Y\÷ÃWHõ›[à
+ì[Z]ãî›‹äNÇàòZ\ŸHò[YQ\úõ‹äí[ùò[YK[‹ô\à\Kà‹X⁄YûH[Z]‹à›‹àäBÇàYà[äò[Y\ HOH[ô^Çàô]\õàBÇàò]»Hò[Y\÷⁄[ô^BÇàYà\Jò] H\»›à[ôôKôù[X]⁄
+àñ ◊O÷ÃNW^ÃKN_Hãò] NÇàò]»H[ù
+ò] BÇà›»H‘ô\]Z\ôS› ò]Àÿ\õèQò[ŸJBàöXŸ\»Hò[Y\÷⁄[ô^
+»NóBÇàYà‹[€à[à
+ãK]òYHããKXù^HããK\Ÿ[äNÇàõ‹àò[YKöY[[àö\
+öXŸ\À
+ùZŸK\õŸö]öXŸHãú›‹[‹‹»öXŸHäJNÇà’ò[Y]P€€[X[ôöXŸJò[YKöY[[›◊ﬁô\õœUùYJBÇà[ŸNÇà›‹€‹ô\àH‹[€à[à
+ãKXù^K\›‹ããK\Ÿ[\›‹äH‹à
+‹[€àOHãK[‹ô\àà[ôò[Y\÷ÃWHOHî›‹äBà’ò[Y]P€€[X[ôöXŸJöXŸ\÷ÃKù\ôŸ]öXŸHäBÇàYà[äöXŸ\ HàNÇà»HŸ[ô\öX»[Z]€€[X[ô\›‹öXÿ[HXÿŸ\»[à[ù\ŸY›‹[[Z]öXŸKÇà’ò[Y]P€€[X[ôöXŸJöXŸ\÷ÃWKõ[Z]öXŸHã[›◊ﬁô\õœUùYK⁄X⁄◊›⁄\ôO\›‹€‹ô\äBÇàYà›‹€‹ô\à[ô[äöXŸ\ Hàà[ôöXŸ\÷ÃóHõ›[à
+õ€ôKàãì[Z]ãî”ãïäNÇàòZ\ŸHò[YQ\úõ‹äàí[ùò[Y€‹[€üH›‹\Kà‹X⁄YûH[Z]”‹ààäBÇàô]\õà›¬ÇÇôYà’\]\ë[^Jò[YNà›äHOà[ùÇàààî\úŸH[ùYŸ\à[^\»⁄]›]^‹⁄[ô»H›\YYò[YH€à›\úãàààÇÇàûNÇàô]\õà[ù
+ò[YJBÇà^Ÿ\ò[YQ\úõ‹éÇàòZ\ŸH\ô›[Y[ù\Q\úõ‹äî›\HHõ€ã[ôYÿ]]ôH[ùYŸ\àù[Xô\àŸàŸX€€ôÀàäHúõ€Hõ€ôBÇÇôYà’ò[Y]P‹õ€ùXä^ô\‹⁄[€éà›äHOàõ€ôNÇàààê⁄X⁄»[X‹õ€àöY[»ôYõ‹ôHÿZ][ôÀ[ò€Y[ô»\õ\»⁄⁄\YûHHõ€õX]⁄[ô»€ÿ⁄ÀàààÇÇàöY[»H^ô\‹⁄[€ãú‹]
+àäHYà\⁄[ú›[òŸJ^ô\‹⁄[€ã›äH[ŸH◊Bà[Z]»H
+
+NJK
+å K
+KÃJK
+KLäK
+äJBÇàYà[äöY[ HOH[ä[Z] NÇàòZ\ŸHò[YQ\úõ‹äí[ùò[YKX‹õ€ùXãà›\Hö]ôH‹XŸK\Ÿ\\ò]YöY[ÀKôÀà	 ãÕHLLå»
+à
+àKMIÀàäBÇàõ‹à[ô^
+öY[
+›ÀY⁄
+JH[à[ù[Y\ò]Jö\
+öY[À[Z]À›öX›UùYJJNÇàYàöY[OHäàéÇà€€ù[ùYBÇàŸYZŸ^HH[ô^OHÇàõ‹à\õH[àöY[ú‹]
+ãäNÇà‹[ã€\⁄›\H\õKú\ù][€äã»äBÇàYà€\⁄[ô
+õ››\ö\ŸX⁄[X[
+
+H‹à[ù
+›\
+HOH
+NÇàòZ\ŸHò[YQ\úõ‹äí[ùò[YKX‹õ€ùXãà›\HH‹⁄]]ôH[ùYŸ\à›\àäBÇàYà‹[àOHäàà[ô€\⁄Çà€€ù[ùYBÇà\ù»H‹[ãú‹]
+ãHäBÇàYà[ä\ù Hàà‹à
+€\⁄[ô
+[ä\ù HOHà‹àõ›\ù÷ÃKö\ŸX⁄[X[
+
+JJNÇàòZ\ŸHò[YQ\úõ‹äí[ùò[YKX‹õ€ùXãà\ŸH›\»⁄]H⁄[ÿ\ô‹àHù[Y\öX»ò[ôŸKàäBÇàõ›[ô»H◊BÇàõ‹à\ù[à\ùŒÇàYà\ùö\ŸX⁄[X[
+
+NÇàò[YHH[ù
+\ù
+BÇà[YàŸYZŸ^H[ô\ùõ›Ÿ\ä
+H[àX‹õ€ãëVW–PêîîŒÇàò[YHHX‹õ€ãëVW–PêîîÀö[ô^
+\ùõ›Ÿ\ä
+JBÇà[YàŸYZŸ^H[ô\ùõ›Ÿ\ä
+H[àX‹õ€ãëVW”êSQTŒÇàò[YHHX‹õ€ãëVW”êSQTÀö[ô^
+\ùõ›Ÿ\ä
+JBÇà[ŸNÇàòZ\ŸHò[YQ\úõ‹äí[ùò[YKX‹õ€ùXãà›\HHù[Xô\ãò[ôŸKŸYZŸ^Hò[YH‹à⁄[ÿ\ôàäBÇàYàõ››»Hò[YHHY⁄ÇàòZ\ŸHò[YQ\úõ‹äàí[ùò[YKX‹õ€ùXãàöY[⁄[ô^
+»_H]\›ôH[à€›ﬂKãû⁄Y⁄KàäBÇàõ›[ôÀò\[ô
+ò[YJBÇàYàõ›ŸYZŸ^H[ôõ›[ô÷ÃHàõ›[ô÷ÀLWNÇàòZ\ŸHò[YQ\úõ‹äí[ùò[YKX‹õ€ùXãà\ŸH\ÿŸ[ô[ô»ù[Y\öX»ò[ôŸ\ÀàäBÇÇôYà’ò[Y]U\]\îô\]Y\›
+à
+ãX⁄Ÿ\úŒàÿöôX›]W‹›\ùàÿöôX›]WŸ[ôàÿöôX›[ù\ùò[àÿöôX›‹õ€ùXéàÿöôX›à‹›ó‹Ÿ\àÿöôX›ÿZ]ÿYù\ó⁄]\ò][€éàÿöôX›ÿZ]€ô^àÿöôX›äHOàõ€ôNÇàààïò[Y]H]ô\ûH\]\à[ú]ôYõ‹ôHö[\ﬁ\›[Kÿ⁄Y[\à‹à€Y[ù⁄YHYôôX›ÀàààÇÇàYà‹õ€ùXà\»õ›õ€ôNÇà’ò[Y]P‹õ€ùXä‹õ€ùXäBÇàŸ[X›YH
+X⁄Ÿ\úÀ
+HYà\⁄[ú›[òŸJX⁄Ÿ\úÀ›äH[ŸHX⁄Ÿ\ú¬ÇàYàõ›\⁄[ú›[òŸJŸ[X›Y
+\›\JJH‹àõ›Ÿ[X›Y‹à[ûJàõ›\⁄[ú›[òŸJX⁄Ÿ\ã›äH‹àõ›X⁄Ÿ\ãú›ö\
+
+Hõ‹àX⁄Ÿ\à[àŸ[X›Yà
+NÇàòZ\ŸHò[YQ\úõ‹äî›\H]X\›€ôHX⁄Ÿ\àYù\àKZ\›‹ûKX]]À]\]\ãàäBÇàûNÇà“\›‹ûQ]\ ]W‹›\ù]WŸ[ô[ù\ùò[
+BÇà^Ÿ\[ùò[Y]Tò[ôŸNÇàòZ\ŸBÇà^Ÿ\
+ò[YQ\úõ‹ã›ô\ôõ›—\úõ‹äNÇàòZ\ŸH[ùò[Y]Tò[ôŸJö[ùò[Y\]\à\›‹ûHäHúõ€Hõ€ôBÇàYà‹›ó‹Ÿ\\»õ›õ€ôH[ô
+õ›\⁄[ú›[òŸJ‹›ó‹Ÿ\›äH‹à[ä‹›ó‹Ÿ\
+HOHJNÇàòZ\ŸHò[YQ\úõ‹äí[ùò[YKX‹›ã\Ÿ\à›\HH⁄[ô€H⁄\òX›\ãàäBÇàõ‹à‹[€ã[^H[à
+
+ãK]ÿZ][ô^ãÿZ]€ô^
+K
+ãK]ÿZ]XYù\ãZ]\ò][€àãÿZ]ÿYù\ó⁄]\ò][€äJNÇàYà[^H\»õ›õ€ôH[ô
+\J[^JHõ›[à
+[ùõÿ]
+H‹àõ›H[^Hõÿ]
+ö[ôàäJNÇàòZ\ŸHò[YQ\úõ‹äàí[ùò[Y€‹[€üKà›\HHõ€ã[ôYÿ]]ôHù[Xô\àŸàŸX€€ôÀàäBÇÇôYà’\]\ì‹[€ú \ô‹Œà\ô‹»ò[Y\‹XŸJHOàX›‹›ãÿöôX›NÇàààïò[Y]HH\]\àôYõ‹ôH€Y[ùŸ]\[ôô\Ÿ\ùôH€Z]Y]€àYò][ÀàààÇÇàŸ[X›YH\ô‹Àö\›‹ûWÿ]]◊›\]\ÇÇàYàŸ[X›Y\»õ€ôNÇàô]\õàﬂBÇàûNÇà’ò[Y]U\]\îô\]Y\›
+àX⁄Ÿ\úœ\Ÿ[X›Yà‹õ€ùXèX\ô‹Àò‹õ€ùXãà]W‹›\ùX\ô‹Àô]W‹›\ùà]WŸ[ôSõ€ôKà[ù\ùò[Hö›\ààYà\ô‹Àö[ù\ùò[\»õ€ôH[ŸH\ô‹Àö[ù\ùò[à‹›ó‹Ÿ\X\ô‹Àò‹›ó‹Ÿ\àÿZ]ÿYù\ó⁄]\ò][€èX\ô‹ÀùÿZ]ÿYù\ó⁄]\ò][€ãàÿZ]€ô^X\ô‹ÀùÿZ]€ô^à
+BÇà^Ÿ\[ùò[Y]Tò[ôŸNÇàòZ\ŸHò[YQ\úõ‹äí[ùò[Y\]\à\›‹ûKà⁄X⁄»KZ[ù\ùò[[ôKY]K\›\ùàäHúõ€Hõ€ôBÇà‹[€ú»H¬àò‹õ€ùXë^àéà\ô‹Àò‹õ€ùXãùÿZ]Yù\í]\ò][€àéà\ô‹ÀùÿZ]ÿYù\ó⁄]\ò][€ãùÿZ]ô^éà\ô‹ÀùÿZ]€ô^àö[ù\ùò[éà\ô‹Àö[ù\ùò[õ€õSZ\‹⁄[ô»éà\ô‹Àõ€õW€Z\‹⁄[ôÀò‹›îŸ\éà\ô‹Àò‹›ó‹Ÿ\àBÇàô]\õà€ò[YNàò[YHõ‹àò[YKò[YH[à‹[€úÀö][\ 
+HYàò[YH\»õ›õ€ô_BÇÇôYà\úŸP\ô‹ 
+HOàò[Y\‹XŸNÇàààî\úŸH€€[X[ô[ôHŸ^\»[ôô\‹ùX[õ‹õYYŸ[X›YŸX\ò⁄]\õú»\»\ÿYŸH\úõ‹úÀàààÇÇà\úŸ\àH‘ŸX\ò⁄\ô›[Y[ù\úŸ\ä\[ŸœHìŸôõ[ôHô\‹ùúõ€HHÿ]ôYãû€ò\⁄›à‹ÿúõ⁄Ÿ\ò\H›ô\ùöY]»”êT“’ÀKYõ‹õX]ì‘ìPUHÀK[›]]UHäBÇà\úŸ\ãô\ÿ‹ö\[€àHï‘–úõ⁄Ÿ\êTH\»HòY[ô»]õ‹õH\⁄Y€ôY»]]€X]H[ô⁄[\YûHòY[ô»ÿŸ[ò\ö[‹Àà][ùY‹ò]\»⁄]H[ö€Ÿôà[ùô\›THŸ\ùô\à\⁄[ô»HëT’õ›ÿ€€àH]õ‹õHÿ[àôH\ŸY[à€»õ^XõHÿ^\Œà€€[X[ôS[ôH[ù\ôòXŸH
+”JH[ô]€àXúò\ûKà\»ôX]\ôK\öX⁄TH\»\ôôX›õ‹àòY[ô»[ù\⁄X\›»[ôõŸô\‹⁄[€ò[]ô[‹\ú»‹ôX][ô»Yò[òŸY]]€X][€à€€][€úÀàŸYH^[\\ŒàŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ã‘ëPQQKõYÇà\úŸ\ãù\ÿYŸHHóãÿ\»[Ÿ[K»]€à‘–úõ⁄Ÿ\êTKúH‹€€YH‹[€ú◊H€€ôH€€[X[ôWãÿ\»”H€€»‹ÿúõ⁄Ÿ\ò\H‹€€YH‹[€ú◊H€€ôH€€[X[ôHÇÇà»KKH‹[€úŒÇÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[õÀXÿX⁄HãX›[€èHú›‹ôW›ùYHãYò][Qò[ŸK[Hì‹[€éàõ›\ŸHÿÿ[ÿX⁄H[\öú€€òù]\]Hò]»[ú›ù[Y[ù»]H⁄[à›\ù[ô»H]õ‹õKàò[ŸXûHYò][àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\ÿ[ôõﬁãX›[€èHú›‹ôW›ùYHã[Hï\ŸHHR[ùô\›ÿ[ôõﬁõ‹à[ô\]Y\›»
+ô\]Z\ô\»Hÿ[ôõﬁ⁄Ÿ[äKàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]⁄Ÿ[àã\O\›ã[Hì‹[€éà[ö€ŸôàŸ\ùöXŸI‹»\HŸ^KàYàõ›Ÿ][à\ŸY[ùö\õ€õY[ùò\öXXõH‘◊–TW’“—SòàŸYH›»»\ŸNàŒãÀŸ]ô[‹\ãùò[öÀúùK⁄[ùô\›⁄[ùõÀ⁄[ùõÀ›⁄Ÿ[àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKXXÿ€›[ùZYãX›[€èW–Xÿ€›[ùŸ[X›‹ã\O\›ãYò][Sõ€ôK[Hï\ŸH\»Xÿ€›[ùQôYõ‹ôH‘◊–P–”’Sï“Qà⁄]ôZ]\àŸ]Xÿ€›[ùô\‹ù»ô\]Z\ôH€ôHXÿŸ\‹⁄XõH‹[àXÿ€›[ùà\ŸHKXXÿ€›[ù»»\›QÀàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]X⁄Ÿ\àãã]ã\O\›ã[Hì‹[€éà[ú›ù[Y[ù	‹»X⁄Ÿ\ãKôÀàPìXSë””—”]Àà\ŸH[X\»õ‹àT—U’”X⁄[\H\»T—UTó‘ïPó◊’”X\»UTòàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKYöY⁄HããYàã\O\›ã[Hì‹[€éà[ú›ù[Y[ù	‹»íQ“KKôÀàêëÃìÕX
+õ‹àSë
+KàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãKY\ã\OZ[ùYò][LK[Hì‹[€éà\ŸàX\öŸ]
+”JHÿ[àôHèLKHûHYò][àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[õÀXÿ[òŸ[YããK[õÀXÿ[òŸ[YãX›[€èHú›‹ôW›ùYHãYò][Qò[ŸK[Hì‹[€éàô[[›ôH[ôõ‹õX][€àXõ›]ÿ[òŸ[Y‹\ò][€ú»úõ€HHX[»ô\‹ùûHHKYX[ÿŸ^Kàò[ŸXûHYò][àäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[›]]ã\O\›ãYò][Sõ€ôK[Hì‹[€éàô\XŸHYò][]»»›]]ö[\»‹à\ú»õ‹à€€YH€€[X[ôÀàYàõ€ôX[à\ŸYYò][ö[\»‹à\úÀàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKZ[ããKRSãX›[€èHú›‹ôW›ùYHãYò][Qò[ŸK[Hì‹[€éàYàŸ^Hô\Ÿ[ù[à‘–úõ⁄Ÿ\êTHŸ[ô\ò]H[€»Sô\‹ù»úõ€HX\öŸ›€ãàò[ŸHûHYò][àäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãKZ[ù\ùò[ãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãYò][Hö›\àã[Hì‹[€éà]òZ[XõHò[Y\»\ôH[Z[ò[Z[òM[Z[ò›\ò[ô^Xà\ŸY€õH⁄]KZ\›‹ûXŸ^Kà\»\»[YH\ö[ŸŸà€ôHÿ[ôKàYò][à›\òõ‹à]ô\ûH\›‹ûHÿ[ô\ÀàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[€õK[Z\‹⁄[ô»ãX›[€èHú›‹ôW›ùYHãYò][Qò[ŸK[Hì‹[€éàYà\›‹ûHö[HYö[ôHûHK[›]]Ÿ^H[àY€õH\›Z\‹⁄[ô»ÿ[ô\À»õ›ô\]Y\›[\›‹ûH[ô›àò[ŸXûHYò][àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKX‹›ã\Ÿ\ãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãYò][Hãã[Hì‹[€éàŸ\\ò]‹àYà‹›ãYö[H\»\ŸYûHYò][àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKX‹õ€ùXàãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãYò][HäãÕHLLå»
+à
+àKMHã[Hì‹[€éà‹õ€ùXà^ô\‹⁄[€à[àX‹õ€àõ‹õX]àYò][à]ô\ûHHZ[à\ö[ô»Lå8†$ÃåŒçMH€àŸYZŸ^\ÀàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKY]K\›\ùããY»ãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãYò][HãL»ã[Hì‹[€éà›\ù]H»ÿY⁄]KZ\›‹ûKX]]À]\]\òKôÀàåçKLKLò‹àLX
+Y\›\ô^JKàYò][àLÿàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]ÿZ]XYù\ãZ]\ò][€àãã]ÿHãX›[€èW‘⁄[ô€P\ô›[Y[ù\OW’\]\ë[^KYò][Må[Hì‹[€éà[^H[àŸX€€ô»Yù\àXX⁄]\ò][€à€€\]YYò][àåàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]ÿZ][ô^ãã]€àãX›[€èW‘⁄[ô€P\ô›[Y[ù\OW’\]\ë[^KYò][LK[Hì‹[€éà]\ŸH[àŸX€€ô»ô]ŸY[à‹õ€à⁄X⁄‹ÀYò][àKàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãKYXùYÀ[]ô[ããK[ŸÀ[]ô[ããK]ô\òõ‹⁄]Hãã]àã\OZ[ùYò][Lå[Hì‹[€éà⁄›⁄[ô»’’UY\‹ÿYŸ\»ŸàZ[ö[X[XùY»]ô[KôÀàLHPïQÀåHSëìÀÃH–TìíSëÀHTîì‘ãLH‘íUP–SàSëì»
+å
+HûHYò][àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[ŸÀYö[HãY]]ò\èHîUã[Hï‹ö]HHõ›][ô»XY€õ‹›X»Ÿ»[àY][€à»H€€ú€€Kà\ÿXõYûHYò][àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[[‹ôHããK[[‹ôKYXùY»ãX›[€èHú›‹ôW›ùYHãYò][Qò[ŸK[Hí[ò€YH^òHXY€õ‹›X»]Z[Àà\ŸHK]ô\òõ‹⁄]HLõ‹àXùY»›]]àäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]Y»ã\O\›ãYò][Hàã[Hì‹[€éàY[ùYöXÿ][€à‘–úõ⁄Ÿ\êTHY»[àŸ»Y\‹ÿYŸ\»»⁄[\YûHXùYŸ⁄[ô»⁄[à]õ‹õH[ú›[òŸ\»ù[ú»[à\ò[[[ŸKàYò][ààò
+[\H›ö[ô KàäBÇà»KKH€€[X[ôŒÇÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]ô\ú⁄[€àããK]ô\àãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›‹»›\úô[ùŸ[X[ùX»ô\ú⁄[€ã€⁄‹»ZŸHXZõ‹ãõZ[õ‹ãòùZ[ù[Xô\òàYà‘–úõ⁄Ÿ\êTHõ›[ú›[YöXH\[à\ŸYÿÿ[ùZ[ù[Xô\àô]åàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[\›ãã[ãX›[€èHú›‹ôW›ùYHã[HêX›[€éàŸ][ôö[ù[]òZ[XõH[ú›ù[Y[ù»[ô€€YH[ôõ‹õX][€àúõ€Húõ⁄Ÿ\àŸ\ùô\ãà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\›Ÿà[ú›ù[Y[ù»»ö[KYò][à[ú›ù[Y[ùÀõYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[\›^ﬁãã^ãX›[€èHú›‹ôW›ùYHã[HêX›[€éàŸ][]òZ[XõH[ú›ù[Y[ù»úõ€HŸ\ùô\àõ‹à›\úô[ùXÿ€›[ù[ôÿ]ôHò]»]H[ù»ﬁYö[Hõ‹àù\ù\à\ŸYûH]Hÿ⁄Y[ù\›»‹à›ÿ⁄»[ò[]X‹ÀYò][à[\ûﬁàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKXõ€ôÀ^ﬁããXàã\O\›ãò\ô‹œHäàã[HêX›[€éàŸ][]òZ[XõHõ€ô»Yà€õHŸ^Hô\Ÿ[ù‹à\›Ÿàõ€ô»⁄]íQ“\»‹àX⁄Ÿ\ú»[ôò[úŸõ‹õH]»H⁄Y\à[ô\»]Qúò[YH⁄][‹ôH[ôõ‹õX][€àXõ›]õ€ôŒàXZ[à[ôõÀ›\úô[ùöXŸ\Àõ€ô»^[Y[ùÿ[[ô\ã€›\€à]H[ôYôôX›]ôHZY[»⁄\ôH›\‹ùYà[ô[à^‹ù]H»÷Yö[KYò][à^Xõ€ôÀûﬁ‹à[›Hÿ[à⁄[ôŸH]⁄]K[›]]Ÿ^Kà–TìíSë»H\»\»€»€ô»‹\ò][€àYàH›Ÿàõ€ô»ô\]Y\›Yúõ€Húõ⁄Ÿ\àŸ\ùô\ãàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\ŸX\ò⁄ãã\»ã\O\›ãò\ô‹œLK[HîŸX\ò⁄X⁄Ÿ\ãíQ“H‹àò[YH⁄]Hÿ\ŸKZ[úŸ[ú⁄]]ôHôY›[\à^ô\‹⁄[€ãà\ŸHK\ŸX\ò⁄[]\ò[õ‹à]\ò[^à\ŸHK[›]]»Ÿ]Hô\‹ù]
+Yò][ŸX\ò⁄\ô\›[ÀõY
+KàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\ŸX\ò⁄[]\ò[ãY]]ò\èHïVã[HîŸX\ò⁄X⁄Ÿ\ãíQ“H‹àò[YHõ‹àHÿ\ŸKZ[úŸ[ú⁄]]ôH]\ò[›Xú›ö[ôÀà⁄€‹ŸH€ôHŸX\ò⁄‹[€à\à€€[X[ôà\ŸHK[›]]»Ÿ]Hô\‹ù]
+Yò][ŸX\ò⁄\ô\›[ÀõY
+KàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKZ[ôõ»ããZHãX›[€èHú›‹ôW›ùYHã[HêX›[€éàŸ][ôõ‹õX][€àúõ€Húõ⁄Ÿ\àŸ\ùô\àXõ›][ú›ù[Y[ùûH]	‹»X⁄Ÿ\à‹àíQ“KàK]X⁄Ÿ\òŸ^H‹àKYöY⁄XŸ^H]\›ôHYö[ôYHäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKXÿ[[ô\àããX»ã\O\›ãò\ô‹œHäàã[HêX›[€éà⁄›»õ€ô»^[Y[ùÿ[[ô\à\»HXõKàÿ[[ô\àùZ[õ‹à€ôH‹à[‹ôHX⁄Ÿ\ú»‹àíQ“\À‹àõ‹à[õ€ô»Yà€õHŸ^Hô\Ÿ[ùàYàHK[›]]Ÿ^Hô\Ÿ[ù[àÿ[[ô\àÿ]ô\»»ö[KYò][àÿ[[ô\ãõYà[€À‹ôX]Y÷Yö[H⁄]õ€ô^[Y[ù»ÿ[[ô\àõ‹àù\ù\à\ŸYûH]Hÿ⁄Y[ù\›»‹à›ÿ⁄»[ò[]X‹Àÿ[[ô\ãûﬁûHYò][à–TìíSë»H\»\»€»€ô»‹\ò][€àYàH›Ÿàõ€ô»ô\]Y\›Yúõ€Húõ⁄Ÿ\àŸ\ùô\ãàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\öXŸHãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›»X›X[öXŸH\›õ‹à›\úô[ù[ú›ù[Y[ùà[€À[›Hÿ[à\ŸHKY\Ÿ^KàK]X⁄Ÿ\òŸ^H‹àKYöY⁄XŸ^H]\›ôHYö[ôYHäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\öXŸ\»ãã\ã\O\›ãò\ô‹œHä»ã[HêX›[€éàŸ][ôö[ù›\úô[ùöXŸ\»õ‹à\›Ÿà⁄]ô[à[ú›ù[Y[ù»
+ûH]	‹»X⁄Ÿ\ú»‹àûHíQ“\ Kà–TìíSë»H\»\»€»€ô»‹\ò][€àYà[›Hô\]Y\›H›Ÿà[ú›ù[Y[ù»H[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\›ŸàöXŸ\»»ö[KYò][àöXŸ\ÀõYàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[›ô\ùöY]»ãã[»ãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›‹»[‹[à‹⁄][€úÀ‹ô\ú»[ô€€YH›]\›X‹Àà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\»[ôõ‹õX][€à»ö[KYò][à›ô\ùöY]ÀõYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[›ô\ùöY]ÀYYŸ\›ãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›‹»H⁄‹ùYŸ\›ŸàH‹ùõ€[»›]\Àà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\»[ôõ‹õX][€à»ö[KYò][à›ô\ùöY]ÀYYŸ\›õYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[›ô\ùöY]À\‹⁄][€ú»ãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›‹»€õH‹[à‹⁄][€úÀà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\»[ôõ‹õX][€à»ö[KYò][à›ô\ùöY]À\‹⁄][€úÀõYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[›ô\ùöY]À[‹ô\ú»ãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›‹»€õHŸX›[€ú»Ÿà‹[à[Z]»[ô›‹‹ô\úÀà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH‹ô\ú»»ö[KYò][à›ô\ùöY]À[‹ô\úÀõYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[›ô\ùöY]ÀX[ò[]X‹»ãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›‹»€õHH[ò[]X‹»ŸX›[€à[ôH\›öXù][€àŸàH‹ùõ€[»ûHò\ö[›\»ÿ]Y€‹öY\Àà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\»[ôõ‹õX][€à»ö[KYò][à›ô\ùöY]ÀX[ò[]X‹ÀõYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[›ô\ùöY]ÀXÿ[[ô\àãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›‹»€õHHõ€ô»ÿ[[ô\àŸX›[€à
+Yà\ŸHô\Ÿ[ù[à‹ùõ€[ Kà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\»[ôõ‹õX][€à»ö[KYò][à›ô\ùöY]ÀXÿ[[ô\ãõYàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãKYX[»ããYã\O\›ãò\ô‹œHäàã[HêX›[€éà⁄›»[X[»ô]ŸY[à€»⁄]ô[à]\Àà›\ù^HX^HôH[à[ùYŸ\àù[Xô\éàLKLãL»^\»Y€Àà[€À[›Hÿ[à\ŸHŸ^]€‹ôŒàŸ^XY\›\ô^X
+LJKŸYZÿ
+M K[€ù
+LÃ
+H[ôYX\ò
+LÕçJKà]\»õ‹õX]]\›ôNà	IVKII[KIIYKôÀàååLãLÀà⁄]K[õÀXÿ[òŸ[YŸ^H[ôõ‹õX][€àXõ›]ÿ[òŸ[Y‹\ò][€ú»⁄[ôHô[[›ôYúõ€HHX[»ô\‹ùà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH[X[»»ö[KYò][àX[ÀõYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKZ\›‹ûHããKYŸ]Z\›‹ûHããY⁄ã\O\›ãò\ô‹œHäàã[HêX›[€éàŸ]\›\›‹ûHÿ[ô\»ŸàH›\úô[ù[ú›ù[Y[ùYö[ôYûHK]X⁄Ÿ\ò‹àKYöY⁄X
+íQ“HY
+HŸ^\Àà\›‹ûHô]\õôYô]ŸY[à€»⁄]ô[à]\Œà›\ù[ô[ôàZ[ö[][Hô\]Y\›Y]H[àH\›\»NMÃLKLXà\»X›[€àX^HôH\ŸYŸŸ]\à⁄]HK\ô[ô\ãX⁄\ùŸ^Kà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\›‹ûHÿ[ô\›X⁄‹»»ö[KàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[ÿYZ\›‹ûHãã[ã\O\›ã[HêX›[€éàûH»ÿY\›‹ûHÿ[ô\»úõ€H⁄]ô[à‹›ãYö[H\»H[ô\»]Yúò[YH[ôö[ù][à»H€€ú€€Kà\»X›[€àX^HôH\ŸYŸŸ]\à⁄]HK\ô[ô\ãX⁄\ùŸ^KàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\ô[ô\ãX⁄\ùã\O\›ã[HêX›[€éàô[ô\àÿ[ô\›X⁄‹»⁄\ùà\»Ÿ^HX^H€õH\ŸY⁄]KZ\›‹ûX‹àK[ÿYZ\›‹ûXŸŸ]\ãàX›[€à\»H\ò[Y]\à⁄]€»‹‹⁄XõH›ö[ô»ò[Y\Œà[ù\òX›
+X
+H‹àõ€ãZ[ù\òX›
+öX
+KàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKZ\›‹ûKX]]À]\]\àããZHãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãò\ô‹œHäàãY]]ò\èHïP“—Tàã[HêX›[€éàù[à]]À]\]\à€‹õ‹à›€õÿY[ô»\›‹ûHŸà][\H[ú›ù[Y[ù»[à\ò[[\⁄[ô»‹õ€ãà^[\NàKZ\›‹ûKX]]À]\]\à–Vî–ëTàQVKY]K\›\ùLXà\ŸYŸŸ]\à⁄]‹[€úŒàKZ[ù\ùò[K[€õK[Z\‹⁄[ôÿKX‹›ã\Ÿ\K\⁄›ÿK]⁄Ÿ[òKXXÿ€›[ùZYà[€»XÿŸ\»‹õ€ã\‹X⁄YöX»\ò[\ŒàKX‹õ€ùXòK]ÿZ]XYù\ãZ]\ò][€òK]ÿZ][ô^KY]K\›\ùàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]òYHãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œHäàã[HêX›[€éà[ö]ô\úÿ[X›[€à»‹[àX\öŸ]‹⁄][€àõ‹àYö[ôYX⁄Ÿ\à‹àíQ“Kà[›H]\›‹X⁄YûHKMH\ò[Y]\úŒàŸ\ôX›[€àù^X‹àŸ[H€›ÀèHWH›ZŸHõŸö]èHH‹›‹‹‹ÀèHHŸ^\ò][€à]Hõ‹à‘”‹ô\úÀ[ôYö[ôY	IVKII[KIIY	IRâISNâITÿKàŸYH^[\\»[àôXYYKàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKXù^HãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œHäàã[HêX›[€éà[[YYX][H‹[àïVHX\öŸ]‹⁄][€à]H›\úô[ùöXŸHõ‹àYö[ôYX⁄Ÿ\à‹àíQ“Kà[›H]\›‹X⁄YûHM\ò[Y]\úŒà€›ÀèHWH›ZŸHõŸö]èHH‹›‹‹‹ÀèHHŸ^\ò][€à]Hõ‹à‘”‹ô\úÀ[ôYö[ôY	IVKII[KIIY	IRâISNâITÿKàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\Ÿ[ãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œHäàã[HêX›[€éà[[YYX][H‹[à—SX\öŸ]‹⁄][€à]H›\úô[ùöXŸHõ‹àYö[ôYX⁄Ÿ\à‹àíQ“Kà[›H]\›‹X⁄YûHM\ò[Y]\úŒà€›ÀèHWH›ZŸHõŸö]èHH‹›‹‹‹ÀèHHŸ^\ò][€à]Hõ‹à‘”‹ô\úÀ[ôYö[ôY	IVKII[KIIY	IRâISNâITÿKàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[‹ô\àãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œHäàã[HêX›[€éà[ö]ô\úÿ[X›[€à»‹[à[Z]‹à›‹[‹ô\à[à[ûH\ôX›[€úÀà[›H]\›‹X⁄YûHM»\ò[Y]\úŒàŸ\ôX›[€àù^X‹àŸ[H€‹ô\à\H[Z]‹à›‹H€›◊H›\ôŸ]öXŸWH€X^XôHõ‹à›‹[‹ô\éà€[Z]öXŸKèHH‹›‹\K[Z]”HŸ^\ò][€à]K[ôYö[ôY	IVKII[KIIY	IRâISNâITÿWKàŸYH^[\\»[àôXYYKàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKXù^K[[Z]ãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œLã[HêX›[€éà‹[à[ô[ô»ïVH[Z][‹ô\à
+ô[›»›\úô[ùöXŸJKà[›H]\›‹X⁄YûH€õHà\ò[Y]\úŒà€›◊H›\ôŸ]öXŸWH»‹[àïVH[Z][‹ô\ãàHX\öŸ]XõH[Z]‹ô\àX^Hö[[[YYX][H]]»[Z]öXŸH‹àô]\ãàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\Ÿ[[[Z]ãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œLã[HêX›[€éà‹[à[ô[ô»—S[Z][‹ô\à
+Xõ›ôH›\úô[ùöXŸJKà[›H]\›‹X⁄YûH€õHà\ò[Y]\úŒà€›◊H›\ôŸ]öXŸWH»‹[à—S[Z][‹ô\ãàHX\öŸ]XõH[Z]‹ô\àX^Hö[[[YYX][H]]»[Z]öXŸH‹àô]\ãàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKXù^K\›‹ãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œHäàã[HêX›[€éà‹[àïVH›‹[‹ô\ãà[›H]\›‹X⁄YûH]X\›à\ò[Y]\úŒà€›◊H›\ôŸ]öXŸWH»‹[àïVH›‹[‹ô\ãà[àY][€ò[[›Hÿ[à‹X⁄YûH»\ò[Y]\ú»õ‹à›‹[‹ô\éà€[Z]öXŸKèHH‹›‹\K[Z]”HŸ^\ò][€à]K[ôYö[ôY	IVKII[KIIY	IRâISNâITÿKà⁄[à›\úô[ùöXŸH⁄[€»\‹à›€à»\ôŸ]öXŸHò[YH[àúõ⁄Ÿ\à‹[ú»H[Z]‹ô\ãà›‹‹‹»‹ô\à[ÿ^\»^X›]YûHX\öŸ]öXŸKàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK\Ÿ[\›‹ãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œHäàã[HêX›[€éà‹[à—S›‹[‹ô\ãà[›H]\›‹X⁄YûH]X\›à\ò[Y]\úŒà€›◊H›\ôŸ]öXŸWH»‹[à—S›‹[‹ô\ãà[àY][€ò[[›Hÿ[à‹X⁄YûH»\ò[Y]\ú»õ‹à›‹[‹ô\éà€[Z]öXŸKèHH‹›‹\K[Z]”HŸ^\ò][€à]K[ôYö[ôY	IVKII[KIIY	IRâISNâITÿKà⁄[à›\úô[ùöXŸH⁄[€»\‹à›€à»\ôŸ]öXŸHò[YH[àúõ⁄Ÿ\à‹[ú»H[Z]‹ô\ãà›‹‹‹»‹ô\à[ÿ^\»^X›]YûHX\öŸ]öXŸKàäBà»\úŸ\ãòYÿ\ô›[Y[ù
+ãKXù^K[[Z][‹ô\ãY‹öYã\O\›ãò\ô‹œHäàã[HêX›[€éà‹[à‹öYŸà[ô[ô»ïVH[Z][‹ô\ú»
+ô[›»›\úô[ùöXŸJKà\ò[Y]\ú»õ‹õX]à
+› OV”⁄[ùããóH
+öXŸ\ OV‘Ÿõÿ]ããóKà€›[ù»Ÿàò[Y\»[à›»[ôöXŸ\»\›»]\›ôH\]X[»HäBà»\úŸ\ãòYÿ\ô›[Y[ù
+ãK\Ÿ[[[Z][‹ô\ãY‹öYã\O\›ãò\ô‹œHäàã[HêX›[€éà‹[à‹öYŸà[ô[ô»—S[Z][‹ô\ú»
+Xõ›ôH›\úô[ùöXŸJKà\ò[Y]\ú»õ‹õX]à
+› OV”⁄[ùããóH
+öXŸ\ OV‘Ÿõÿ]ããóKà€›[ù»Ÿàò[Y\»[à›»[ôöXŸ\»\›»]\›ôH\]X[»HäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãKX€‹ŸK[‹ô\àããKXÿ[òŸ[[‹ô\àãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãò\ô‹œLK[HêX›[€éà€‹ŸH€õH€ôH‹ô\àûH]	‹»‹ô\íY‹à›‹‹ô\íYà[›Hÿ[àö[ô›]HYX[ö[ô»Ÿà\ŸHQ»\⁄[ô»HŸ^HK[›ô\ùöY]ÿàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKX€‹ŸK[‹ô\ú»ããKXÿ[òŸ[[‹ô\ú»ãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãò\ô‹œHä»ã[HêX›[€éà€‹ŸH€ôH‹à\›Ÿà‹ô\ú»ûH]	‹»‹ô\íY‹à›‹‹ô\íYà[›Hÿ[àö[ô›]HYX[ö[ô»Ÿà\ŸHQ»\⁄[ô»HŸ^HK[›ô\ùöY]ÿàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKX€‹ŸK]òYHããKXÿ[òŸ[]òYHãX›[€èW‘⁄[ô€P\ô›[Y[ùò\ô‹œLYò][Qò[ŸK[HêX›[€éà€‹ŸH€õH€ôH‹⁄][€àõ‹à[ú›ù[Y[ùYö[ôYûHK]X⁄Ÿ\ò
+Y⁄ö[‹ö]JH‹àKYöY⁄XŸ^\À[ò€Y[ô»õ‹à›\úô[ò⁄Y\»X⁄Ÿ\úÀàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKX€‹ŸK]òY\»ããKXÿ[òŸ[]òY\»ãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãò\ô‹œHä»ã[HêX›[€éà€‹ŸH‹⁄][€ú»õ‹à\›ŸàX⁄Ÿ\ú»‹àíQ“\À[ò€Y[ô»õ‹à›\úô[ò⁄Y\»X⁄Ÿ\ú»‹àíQ“\ÀàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKX€‹ŸKX[ããKXÿ[òŸ[X[ãX›[€èW‘⁄[ô€P\ô›[Y[ù\O\›ãò\ô‹œHäàã[HêX›[€éà€‹ŸH[]òZ[XõH
+õ›õÿ⁄ŸY
+H‹[ôYòY\»[ô‹ô\úÀ^€Y[ô»õ‹à›\úô[ò⁄Y\Àà[€»[›Hÿ[àŸ[X›€ôH‹à[‹ôHŸ^]€‹ô»ÿ\ŸH[úŸ[ú⁄]]ôH»‹X⁄YûHòY\»\Nà‹ô\úÿ⁄\ô\ÿõ€ôÿ]úÿ[ôù]\ô\ÿù]õ››\úô[ò⁄Y\ÿà›\úô[òﬁH‹⁄][€ú»[›H]\›€‹Ÿ\»X[ùX[H\⁄[ô»KXù^XK\Ÿ[KX€‹ŸK]òYX‹àKX€‹ŸK]òY\ÿ‹\ò][€úÀàYàHKX€‹ŸKX[Ÿ^Hô\Ÿ[ù⁄]HK]X⁄Ÿ\ò‹àKYöY⁄XŸ^\À[à‹⁄][€ú»[ô[‹[à[Z][ô›‹‹ô\ú»õ‹àH‹X⁄YöYY[ú›ù[Y[ù\ôH€‹ŸYàäBÇà\úŸ\ãòYÿ\ô›[Y[ù
+ãK[[Z]»ããK]⁄]ò]ÿ[[[Z]»ãã]»ãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›»XõHŸàù[ô»]òZ[XõHõ‹à⁄]ò]ÿ[õ‹à›\úô[ùXÿ€›[ùYà[›Hÿ[à⁄[ôŸHXÿ€›[ùY⁄]HŸ^HKXXÿ€›[ùZYà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\»[ôõ‹õX][€à»ö[KYò][à[Z]ÀõYàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãK]\Ÿ\ãZ[ôõ»ãã]HãX›[€èHú›‹ôW›ùYHã[Hî⁄›»\Ÿ\à[ôõ‹õX][€ãHŸ[X›YXÿ€›[ù	‹»X\ô⁄[à›]\»[ô\öYôà[Z]Àà\ŸHK[›]]»⁄[ôŸHHYò][\Ÿ\ãZ[ôõÀõYö[KàäBà\úŸ\ãòYÿ\ô›[Y[ù
+ãKXXÿ€›[ùããKXXÿ€›[ù»ããXHãX›[€èHú›‹ôW›ùYHã[HêX›[€éà⁄›»⁄[\HXõH⁄][]òZ[XõH\Ÿ\àXÿ€›[ùÀà[€À[›Hÿ[àYö[ôHK[›]]Ÿ^H»ÿ]ôH\»[ôõ‹õX][€à»ö[KYò][àXÿ€›[ùÀõYàäBÇà€Y\ô‹»H\úŸ\ãú\úŸWÿ\ô‹ 
+BÇàûNÇà–€€[X[ô› €Y\ô‹ Bà’\]\ì‹[€ú €Y\ô‹ BÇà^Ÿ\ò[YQ\úõ‹à\»\úõ‹éÇà\úŸ\ãô\úõ‹ä›ä\úõ‹äJBÇàô]\õà€Y\ô‹¬ÇÇôYà–€€[X[ôŸX\ò⁄]\õä\ô‹Œà\ô‹»ò[Y\‹XŸJHOà›àõ€ôNÇàààîŸ[X›€ôH]Y\ûH[ôô]\õàHôY›[\à^ô\‹⁄[€àõ‹àH^\›[ô»X]⁄\ãàààÇÇà]\ò[HŸ]]ä\ô‹ÀúŸX\ò⁄€]\ò[ãõ€ôJBà^ô\‹⁄[€àH\ô‹ÀúŸX\ò⁄ÇàYà]\ò[\»õ›õ€ôH[ô^ô\‹⁄[€à\»õ›õ€ôNÇàòZ\ŸH“[ùò[YŸX\ò⁄‹[€ú ê⁄€‹ŸHZ]\àK\ŸX\ò⁄‹àK\ŸX\ò⁄[]\ò[àäBÇàYà\ô‹Àùô\ú⁄[€à‹à\ô‹Àö\›‹ûWÿ]]◊›\]\à\»õ›õ€ôH‹à\ô‹Àõ\›‹à\ô‹Àõ\›ﬁﬁ‹à\ô‹Àòõ€ô◊ﬁﬁ\»õ›õ€ôNÇàô]\õàõ€ôBÇàYà]\ò[\»õ›õ€ôNÇàYàõ›\⁄[ú›[òŸJ]\ò[›äNÇàòZ\ŸH“[ùò[YŸX\ò⁄‹[€ú ì]\ò[[ú›ù[Y[ùŸX\ò⁄ô\]Z\ô\»^àäBÇàô]\õàôKô\ÿÿ\J]\ò[
+BÇàYà^ô\‹⁄[€à\»õ€ôH‹à
+\⁄[ú›[òŸJ^ô\‹⁄[€ã
+\K\›
+JH[ôõ›^ô\‹⁄[€äNÇàô]\õàõ€ôBÇàYà\⁄[ú›[òŸJ^ô\‹⁄[€ã
+\K\›
+JNÇà^ô\‹⁄[€àH^ô\‹⁄[€ñÃBÇàYàõ›\⁄[ú›[òŸJ^ô\‹⁄[€ã›äNÇàòZ\ŸH“[ùò[YŸX\ò⁄‹[€ú í[ú›ù[Y[ùŸX\ò⁄ô\]Z\ô\»HôY›[\à^ô\‹⁄[€à\»^àäBÇà–€€\[R[ú›ù[Y[ùŸX\ò⁄
+^ô\‹⁄[€äBÇàô]\õà^ô\‹⁄[€ÇÇÇò€\‹»‘ŸX\ò⁄\ô›[Y[ù\úŸ\ä\ô›[Y[ù\úŸ\äNÇàààê⁄X⁄»Ÿ[X›YŸX\ò⁄Ÿ[X[ùX‹»Yù\à\ô‹\úŸH[ô\»[[ôﬁ[ù^àààÇÇàYà\úŸWÿ\ô‹ Ÿ[ã\ô‹ŒàŸ\]Y[òŸV‹›óHõ€ôHHõ€ôKò[Y\‹XŸNàò[Y\‹XŸHõ€ôHHõ€ôJHOàò[Y\‹XŸNÇàààîô\‹ùHX[õ‹õYYŸX\ò⁄]\õà⁄]›][ö]X[^ö[ô»H€€[X[ôàààÇÇàŸ[ãú›\YY€‹[€úŒàŸ]‹›óHHŸ]
+
+Bà\úŸYH›\\ä
+Kú\úŸWÿ\ô‹ \ô‹Àò[Y\‹XŸJBÇàûNÇà–€€[X[ôŸX\ò⁄]\õä\úŸY
+BÇà^Ÿ\
+[ùò[YŸX\ò⁄]\õã“[ùò[YŸX\ò⁄‹[€ú H\»\úõ‹éÇàŸ[ãô\úõ‹ä›ä\úõ‹äJBÇàô]\õà\úŸYÇÇôYàXZ[ä
+äö›ÿ\ô‹ NÇàààÇàù[àHŸ^]€‹ô€€[X[ô[ôô]\õà]»›]\À‹à\úŸHH”H[ô^]⁄]]›]\ÀÇÇàŸYH^[\\ŒÇàH[à[ô€\⁄àŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQKõYàH[àù\‹⁄X[éàŒãÀŸ⁄]Xãò€€K—ù^ûûKUX⁄õ€Ÿ⁄Y\À’‘–úõ⁄Ÿ\êTKÿõÿã€X\›\ãŸÿ‹ÀÃKû‘ëPQQW‘ïKõYÇà»VŸ⁄YùJŒãÀÿòYŸ[ãõô]ÿòYŸKŸ⁄YùŸ€ò]KŸ‹ôY[äWJŒãÀﬁ[€€[€ô^KúùKŸù[ôòZ\ŸKÕ”ﬁPY”ôÿç”KååÃLLJBàààÇÇàYà›ÿ\ô‹ŒÇàô]\õàXùY’‹ò\\ä\ô‹ 
+äö›ÿ\ô‹ JBÇàYàﬁ\Àò\ô›ñÃNåóHOH»õ›ô\ùöY]»óNÇàúõ€H‹ÿúõ⁄Ÿ\ò\Kõ›ô\ùöY]»[\‹ù‘ù[ê€€[X[ôÇàòZ\ŸHﬁ\›[Q^]
+‘ù[ê€€[X[ô
+ﬁ\Àò\ô›ñÃéóJJBÇàòZ\ŸHﬁ\›[Q^]
+XùY’‹ò\\ä\úŸP\ô‹ 
+JJBÇÇôYàXùY’‹ò\\ä\ô‹Œà\ô‹»ò[Y\‹XŸJHOà[ùÇàààîù[à€ôHYÿXﬁH€€[X[ôúõ€H\ô‹ÿ‹à\úŸP\ô‹ 
+X⁄]\€€]YXY€õ‹›X‹ÀÇÇà\»^X›]\»HŸ[X›YX›[€ã[ò€Y[ô»‹ô\úÀàô]\õà]»›]\»‹ÇààYàŸŸ⁄[ô»ÿ[õõ››\ùàô[X\ŸH€€[X[ô[›€ôY[ô\ú»€à]ô\ûH^][ôàõ‹Yÿ]H[ù\úù\[€ú»⁄]›]ŸŸ⁄[ô»H›XÿŸ\‹Ÿù[€€\][€ãÇàààÇÇàûNÇàŸ◊›⁄Ÿ[àHSŸÀó‘›\ù€€[X[ô
+\ô‹ÀõŸ◊Ÿö[K\ô‹ÀôXùY◊€]ô[\ô‹ÀùY BÇà^Ÿ\
+‘—\úõ‹ãò[YQ\úõ‹ã\Q\úõ‹äNÇàSŸŸŸ\ãô\úõ‹äêÿ[õõ›[ö]X[^ôHHô\]Y\›YŸÀà⁄X⁄»]»]\õZ\‹⁄[€ú»[ôô\òõ‹⁄]KàäBÇàô]\õàÇÇàûNÇà›\ùH]][YKõõ› ù] 
+JBÇàYà\ô‹Àõ[‹ôNÇàSŸŸŸ\ãôXùY èKHà
+àL
+BÇàSŸŸŸ\ãôXùY º'Ê†‘–úõ⁄Ÿ\êTH]õ‹õH›\ùY]à…\◊HUÀ]\»…\◊Hÿÿ[[YHãà›\ùú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+Kà›\ùò\›[Y^õ€ôJõÿÿ[
+
+JKú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+JBÇàûNÇà^]ÿ€ŸHH‘ù[ìYÿXﬁP€€[X[ô
+\ô‹ BÇàYà^]ÿ€ŸHOHÇàSŸŸŸ\ãô\úõ‹äï‘–úõ⁄Ÿ\êTH€€[X[ôòZ[Y⁄]^]€ŸH	\Ààã^]ÿ€ŸJBÇà[Yà\ô‹Àõ[‹ôH[ô\ô‹Àö\›‹ûWÿ]]◊›\]\à\»õ€ôNÇàSŸŸŸ\ãôXùY ê[‹\ò][€ú»Ÿ\ôHö[ö\⁄Y›XÿŸ\‹»
+›[[X\ûH€ŸH\»
+KàäBÇàô]\õà^]ÿ€ŸBÇà^Ÿ\Xÿ€›[ùŸ[X›[€ë\úõ‹à\»\úõ‹éÇàö[ù
+\úõ‹ãúŸ[X›[€ãõõ›XŸKö[O\ﬁ\Àú›\úäBÇàô]\õàçMBÇàö[ò[NÇàö[ö\⁄H]][YKõõ› ù] 
+JBàSŸŸŸ\ãôXùY º'Âdà‘–úõ⁄Ÿ\êTH]õ‹õH€‹ö»\ò][€éà…\◊Hãö[ö\⁄H›\ù
+BàSŸŸŸ\ãôXùY º'ÊÎ‘–úõ⁄Ÿ\êTH]õ‹õHö[ö\⁄Yà…\»U◊K]\»…\◊Hÿÿ[[YHãàö[ö\⁄ú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+Kàö[ö\⁄ò\›[Y^õ€ôJõÿÿ[
+
+JKú›ôù[YJ‘◊‘íSï—UW’SQW—ì‘ìPU
+JBÇàYà\ô‹Àõ[‹ôNÇàSŸŸŸ\ãôXùY èKHà
+àL
+BÇàö[ò[NÇàSŸÀó—[ô€€[X[ô
+Ÿ◊›⁄Ÿ[äBÇÇôYà–ö[ôôXYXÿ€›[ù
+òY\éà[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\ã\ô‹Œà\ô‹»ò[Y\‹XŸJHOàX›‹›ã›óNÇàààïô\öYûH€ôHXÿ€›[ùõ‹àHŸ[X›Yô\‹ùàô]ô\à‹ò[ùHòY[ô»€€[X[ô\»ö[ô[ôÀàààÇÇà[ùö\õ€õY[ùH[ùö\õ€õY[ùî–Sëì÷Yà\ô‹Àúÿ[ôõﬁ[ŸH[ùö\õ€õY[ùìUëBàô\]Y\›YH\ô‹ÀòXÿ€›[ù⁄YYà\ô‹ÀòXÿ€›[ù⁄Y\»õ›õ€ôH[ŸH‹Àô[ùö\õ€ãôŸ]
+ï‘◊–P–”’Sï“QäBÇàûNÇà^[ÿYHòY\ãó—\ÿ€›ô\êXÿ€›[ù [ùö\õ€õY[ù
+Bà\ôX›‹ûHHX€ŸPXÿ€›[ù ^[ÿY[ùö\õ€õY[ùY[ùö\õ€õY[ùÿúŸ\ùôYÿ]WŸ]][YKõõ› U JBÇà^Ÿ\^Ÿ\[€éÇà»Hò[ú‹‹ù^Ÿ\[€à‹àX[õ‹õYYõ›öY\àY\‹ÿYŸHX^H€€ùZ[àö]ò]H]KÇà\ôX›‹ûHHõ€ôBÇàŸ[X›[€àHô\€€ôPXÿ€›[ù
+\ôX›‹ûKõ›öY\èHùZ[ùô\›ã[ùö\õ€õY[ùY[ùö\õ€õY[ùXÿ€›[ù⁄Y\ô\]Y\›Y
+BÇàYàŸ[X›[€ãòXÿ€›[ù\»õ€ôNÇàòZ\ŸHXÿ€›[ùŸ[X›[€ë\úõ‹äŸ[X›[€äBÇàòY\ãòXÿ€›[ùYHŸ[X›[€ãòXÿ€›[ùòXÿ€›[ù⁄YàòY\ãóÿ€WÿXÿ€›[ù‹ôXYHùYBÇàYàŸ[X›[€ãõõ›XŸNÇàö[ù
+Ÿ[X›[€ãõõ›XŸKö[O\ﬁ\Àú›\úäBÇàõ›‹»Hÿ\›
+\›ŸX›‹›ã›óWK^[ÿY»òXÿ€›[ù»óJBÇàô]\õàô^
+õ›»õ‹àõ›»[àõ›‹»Yàõ›÷»öYóHOHòY\ãòXÿ€›[ùY
+BÇÇôYà”›ô\ùöY]–€€[X[ô
+\ô‹Œà\ô‹»ò[Y\‹XŸJHOà\V‹›ã›óHõ€ôNÇàààîô\Ÿ\ùôHH\›‹öXÿ[ö[‹ö]H[ô›]]]õ‹àHö\ú›Ÿ[X›Y›ô\ùöY]ÀàààÇÇàõ‹àŸ[X›Y]Z[Àö[[ò[YH[à
+à
+\ô‹Àõ›ô\ùöY]Àôù[ãõ›ô\ùöY]—ö[HäKà
+\ô‹Àõ›ô\ùöY]◊ŸYŸ\›ôYŸ\›ãõ›ô\ùöY]—YŸ\›ö[HäKà
+\ô‹Àõ›ô\ùöY]◊‹‹⁄][€úÀú‹⁄][€ú»ãõ›ô\ùöY]‘‹⁄][€ú—ö[HäKà
+\ô‹Àõ›ô\ùöY]◊€‹ô\úÀõ‹ô\ú»ãõ›ô\ùöY]”‹ô\ú—ö[HäKà
+\ô‹Àõ›ô\ùöY]◊ÿ[ò[]X‹Àò[ò[]X‹»ãõ›ô\ùöY]–[ò[]X‹—ö[HäKà
+\ô‹Àõ›ô\ùöY]◊ÿÿ[[ô\ãòÿ[[ô\àãõ›ô\ùöY]–õ€ô–ÿ[[ô\ëö[HäKà
+NÇàYàŸ[X›YÇàô]\õà]Z[Àö[[ò[YBÇàô]\õàõ€ôBÇÇôYà‘ù[ìYÿXﬁP€€[X[ô
+\ô‹Œà\ô‹»ò[Y\‹XŸJHOà[ùÇàààîô]\õà€ôHYÿXﬁH€€[X[ô›]\»⁄]›]›€ö[ô»Hÿ[\â‹»ö[H[ô\úÀàààÇÇà^]€ŸHHÇà»ûZ[ô»»ÿ[›[]Hù[›\úô[ùô\ú⁄[€éÇàùZ[ô\ú⁄[€àH◊›ô\ú⁄[€ó◊¬àûNÇààHô\ú⁄[€äù‹ÿúõ⁄Ÿ\ò\HäBàùZ[ô\ú⁄[€àHàYàãú›\ù›⁄]
+ùZ[ô\ú⁄[€äH[ŸHùZ[ô\ú⁄[€à
+»ãô]åà»Ÿ]ô\ú⁄[€à\»XZõ‹ãõZ[õ‹ãô]åYàù[à\»ÿÿ[ùZ[‹àÿÿ[ÿ‹ö\Çà^Ÿ\^Ÿ\[€éÇàùZ[ô\ú⁄[€àH◊›ô\ú⁄[€ó◊»
+»ãô]åà»Yà[à\úõ‹ú»ÿÿ›\úôY[à[€»Ÿ]ô\ú⁄[€à\»XZõ‹ãõZ[õ‹ãô]åÇàSŸŸŸ\ãôXùY ∏¶¶{Ó#»‘–úõ⁄Ÿ\êTH]õ‹õHô\ú⁄[€à\ŸYàûﬂHãôõ‹õX]
+ùZ[ô\ú⁄[€äJBàYà\ô‹Àõ[‹ôNÇàSŸŸŸ\ãôXùY í‹›‘H€›[ùàﬁﬂWHãôõ‹õX]
+‘W–”’Sï
+JBÇàûNÇàŸX\ò⁄‹]\õàH–€€[X[ôŸX\ò⁄]\õä\ô‹ BÇà^Ÿ\
+[ùò[YŸX\ò⁄]\õã“[ùò[YŸX\ò⁄‹[€ú H\»\úõ‹éÇàSŸŸŸ\ãô\úõ‹äâ\»ã\úõ‹äBÇàô]\õàçMBÇàûNÇà€€[X[ô€›»H–€€[X[ô› \ô‹ Bà\]\ó€‹[€ú»H’\]\ì‹[€ú \ô‹ BÇà^Ÿ\ò[YQ\úõ‹à\»\úõ‹éÇàSŸŸŸ\ãùÿ\õö[ô â\»ã\úõ‹äBÇàô]\õàçMBÇàûNÇàYà\ô‹Àùô\ú⁄[€éÇàö[ù
+àà∏¶¶{Ó#»‘–úõ⁄Ÿ\êTH]õ‹õHûHù^ûûHX⁄õ€Ÿ⁄Y\ÀûÿùZ[ô\ú⁄[€üHÇààóóïX⁄õ€Ÿ⁄Y\»0≠»€õ›€YŸH0≠»ÿ⁄Y[òŸHÇà
+BàSŸŸŸ\ãôXùY ï\Ÿ\àô\]Y\›Y›\úô[ù‘–úõ⁄Ÿ\êTH]õ‹õHXZõ‹ãõZ[õ‹ãòùZ[ô\ú⁄[€éàﬁﬂWHãôõ‹õX]
+ùZ[ô\ú⁄[€äJBÇà[ŸNÇà»[ö]€\‹»õ‹àòY[ô»⁄][ö€Ÿôàúõ⁄Ÿ\éÇàòY\àH[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\äà⁄Ÿ[èX\ô‹Àù⁄Ÿ[ãàXÿ€›[ùYX\ô‹ÀòXÿ€›[ù⁄Yà\ŸPÿX⁄O[õ›\ô‹Àõõ◊ÿÿX⁄Kàÿ[ôõﬁX\ô‹Àúÿ[ôõﬁà
+BÇàòY\ãó‹›öX›€‹ô\ó‹ôXŸZ\»HùYBÇàYà\ô‹ÀùY»\»õ›õ€ôNÇàòY\ãùY»H\ô‹ÀùY»»Y[ùYöXÿ][€à‘–úõ⁄Ÿ\êTHY»[àŸ»Y\‹ÿYŸ\»»⁄[\YûHXùYŸ⁄[ô»⁄[à]õ‹õH[ú›[òŸ\»ù[ú»[à\ò[[[ŸBÇà»KKHŸ]€€YH‹[€úŒÇÇàYà\ô‹Àõ[‹ôNÇàòY\ãõ[‹ôQXùY»HùYH»[òXõ\»[‹ôHXùY»[ôõ‹õX][€à[à€\‹»[ö€Ÿôêúõ⁄Ÿ\îŸ\ùô\à€\‹¬àòY\ãúò]S[Z]\ãõ[‹ôQXùY»HùYH»[òXõ\»[‹ôHXùY»[ôõ‹õX][€à[àò]S[Z]\à€\‹¬ÇàSŸŸŸ\ãùÿ\õö[ô àë^òHXY€õ‹›X‹»[òXõYàÇàï\ŸHK]ô\òõ‹⁄]HL»ö[ù[H\ôX›H»€€ú€€KàÇà
+BÇàYà\ô‹Àö[ÇàòY\ãù\ŸRSô\‹ù»HùYBÇàYà\ô‹ÀùX⁄Ÿ\éÇàX⁄Ÿ\àH›ä\ô‹ÀùX⁄Ÿ\äKù\\ä
+H»X⁄Ÿ\ú»X^HôH\\àÿ\ŸH€õBÇàYàX⁄Ÿ\à[àòY\ãò[X\Ÿ\“Ÿ^\ŒÇàòY\ãùX⁄Ÿ\àHòY\ãò[X\Ÿ\÷›X⁄Ÿ\óH»ô\XŸH€€YHX⁄Ÿ\ú»⁄]]»[X\Ÿ\¬Çà[ŸNÇàòY\ãùX⁄Ÿ\àHX⁄Ÿ\ÇÇàYà\ô‹ÀôöY⁄NÇàòY\ãôöY⁄HH›ä\ô‹ÀôöY⁄JH»íQ“\»\ôHÿ\ŸK\Ÿ[ú⁄]]ôH8†%»õ›€€ùô\ùÿ\ŸKÇÇàYà\ô‹Àô\\»õ›õ€ôNÇàòY\ãô\H\ô‹Àô\Çà»KKH»€ôH€€[X[ôÇÇàYà\ô‹Àö\›‹ûWÿ]]◊›\]\à\»õ›õ€ôNÇà\›‹ûP]]’\]\äàX⁄Ÿ\ú”\›X\ô‹Àö\›‹ûWÿ]]◊›\]\ãà]T›\ùX\ô‹Àô]W‹›\ùà›]]\èX\ô‹Àõ›]]à⁄Ÿ[èX\ô‹Àù⁄Ÿ[ãàXÿ€›[ùYX\ô‹ÀòXÿ€›[ù⁄Yà\ŸPÿX⁄O[õ›\ô‹Àõõ◊ÿÿX⁄Kàÿ[ôõﬁX\ô‹Àúÿ[ôõﬁà
+äù\]\ó€‹[€úÀà
+H»ù[à]]»\]\à[à[ôö[ö]H[ŸBÇà[Yà\ô‹Àõ\›ÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãö[ú›ù[Y[ù—ö[HH\ô‹Àõ›]]ÇàòY\ãî⁄›“[ú›ù[Y[ù“[ôõ ⁄›œUùYJBÇà[Yà\ô‹Àõ\›ﬁﬁÇàòY\ãë[\[ú›ù[Y[ù–\÷÷
+õ‹òŸU\]OQò[ŸJBÇà[Yà\ô‹Àòõ€ô◊ﬁﬁ\»õ›õ€ôNÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãòõ€ô÷÷ö[HH\ô‹Àõ›]]ÇàYà[ä\ô‹Àòõ€ô◊ﬁﬁ
+HOHÇàòY\ãë^[ôõ€ô—]J[ú›ù[Y[ùœ]òY\ãöS\›»êõ€ô»óKöŸ^\ 
+KﬁUùYJH»ô\]Y\›õ€ô»⁄][]òZ[XõHX⁄Ÿ\ú¬Çà[ŸNÇàòY\ãë^[ôõ€ô—]J[ú›ù[Y[ùœX\ô‹Àòõ€ô◊ﬁﬁﬁUùYJH»ô\]Y\›\›Ÿà⁄]ô[àõ€ô¬Çà[YàŸX\ò⁄‹]\õà\»õ›õ€ôNÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãúŸX\ò⁄ô\›[—ö[HH\ô‹Àõ›]]ÇàòY\ãîŸX\ò⁄[ú›ù[Y[ù ]\õè\ŸX\ò⁄‹]\õã⁄›œUùYJBÇà[Yà\ô‹Àö[ôõŒÇàYàõ›
+\ô‹ÀùX⁄Ÿ\à‹à\ô‹ÀôöY⁄JNÇàSŸŸŸ\ãô\úõ‹ä∏ßcZ]\àK]X⁄Ÿ\ò‹àKYöY⁄XŸ^H]\›ôHYö[ôYõ‹à\»‹\ò][€àHäBàòZ\ŸH^Ÿ\[€äïX⁄Ÿ\à‹àíQ“Hô\]Z\ôYäBÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãö[ôõ—ö[HH\ô‹Àõ›]]ÇàYà\ô‹ÀùX⁄Ÿ\éÇàòY\ãîŸX\ò⁄ûUX⁄Ÿ\äô\]Y\›öXŸOUùYK⁄›œUùYJH»⁄›»[ôõ»[ô›\úô[ùöXŸ\»ûHX⁄Ÿ\àò[YBÇà[ŸNÇàòY\ãîŸX\ò⁄ûQíQ“Jô\]Y\›öXŸOUùYK⁄›œUùYJH»⁄›»[ôõ»[ô›\úô[ùöXŸ\»ûHíQ“HYÇà[Yà\ô‹Àòÿ[[ô\à\»õ›õ€ôNÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãòÿ[[ô\ëö[HH\ô‹Àõ›]]ÇàYà[ä\ô‹Àòÿ[[ô\äHOHÇàõ€ô—]HHòY\ãë^[ôõ€ô—]J[ú›ù[Y[ùœ]òY\ãöS\›»êõ€ô»óKöŸ^\ 
+KﬁQò[ŸJH»ô\]Y\›õ€ô»⁄][]òZ[XõHX⁄Ÿ\ú¬Çà[ŸNÇàõ€ô—]HHòY\ãë^[ôõ€ô—]J[ú›ù[Y[ùœX\ô‹Àòÿ[[ô\ãﬁQò[ŸJH»ô\]Y\›\›Ÿà⁄]ô[àõ€ô¬ÇàòY\ãî⁄›–õ€ô–ÿ[[ô\ä^õ€ôœXõ€ô—]K⁄›œUùYK€õQö[\œQò[ŸJH»⁄›‹»õ€ô»^[Y[ùÿ[[ô\à€õBÇà[Yà\ô‹ÀúöXŸNÇàYàõ›
+\ô‹ÀùX⁄Ÿ\à‹à\ô‹ÀôöY⁄JNÇàSŸŸŸ\ãô\úõ‹ä∏ßcZ]\àK]X⁄Ÿ\òŸ^H‹àKYöY⁄XŸ^H]\›ôHYö[ôYõ‹à\»‹\ò][€àHäBàòZ\ŸH^Ÿ\[€äïX⁄Ÿ\à‹àíQ“Hô\]Z\ôYäBÇàòY\ãëŸ]›\úô[ùöXŸ\ ⁄›œUùYJBÇà[Yà\ô‹ÀúöXŸ\»\»õ›õ€ôNÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãúöXŸ\—ö[HH\ô‹Àõ›]]ÇàòY\ãëŸ]\›ŸîöXŸ\ [ú›ù[Y[ùœX\ô‹ÀúöXŸ\À⁄›œUùYJH»–TìíSëŒà€»€ô»ÿZ]õ‹àH›Ÿà[ú›ù[Y[ù»öXŸ\¬Çà[Yà
+›ô\ùöY]»èH”›ô\ùöY]–€€[X[ô
+\ô‹ JH\»õ›õ€ôNÇà]Z[Àö[[ò[YHH›ô\ùöY]¬à–ö[ôôXYXÿ€›[ù
+òY\ã\ô‹ BÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàŸ]]äòY\ãö[[ò[YK\ô‹Àõ›]]
+BÇàòY\ãì›ô\ùöY] ⁄›œUùYK]Z[œY]Z[ BÇà[Yà\ô‹ÀôX[»\»õ›õ€ôNÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãúô\‹ùö[HH\ô‹Àõ›]]ÇàYàH[ä\ô‹ÀôX[ HŒÇà›\ùH\ô‹ÀôX[÷ÃHYà\ô‹ÀôX[»[ŸHõ€ôBà[ôH\ô‹ÀôX[÷ÃWHYà[ä\ô‹ÀôX[ HOHà[ŸHõ€ôBà‘]Y\ûQ]\ ›\ù[ô
+Bà–ö[ôôXYXÿ€›[ù
+òY\ã\ô‹ BàòY\ãëX[ à›\ù\›\ùà[ôY[ôà⁄›œUùYK»[ÿ^\»⁄›»X[»ô\‹ù[à€€ú€€Bà⁄›–ÿ[òŸ[Y[õ›\ô‹Àõõ◊ÿÿ[òŸ[Y»YàK[õÀXÿ[òŸ[YŸ^H[àô[[›ôHÿ[òŸ[Y‹\ò][€ú»úõ€HHX[»ô\‹ùàò[ŸHûHYò][Çà
+BÇà[ŸNÇàSŸŸŸ\ãô\úõ‹ä∏ßc[›H]\›‹X⁄YûH»àò[Y\»Yù\àKYX[ÿà—UW‘’TïH—UW—SëXàäBàòZ\ŸH^Ÿ\[€äí[ò€‹úôX›ò[YHäBÇà[Yà\ô‹Àö\›‹ûH\»õ›õ€ôNÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãö\›‹ûQö[HH\ô‹Àõ›]]ÇàYàH[ä\ô‹Àö\›‹ûJHŒÇà]TôXŸZ]ôYHòY\ãí\›‹ûJà›\ùX\ô‹Àö\›‹ûVÃHYà[ä\ô‹Àö\›‹ûJHèHH[ŸHõ€ôKà[ôX\ô‹Àö\›‹ûVÃWHYà[ä\ô‹Àö\›‹ûJHOHà[ŸHõ€ôKà[ù\ùò[Hö›\ààYà\ô‹Àö[ù\ùò[\»õ€ôH‹àõ›\ô‹Àö[ù\ùò[[ŸH\ô‹Àö[ù\ùò[à€õSZ\‹⁄[ôœQò[ŸHYà\ô‹Àõ€õW€Z\‹⁄[ô»\»õ€ôH‹àõ›\ô‹Àõ€õW€Z\‹⁄[ô»[ŸH\ô‹Àõ€õW€Z\‹⁄[ôÀà‹›îŸ\HãàYà\ô‹Àò‹›ó‹Ÿ\\»õ€ôH‹àõ›\ô‹Àò‹›ó‹Ÿ\[ŸH\ô‹Àò‹›ó‹Ÿ\à⁄›œUùYK»⁄›‹»[›€õÿYYÿ[ô\»[à€€ú€€Bà
+BÇàYà\ô‹Àúô[ô\óÿ⁄\ù\»õ›õ€ôH[ô]TôXŸZ]ôY\»õ›õ€ôH[ôõ›]TôXŸZ]ôYô[\NÇàP⁄\ùHò[ŸHYà\ô‹Àúô[ô\óÿ⁄\ùõ›Ÿ\ä
+HOHõöHà‹à\ô‹Àúô[ô\óÿ⁄\ùõ›Ÿ\ä
+HOHõõ€ãZ[ù\òX›à[ŸHùYBÇàòY\ãî⁄›“\›‹ûP⁄\ù
+àÿ[ô\œY]TôXŸZ]ôYà[ù\òX›ZP⁄\ùà‹[í[êúõ›‹Ÿ\èQò[ŸK»ò[ŸHûHYò][»]õ⁄Y\‹›Y\»⁄]\õZ\‹⁄[€ú»[öYY»[Yö[KÇà
+BÇà[ŸNÇàSŸŸŸ\ãô\úõ‹ä∏ßc[›H]\›‹X⁄YûH»àò[Y\»Yù\àKZ\›‹ûXà—UW‘’TïH—UW—SëXàäBàòZ\ŸH^Ÿ\[€äí[ò€‹úôX›ò[YHäBÇà[Yà\ô‹ÀõÿY⁄\›‹ûH\»õ›õ€ôNÇà\›]HHòY\ãìÿY\›‹ûJö[T]X\ô‹ÀõÿY⁄\›‹ûJH»ÿY]Húõ€Hö[H[ô⁄›»\›‹ûH[à€€ú€€BÇàYà\›]H\»õ€ôH‹à\›]Kô[\NÇàòZ\ŸHò[YQ\úõ‹äìõ»ÿ[ô\»Ÿ\ôHÿYYäBÇàYà\ô‹Àúô[ô\óÿ⁄\ù\»õ›õ€ôNÇàP⁄\ùHò[ŸHYà\ô‹Àúô[ô\óÿ⁄\ùõ›Ÿ\ä
+HOHõöHà‹à\ô‹Àúô[ô\óÿ⁄\ùõ›Ÿ\ä
+HOHõõ€ãZ[ù\òX›à[ŸHùYBàòY\ãùX⁄Ÿ\àH‹Àú]òò\Ÿ[ò[YJ\ô‹ÀõÿY⁄\›‹ûJH»\ŸHö[[ò[YH\»X⁄Ÿ\àò[YHõ‹àöXŸQŸ[ô\ò]‹â‹»⁄\ùÇàòY\ãî⁄›“\›‹ûP⁄\ù
+àÿ[ô\œZ\›]Kà[ù\òX›ZP⁄\ùà‹[í[êúõ›‹Ÿ\èQò[ŸK»ò[ŸHûHYò][»]õ⁄Y\‹›Y\»⁄]\õZ\‹⁄[€ú»[öYY»[Yö[KÇà
+BÇà[Yà\ô‹ÀùòYH\»õ›õ€ôNÇàòY\ãïòYJà‹\ò][€èX\ô‹ÀùòYVÃKà›œX€€[X[ô€›ÀàQX⁄[X[
+\ô‹ÀùòYVÃóJHYà[ä\ô‹ÀùòYJHèH»[ŸHãà€QX⁄[X[
+\ô‹ÀùòYVÃ◊JHYà[ä\ô‹ÀùòYJHèH[ŸHãà^]OX\ô‹ÀùòYVÕHYà[ä\ô‹ÀùòYJHOHH[ŸHï[ôYö[ôYãà
+BÇà[Yà\ô‹Àòù^H\»õ›õ€ôNÇàòY\ãêù^Jà›œX€€[X[ô€›ÀàQX⁄[X[
+\ô‹Àòù^VÃWJHYà[ä\ô‹Àòù^JHèHà[ŸHãà€QX⁄[X[
+\ô‹Àòù^VÃóJHYà[ä\ô‹Àòù^JHèH»[ŸHãà^]OX\ô‹Àòù^VÃ◊HYà[ä\ô‹Àòù^JHOH[ŸHï[ôYö[ôYãà
+BÇà[Yà\ô‹ÀúŸ[\»õ›õ€ôNÇàòY\ãîŸ[
+à›œX€€[X[ô€›ÀàQX⁄[X[
+\ô‹ÀúŸ[ÃWJHYà[ä\ô‹ÀúŸ[
+HèHà[ŸHãà€QX⁄[X[
+\ô‹ÀúŸ[ÃóJHYà[ä\ô‹ÀúŸ[
+HèH»[ŸHãà^]OX\ô‹ÀúŸ[Ã◊HYà[ä\ô‹ÀúŸ[
+HOH[ŸHï[ôYö[ôYãà
+BÇà[Yà\ô‹Àõ‹ô\à\»õ›õ€ôNÇàòY\ãì‹ô\äà‹\ò][€èX\ô‹Àõ‹ô\ñÃKà‹ô\ï\OX\ô‹Àõ‹ô\ñÃWKà›œX€€[X[ô€›Àà\ôŸ]öXŸOQX⁄[X[
+\ô‹Àõ‹ô\ñÃ◊JKà[Z]öXŸOQX⁄[X[
+\ô‹Àõ‹ô\ñÕJHYà[ä\ô‹Àõ‹ô\äHèHH[ŸHãà›‹\OX\ô‹Àõ‹ô\ñÕWHYà[ä\ô‹Àõ‹ô\äHèHà[ŸHì[Z]ãà^]OX\ô‹Àõ‹ô\ñÕóHYà[ä\ô‹Àõ‹ô\äHOH»[ŸHï[ôYö[ôYãà
+BÇà[Yà\ô‹Àòù^W€[Z]ÇàòY\ãêù^S[Z]
+›œX€€[X[ô€›À\ôŸ]öXŸOQX⁄[X[
+\ô‹Àòù^W€[Z]ÃWJJBÇà[Yà\ô‹ÀúŸ[€[Z]ÇàòY\ãîŸ[[Z]
+›œX€€[X[ô€›À\ôŸ]öXŸOQX⁄[X[
+\ô‹ÀúŸ[€[Z]ÃWJJBÇà[Yà\ô‹Àòù^W‹›‹\»õ›õ€ôNÇàòY\ãêù^T›‹
+à›œX€€[X[ô€›Àà\ôŸ]öXŸOQX⁄[X[
+\ô‹Àòù^W‹›‹ÃWJKà[Z]öXŸOQX⁄[X[
+\ô‹Àòù^W‹›‹ÃóJHYà[ä\ô‹Àòù^W‹›‹
+HèH»[ŸHãà›‹\OX\ô‹Àòù^W‹›‹Ã◊HYà[ä\ô‹Àòù^W‹›‹
+HèH[ŸHì[Z]ãà^]OX\ô‹Àòù^W‹›‹ÕHYà[ä\ô‹Àòù^W‹›‹
+HOHH[ŸHï[ôYö[ôYãà
+BÇà[Yà\ô‹ÀúŸ[‹›‹\»õ›õ€ôNÇàòY\ãîŸ[›‹
+à›œX€€[X[ô€›Àà\ôŸ]öXŸOQX⁄[X[
+\ô‹ÀúŸ[‹›‹ÃWJKà[Z]öXŸOQX⁄[X[
+\ô‹ÀúŸ[‹›‹ÃóJHYà[ä\ô‹ÀúŸ[‹›‹
+HèH»[ŸHãà›‹\OX\ô‹ÀúŸ[‹›‹Ã◊HYà[ä\ô‹ÀúŸ[‹›‹
+HèH[ŸHì[Z]ãà^]OX\ô‹ÀúŸ[‹›‹ÕHYà[ä\ô‹ÀúŸ[‹›‹
+HOHH[ŸHï[ôYö[ôYãà
+BÇà»[Yà\ô‹Àòù^W€‹ô\óŸ‹öY\»õ›õ€ôNÇà»»\]H‹ô\à‹öY€‹ö»⁄]\HåÇà»Yà[ä\ô‹Àòù^W€‹ô\óŸ‹öY
+HOHéÇà»‹ô\î\ò[\»HòY\ãî\úŸS‹ô\î\ò[Y]\ú ‹\ò][€èHêù^Hã
+äôX›
+›Àú‹]
+	œI Hõ‹à›»[à\ô‹Àòù^W€‹ô\óŸ‹öY
+JBà¬à»õ‹à‹ô\à[à‹ô\î\ò[\ŒÇà»òY\ãì‹ô\ä‹\ò][€èHêù^Hã›œ[‹ô\ñ»õ›óKöXŸO[‹ô\ñ»úöXŸHóJBà¬à»[ŸNÇà»SŸŸŸ\ãô\úõ‹äï»‹[à‹öYŸà[ô[ô»ïVH[Z][‹ô\ú»
+ô[›»›\úô[ùöXŸJH[›H]\›‹X⁄YöYYà\ò[Y]\úŒà
+› OV”⁄[ùããóH
+öXŸ\ OV‘Ÿõÿ]ããóKàŸYNà]€à‘–úõ⁄Ÿ\êTKúHKZ[äBà¬à»[Yà\ô‹ÀúŸ[€‹ô\óŸ‹öY\»õ›õ€ôNÇà»»\]H‹ô\à‹öY€‹ö»⁄]\HåÇà»Yà[ä\ô‹ÀúŸ[€‹ô\óŸ‹öY
+HèHéÇà»‹ô\î\ò[\»HòY\ãî\úŸS‹ô\î\ò[Y]\ú ‹\ò][€èHîŸ[ã
+äôX›
+›Àú‹]
+	œI Hõ‹à›»[à\ô‹ÀúŸ[€‹ô\óŸ‹öY
+JBà¬à»õ‹à‹ô\à[à‹ô\î\ò[\ŒÇà»òY\ãì‹ô\ä‹\ò][€èHîŸ[ã›œ[‹ô\ñ»õ›óKöXŸO[‹ô\ñ»úöXŸHóJBà¬à»[ŸNÇà»SŸŸŸ\ãô\úõ‹äï»‹[à‹öYŸà[ô[ô»—S[Z][‹ô\ú»
+Xõ›ôH›\úô[ùöXŸJH[›H]\›‹X⁄YöYYà\ò[Y]\úŒà
+› OV”⁄[ùããóH
+öXŸ\ OV‘Ÿõÿ]ããóKàŸYNà]€à‘–úõ⁄Ÿ\êTKúHKZ[äBÇà[Yà\ô‹Àò€‹ŸW€‹ô\à\»õ›õ€ôNÇàòY\ãê€‹ŸS‹ô\ú \ô‹Àò€‹ŸW€‹ô\äH»€‹ŸH€õH€ôH‹ô\ÇÇà[Yà\ô‹Àò€‹ŸW€‹ô\ú»\»õ›õ€ôNÇàòY\ãê€‹ŸS‹ô\ú \ô‹Àò€‹ŸW€‹ô\ú H»€‹ŸH\›Ÿà‹ô\ú¬Çà[Yà\ô‹Àò€‹ŸW›òYNÇàYàõ›
+\ô‹ÀùX⁄Ÿ\à‹à\ô‹ÀôöY⁄JNÇàSŸŸŸ\ãô\úõ‹ä∏ßcZ]\àK]X⁄Ÿ\ò‹àKYöY⁄XŸ^H]\›ôHYö[ôYõ‹à\»‹\ò][€àHäBàòZ\ŸH^Ÿ\[€äïX⁄Ÿ\à‹àíQ“Hô\]Z\ôYäBÇàYà\ô‹ÀùX⁄Ÿ\éÇàòY\ãê€‹ŸUòY\ ‹›ä\ô‹ÀùX⁄Ÿ\äKù\\ä
+WJH»€‹ŸH€õH€ôHòYHûHX⁄Ÿ\à
+ö[‹ö]JBÇà[ŸNÇàòY\ãê€‹ŸUòY\ ‹›ä\ô‹ÀôöY⁄JWJH»íQ“\»\ôHÿ\ŸK\Ÿ[ú⁄]]ôH8†%]\›ôH\ŸY\ÀZ\¬Çà[Yà\ô‹Àò€‹ŸW›òY\»\»õ›õ€ôNÇàòY\ãê€‹ŸUòY\ \ô‹Àò€‹ŸW›òY\ H»€‹ŸHòY\»õ‹à\›ŸàX⁄Ÿ\ú¬Çà[Yà\ô‹Àò€‹ŸWÿ[\»õ›õ€ôNÇàYà\ô‹ÀùX⁄Ÿ\éÇàòY\ãê€‹ŸP[ûUX⁄Ÿ\ä[ú›ù[Y[ù\›ä\ô‹ÀùX⁄Ÿ\äKù\\ä
+JBÇà[Yà\ô‹ÀôöY⁄NÇàòY\ãê€‹ŸP[ûQíQ“J[ú›ù[Y[ù\›ä\ô‹ÀôöY⁄JJH»ô\Ÿ\ùôHíQ“Hÿ\ŸH
+»õ›[ŸYûJKÇÇà[ŸNÇàòY\ãê€‹ŸP[
+
+ò\ô‹Àò€‹ŸWÿ[
+BÇà[Yà\ô‹Àõ[Z]ŒÇà–ö[ôôXYXÿ€›[ù
+òY\ã\ô‹ BÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãù⁄]ò]ÿ[[Z]—ö[HH\ô‹Àõ›]]ÇàòY\ãì›ô\ùöY]”[Z] ⁄›œUùYJBÇà[Yà\ô‹Àù\Ÿ\ó⁄[ôõŒÇàŸ[X›YH–ö[ôôXYXÿ€›[ù
+òY\ã\ô‹ BÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãù\Ÿ\í[ôõ—ö[HH\ô‹Àõ›]]ÇàòY\ãó’\Ÿ\í[ôõ ⁄›œUùYK€õWŸö[\œQò[ŸKŸ[X›Y\Ÿ[X›Y
+BÇà[Yà\ô‹ÀòXÿ€›[ùÇàòY\ãóÿ€WÿXÿ€›[ù‹ôXYHùYBÇàYà\ô‹Àõ›]]\»õ›õ€ôNÇàòY\ãù\Ÿ\êXÿ€›[ù—ö[HH\ô‹Àõ›]]ÇàòY\ãì›ô\ùöY]–Xÿ€›[ù ⁄›œUùYJBÇà[ŸNÇàSŸŸŸ\ãô\úõ‹äº'Â-õ»€€[X[ô»^X›]HH[›H]\›‹X⁄YûH€ôHŸàH›\‹ùY€€[X[ôÀàŸYH[àKZ[àäBàòZ\ŸH^Ÿ\[€äìõ»€€[X[ô»^X›]HäBÇàYàòY\ãó€‹ô\ó‹›XõZ\‹⁄[€óŸòZ[Y\»ùYNÇà^]€ŸHHBÇà^Ÿ\Xÿ€›[ùŸ[X›[€ë\úõ‹éÇàòZ\ŸBÇà^Ÿ\^Ÿ\[€à\»\úõ‹éÇà»€€ôöY›\ò][€à[ôò[ú‹‹ù^Ÿ\[€ú»X^H€€ùZ[à‹ôY[ùX[À]ô[à⁄]›]K[[‹ôKÇàSŸŸŸ\ãôXùY ê”H‹\ò][€àòZ[Y
+	\ Kàã\J\úõ‹äKó◊€ò[YW◊ BàòXŸHHãôõ‹õX]Ÿ^ 
+BÇàõ‹àH[à»ú€ÿ⁄Ÿ]ôÿZY\úõ‹àãõõŸ[ò[YHõ‹àŸ\ùõò[YHõ›öYYãõ‹àõ›€õ›€àãìô]–€€õôX›[€ë\úõ‹àãñ—\úõõ»HãëòZ[Y»\›Xõ\⁄Hô]»€€õôX›[€àóNÇàYàH[àòXŸNÇàSŸŸŸ\ãô\úõ‹äº'‰ËH⁄X⁄»[›\à[ù\õô]€€õôX›[€àHòZ[Y»\›Xõ\⁄€€õôX›[€à»úõ⁄Ÿ\àŸ\ùô\àHäBàúôXZ¬ÇàSŸŸŸ\ãôXùY º'ÊË;Ó#»X\ŸK⁄X⁄»^\›[ô»\‹›Y\»‹àô\]Y\›Hô]»€ôH]ŒãÀŸ⁄]Xãò€€K’[MMMççÕÕMÀ’‘–úõ⁄Ÿ\êTK⁄\‹›Y\»äBà^]€ŸHHçMH»[à\úõ‹àÿÿ›\úôY]\›ôH‹[àHX⁄Ÿ]õ‹à\»\‹›YBÇàô]\õà^]€ŸBÇÇöYà◊€ò[YW◊»OHó◊€XZ[ó◊»éÇàXZ[ä
+B

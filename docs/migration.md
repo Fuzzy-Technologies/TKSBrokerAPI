@@ -19,6 +19,7 @@ The [2.x compatibility policy](compatibility-policy.md) defines the labels used 
 | Breaking | The 2.0 build requires Python 3.14 or later. Use 3.14 or 3.15 for this checkout. Keep 1.6 on 3.12 or 3.13. |
 | Breaking | Only an omitted market order size defaults to one lot. For market, limit and stop orders, pass a built-in Python `int` from 1 through `2**63 - 1`. Explicit `None`, booleans and floats fail. Invalid sizes trigger a warning and prevent submission. Python raises `ValueError` and the CLI exits with a nonzero status. |
 | Breaking | File logging is opt-in. Use `--log-file PATH` for one command. In Python, save `handler = UniLogger.EnableLogger(path)` and call `UniLogger.DisableLogger(handler)` when finished. |
+| Changed | The history updater logs one outcome per ticker and totals for each cycle to the console and optional `--log-file`. Only a cycle that updates every CSV is `completed`. Empty responses leave files untouched. A partial or failed cycle keeps the schedule running. Ctrl+C stops it normally, so check the cycle log for the result. |
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
 | Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
 | Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
@@ -71,7 +72,19 @@ with TInvest(token=token, accountId=account, sandbox=True) as trader:
     portfolio = trader.ReadPortfolio()
 ```
 
-All three arguments are explicit. Construction performs no I/O. The context owns the connection and closes it even if the read fails. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows. A failed read raises an error and never changes the selected environment.
+Construction and context entry perform no I/O. The first read verifies the account through `GetAccounts` and binds it for this context. Exit closes the connection even on failure. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows.
+
+An explicit `accountId` wins over `TKS_ACCOUNT_ID` in a supplied `environ=env` mapping. The facade never reads the ambient environment. A stale ID fails without substitution. For token-only discovery use `TInvest(token=token, sandbox=True)`. After the first read, inspect `trader.Selection.status` and the masked `trader.Selection.notice`. On failure, catch `AccountSelectionError` from `tksbrokerapi.account_discovery` and inspect `error.selection`. An unverified directory blocks the portfolio request. Start a new context to retry.
+
+The classic CLI checks `--account-id`, then the process variable `TKS_ACCOUNT_ID`, then the accounts visible to the token. Full and read-only access count equally. With neither selector, a synthetic `tksbrokerapi --sandbox --overview` behaves as follows.
+
+| Open and accessible | stderr | stdout |
+| --- | --- | --- |
+| Zero | `No accessible open account matches the request.` | No report |
+| One | `Auto-selected account ***101. Only one open account is accessible with this token.` | Normal report output |
+| Several | `Multiple accounts are accessible. Run --accounts and specify --account-id or TKS_ACCOUNT_ID.` | No report |
+
+Selection errors exit with 255. No prompt reads stdin. The same selection applies to all classic Overview variants, `--deals`, `--limits` and `--user-info`. The latter reads margin data only for the selected account. `--accounts` remains list-only. Automatic selection never authorizes a trade. Offline snapshot rendering needs no discovery.
 
 ### Try the connector offline
 
