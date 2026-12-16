@@ -8,7 +8,8 @@ The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds tw
 on 2026-12-15 and reuses Bonds for a total of 27. The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py)
 adds OpenSandboxAccount on 2026-12-16 and reuses GetAccounts for a total of 28.
 The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds
-SandboxPayIn and GetSandboxPositions for a total of 30. A configured rate entry, an example
+SandboxPayIn and GetSandboxPositions for a total of 30. The [close adapter](../tksbrokerapi/connectors/tinvest/sandbox_close.py)
+adds CloseSandboxAccount for a total of 31. A configured rate entry, an example
 or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -84,7 +85,7 @@ No live or sandbox requests are required for this review.
 | [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Adapter | Optional `name` → new `accountId`. The facade verifies full access against a second fresh directory without changing the selection. |
 | [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Adapter | Explicit `accountId` and exact RUB `amount` → reported `balance`. One submission per call, including on response loss. |
 | [SandboxService/GetSandboxPositions](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-positions) | Adapter | Check `accountId`, `money`, `blocked` and complete limits before and after a deposit. No inferred zero for absent RUB. |
-| [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Smoke | Temporary `accountId` → successful empty response. |
+| [SandboxService/CloseSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-close-sandbox-account) | Adapter | Explicit `accountId` → HTTP 200 and `{}`. Verify removal or closed status in a fresh directory. Never replay on uncertainty. |
 
 ## SandboxService contract
 

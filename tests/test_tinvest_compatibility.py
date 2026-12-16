@@ -103,6 +103,9 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/sandbox_pay_in.py").is_file():
         expected.update({"SandboxService/SandboxPayIn", "SandboxService/GetSandboxPositions"})
 
+    if (package / "connectors/tinvest/sandbox_close.py").is_file():
+        expected.add("SandboxService/CloseSandboxAccount")
+
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
 
 
@@ -126,7 +129,9 @@ def test_SandboxHelperInventory():
 
     rows = Matrix()
     required = {route for route, status in rows.items() if status in {"Smoke", "Recovery"}}
-    required.update({"SandboxService/OpenSandboxAccount", "SandboxService/SandboxPayIn"})
+    required.update({
+        "SandboxService/OpenSandboxAccount", "SandboxService/SandboxPayIn", "SandboxService/CloseSandboxAccount",
+    })
     assert required <= smoke <= rows.keys(), f"Review sandbox RPCs in {MATRIX.name}"
 
 
