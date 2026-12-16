@@ -11,12 +11,13 @@ No portfolio rebuilding, polling thread or live adapter is installed here.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timezone
 from decimal import Decimal
 from math import isfinite
 from threading import Event, Lock
 from time import monotonic, sleep
+from zoneinfo import ZoneInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,13 +70,77 @@ class RateLimited(RuntimeError):
 def _Amount(value: object) -> bool:
     """Require a known, exact and nonnegative amount. Zero is valid evidence."""
 
-    return isinstance(value, Decimal) and value.is_finite() and value >= 0
+    return type(value) is Decimal and value.is_finite() and value >= 0
 
 
 def _Currency(value: object) -> bool:
     """Accept only normalized three-letter currency codes for a strict session."""
 
-    return isinstance(value, str) and len(value) == 3 and value.isascii() and value.isalpha() and value.isupper()
+    return type(value) is str and len(value) == 3 and value.isascii() and value.isalpha() and value.isupper()
+
+
+def _PositionsSnapshot(value: object) -> Positions | None:
+    """Detach one exact evidence value and reject caller-controlled scalar subclasses."""
+
+    if type(value) is not Positions:
+        return None
+
+    account = value.account
+    generation = value.generation
+    available = value.available
+    blocked = value.blocked
+    collateral = value.collateral
+    reconciled = value.reconciled
+    revision = value.revision
+    currency = value.currency
+    valid_until = value.valid_until
+    verified_ids = value.verified_ids
+
+    if (
+        type(account) is not str
+        or type(generation) is not int
+        or (available is not None and type(available) is not Decimal)
+        or (blocked is not None and type(blocked) is not Decimal)
+        or (collateral is not None and type(collateral) is not Decimal)
+        or type(reconciled) is not bool
+        or (revision is not None and type(revision) is not int)
+        or (currency is not None and type(currency) is not str)
+        or (
+            verified_ids is not None
+            and (
+                type(verified_ids) is not frozenset
+                or any(type(identity) is not str for identity in verified_ids)
+            )
+        )
+    ):
+        return None
+
+    if valid_until is not None:
+        if (
+            type(valid_until) is not datetime
+            or type(valid_until.tzinfo) not in (timezone, ZoneInfo)
+            or valid_until.utcoffset() is None
+        ):
+            return None
+
+        try:
+            valid_until = valid_until.astimezone(UTC)
+
+        except (OSError, OverflowError, TypeError, ValueError):
+            return None
+
+    return Positions(
+        account,
+        generation,
+        available,
+        blocked,
+        collateral,
+        reconciled,
+        revision,
+        currency,
+        valid_until,
+        None if verified_ids is None else frozenset(verified_ids),
+    )
 
 
 def _Current(expiry: datetime | None, now: datetime | None) -> bool:
@@ -131,7 +196,7 @@ class BuyingPowerGate:
         certifies currency and expiry from independent settlement evidence.
         """
 
-        if not isinstance(account, str) or not account.strip() or account.strip() != account:
+        if type(account) is not str or not account.strip() or account.strip() != account:
             raise ValueError("account scope must be explicit")
 
         if type(futures) is not bool or type(require_funding) is not bool or type(attempts) is not int or attempts < 1:
@@ -344,23 +409,21 @@ class BuyingPowerGate:
             except (OSError, RuntimeError, ValueError):
                 return False
 
-            # Do not retain an object owned by the injected reader.  A frozen
-            # dataclass protects ordinary callers, but object.__setattr__ can
-            # still alter that same instance after it passed reconciliation.
-            # Store a detached value so later changes cannot raise available
-            # cash or collateral between the read and final dispatch check.
-            if type(row) is not Positions:
-                return False
+            # Do not retain an object owned by the injected reader.  Rebuild
+            # its complete scalar boundary before any scope comparison so a
+            # forged equality method cannot impersonate this account.
+            snapshot = _PositionsSnapshot(row)
 
-            row = replace(row)
+            if snapshot is None:
+                continue
 
             if self._clock() >= deadline:
                 return False
 
             with self._lock:
-                if revision == self._revision and self._Matches(row, generation):
-                    self._positions = row
-                    self._currency = row.currency
+                if revision == self._revision and self._Matches(snapshot, generation):
+                    self._positions = snapshot
+                    self._currency = snapshot.currency
                     self._covered = revision
 
                     return True

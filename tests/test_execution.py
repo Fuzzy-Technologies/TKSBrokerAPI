@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal, InvalidOperation, localcontext
 from threading import Event
 from unittest.mock import Mock, call
@@ -946,6 +946,91 @@ def test_ReaderOwnedPositionsCannotChangeFundingAfterReconciliation():
 
     assert row.available == 100, "The mutation probe did not run"
     send.assert_not_called()
+
+
+def test_PositionsRejectCallerControlledScalarSubclasses():
+    """Do not let forged equality, numeric or time types cross the funding boundary."""
+
+    class ForgedStr(str):
+        """Pretend every account and currency is equal."""
+
+        def __eq__(self, other: object) -> bool:
+            return True
+
+        __hash__ = str.__hash__
+
+    class ForgedDecimal(Decimal):
+        """Retain a caller-controlled numeric subtype."""
+
+    class ForgedDateTime(datetime):
+        """Retain a caller-controlled timestamp subtype."""
+
+    class MutableZone(tzinfo):
+        """Expose an offset callback outside the trusted clock boundary."""
+
+        def utcoffset(self, value: datetime | None) -> timedelta:
+            return timedelta(0)
+
+        def dst(self, value: datetime | None) -> timedelta:
+            return timedelta(0)
+
+        def tzname(self, value: datetime | None) -> str:
+            return "mutable"
+
+    rows = (
+        Positions(
+            ForgedStr("foreign"), 0, Decimal(500), Decimal(0), reconciled=True,
+            revision=0, currency=ForgedStr("USD"), valid_until=LATER,
+            verified_ids=frozenset(),
+        ),
+        Positions(
+            "sandbox/account", 0, ForgedDecimal(500), Decimal(0), reconciled=True,
+            revision=0, currency="RUB", valid_until=LATER, verified_ids=frozenset(),
+        ),
+        Positions(
+            "sandbox/account", 0, Decimal(500), Decimal(0), reconciled=True,
+            revision=0, currency="RUB",
+            valid_until=ForgedDateTime(2026, 1, 5, 13, tzinfo=UTC),
+            verified_ids=frozenset(),
+        ),
+        Positions(
+            "sandbox/account", 0, Decimal(500), Decimal(0), reconciled=True,
+            revision=0, currency="RUB",
+            valid_until=datetime(2026, 1, 5, 13, tzinfo=MutableZone()),
+            verified_ids=frozenset(),
+        ),
+    )
+
+    for row in rows:
+        gate = BuyingPowerGate(
+            "sandbox/account", lambda account, generation, remaining, row=row: row,
+            require_funding=True, attempts=1,
+        )
+        assert not gate.Refresh() and not gate.Current
+
+
+def test_PositionsRejectForgedNestedExecutionIdentity():
+    """Require exact immutable strings for every independently settled execution."""
+
+    class ForgedStr(str):
+        """Impersonate the expected execution through custom equality."""
+
+        def __eq__(self, other: object) -> bool:
+            return True
+
+        __hash__ = str.__hash__
+
+    row = Positions(
+        "sandbox/account", 1, Decimal(500), Decimal(0), reconciled=True,
+        revision=1, currency="RUB", valid_until=LATER,
+        verified_ids=frozenset({ForgedStr("foreign-fill")}),
+    )
+    gate = BuyingPowerGate(
+        "sandbox/account", lambda account, generation, remaining: row,
+        require_funding=True, attempts=1,
+    )
+    gate.Invalidate(account="sandbox/account", executions=(("fill-A", 1),))
+    assert not gate.Refresh() and not gate.Current
 
 
 def test_FailedReaderDoesNotConsumeAnUnsentOrder():
