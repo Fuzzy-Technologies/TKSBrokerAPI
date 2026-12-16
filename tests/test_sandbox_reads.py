@@ -105,13 +105,13 @@ def _Responses(
                 }
             )
         elif route.endswith("Operations"):
+            # In v1.55, only cursor items have brokerAccountId. The original
+            # range response contains only an operations array.
             payload = {
-                "accountId": scope,
                 "operations": [
                     {
                         "id": "operation-A",
-                        "brokerAccountId": scope,
-                        "type": "OPERATION_TYPE_BUY",
+                        "operationType": "OPERATION_TYPE_BUY",
                     }
                 ],
             }
@@ -192,6 +192,11 @@ def test_PublicReadsHaveLiveSandboxParityAndNoWrites(
         and positions.value.securities[0].blocked == 0
     )
     assert len(operations.items) == 1 and cursor.pages == 2 and len(cursor.items) == 2
+    assert operations.scope.account.account_id == ACCOUNT
+    assert dict(operations.items[0]) == {
+        "id": "operation-A",
+        "operationType": "OPERATION_TYPE_BUY",
+    }
     assert limits.available == (Money("10.000000001", "RUB"),) and limits.blocked == (
         Money(0, "RUB"),
     )
@@ -443,6 +448,42 @@ def test_InvalidPositionCountsFailClosed(
     ):
         client.ReadPositions()
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("field", ["accountId", "brokerAccountId"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_RangeRejectsContradictoryAccountExtensions(
+    monkeypatch: pytest.MonkeyPatch, field: str, nested: bool
+) -> None:
+    """Reject explicit cross-account data even on the legacy route without an account echo."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Foreign(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any
+    ) -> requests.Response:
+        """Add one conflicting scope at the envelope or operation level."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith("GetSandboxOperations"):
+            payload = json.loads(response.content)
+            target = payload["operations"][0] if nested else payload
+            target[field] = "other-account"
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Foreign)
+
+    with (
+        TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
+        pytest.raises(ValueError, match="another account"),
+    ):
+        client.ReadOperations(INTERVAL)
+
+    assert len(calls) == 2, "A foreign result triggered another request"
 
 
 @pytest.mark.parametrize("missing", ["positions", "operation", "operation-later"])

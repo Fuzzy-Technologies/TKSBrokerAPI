@@ -340,16 +340,20 @@ def _Interval(request: OperationsRequest, *, cursor: bool) -> dict[str, object]:
 
 
 def _OperationItem(
-    config: SessionConfig, value: object
+    config: SessionConfig, value: object, *, cursor: bool
 ) -> tuple[str, Mapping[str, JSONValue]]:
     """Validate and freeze one account-scoped operation with an identity."""
 
-    row = _Record(config, value, required_scope="brokerAccountId")
+    # The v1 range Operation has no account field. Its request binds the
+    # account, while cursor OperationItem must echo broker_account_id.
+    row = _Record(config, value, required_scope="brokerAccountId" if cursor else None)
     identity = _Text(row, "id")
+
     if identity is None:
         raise ValueError("T-Invest operation requires an ID")
     frozen = _Freeze(row)
     assert isinstance(frozen, Mapping)
+
     return identity, frozen
 
 
@@ -367,7 +371,7 @@ def ReadOperations(
     items: list[Mapping[str, JSONValue]] = []
     seen: set[str] = set()
     for value in values:
-        identity, item = _OperationItem(config, value)
+        identity, item = _OperationItem(config, value, cursor=False)
         if identity in seen:
             raise ValueError("duplicate T-Invest operation")
         seen.add(identity)
@@ -405,7 +409,7 @@ def ReadOperationsByCursor(
         if not isinstance(values, list) or type(has_next) is not bool:
             raise TypeError("T-Invest cursor page requires items and hasNext")
         for value in values:
-            identity, item = _OperationItem(config, value)
+            identity, item = _OperationItem(config, value, cursor=True)
             previous = items.get(identity)
             if previous is not None and previous != item:
                 raise ValueError("T-Invest operation changed on overlapping pages")
