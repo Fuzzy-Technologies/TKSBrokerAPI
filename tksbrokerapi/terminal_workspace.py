@@ -9,7 +9,10 @@ import shutil
 import sys
 import unicodedata
 from collections.abc import Iterable
+from contextlib import ExitStack
 from datetime import UTC, datetime
+from importlib import import_module
+from importlib.util import find_spec
 from typing import Protocol
 
 from tksbrokerapi.account_discovery import (
@@ -77,11 +80,13 @@ class Workspace:
         self._commands = tuple(f"{spec.name}  {spec.help}" for spec in commands) or tuple(
             f"{name}  {title}" for name, title in _TITLES.items() if name not in ("help", "palette")
         )
+        self._cleanup = ExitStack()
         self._Reset()
 
     def _Reset(self) -> None:
         """Retire all previous views and outstanding publication tickets."""
 
+        cleanup, self._cleanup = self._cleanup, ExitStack()
         self.ticket = object()
         self._account: AccountRef | None = None
         self._identity = ""
@@ -94,6 +99,12 @@ class Workspace:
         self.focus = "command"
         self.draft = ""
         self.selected = 0
+        cleanup.close()
+
+    def Close(self) -> None:
+        """Retire the session and release every attached view, including on EOF."""
+
+        self._Reset()
 
     def Select(self, directory: AccountDirectory, *, row: int | None = None) -> None:
         """Bind a one-based accessible row from this snapshot, or its only open account."""
@@ -144,8 +155,11 @@ class Workspace:
 
         reserved = {"back", "esc", "exit", "quit", "enter", "up", "down", "tab"}
         if (ticket is not self.ticket or self._account is None or not re.fullmatch("[a-z]{2,16}", name)
-                or name in _TITLES or name in reserved):
+                or name in _TITLES or name in reserved or name in self._panels):
             raise ValueError("Invalid panel or expired selection")
+        close = getattr(panel, "Close", None)
+        if callable(close):
+            self._cleanup.callback(close)
         self._panels[name] = panel
 
     def Status(self, ticket: object, *, connected: bool, streaming: bool, age_seconds: int | None) -> None:
@@ -174,7 +188,9 @@ class Workspace:
         if not self._Enabled(width, height):
             return True
         target = _KEYS.get(command, command)
-        if target in _TITLES or target in self._panels:
+        if command.startswith("show ") and self.view in self._panels:
+            self._panels[self.view].Handle(command[5:])
+        elif target in _TITLES or target in self._panels:
             if target != self.view:
                 self._stack = [*self._stack[-15:], (self.view, self.selected)]
                 self.view, self.selected = target, 0
@@ -201,7 +217,8 @@ class Workspace:
         if self.view == "help":
             return ("1 overview   2 depth   3 orders   4 history",
                     "tab focus   up/down select   back return   exit quit",
-                    ": palette   enter copy command to draft", *self._panels)
+                    ": palette   enter copy command to draft",
+                    *(f"{name}   {hint}" for name, hint in _HINTS.items() if name in self._panels))
         if self.view == "palette":
             return self._commands
         return self._views.get(self.view, ("Unavailable",))
@@ -226,6 +243,13 @@ class Workspace:
         return tuple(_Fit(line, width) for line in (*head, *rows, "? help   back   exit", f"Draft > {self.draft}"))
 
 
+_HINTS = {
+    "chart": "h/l move   +/- zoom   i overlay   r reset",
+    "monitor": "refresh next quote   pause   resume",
+    "reports": "show calendar   show positions   show operations",
+}
+
+
 def DemoWorkspace() -> Workspace:
     """Build a synthetic, in-memory sandbox without reading configuration or credentials."""
 
@@ -236,6 +260,11 @@ def DemoWorkspace() -> Workspace:
     for name, line in (("overview", "AAA  2 units  200 RUB"), ("depth", "AAA  Bid 99 RUB  Ask 101 RUB"),
                        ("orders", "No open orders"), ("history", "AAA  BUY  2 units at 100 RUB")):
         workspace.Publish(workspace.ticket, name, (line,))
+    for name in _HINTS:
+        module = f"tksbrokerapi.terminal_{name}"
+        if find_spec(module) is not None:
+            factory = getattr(import_module(module), "Demo" + name.capitalize())
+            workspace.Attach(workspace.ticket, name, factory())
     return workspace
 
 
@@ -263,3 +292,5 @@ def RunDemo() -> int:
                 print("Unavailable command. Type help.")
     except KeyboardInterrupt:
         return 130
+    finally:
+        workspace.Close()
