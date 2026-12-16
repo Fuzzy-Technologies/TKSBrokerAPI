@@ -679,6 +679,38 @@ def test_OptionalOverview() -> None:
             incomplete.Project(QueryOverview({**snapshot, "positions": foreign}, Projection))
 
 
+def test_OverviewCashAlongsideSelectedShare() -> None:
+    """Accept the Overview cash classification for currency holdings only."""
+
+    cash = PortfolioPosition(
+        InstrumentRef("t-invest", NativeIdentifier("figi", "RUB000UTSTOM")),
+        InstrumentKind.CURRENCY, Decimal(500), source_id="cash-pool",
+    )
+    exits = ExitPlan(SCOPE, (FIRST,)).Estimate(replace(SNAPSHOT, positions=(HOLDING, cash)))
+    share = {
+        "instrument_id": "A", "source_id": "A", "asset": "share", "quantity": Decimal(80),
+        "value": Decimal(8000), "currency": "RUB", "reserved_units": None, "metadata_resolved": True,
+    }
+    balance = {
+        "instrument_id": "RUB000UTSTOM", "source_id": "cash-pool", "asset": "cash", "quantity": Decimal(500),
+        "value": Decimal(500), "currency": "RUB", "reserved_units": Decimal(20), "metadata_resolved": False,
+    }
+    snapshot = {
+        "provider": SCOPE.provider, "environment": SCOPE.environment, "account_id": SCOPE.account_id,
+        "observed_at": NOW, "base_currency": "RUB", "nav": Decimal(8500),
+        "source_ids": ("A", "cash-pool"), "positions": (balance, share),
+    }
+    overview = QueryOverview(snapshot, Projection)
+    enriched = exits.Project(overview)
+    assert enriched.data["positions"] == overview.data["positions"], "The cash reservation changed"
+    assert enriched.data["totals"] == overview.data["totals"], "The estimate changed NAV"
+    assert enriched.data["exit_estimates"] == exits.Project().data["rows"], "The selected exit was lost"
+
+    for changed in ((balance, {**share, "asset": "cash"}), ({**balance, "asset": "share"}, share)):
+        with pytest.raises(ValueError, match="does not match"):
+            exits.Project(QueryOverview({**snapshot, "positions": changed}, Projection))
+
+
 def test_BrokerFailureHasNoFallback(monkeypatch: pytest.MonkeyPatch) -> None:
     """A malformed provider observation must fail without a second read or a write."""
 

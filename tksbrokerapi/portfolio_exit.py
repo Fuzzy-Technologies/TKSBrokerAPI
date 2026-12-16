@@ -320,7 +320,11 @@ class PortfolioExits:
             if (
                 holding is None or type(quantity) is not Decimal or not quantity.is_finite()
                 or quantity != holding.quantity
-                or type(asset) is not str or asset != holding.kind.value
+                or type(asset) is not str
+                or (
+                    asset != holding.kind.value
+                    and not (holding.kind is InstrumentKind.CURRENCY and asset == "cash")
+                )
                 or (
                     holding.source_id is not None
                     and (type(row.get("source_id")) is not str or row.get("source_id") != holding.source_id)
