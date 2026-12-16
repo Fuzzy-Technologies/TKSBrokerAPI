@@ -6,9 +6,9 @@ mutation.  A method absent from the pinned provider schema stays blocked even
 when the documentation portal advertises it.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Final
 
 SANDBOX_HOST: Final = "https://sandbox-invest-public-api.tbank.ru/rest"
@@ -47,7 +47,7 @@ class SandboxMethod:
         if type(self.owner) is not int or self.owner < 1:
             raise ValueError("sandbox contract rows require an owner issue")
 
-        if self.evidence not in {"proto", "portal-only"}:
+        if type(self.evidence) is not str or self.evidence not in {"proto", "portal-only"}:
             raise ValueError("unknown sandbox contract evidence")
 
 
@@ -207,7 +207,7 @@ def _Keys(
 ) -> None:
     """Require an exact reviewed JSON field set without accepting missing-as-zero."""
 
-    if type(payload) is not dict:
+    if type(payload) is not dict or any(type(key) is not str for key in payload):
         raise TypeError("sandbox messages must be plain mappings")
 
     keys = set(payload)
@@ -228,13 +228,13 @@ def _Account(value: object, expected: str | None) -> str:
     ):
         raise ValueError("sandbox account ID must be non-empty and unpadded")
 
-    if expected is not None and value != expected:
+    if expected is not None and (type(expected) is not str or value != expected):
         raise ValueError("sandbox account ID conflicts with the verified scope")
 
     return value
 
 
-def _Money(value: object, *, positive: bool) -> Decimal:
+def _Money(value: object, *, pay_in: bool) -> None:
     """Validate protobuf-JSON MoneyValue without conflating absence with zero."""
 
     if type(value) is not dict:
@@ -246,35 +246,25 @@ def _Money(value: object, *, positive: bool) -> Decimal:
     if type(currency) is not str or currency.lower() != "rub":
         raise ValueError("sandbox lifecycle money must be RUB")
 
-    if (
-        type(units) is not str
-        or not units
-        or units.strip() != units
-        or not units.removeprefix("-").isdigit()
-        or (
-            len(units.removeprefix("-")) > 1 and units.removeprefix("-").startswith("0")
-        )
-        or units == "-0"
-    ):
-        raise ValueError("sandbox money units must be an integer string")
+    if type(units) is not str or not re.fullmatch(r"0|-?[1-9][0-9]{0,18}", units):
+        raise ValueError("sandbox money units must be a canonical integer string")
+
+    integer = int(units)
+
+    if not -(2**63) <= integer < 2**63:
+        raise ValueError("sandbox money units must fit a signed int64")
 
     if type(nano) is not int or not -999_999_999 <= nano <= 999_999_999:
         raise ValueError("sandbox money nano must be a signed protobuf integer")
 
-    integer = Decimal(units)
-
     if (integer > 0 and nano < 0) or (integer < 0 and nano > 0):
         raise ValueError("sandbox money units and nano must have a consistent sign")
 
-    amount = integer + Decimal(nano) / Decimal(1_000_000_000)
+    # A caller's decimal context must never round an excessive payment down to the cap.
+    amount_nano = integer * 1_000_000_000 + nano
 
-    if integer != integer.to_integral_value():
-        raise ValueError("sandbox money units must be an integer string")
-
-    if positive and not Decimal(0) < amount <= Decimal(30_000_000):
+    if pay_in and not 0 < amount_nano <= 30_000_000 * 1_000_000_000:
         raise ValueError("sandbox pay-in must be positive and at most 30000000 RUB")
-
-    return amount
 
 
 def ValidateSandboxLifecycleMessage(
@@ -290,6 +280,9 @@ def ValidateSandboxLifecycleMessage(
     operations.  The portal-only bulk cancellation method remains blocked until
     machine-readable provider evidence is available.
     """
+
+    if type(response) is not bool:
+        raise TypeError("sandbox response selector must be a boolean")
 
     contract = SandboxContract(method)
 
@@ -308,8 +301,9 @@ def ValidateSandboxLifecycleMessage(
                 type(payload["name"]) is not str
                 or not payload["name"]
                 or payload["name"] != payload["name"].strip()
+                or not payload["name"].isprintable()
             ):
-                raise ValueError("sandbox account name must be non-empty and unpadded")
+                raise ValueError("sandbox account name must be printable, non-empty and unpadded")
 
         return
 
@@ -329,7 +323,7 @@ def ValidateSandboxLifecycleMessage(
     if method == "SandboxPayIn":
         if response:
             _Keys(payload, {"balance"})
-            _Money(payload["balance"], positive=False)
+            _Money(payload["balance"], pay_in=False)
 
         else:
             if account_id is None:
@@ -337,7 +331,7 @@ def ValidateSandboxLifecycleMessage(
 
             _Keys(payload, {"accountId", "amount"})
             _Account(payload["accountId"], account_id)
-            _Money(payload["amount"], positive=True)
+            _Money(payload["amount"], pay_in=True)
 
         return
 

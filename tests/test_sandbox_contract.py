@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from decimal import Inexact, Rounded, localcontext
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from tksbrokerapi.connectors.tinvest.sandbox_contract import (
     SandboxMethod,
     ValidateSandboxLifecycleMessage,
 )
+from tksbrokerapi.retry import READ_METHODS
 
 PROTO = Path(__file__).with_name("fixtures") / "tinvest_sandbox_1_43.proto"
 MATRIX = Path(__file__).with_name("tinvest-sandbox-contract.md")
@@ -26,10 +28,11 @@ def _ProtoMethods() -> dict[str, tuple[str, str]]:
     source = PROTO.read_text(encoding="utf-8")
     pattern = r"\brpc\s+(\w+)\s*\(\s*(\w+)\s*\)\s*returns\s*\(\s*(\w+)\s*\)"
 
-    return {
-        name: (request, response)
-        for name, request, response in re.findall(pattern, source)
-    }
+    signatures = re.findall(pattern, source)
+    methods = {name: (request, response) for name, request, response in signatures}
+    assert len(signatures) == len(methods), "Pinned SandboxService RPCs must be unique"
+
+    return methods
 
 
 def test_PinnedProviderInventory() -> None:
@@ -37,7 +40,9 @@ def test_PinnedProviderInventory() -> None:
 
     raw = PROTO.read_bytes()
     assert PINNED_SCHEMA_REVISION == "3eaf23a25f598fe483c913184acdbd9132bc68d2"
-    assert hashlib.sha256(raw).hexdigest() == PINNED_SCHEMA_SHA256
+    expected = "361cb39aae58cc2e7d5349f39b9ff57a1151d71b9c3b9cbf344f17b058deb404"
+    assert PINNED_SCHEMA_SHA256 == expected, "Review changes to the provider artifact independently"
+    assert hashlib.sha256(raw).hexdigest() == expected, "Verify raw provider bytes including checkout line endings"
     proto = _ProtoMethods()
     reviewed = {
         method.name: (method.request, method.response) for method in SANDBOX_METHODS
@@ -55,13 +60,22 @@ def test_ReviewedDispatchPolicy() -> None:
     """Keep every method on the sandbox host with an owner and fail-closed replay policy."""
 
     assert SANDBOX_HOST == "https://sandbox-invest-public-api.tbank.ru/rest"
-    assert len({method.name for method in SANDBOX_METHODS}) == 21
+    names = {method.name for method in SANDBOX_METHODS}
+    assert len(SANDBOX_METHODS) == len(names) == 21, "Expected exactly 21 unique reviewed sandbox operations"
     assert {method.owner for method in SANDBOX_METHODS} == {474, 475, 476, 477, 478}
     assert all(not method.retry_safe for method in SANDBOX_METHODS if method.mutates)
     portal_only = [
         method for method in SANDBOX_METHODS if method.evidence == "portal-only"
     ]
     assert [method.name for method in portal_only] == ["CancelSandboxOrders"]
+
+
+def test_RetryPolicyMatchesReviewedReads() -> None:
+    """Keep automatic transport retries limited to reviewed read-only routes."""
+
+    reads = {method.name for method in SANDBOX_METHODS if not method.mutates}
+    safe = {method.name for method in SANDBOX_METHODS if method.retry_safe}
+    assert reads == safe == set(READ_METHODS["SandboxService"]), "Unreviewed change to sandbox replay safety"
 
 
 def test_DocumentedCoverageHasNoUnownedGap() -> None:
@@ -77,12 +91,17 @@ def test_DocumentedCoverageHasNoUnownedGap() -> None:
         name = columns[0].strip("`")
         assert len(columns) == 7 and all(columns), line
         assert name not in rows, f"Duplicate SandboxService row: {name}"
-        assert (
-            "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/" in columns[-1]
-        )
         rows[name] = columns
 
     assert set(rows) == {method.name for method in SANDBOX_METHODS}
+
+    for method in SANDBOX_METHODS:
+        row = rows[method.name]
+        signature = f"`{method.request}` → `{method.response}`"
+        owner = f"[#{method.owner}](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/{method.owner})"
+        assert signature in row[1], f"{method.name} has an outdated request or response"
+        assert owner in row[-1], f"{method.name} has the wrong implementation owner"
+
     assert "Blocked" in rows["CancelSandboxOrders"][2]
 
 
@@ -159,6 +178,136 @@ def test_PayInRejectsMalformedOrUnsafePayload(payload: dict[str, object]) -> Non
 
     with pytest.raises((TypeError, ValueError)):
         ValidateSandboxLifecycleMessage("SandboxPayIn", payload, account_id="sandbox-a")
+
+
+@pytest.mark.parametrize("trap", [False, True])
+def test_PayInLimitIsIndependentOfDecimalContext(trap: bool) -> None:
+    """Reject the first excess nano even when decimal arithmetic would round or trap."""
+
+    with localcontext() as context:
+        context.prec = 8
+        context.traps[Inexact] = context.traps[Rounded] = trap
+
+        with pytest.raises(ValueError):
+            ValidateSandboxLifecycleMessage(
+                "SandboxPayIn",
+                {"accountId": "a", "amount": {"currency": "rub", "units": "30000000", "nano": 1}},
+                account_id="a",
+            )
+
+        for units, nano in (("0", 1), ("29999999", 999_999_999), ("30000000", 0)):
+            ValidateSandboxLifecycleMessage(
+                "SandboxPayIn",
+                {"accountId": "a", "amount": {"currency": "rub", "units": units, "nano": nano}},
+                account_id="a",
+            )
+
+
+@pytest.mark.parametrize(
+    ("units", "nano"),
+    [
+        ("-9223372036854775808", -999_999_999),
+        ("9223372036854775807", 999_999_999),
+        ("0", -1),
+        ("30000000", 1),
+    ],
+)
+def test_BalanceUsesFullSignedRange(units: str, nano: int) -> None:
+    """The per-payment limit must not cap a broker-reported cumulative balance."""
+
+    with localcontext() as context:
+        context.prec = 8
+        context.traps[Inexact] = context.traps[Rounded] = True
+        ValidateSandboxLifecycleMessage(
+            "SandboxPayIn", {"balance": {"currency": "rub", "units": units, "nano": nano}}, response=True
+        )
+
+
+@pytest.mark.parametrize(
+    ("units", "nano"),
+    [
+        ("-9223372036854775809", 0),
+        ("9223372036854775808", 0),
+        ("10000000000000000000", 0),
+        ("\u0661", 0),
+        ("\u00b2", 0),
+        ("+1", 0),
+        ("-01", 0),
+        ("-0", 0),
+        ("0", -1_000_000_000),
+        ("0", 1_000_000_000),
+        ("0", False),
+        ("-1", 1),
+    ],
+)
+def test_BalanceRejectsMalformedWireMoney(units: str, nano: int) -> None:
+    """Reject noncanonical or overflowing signed int64 units and invalid nanos on receipt."""
+
+    with pytest.raises((TypeError, ValueError)):
+        ValidateSandboxLifecycleMessage(
+            "SandboxPayIn", {"balance": {"currency": "rub", "units": units, "nano": nano}}, response=True
+        )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"balance": None},
+        {"balance": []},
+        {"balance": {"currency": "rub", "units": "0"}},
+        {"balance": {"currency": "rub", "units": "0", "nano": 0, "accountId": "b"}},
+        {"balance": {"currency": "usd", "units": "1", "nano": 0}},
+    ],
+)
+def test_ReceiptRequiresCompleteBalance(payload: dict[str, object]) -> None:
+    """Distinguish a missing or malformed balance from an explicit zero receipt."""
+
+    with pytest.raises((TypeError, ValueError)):
+        ValidateSandboxLifecycleMessage("SandboxPayIn", payload, response=True)
+
+
+def test_BalanceKeysRequirePlainStrings() -> None:
+    """Keep overloaded dictionary keys out of a nested broker balance."""
+
+    class DerivedKey(str):
+        """Behave like the expected key without being a plain JSON string."""
+
+    balance = {"currency": "rub", DerivedKey("units"): "1", "nano": 0}
+
+    with pytest.raises(TypeError):
+        ValidateSandboxLifecycleMessage("SandboxPayIn", {"balance": balance}, response=True)
+
+
+@pytest.mark.parametrize("flag", ["false", 1, 0, None])
+def test_MessageDirectionRequiresBoolean(flag: object) -> None:
+    """A truthy non-boolean cannot turn a close request into a successful empty response."""
+
+    with pytest.raises(TypeError):
+        ValidateSandboxLifecycleMessage("CloseSandboxAccount", {}, response=flag)  # type: ignore[arg-type]
+
+
+def test_VerifiedIdentityRequiresPlainString() -> None:
+    """Prevent overloaded comparisons from authorizing a different account."""
+
+    class ForgedID(str):
+        """Simulate a foreign ID which hides inequality with a valid ID."""
+
+        def __ne__(self, other: object) -> bool:
+            """Defeat a bare comparison against the trusted scope."""
+
+            return False
+
+    with pytest.raises((TypeError, ValueError)):
+        ValidateSandboxLifecycleMessage("CloseSandboxAccount", {"accountId": "b"}, account_id=ForgedID("a"))
+
+
+@pytest.mark.parametrize("name", ["QA\nname", "QA\x00name", "QA\ud800name"])
+def test_OpenRejectsNonprintableNames(name: str) -> None:
+    """Reject control characters and ill-formed Unicode before serializing an opening request."""
+
+    with pytest.raises(ValueError):
+        ValidateSandboxLifecycleMessage("OpenSandboxAccount", {"name": name})
 
 
 def test_IdentityAndPortalDiscrepancyFailClosed() -> None:
