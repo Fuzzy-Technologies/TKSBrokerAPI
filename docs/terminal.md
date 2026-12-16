@@ -34,7 +34,7 @@ Use `tksbrokerapi shell --demo --line` for the plain scrolling interface. It als
 
 ## Choose a profile
 
-Use `2n`, `3n` or `4n` instead of a number to enter a replacement token even if the corresponding variable is set. To disambiguate a favorite by venue, use `fav SBER:TQBR` or select a result under Search.
+Run `mode` to change profiles or `token` to replace a key. Both leave the current session when safe. For a replacement, select profile 2, 3 or 4 and wait for the hidden prompt. In the regular picker, when a key is available, choose **1** to reuse it or **2** to supply a new one. The shortcuts `2n`, `3n` and `4n` go straight to hidden input. Never type a key into `tks>`.
 
 ```console
 tksbrokerapi shell
@@ -72,8 +72,8 @@ Type the number or command and press Enter. F1 opens help. F2 toggles local time
 | 3 | `orders` | Inspect open orders and stops. |
 | 4 | `history` | Review recent account operations. |
 | 5 | `monitor` | Watch last trades. Δ% compares the last price with the previous daily close. Volume is in lots. |
-| 6 | `allocation` | Use `allocation type`, `allocation currency` or `allocation positions`. Unreconciled weights are unavailable. |
-| 7 | `account` | Check the active account and permissions. |
+| 6 | `allocation` | Left and Right cycle through type, currency, positions, companies and funds, sector and country. Up and Down scroll. |
+| 7 | `account` | Left and Right switch between summary, access, margin and API limits. Press `I` to reveal the number for 15 seconds. |
 | 8 | `search` | Use `find TEXT` and manage session favorites with `fav TICKER` or `unfav TICKER`. |
 | 9 | `calendar` | Inspect the payment calendar. |
 | 0 | `trade` | Check the profile and review the ticket before any action. |
@@ -87,6 +87,30 @@ python -m pip install ".[terminal]"
 ```
 
 The feed label distinguishes streaming for up to 30 non-currency instruments from polling about every 3 seconds. Portfolio data refresh about once a minute. Allow at least 5 seconds between manual `refresh` requests. Use `pause` to suspend the feed and account reads, then `resume` to reconnect.
+
+### Add and remove a watchlist entry
+
+1. Enter `5` and press Enter. With an empty prompt, press `+` or Insert to open Search with `find ` already filled in.
+2. Type a ticker such as `SBER`, press Enter, choose the venue with Up or Down and press Enter again. Monitor marks the new favorite with a star. The direct command is `fav SBER:TQBR`.
+3. With the prompt empty, press Delete or `-` on a starred row, or enter `unfav SBER`. Holdings stay visible. Favorites last for this session. Enter on a monitor row opens the book.
+
+### Read allocation and account details
+
+Jump directly with `allocation type`, `allocation currency`, `allocation positions`, `allocation company`, `allocation sector` or `allocation country`. Country uses the broker's country of risk. Missing or pending classifications keep their weight in an unknown group. Weights use the reported portfolio total. Δ FX identifies a residual currency difference. Unreconciled weights are unavailable.
+
+Press `I` again or leave Account to mask the number early. The equivalent command is `account id`. Check the mask before sharing your screen. Try `account access`, `account margin`, `account limits` and `account summary`. Optional details load on demand, at most once per minute per section. Some accounts lack margin or tariff data.
+
+## Freeze and export
+
+On Portfolio, Orders (including `stops`), History, Allocation or Calendar, freeze the selected data and save the same revision in multiple formats.
+
+```text
+snapshot
+export Portfolio.json
+export Portfolio.xlsx
+```
+
+Each `export` uses the latest snapshot in this session without querying the broker. Choose a new path ending in `.txt`, `.md`, `.html`, `.csv`, `.xlsx`, `.json`, `.yaml` or `.xml`. Existing files are preserved. Exports omit the account number and token but can contain sensitive financial information.
 
 ## Review a ticket
 
