@@ -167,6 +167,8 @@ transport.Post.assert_called_once()
 
 ## Доходность облигаций
 
+Для автономного отчёта запустите `python docs/examples/bond_report.py`, затем `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` в чистой рабочей копии с установленным пакетом. См. [отчёт по облигациям](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/ru/bond-reports.md) и [пример оценки продажи](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/portfolio-exits.md#пример-на-русском).
+
 **Breaking в 2.0** · Сохраните вызов `client.ExtendBondsData(instruments, xlsx=False)`. Выбирайте показатели по именам столбцов. Например, для эффективной годовой доходности к погашению вместо `row["currentYield"]` читайте `row["yield_to_maturity_pct"]`. Сначала проверьте `yield_to_maturity_pct_status`. При статусе `unavailable` оставьте пропуск и проверьте причину в `yield_to_maturity_pct_reason`. Нулевая и отрицательная доходности допустимы.
 
 Для расчётов на 15 декабря 2026 года передайте `settlement=date(2026, 12, 15)`. По умолчанию для всего запроса используется дата наблюдения по UTC. Сам параметр не загружает исторические цены и не учитывает режим биржевых расчётов. Если в графике нет даты фиксации реестра, задавайте `assume_entitled=True` только при обоснованном допущении о праве на купон.

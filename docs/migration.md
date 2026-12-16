@@ -167,6 +167,8 @@ This example exports a `portfolio` projection. The offline overview requires a s
 
 ## Bond yields
 
+For offline reports, run `python docs/examples/bond_report.py` and `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` in a clean checkout with the package installed. See the [bond report guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/bond-reports.md) and [portfolio exit example](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/portfolio-exits.md).
+
 **Breaking in 2.0** · Keep `client.ExtendBondsData(instruments, xlsx=False)`. Read the new columns by name. For example, replace `row["currentYield"]` with `row["yield_to_maturity_pct"]` when you need the effective annual yield. Check `yield_to_maturity_pct_status` first. If it is `unavailable`, inspect `yield_to_maturity_pct_reason` and leave the value missing. Zero and negative yields are valid results.
 
 Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses the UTC observation date once per request. A settlement date does not retrieve historical prices or infer an exchange settlement cycle. Use `assume_entitled=True` only if you can justify entitlement when an otherwise documented coupon lacks a record date.

@@ -1,12 +1,14 @@
 """Present a previously collected public bond projection without opening a broker session."""
 
 import argparse
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pandas as pd
 
+from tksbrokerapi.presentation._bond_fields import PublicBondRows
 from tksbrokerapi.presentation.renderers import Renderers
 from tksbrokerapi.presentation.serialization import DeserializeProjection, SerializeProjection
 from tksbrokerapi.projections import Projection
@@ -15,26 +17,9 @@ from tksbrokerapi.projections import Projection
 def _PublicRows(report: Projection) -> tuple[Mapping[str, Any], ...]:
     """Accept only a public bond report with unique scoped listing identities."""
 
-    if type(report) is not Projection or report.name != "bond_report" or "account_id" in report.data:
-        raise ValueError("expected a public bond report")
-    rows = report.data.get("rows")
-    if type(rows) is not tuple:
-        raise ValueError("missing bond rows")
-    seen = set()
-    for row in rows:
-        if not isinstance(row, Mapping) or row.keys() & {
-            "requiredTests", "dlongClient", "dshortClient", "klong", "kshort", "accountId", "brokerAccountId",
-        }:
-            raise ValueError("invalid or account-specific bond row")
-        namespace, identity = row.get("namespace"), row.get("instrument_id")
-        if (
-            namespace not in ("figi", "instrument_uid") or type(identity) is not str or not identity.strip()
-            or row.get("uid" if namespace == "instrument_uid" else "figi") != identity
-            or (namespace, identity) in seen
-        ):
-            raise ValueError("invalid or duplicate bond identity")
-        seen.add((namespace, identity))
-    return rows
+    if type(report) is not Projection:
+        raise ValueError("expected a public bond projection")
+    return PublicBondRows(report.name, report.data)
 
 
 def _Copy(value: Any) -> Any:
@@ -76,31 +61,73 @@ def LoadBondReport(text: str, *, format: str = "json") -> Projection:
     """Restore a versioned public projection without resolving any stored links."""
 
     envelope = DeserializeProjection(text, format=format)
+    if envelope["extensions"]:
+        raise ValueError("public bond reports cannot contain provider evidence")
     report = Projection(envelope["name"], envelope["data"])
     _PublicRows(report)
     return report
 
 
+def _Failure(code: int) -> int:
+    """Emit the standard local CLI status without echoing paths, arguments or captured evidence."""
+
+    diagnostic = {
+        2: "PLATFORM_USAGE Check the bonds command arguments.",
+        8: "PLATFORM_INVALID_DATA Check the public bond snapshot and its format.",
+        9: "PLATFORM_IO_ERROR Check the file or output stream.",
+    }[code]
+    try:
+        print(code, diagnostic, file=sys.stderr)
+    except (OSError, ValueError):
+        pass
+    return code
+
+
+class _Parser(argparse.ArgumentParser):
+    """Keep arbitrary user input out of diagnostics."""
+
+    def error(self, message: str) -> NoReturn:
+        """Report usage consistently for both parser and argument validation failures."""
+
+        raise SystemExit(_Failure(2))
+
+
 def Main(argv: Sequence[str]) -> int:
     """Convert saved bond JSON to the selected report format without credentials or network."""
 
-    parser = argparse.ArgumentParser(description="Render a saved public bond report offline.")
+    parser = _Parser(description="Render a saved public bond report offline.", allow_abbrev=False)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--instrument-id")
     parser.add_argument("--format", default="console", choices=Renderers(SerializeProjection).Formats())
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.format == "xlsx" and args.output is None:
+        return _Failure(2)
+
     try:
-        report = LoadBondReport(args.snapshot.read_text(encoding="utf-8"))
+        if args.output is not None and args.output.exists() and args.output.samefile(args.snapshot):
+            return _Failure(2)
+        text = args.snapshot.read_text(encoding="utf-8")
+    except UnicodeError:
+        return _Failure(8)
+    except (OSError, ValueError):
+        return _Failure(9)
+
+    try:
+        report = LoadBondReport(text)
+    except (ValueError, TypeError, RecursionError, ArithmeticError, KeyError):
+        return _Failure(8)
+
+    try:
         rendered = RenderBondReport(report, args.format, instrument_id=args.instrument_id)
+    except ValueError:
+        return _Failure(2)
+
+    try:
         if args.output is None:
-            if isinstance(rendered, bytes):
-                parser.error("binary output requires --output")
-            print(rendered, end="" if rendered.endswith("\n") else "\n")
+            print(rendered, end="" if rendered.endswith("\n") else "\n", flush=True)
         else:
-            if args.output.exists() and args.output.samefile(args.snapshot):
-                parser.error("output must differ from the input snapshot")
             args.output.write_bytes(rendered if isinstance(rendered, bytes) else rendered.encode("utf-8"))
-    except (OSError, ValueError, TypeError, RecursionError) as error:
-        parser.error(ascii(str(error))[1:-1])
+    except (OSError, ValueError):
+        return _Failure(9)
     return 0

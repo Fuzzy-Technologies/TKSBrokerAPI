@@ -22,6 +22,9 @@ from tksbrokerapi.bond_reports import BondTable, LoadBondReport, RenderBondRepor
 from tksbrokerapi.connectors.bonds import BondCatalogue
 from tksbrokerapi.connectors.tinvest.bond_report import ReadBondReport
 from tksbrokerapi.connectors.tinvest.bonds import DecodeBonds
+from tksbrokerapi.presentation.renderers import Renderers
+from tksbrokerapi.presentation.serialization import SerializeProjection
+from tksbrokerapi.projections import Projection
 
 _SETTLEMENT = date(2026, 12, 15)
 _SHORT = "BBG002PD3452"
@@ -782,6 +785,7 @@ def test_OnlySelectedBondDetailsAndSharedAsset():
     a, b = report.data["rows"]
     assert a["errors"]["detail"] == "unavailable_detail" and a["uid"] == "uid-A"
     assert b["name"] == "Detail B" and b["asset"] is not None and b["asset"] == a["asset"]
+    assert LoadBondReport(RenderBondReport(report, "json")) == report
     assert report.data["issues"][0]["index"] == 1
     assert [url.split("/")[-1] for url, _ in recorder.calls] == ["Bonds", "BondBy", "GetAssetBy", "BondBy"]
     assert recorder.calls[0][1] == {"instrumentStatus": "INSTRUMENT_STATUS_ALL"}
@@ -873,3 +877,79 @@ def test_LegacyBondSelectionRestored(bond_api):
     with pytest.raises(ValueError):
         broker.ExtendBondsData(_SHORT)
     assert (broker.figi, broker.ticker, broker.body) == ("ORIGINAL", "CHOSEN", "pending")
+
+
+@pytest.mark.parametrize("injection", [
+    "private", "renamed", "private_marker", "top_level", "row_account", "rating", "cash", "issues", "extensions",
+])
+def test_BondReplayRejectsHiddenAccountTerms(injection, tmp_path, monkeypatch, capsys):
+    """Stop a renamed private projection and nested fields before rendering even an unrelated row."""
+
+    catalogue = DecodeBonds(
+        _CONFIG, BondCatalogue(), {"instruments": [{"uid": "safe"}, _Listing()]}, observed_at=_CAPTURE,
+    )
+    public = ReadBondReport(_CONFIG, catalogue=catalogue)
+    private = ReadBondReport(_CONFIG, catalogue=catalogue, client_scope=_CONFIG.account)
+    first, other = public.data["rows"]
+    data = dict(public.data)
+    secret = "unpublished-test-data"
+    name = "bond_report"
+    extensions = None
+    if injection == "private":
+        name, data = private.name, dict(private.data)
+    elif injection == "renamed":
+        data = {key: value for key, value in private.data.items() if key != "account_id"}
+    elif injection == "top_level":
+        data["unexpected"] = {"client_long": secret}
+    elif injection == "issues":
+        data["issues"] = [{"index": 1, "reason": {"account_id": secret}}]
+    elif injection == "extensions":
+        extensions = {"t-invest": {"account_id": secret}}
+    else:
+        replacement = {
+            "private_marker": {"client_terms_reason": None},
+            "row_account": {"account_id": secret},
+            "rating": {"ratings": [{"agencyName": "Agency", "requiredTests": [secret]}]},
+            "cash": {"nominal": {"client_long": secret}},
+        }[injection]
+        data["rows"] = (first, {**other, **replacement})
+
+    report = Projection(name, data)
+    if not extensions:
+        with pytest.raises(ValueError):
+            BondTable(report)
+        with pytest.raises(ValueError):
+            RenderBondReport(report, "xlsx", instrument_id="safe")
+        with pytest.raises(ValueError):
+            Renderers(SerializeProjection).Render(report, "html")
+
+    encoded = SerializeProjection(name, report.data, extensions=extensions)
+    with pytest.raises(ValueError):
+        LoadBondReport(encoded)
+    path, target = tmp_path / "source.json", tmp_path / "output.json"
+    path.write_text(encoded, encoding="utf-8")
+    target.write_text("unchanged", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "bonds", str(path), "--instrument-id", "safe",
+                                      "--format", "json", "--output", str(target)])
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+    output = capsys.readouterr()
+    assert result.value.code == 8 and output.err.startswith("8 PLATFORM_INVALID_DATA ")
+    assert not output.out and not any(token in output.err for token in (secret, "client-A", "test-for-A"))
+    assert target.read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.mark.parametrize(("arguments", "code", "symbol"), [
+    (["--unknown-option"], 2, "PLATFORM_USAGE"),
+    (["--format", "xlsx"], 2, "PLATFORM_USAGE"),
+    ([], 9, "PLATFORM_IO_ERROR"),
+])
+def test_BondCommandFailures(arguments, code, symbol, tmp_path, monkeypatch, capsys):
+    """Keep usage and missing-file failures distinct while protecting paths and input values."""
+
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "bonds", str(tmp_path / "private-path.json"), *arguments])
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+    output = capsys.readouterr()
+    assert result.value.code == code and output.err.startswith(f"{code} {symbol} ")
+    assert not output.out and "private-path" not in output.err and "--unknown-option" not in output.err
