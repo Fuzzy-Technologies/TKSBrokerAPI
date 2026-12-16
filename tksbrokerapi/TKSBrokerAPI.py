@@ -5622,8 +5622,18 @@ class TinkoffBrokerServer:
 
         environment = Environment.SANDBOX if self.server == TKS_SANDBOX_REST_URL else Environment.LIVE
 
+        # Account labels can span lines. Validate the single-cell display form without changing raw data.
+        report = rawAccounts
+
+        if isinstance(rawAccounts, dict) and isinstance(rawAccounts.get("accounts"), list):
+            report = dict(rawAccounts, accounts=[
+                dict(row, name=" ".join(row["name"].splitlines()))
+                if isinstance(row, dict) and isinstance(row.get("name"), str) else row
+                for row in rawAccounts["accounts"]
+            ])
+
         try:
-            directory = DecodeAccounts(rawAccounts, environment=environment, observed_at=_datetime.now(UTC))
+            directory = DecodeAccounts(report, environment=environment, observed_at=_datetime.now(UTC))
 
         except ValueError:
             raise IncompleteQuery("Unverified GetAccounts response") from None
