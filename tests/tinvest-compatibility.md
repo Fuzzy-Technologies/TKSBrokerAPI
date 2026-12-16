@@ -13,7 +13,7 @@ The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py) ad
 The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds SandboxPayIn and GetSandboxPositions.
 The [close adapter](../tksbrokerapi/connectors/tinvest/sandbox_close.py) adds CloseSandboxAccount.
 The shared reads in [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) reuse the positions route and add eight routes.
-[Order controls](test_sandbox_orders.py) add six routes for a total of 47 package RPCs.
+[Order controls](test_sandbox_orders.py) add seven routes for a total of 48 package RPCs.
 A configured rate entry, an example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -75,6 +75,7 @@ No live or sandbox requests are required for this review.
 | [OperationsService/GetPositions](https://developer.tbank.ru/invest/api/operations-service-get-positions) | Partial | `accountId` → `money`, `blocked`, `securities`, `limitsLoadingInProgress`. Guard reservations and incomplete snapshots [#180]. |
 | [OperationsService/GetWithdrawLimits](https://developer.tbank.ru/invest/api/operations-service-get-withdraw-limits) | Matched | `accountId` → `money`, `blocked`, `blockedGuarantee` by currency. |
 | [OperationsService/GetOperations](https://developer.tbank.ru/invest/api/operations-service-get-operations) | Deprecated | `accountId`, `from`, `to` → `operations[]`. Migrate Deals to [GetOperationsByCursor](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor) with `items`, `hasNext`, `nextCursor` and replay checks [#180]. |
+| [InstrumentsService/GetInstrumentBy](https://developer.tbank.ru/invest/api/instruments-service-get-instrument-by) | Partial | Confirm share FIGI, UID, currency, lot, tick, direction, eligibility and normal trading session before async orders. |
 | [OrdersService/PostOrderAsync](https://developer.tbank.ru/invest/api/orders-service-post-order-async) | Partial | Submit once, then check state by the original UUID. |
 | [OrdersService/CancelOrders](https://developer.tbank.ru/invest/api/orders-service-cancel-orders) | Partial | Send exact IDs once and check each state, including on an uncertain receipt. |
 | [SandboxService/GetSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-orders) | Partial | Preflight the regular order ID set, direction and instruments. |
@@ -208,7 +209,13 @@ or supply an exchange ID with `id_type="exchange"`.
 
 - `PostOrderAsync` takes a request UUID, Buy or Sell, a FIGI or UID, lots and
   an optional Decimal limit in settlement currency per instrument. It does
-  no tick rounding. The [asynchronous acknowledgement](https://developer.tbank.ru/invest/services/orders/async)
+  no tick rounding. This path requires a verified share, an exact positive
+  price increment, non-margin lot capacity and normal trading permission for
+  the selected order type. Each submission rechecks instrument terms, market
+  status and current account limits. Bonds, derivatives, instruments requiring
+  qualification or tests, and unverified terms are unsupported under
+  [#177](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177).
+  The [asynchronous acknowledgement](https://developer.tbank.ru/invest/services/orders/async)
   is separate from the observed order state. Only the latter establishes fills.
 - `CancelOrders` takes a fresh cancellation UUID, Buy or Sell, and an exact
   tuple of one to ten regular order IDs in one namespace. Optional instrument
@@ -232,7 +239,8 @@ uses placeholders. The submit and cancel commands change sandbox orders.
 Omitting `--sandbox` selects live mode. Use `state` for read-only recovery.
 The [exit codes](../docs/exit-codes.md) distinguish a verified rejection (63),
 an unresolved write (64), denied access (65) and partial cancellation after a
-late fill (70). Check every state before placing another order.
+late fill (70). A reporting or cleanup failure after an observed successful write
+returns 9 with a recovery notice. Check every state before placing another order.
 
 ```text
 tksbrokerapi orders --sandbox --account-id ID submit UUID Buy FIGI 1 --limit PRICE

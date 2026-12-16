@@ -656,10 +656,11 @@ class TInvest:
     def PostOrderAsync(
         self, *, request_id: str, instrument_id: str, direction: str, lots: int, limit_price: Decimal | None = None,
     ) -> OrderResult:
-        """Submit once by FIGI or UID with an explicit accountId and a fresh UUID.
+        """Submit one verified share order by FIGI or UID with an explicit accountId and fresh UUID.
 
         Specify Buy or Sell, positive lots and optionally a settlement-currency
-        price per instrument. Omit the price for a market order. Only the
+        price per instrument. Require a verified exact tick, non-margin capacity and
+        current trading permission. Omit the price for a market order. Only the
         subsequent state can establish execution. On uncertainty, read again
         with ReconcileOrder and the original request key. Never resubmit.
         """
