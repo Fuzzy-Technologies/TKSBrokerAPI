@@ -106,6 +106,7 @@ from functools import partial
 from pathlib import Path
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from math import ulp
 from importlib.metadata import version
 from multiprocessing import cpu_count
@@ -254,8 +255,10 @@ def _BondStopMark(instrument: dict, order: dict) -> tuple[float | str, float | N
     ):
         return "N/A", None
 
-    with localcontext(prec=60):
-        return float(mark.amount), float(100 * (mark.amount - target.amount) / target.amount)
+    # Form the ratio exactly before reducing the legacy output fields to floats.
+    change = 100 * (Fraction(mark.amount) / Fraction(target.amount) - 1)
+
+    return float(mark.amount), float(change)
 
 
 def _OptionalQuotation(record: dict, field: str) -> Optional[float]:

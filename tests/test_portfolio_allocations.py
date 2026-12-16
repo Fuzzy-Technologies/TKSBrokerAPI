@@ -260,6 +260,15 @@ def test_PreserveBalances(tmp_path, monkeypatch, missing, blank, reserved):
         if code in missing:
             assert not row["metadataResolved"] and row["availableLots"] == 0, "Display metadata enabled trading"
 
+    # The independent 990 RUB control includes the reserved dollar exactly once.
+    amounts = {"rub": (500, RUB), "usd": (160, USD), "eur": (270, EUR), "cny": (60, CNY)}
+    expected = {code: (cost, 100 * cost / 990, [source]) for code, (cost, source) in amounts.items()}
+    CheckAllocations(view, {"Currencies": expected}, 990)
+    CheckReports(monkeypatch, client, view, {"Currencies": {
+        "rub": (500, 50.51, [RUB]), "usd": (160, 16.16, [USD]),
+        "eur": (270, 27.27, [EUR]), "cny": (60, 6.06, [CNY]),
+    }})
+
 
 @pytest.mark.parametrize("fallback", [False, True])
 def test_PureRuble(tmp_path, monkeypatch, fallback):
