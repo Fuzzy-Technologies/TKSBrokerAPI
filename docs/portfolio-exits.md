@@ -1,0 +1,54 @@
+# Estimate a sale from one portfolio read
+
+[Run the offline example](examples/portfolio_exits.py) from a checkout with the package installed.
+
+```bash
+python docs/examples/portfolio_exits.py
+```
+
+The example replaces the transport before opening the sandbox facade. It needs no credentials or network. The output is `scenario 50 500 495`. Five lots of ten shares use 50 of the 80 observed units. The supplied broker P&L is 500 RUB. At an assumed 110 RUB per share, proceeds after a 3 RUB fee are 5,497 RUB. Subtract the allocated purchase cost of 5,000 RUB and its 2 RUB fee to obtain 495 RUB before tax.
+
+## Contracts
+
+- `ExitPlan(account, selections)` binds the caller's evidence to one provider, environment and account. Use the primary native identifier including its namespace. Supply whole lots, units per lot and the [allocated basis, scenario and optional broker mark](exit-profit.md) for exactly those units. Those evidence records carry only the raw identifier value, so one plan rejects distinct native identifiers from different namespaces when they share that value. Evidence clocks must use Python's built-in fixed-offset timezone and are detached in UTC; callback-based timezone objects are not reproducible evidence. The portfolio read supplies holdings only. It does not derive a basis or a fee schedule.
+- `trader.EstimateExits(plan)` reads once for all selections. A foreign scope fails before dispatch. Identical selections collapse in input order. Conflicting selections for one identifier are invalid. Use another plan on the same snapshot to change assumptions.
+- `plan.Estimate(snapshot)` uses no session. Missing prices, unknown lots, duplicate holdings or incompatible evidence yield row reasons. A hypothetical quote cannot establish liquidity or available units. Inspect the complete calculation in `row.result`, including fee evidence and any limitations.
+- `exits.Project()` returns standalone analytics. To add an optional `exit_estimates` block, call `exits.Project(overview)` with a [valued Overview](overview.md) from the same observation. The account and timestamp must match. Each holding needs a unique primary ID value, the same asset class and quantity, the same source ID when supplied and compatible known denominations. Repeated source IDs or overlapping instrument identities make the position ambiguous. Reservations never establish the quantity available to trade. Existing positions, totals and default serialization stay unchanged.
+
+A scenario timestamp is an explicit assumption, with no promise of price freshness. It may precede the portfolio read or lie in the future. An observed broker mark must use the basis currency and fall between acquisition and the earlier of the scenario and snapshot times. A rejected mark is never displayed.
+
+## Optional limit preview
+
+Use `trader.PreviewOrderCost(request)` for a single buy or sell limit, or
+`trader.EstimateExits(plan, preview_fees=True)` to read a sell preview for
+each eligible holding that still lacks a fee. The default makes no preview
+calls. Supplied fees, including zero and applicable schedules, take precedence.
+The connector asks for a price without placing or changing an order.
+
+A current preview must fall between the snapshot and the assumed sale on
+the same UTC date. Use explicit fee scenarios for later dates. The estimated
+charge applies once at this size and price. Inspect `row.preview` for the
+original evidence or a failure reason. Missing or contradictory responses
+leave the fee unknown. As a conservative reconciliation rule, the adapter
+withholds a net sale estimate if independently priced proceeds differ from the
+reported total. It never infers the fee by subtraction. An unscaled bond
+accrual is diagnostic. Supply the
+order-wide accrual separately. Project the retained result again offline
+with `exits.Project()`. A fresh `plan.Estimate(snapshot)` uses only the
+original plan and snapshot, without copying a prior preview into a new scenario.
+
+## Пример на русском
+
+В установленной рабочей копии запусти тот же [пример с тестовым транспортом](examples/portfolio_exits.py).
+
+```bash
+python docs/examples/portfolio_exits.py
+```
+
+В портфеле 80 акций. Для расчёта выбраны 5 лотов по 10 акций с условной ценой 110 ₽ за штуку. Строка `scenario 50 500 495` показывает объём в штуках, переданный результат брокера 500 ₽ и отдельную оценку до налогов 495 ₽. В ней учтены обе комиссии, 2 ₽ за покупку и 3 ₽ за продажу.
+
+Метод `trader.EstimateExits(plan)` читает портфель один раз. Чтобы проверить другую цену, передай новый план в `new_plan.Estimate(exits.snapshot)`. Сеть для повторного расчёта не нужна. Поле `row.reasons` объясняет, почему результат или отдельный показатель недоступен. Цена сценария не гарантирует исполнение.
+
+Для предварительной оценки комиссии вызывай `trader.EstimateExits(plan, preview_fees=True)`. Если комиссия уже задана, включая явный ноль, дополнительный запрос не нужен. Для покупки или продажи по лимитной цене отдельно доступен `trader.PreviewOrderCost(request)`. Оба метода оставляют заявки без изменений.
+
+Предварительная комиссия действует для указанных цены и количества в день оценки по UTC. Для будущих дат задай тариф явно. Поле `row.preview` содержит ответ или причину отказа. НКД в ответе брокера сохраняется в исходном виде. В сценарии укажи НКД на весь объём один раз. Для повторного вывода без сети используй `exits.Project()`.

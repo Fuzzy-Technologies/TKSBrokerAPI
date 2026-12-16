@@ -26,6 +26,7 @@ from tksbrokerapi import TKSBrokerAPI as broker
 EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "examples"
 GRID = "OrdersGridSetter/TKSOrdersGridSetter.py"
 DETECTOR = "AnomalyVolumesDetector/TKSAVDetector.py"
+PORTFOLIO_EXITS = "portfolio_exits.py"
 NOTEBOOKS = ("HampelFilteringExample.ipynb", "HampelFilteringExample_EN.ipynb")
 
 
@@ -103,7 +104,16 @@ def test_ExampleInventory():
 
     shipped = {path.relative_to(EXAMPLES).as_posix() for path in EXAMPLES.rglob("*")
                if path.suffix in (".py", ".ipynb") and ".ipynb_checkpoints" not in path.parts}
-    assert shipped == {GRID, DETECTOR, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py", *NOTEBOOKS}
+    expected = {GRID, DETECTOR, PORTFOLIO_EXITS, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py", *NOTEBOOKS}
+    assert shipped == expected, "The shipped examples and offline checks differ"
+
+
+def test_PortfolioExitsExample(capsys: pytest.CaptureFixture[str]) -> None:
+    """Run the shipped scenario and distinguish observed P&L from the hypothetical exit."""
+
+    runpy.run_path(str(EXAMPLES / PORTFOLIO_EXITS), run_name="__main__")
+    assert capsys.readouterr().out.strip() == "scenario 50 500 495", "Expected 50 units and separate P&L values"
+    requests.Session.send.assert_not_called()
 
 
 @pytest.mark.parametrize("script", ["scenario1.py", "scenario1a.py", GRID, DETECTOR])

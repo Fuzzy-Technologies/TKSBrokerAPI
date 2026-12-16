@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timezone
 from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import Self, cast
@@ -19,15 +19,24 @@ from tksbrokerapi.client import BrokerClient
 from tksbrokerapi.configuration import _TInvestHeaders
 from tksbrokerapi.connectors.contract import (
     READ_PORTFOLIO,
+    AccountRef,
+    Capability,
     ConnectorSession,
     Environment,
     Operation,
     PortfolioSnapshot,
     SessionConfig,
+    UnsupportedOperation,
 )
 from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE, DecodeAccounts
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
+from tksbrokerapi.cost_evidence import (
+    PREVIEW_ORDER_COST,
+    OrderPricePreview,
+    PreviewRequest,
+)
 from tksbrokerapi.http_transport import HTTPTransport
+from tksbrokerapi.portfolio_exit import ExitPlan, PortfolioExits, PreviewIssue
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import (
     ParseRateLimitHeaders,
@@ -36,11 +45,21 @@ from tksbrokerapi.transport_errors import (
     TransportErrorKind,
 )
 
+_VERIFY_ACCOUNT = Operation[AccountRef, AccountRef]("verify_account", Capability.ACCOUNTS)
+
 
 def _DecodePortfolio(response: Response) -> Mapping[str, object]:
     """Decode the original response bytes and expose only safe failure metadata."""
 
-    operation = "get_accounts" if (response.url or "").endswith(ACCOUNTS_ROUTE) else READ_PORTFOLIO.name
+    url = response.url or ""
+    is_preview = url.endswith(("GetOrderPrice", "GetSandboxOrderPrice"))
+    operation = (
+        "get_accounts"
+        if url.endswith(ACCOUNTS_ROUTE)
+        else PREVIEW_ORDER_COST.name
+        if is_preview
+        else READ_PORTFOLIO.name
+    )
 
     if 200 <= response.status_code < 300 and (response.status_code != 200 or "Content-Range" in response.headers):
         raise TransportError(TransportErrorKind.INVALID_PAYLOAD, status_code=response.status_code, operation=operation)
@@ -128,11 +147,23 @@ class _PortfolioAccess:
             directory, provider="t-invest", environment=self._environment, account_id=self._account_id,
         )
 
-    def Invoke(self, operation: Operation[None, PortfolioSnapshot], request: None) -> PortfolioSnapshot:
-        """Verify explicit and inferred accounts before the first portfolio request."""
+    def Invoke[Request, Result](self, operation: Operation[Request, Result], request: Request) -> Result:
+        """Verify explicit and inferred accounts before the first supported request."""
 
-        if operation is not READ_PORTFOLIO or request is not None:
-            raise ValueError("Expected a portfolio read")
+        if operation is READ_PORTFOLIO:
+            if request is not None:
+                raise ValueError("Expected an empty portfolio request")
+
+        elif operation is PREVIEW_ORDER_COST:
+            if type(request) is not PreviewRequest:
+                raise TypeError("Expected an order preview request")
+
+        elif operation is _VERIFY_ACCOUNT:
+            if type(request) is not AccountRef:
+                raise TypeError("Expected an account reference")
+
+        else:
+            raise ValueError("Expected account verification, a portfolio read or order preview")
 
         if self._transport is None:
             self._transport = _PortfolioTransport(self._endpoint, self._headers)
@@ -143,12 +174,39 @@ class _PortfolioAccess:
         if self.selection.account is None:
             raise AccountSelectionError(self.selection)
 
+        if operation is _VERIFY_ACCOUNT:
+            if request != self.selection.account:
+                raise ValueError("selected account does not match the exit plan")
+
+            return cast("Result", self.selection.account)
+
         if self._session is None:
             config = SessionConfig(self.selection.account, self._endpoint)
             transport = self._transport
-            self._session = OpenTInvestPortfolio(config, lambda _: transport)
+            self._session = OpenTInvestPortfolio(config, lambda _: transport, enable_preview=True)
 
         return self._session.Invoke(operation, request)
+
+    def Accepts(self, account: AccountRef) -> bool:
+        """Reject a foreign provider, environment or explicit account without I/O."""
+
+        if type(account) is not AccountRef:
+            return False
+
+        try:
+            AccountRef.__post_init__(account)
+
+        except (TypeError, ValueError):
+            return False
+
+        return (
+            type(account.provider) is str
+            and account.provider == "t-invest"
+            and type(account.environment) is Environment
+            and account.environment is self._environment
+            and type(account.account_id) is str
+            and (self._account_id is None or account.account_id == self._account_id)
+        )
 
     def Close(self) -> None:
         """Release either the bound session or the still-unbound discovery transport."""
@@ -231,3 +289,108 @@ class TInvest:
         """
 
         return cast(PortfolioSnapshot, self._client.Invoke(READ_PORTFOLIO, None))
+
+    def PreviewOrderCost(self, request: PreviewRequest) -> OrderPricePreview:
+        """Read a provisional limit-order cost for either side. Never place an order."""
+
+        if type(request) is not PreviewRequest:
+            raise TypeError("expected an order preview request")
+
+        PreviewRequest.__post_init__(request)
+        value = self._client.Invoke(PREVIEW_ORDER_COST, request)
+
+        if type(value) is not OrderPricePreview:
+            raise TypeError("connector did not return an order preview")
+
+        OrderPricePreview.__post_init__(value)
+
+        if type(value.scope.observed_at) is not datetime or type(value.scope.observed_at.tzinfo) is not timezone:
+            raise ValueError("preview requires a fixed UTC observation time")
+
+        selection = self._access.selection
+
+        if selection is None or selection.account is None:
+            raise ValueError("preview requires a selected account")
+
+        if value.scope.account != selection.account or value.request != request:
+            raise ValueError("connector returned a foreign preview")
+
+        return value
+
+    def EstimateExits(self, plan: ExitPlan, *, preview_fees: bool = False) -> PortfolioExits:
+        """Read one portfolio for explicit exit scenarios inside the open context.
+
+        Reject a foreign scope before dispatch. Reuse the returned snapshot
+        with plan.Estimate(snapshot) for further offline calculations.
+        Opt in to one limit preview per eligible missing fee. A preview
+        applies only to its original price and quantity on the UTC valuation
+        date. Future dates require explicit fee assumptions. It does not imply
+        free lots, settlement or buying power. Use the retained result to
+        project again without I/O.
+        """
+
+        if type(plan) is not ExitPlan:
+            raise ValueError("session scope does not match the exit plan")
+
+        ExitPlan._CheckRetained(plan)
+
+        if not self._access.Accepts(plan.account):
+            raise ValueError("session scope does not match the exit plan")
+
+        if type(preview_fees) is not bool:
+            raise TypeError("preview_fees must be a boolean")
+
+        selection = self._access.selection
+
+        if selection is None:
+            self._client.Invoke(_VERIFY_ACCOUNT, plan.account)
+
+        elif selection.account != plan.account:
+            raise ValueError("selected account does not match the exit plan")
+
+        snapshot = self.ReadPortfolio()
+
+        if plan.account != snapshot.account:
+            raise ValueError("selected account does not match the exit plan")
+
+        exits = plan.Estimate(snapshot)
+
+        if not preview_fees:
+            return exits
+
+        rows = []
+
+        for row in exits.rows:
+            request = row.MissingFeeRequest()
+
+            if request is None or row.result is None:
+                rows.append(row)
+                continue
+
+            outcome: OrderPricePreview | PreviewIssue
+
+            if row.selection.instrument.namespace not in ("instrument_uid", "figi"):
+                outcome = PreviewIssue.UNSUPPORTED
+
+            elif (
+                row.result.sale.at < exits.snapshot.observed_at
+                or row.result.sale.at.date() != exits.snapshot.observed_at.date()
+            ):
+                outcome = PreviewIssue.STALE
+
+            else:
+                try:
+                    outcome = self.PreviewOrderCost(request)
+
+                except UnsupportedOperation:
+                    outcome = PreviewIssue.UNSUPPORTED
+
+                except RuntimeError:
+                    outcome = PreviewIssue.UNAVAILABLE
+
+                except (TypeError, ValueError, ArithmeticError):
+                    outcome = PreviewIssue.INVALID
+
+            rows.append(row.WithPreview(exits.snapshot, outcome))
+
+        return PortfolioExits(exits.snapshot, tuple(rows))

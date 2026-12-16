@@ -8,6 +8,10 @@ The optional [bond adapter](../tksbrokerapi/connectors/tinvest/bonds.py) adds tw
 on 2026-12-15 and reuses Bonds for a total of 27. A configured rate entry, an example
 or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
+The optional [limit preview](../tksbrokerapi/connectors/tinvest/preview.py)
+adds two read-only RPCs on 2026-12-16, one for each environment. These
+are separate from order submission, account discovery and available lots.
+
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
 (1.55 at review) for current behavior. The [public proto snapshot](https://github.com/RussianInvestments/investAPI/tree/3eaf23a25f598fe483c913184acdbd9132bc68d2/src/docs/contracts)
 is **1.43**. It confirms the service and message names but predates changes including
@@ -66,6 +70,7 @@ No live or sandbox requests are required for this review.
 | [OperationsService/GetWithdrawLimits](https://developer.tbank.ru/invest/api/operations-service-get-withdraw-limits) | Matched | `accountId` → `money`, `blocked`, `blockedGuarantee` by currency. |
 | [OperationsService/GetOperations](https://developer.tbank.ru/invest/api/operations-service-get-operations) | Deprecated | `accountId`, `from`, `to` → `operations[]`. Migrate Deals to [GetOperationsByCursor](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor) with `items`, `hasNext`, `nextCursor` and replay checks [#180]. |
 | [OrdersService/PostOrder](https://developer.tbank.ru/invest/api/orders-service-post-order) | Blocked | `instrumentId`, `accountId`, lot `quantity`, BUY/SELL `direction`, MARKET/LIMIT `orderType`, UUID `orderId`, limit `price` → exchange `orderId`, `executionReportStatus`, `lotsExecuted`. Guard price units and precision [#179], ambiguous fills [#174]. |
+| [OrdersService/GetOrderPrice](https://developer.tbank.ru/invest/api/orders-service-get-order-price) | Adapter | #374 reads a limit preview with account, instrument, side, quantity in lots and exact price. Require matching lots and use the provisional aggregate commission once. |
 | [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
 | [StopOrdersService/PostStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order) | Blocked | `instrumentId`, `accountId`, UUID `orderId`, lots, direction, `price`, `stopPrice`, `stopOrderType`, `expirationType` and dated `expireDate` → `stopOrderId`. Legacy supports TP/SL/stop-limit. Bond inputs need points [#179]. |
@@ -76,6 +81,7 @@ No live or sandbox requests are required for this review.
 | [UsersService/GetMarginAttributes](https://developer.tbank.ru/invest/api/users-service-get-margin-attributes) | Matched | `accountId` → `liquidPortfolio`, `startingMargin`, `minimalMargin`, `fundsSufficiencyLevel`. Account eligibility applies. |
 | [UsersService/GetUserTariff](https://developer.tbank.ru/invest/api/users-service-get-user-tariff) | Partial | `{}` → `unaryLimits`, `streamLimits`. Displaying limits alone does not enforce them [#176]. |
 | [OrdersService/GetOrderState](https://developer.tbank.ru/invest/api/orders-service-get-order-state) | Recovery | `accountId` and exchange `orderId` → `OrderState` including `stages`. To query by original key, send `orderIdType=ORDER_ID_TYPE_REQUEST` [#174]. |
+| [SandboxService/GetSandboxOrderPrice](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-order-price) | Adapter | #374 reads a limit preview with account, instrument, side, quantity in lots and exact price. Require matching lots and use the provisional aggregate commission once. |
 | [SandboxService/GetSandboxPortfolio](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-portfolio) | Adapter | [#169] sends `accountId` and reads `positions[]` through the sandbox-specific method. Legacy sandbox mode uses OperationsService/GetPortfolio on the sandbox host. |
 | [MarketDataService/GetTradingStatuses](https://developer.tbank.ru/invest/api/market-data-service-get-trading-statuses) | Smoke | Repeated `instrumentId` → `tradingStatuses[]` for sandbox instrument selection. |
 | [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Smoke | `name` → temporary `accountId`. |
@@ -171,10 +177,22 @@ scripts, so only that inventory check skips there. The runtime and wire tests st
 
 For a local snapshot, run
 `python tests/check_tinvest_proto.py /path/to/investAPI/src/docs/contracts`.
-This optional name check requires only the standard library. It does not validate field
-semantics or use the network. Update the reviewed revision, release, limits, statuses,
-linked issues and wire fixtures
-when changing the connector. Confirm deprecations, enums and field semantics against the
+The name check requires only the standard library. For changes to order adapters,
+also run the following check on the supplied provider contracts and Google API
+import roots. Use the same positive request and response fixtures in the HTTP tests.
+Keep legacy formats and deliberately invalid messages in separate negative controls.
+
+```bash
+python tests/check_tinvest_proto.py /path/to/contracts --protoc protoc -I /path/to/googleapis
+```
+
+The compiler checks message structure, nested fields, oneof branches, scalar
+types and enum names. It cannot verify that an acknowledgement corresponds to
+the request. Check that relationship independently, including account scope,
+lot counts, identifiers, price units and missing versus explicit zero fees.
+Use redacted provider captures where available and identify synthetic cases.
+Update the reviewed revision, release, limits, statuses, linked issues and wire
+fixtures when changing the connector. Confirm deprecations, enums and field semantics against the
 current REST pages even if an older proto still declares the RPC.
 
 [#169]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169
