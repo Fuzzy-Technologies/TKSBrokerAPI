@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,9 @@ import yaml
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 SHA = "a" * 40
+LINUX_RUNNER = pytest.mark.skipif(
+    sys.platform != "linux", reason="The Ubuntu release scripts require Bash, jq and POSIX symlinks",
+)
 MASTER = "refs/heads/master"
 DEVELOP = "refs/heads/develop"
 WRITE = re.compile(r"twine upload|docker (?:image )?push|development_image\.sh publish")
@@ -215,6 +219,35 @@ def test_SandboxCredentialSource(job: dict) -> None:
     assert "TKS_API_TOKEN" not in str(job)
 
 
+def _PreflightSteps() -> tuple[dict, dict]:
+    """Locate both guards in the actual release workflow."""
+
+    steps = JOBS["pre_build"]["steps"]
+    development, = [step for step in steps if step.get("run") == "bash .github/scripts/development_gate.sh"]
+    stable, = [step for step in steps if "REQUESTED" in step.get("env", {})]
+
+    return development, stable
+
+
+def test_StableWorkflowBindings() -> None:
+    """Check permissions, inputs and step ordering on every platform."""
+
+    steps = JOBS["pre_build"]["steps"]
+    development, stable = _PreflightSteps()
+    assert "if" not in stable and steps.index(development) < steps.index(stable)
+    assert all("continue-on-error" not in step for step in (stable, development))
+    assert stable["env"]["RELEASE_SHA"] == "${{ inputs.release_sha }}"
+
+    publish = JOBS["publish"]
+    step = publish["steps"][0]
+    assert publish["permissions"] == {"actions": "read", "contents": "read"}
+    assert publish["defaults"]["run"]["shell"] == "bash"
+    assert "if" not in step and "continue-on-error" not in step
+    assert step["env"]["PACKAGE_ARTIFACT"] == "${{ needs.building.outputs.package }}"
+    assert step["env"]["IMAGE_ARTIFACT"] == "${{ needs.building.outputs.image }}"
+
+
+@LINUX_RUNNER
 @pytest.mark.parametrize(("field", "value", "expected"), [
     ("github.ref", MASTER, True), ("github.ref", DEVELOP, False), ("github.ref", "refs/tags/master", False),
     ("github.ref_protected", False, False), ("github.run_attempt", "2", False),
@@ -227,12 +260,7 @@ def test_StablePreflight(tmp_path: Path, field: str, value: str | bool, expected
     """Exercise both pre-build guards, including mixed requests that the publish predicate alone permits."""
 
     values = {**SESSION, "github.ref": MASTER, "inputs.publish_release": True, "inputs.release_sha": SHA, field: value}
-    steps = JOBS["pre_build"]["steps"]
-    development, = [step for step in steps if step.get("run") == "bash .github/scripts/development_gate.sh"]
-    stable, = [step for step in steps if "REQUESTED" in step.get("env", {})]
-    assert "if" not in stable and steps.index(development) < steps.index(stable)
-    assert all("continue-on-error" not in step for step in (stable, development))
-    assert stable["env"]["RELEASE_SHA"] == "${{ inputs.release_sha }}"
+    development, stable = _PreflightSteps()
     env = {
         "PATH": str(tmp_path), "GITHUB_EVENT_NAME": values["github.event_name"],
         "GITHUB_RUN_ATTEMPT": values["github.run_attempt"], "GITHUB_REPOSITORY": values["github.repository"],
@@ -272,11 +300,12 @@ def test_NonReleaseEventsCannotPrepareStableArtifacts(event: str) -> None:
 
     values = {**SESSION, "github.ref": MASTER, "inputs.publish_release": True, "inputs.release_sha": SHA,
               "github.event_name": event}
-    stable, = [step for step in JOBS["pre_build"]["steps"] if "REQUESTED" in step.get("env", {})]
+    _, stable = _PreflightSteps()
     assert not _Enabled(stable["env"]["REQUESTED"], values)
     assert not _Enabled(JOBS["building"]["with"]["release_candidate"], values)
 
 
+@LINUX_RUNNER
 @pytest.mark.parametrize(("case", "expected_reads", "passed"), [
     ("approved", ["approvals", "master"], True),
     ("package-missing", [], False), ("image-invalid", [], False),
@@ -289,13 +318,7 @@ def test_NonReleaseEventsCannotPrepareStableArtifacts(event: str) -> None:
 def test_StableApprovalAndHead(tmp_path: Path, case: str, expected_reads: list[str], passed: bool) -> None:
     """Run only the first stable step with local jq and synthetic read-only GitHub responses."""
 
-    publish = JOBS["publish"]
-    step = publish["steps"][0]
-    assert publish["permissions"] == {"actions": "read", "contents": "read"}
-    assert publish["defaults"]["run"]["shell"] == "bash"
-    assert "if" not in step and "continue-on-error" not in step
-    assert step["env"]["PACKAGE_ARTIFACT"] == "${{ needs.building.outputs.package }}"
-    assert step["env"]["IMAGE_ARTIFACT"] == "${{ needs.building.outputs.image }}"
+    step = JOBS["publish"]["steps"][0]
     approved = {"state": "approved", "user": {"type": "User"}, "environments": [{"name": "production-release"}]}
     bot = {**approved, "user": {"type": "Bot"}}
     other = {**approved, "environments": [{"name": "development-release"}]}
