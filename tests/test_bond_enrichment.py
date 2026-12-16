@@ -793,6 +793,28 @@ def test_OnlySelectedBondDetailsAndSharedAsset():
     assert recorder.closed == 1
 
 
+def test_ConflictingCatalogueAliasesKeepIndependentListings():
+    """Skip ambiguous listings before detail reads and keep the original issue indexes."""
+
+    first = _Listing()
+    conflict = {**first, "uid": "uid-B"}
+    valid = {**first, "uid": "uid-C", "figi": "figi-C"}
+    recorder = Recorder({"instruments": [first, {}, conflict, first, valid]}, {"instrument": valid})
+
+    report = ReadBondReport(_CONFIG, lambda _: recorder, groups=("detail",))
+
+    row, = report.data["rows"]
+    assert row["instrument_id"] == "uid-C", "An ambiguous alias hid an independent listing"
+    assert [(issue["index"], issue["reason"]) for issue in report.data["issues"]] == [
+        (0, "conflicting_listing_aliases"), (1, "invalid_listing"),
+        (2, "conflicting_listing_aliases"), (3, "conflicting_listing_aliases"),
+    ], "Rejected listings lost their original source indexes"
+    assert len(recorder.calls) == 2 and recorder.calls[1][1]["id"] == "uid-C", (
+        "An ambiguous listing reached a detail read"
+    )
+    assert LoadBondReport(RenderBondReport(report, "json")) == report, "Listing issues did not survive replay"
+
+
 def test_ExactBondBookAndUnavailableQuotes():
     """No clean cash is inferred for an empty side, a missing quote or a foreign nominal."""
 

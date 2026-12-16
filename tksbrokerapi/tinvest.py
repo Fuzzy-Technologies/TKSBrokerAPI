@@ -338,15 +338,13 @@ class _PortfolioAccess:
     def _Bound(self) -> tuple[SessionConfig, _PortfolioTransport]:
         """Select one account and return its immutable scope and shared transport."""
 
-        transport = self._Transport()
-
         if self.selection is None:
-            self.selection = self._Discover(transport)
+            self.selection = self._Discover(self._Transport())
 
         if self.selection.account is None:
             raise AccountSelectionError(self.selection)
 
-        return SessionConfig(self.selection.account, self._endpoint), transport
+        return SessionConfig(self.selection.account, self._endpoint), self._Transport()
 
     def Invoke(self, operation: Operation[Any, Any], request: object) -> object:
         """Serialize account management and reads without switching portfolio bindings."""
