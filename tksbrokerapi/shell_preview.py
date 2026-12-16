@@ -6,7 +6,7 @@ projection is for display. A preview never calls a connector or grants access.
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal, Inexact, localcontext
+from decimal import Inexact, localcontext
 
 from tksbrokerapi.connectors.contract import AccountRef
 from tksbrokerapi.domain.money import CleanBondValue, Money, OrderCharges, Quotation
