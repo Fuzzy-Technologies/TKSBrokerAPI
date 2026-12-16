@@ -9,7 +9,12 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from tksbrokerapi.buying_power import BuyingPowerGate, Positions, RateLimited
+from tksbrokerapi.buying_power import (
+    BuyingPowerGate,
+    OrderFunding,
+    Positions,
+    RateLimited,
+)
 from tksbrokerapi.execution import (
     ExecutionBatch,
     FeeObservation,
@@ -907,6 +912,40 @@ def test_StatusRechecksTheRevisionAfterReadingTheClock():
         assert ExecutionBatch(Mock(), Now, gate=gate).Paused, "A fill was lost during the expiry check"
 
     assert gate.Generation == 2 and not gate.Current, "The new revision reused prior observation coverage"
+
+
+def test_ReaderOwnedPositionsCannotChangeFundingAfterReconciliation():
+    """Detach external evidence before a later caller mutation can authorize a purchase."""
+
+    row = Positions(
+        "sandbox/account", 0, Decimal(0), Decimal(0), reconciled=True, revision=0,
+        currency="RUB", valid_until=LATER, verified_ids=frozenset(),
+    )
+    gate = BuyingPowerGate(
+        "sandbox/account", lambda account, generation, remaining: row,
+        require_funding=True, attempts=1,
+    )
+    calls = 0
+
+    def Now() -> datetime:
+        """Change the reader-owned instance after refresh but before commit."""
+
+        nonlocal calls
+        calls += 1
+
+        if calls == 2:
+            object.__setattr__(row, "available", Decimal(100))
+
+        return NOW
+
+    send = Mock(return_value=Receipt("entry", "A", False))
+    funding = OrderFunding(ORDER, "sandbox/account", 0, "RUB", Decimal(1), LATER)
+
+    with pytest.raises(RuntimeError, match="funding"):
+        ExecutionBatch(send, Now, gate=gate).Execute(ORDER, TERMS, funding=funding)
+
+    assert row.available == 100, "The mutation probe did not run"
+    send.assert_not_called()
 
 
 def test_FailedReaderDoesNotConsumeAnUnsentOrder():

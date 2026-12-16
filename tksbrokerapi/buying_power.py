@@ -11,7 +11,7 @@ No portfolio rebuilding, polling thread or live adapter is installed here.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from math import isfinite
@@ -343,6 +343,16 @@ class BuyingPowerGate:
 
             except (OSError, RuntimeError, ValueError):
                 return False
+
+            # Do not retain an object owned by the injected reader.  A frozen
+            # dataclass protects ordinary callers, but object.__setattr__ can
+            # still alter that same instance after it passed reconciliation.
+            # Store a detached value so later changes cannot raise available
+            # cash or collateral between the read and final dispatch check.
+            if type(row) is not Positions:
+                return False
+
+            row = replace(row)
 
             if self._clock() >= deadline:
                 return False
