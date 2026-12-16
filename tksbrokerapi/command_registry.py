@@ -30,6 +30,7 @@ class ParameterType(StrEnum):
 
     POSITIVE_INTEGER = "positive_integer"
     SYMBOL = "symbol"
+    ORDER_REFERENCE = "order_reference"
 
 
 class OutcomeStatus(StrEnum):
@@ -42,6 +43,7 @@ class OutcomeStatus(StrEnum):
 
 
 _SYMBOL: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9@._-]{0,31}")
+_ORDER_REFERENCE: Final = re.compile(r"o-[0-9a-f]{12}")
 _NAME: Final = re.compile(r"[a-z][a-z0-9._-]*")
 _ALIAS: Final = re.compile(r"(?:[a-z][a-z0-9._-]*|-[a-z]|--[a-z][a-z0-9-]*)")
 
@@ -119,6 +121,12 @@ class ParameterSpec:
 
             return value
 
+        if self.kind is ParameterType.ORDER_REFERENCE:
+            if _ORDER_REFERENCE.fullmatch(value) is None:
+                raise InvalidCommand("expected a reference from the current orders view")
+
+            return value
+
         raise InvalidCommand(f"unsupported parameter kind: {self.kind}")
 
     def Validate(self, value: object) -> None:
@@ -131,6 +139,11 @@ class ParameterSpec:
 
         if self.kind is ParameterType.SYMBOL and (type(value) is not str or _SYMBOL.fullmatch(value) is None):
             raise ValueError(f"{self.name} requires one instrument symbol")
+
+        if self.kind is ParameterType.ORDER_REFERENCE and (
+            type(value) is not str or _ORDER_REFERENCE.fullmatch(value) is None
+        ):
+            raise ValueError("invalid order reference")
 
 
 @dataclass(frozen=True, slots=True)

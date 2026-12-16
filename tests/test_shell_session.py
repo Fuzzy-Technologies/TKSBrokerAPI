@@ -114,7 +114,13 @@ class _Backend:
         if interrupt is not None:
             interrupt()
 
-        return Projection(command, {"received": arguments})
+        if command == "orders":
+            return Projection(command, {"rows": ({"order_id": "private-key", "lots": 2},)})
+
+        if command == "stops":
+            return Projection(command, {"rows": ()})
+
+        return Projection(command, arguments if command == "order-state" else {"received": arguments})
 
     def Close(self) -> None:
         """Count close attempts, including duplicates."""
@@ -152,6 +158,41 @@ class _Factory:
         return client
 
 
+def test_InspectOrdersAcrossShellInputs() -> None:
+    """Canonical commands, shortcuts and recalled aliases share read-only admission."""
+
+    factory = _Factory(_FIRST)
+    shell = ShellSession(factory.Open, provider="fixture", environment=_ENV)
+    assert shell.Execute("orders").status is OutcomeStatus.UNAVAILABLE
+    backend = factory.backends[0]
+    assert not backend.calls and not backend.discovery
+    backend.commands |= {"orders", "stops", "order-state", "cancel"}
+    orders = shell.Execute("open-orders")
+    assert orders.result is not None and "private-key" not in repr(orders)
+    rows = orders.result.data["rows"]
+    assert isinstance(rows, tuple) and len(rows) == 1
+    ref = rows[0]["order_ref"]
+    assert shell.Execute("state " + ref).result == Projection("order-state", {"order_ref": ref})
+    assert backend.calls[-1] == ("order-state", {"order_id": "private-key"}, _Account(_FIRST))
+    assert shell.Execute("stop-orders").result == Projection("stops", {"rows": ()})
+
+    # Even full token access and backend write support cannot authorize writes.
+    for line in ("cancel " + ref, "buy", "sell", "--cancel", "state private-key", "orders --sell"):
+        assert shell.Execute(line).status is OutcomeStatus.INVALID
+
+    assert len(backend.calls) == 3 and not backend.writes
+
+    # A refresh retires all prior references. Reusing the account does too.
+    assert shell.Execute("orders").status is OutcomeStatus.OK
+    assert shell.Execute("order-state " + ref).status is OutcomeStatus.UNAVAILABLE
+    backend.before_return = lambda: shell.Switch(provider="other", environment=_ENV, account_id=_FIRST)
+    assert shell.Execute("orders").status is OutcomeStatus.UNAVAILABLE
+    assert backend.closed and not backend.writes
+    assert shell.Execute("state " + ref).status is OutcomeStatus.UNAVAILABLE
+    assert not factory.backends[-1].calls
+    shell.Close()
+
+
 def _Lines(*lines: str | BaseException) -> Callable[[str], str]:
     """Supply individual confirmed submissions, including interrupt and EOF events."""
 
@@ -187,7 +228,7 @@ def test_OneLazyReadOnlyTranscript() -> None:
 
         return outcome.result.name
 
-    assert not factory.backends and len(host.Commands()) == 6 and "account unresolved" in host.Prompt()
+    assert not factory.backends and len(host.Commands()) == 9 and "account unresolved" in host.Prompt()
     host.Run(
         _Lines("help", "overview", "search GAZP", "info GAZP", "depth GAZP", "deals 30", "calendar", "-o", "exit"),
         output.append, Render,
