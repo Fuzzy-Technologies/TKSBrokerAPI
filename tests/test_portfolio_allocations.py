@@ -948,7 +948,7 @@ def _BondStopClient(tmp_path, monkeypatch):
     return client
 
 
-def test_BondStopCashAcrossReports(tmp_path, monkeypatch):
+def test_BondStopCashAcrossReports(tmp_path, monkeypatch, capsys):
     """Use asks to buy, bids to sell and current nominal once per bond without interest or lots."""
 
     client = _BondStopClient(tmp_path, monkeypatch)
@@ -963,15 +963,15 @@ def test_BondStopCashAcrossReports(tmp_path, monkeypatch):
 
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview-orders", "--html", "--output", "stop.md"])
-    output = Mock()
-    monkeypatch.setattr(broker.uLogger, "info", output)
+    # The account report goes to the command console independently of diagnostic logging.
+    monkeypatch.setattr(broker.uLog.streamHandler, "stream", sys.stdout)
 
     with pytest.raises(SystemExit) as result:
         broker.Main()
 
     assert result.value.code == 0, "Orders CLI failed"
     for report in (
-        "\n".join(str(call.args[0]) for call in output.call_args_list),
+        capsys.readouterr().out,
         Path("stop.md").read_text(encoding="utf-8"),
         " ".join(ElementTree.parse("stop.html").getroot().itertext()),
     ):
