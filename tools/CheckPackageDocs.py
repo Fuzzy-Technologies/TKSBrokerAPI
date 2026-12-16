@@ -1,6 +1,7 @@
 """Check an installed 2.0 package's documentation against its pinned Git revision offline."""
 
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -11,11 +12,15 @@ from email.message import Message
 from email.parser import BytesParser
 from importlib.metadata import PackageNotFoundError, metadata
 from pathlib import Path
+from unicodedata import category
+from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "Fuzzy-Technologies/TKSBrokerAPI"
 BLOB = f"https://github.com/{REPOSITORY}/blob"
 LOGO = "docs/media/TKSBrokerAPI-Logo-neon.png"
+ARCHITECTURE = "docs/media/TKSBrokerAPI-architecture.svg"
 
 
 def ReadPinned(revision: str, path: str) -> bytes:
@@ -32,15 +37,39 @@ def ReadPinned(revision: str, path: str) -> bytes:
     return result.stdout
 
 
-def ParseMarkdownNavigation(text: str) -> tuple[set[str], set[tuple[str, str]]]:
-    """Collect Markdown links and images separately, ignoring examples and HTML comments."""
+def _AddHeading(title: str, headings: set[str]) -> None:
+    """Keep the guides' GitHub-style punctuation, spacing and repeated-heading conventions."""
+
+    stem = "".join(
+        char for char in title.lower() if char in " -_" or category(char)[0] in "LMN"
+    ).replace(" ", "-")
+    anchor = stem
+    suffix = 0
+
+    while anchor in headings:
+        suffix += 1
+        anchor = f"{stem}-{suffix}"
+
+    headings.add(anchor)
+
+
+def ParseMarkdownNavigation(
+    text: str, *, headings: set[str] | None = None,
+) -> tuple[set[str], set[tuple[str, str]]]:
+    """Collect active links and images, optionally indexing headings in the same Markdown pass."""
 
     from markdown_it import MarkdownIt
 
     links = set()
     images = set()
 
-    for block in MarkdownIt().parse(text):
+    blocks = MarkdownIt().parse(text)
+
+    for index, block in enumerate(blocks):
+        if headings is not None and index and blocks[index - 1].type == "heading_open":
+            title = "".join(token.content for token in block.children or () if token.type in {"text", "code_inline"})
+            _AddHeading(title, headings)
+
         for token in block.children or ():
             if token.type == "link_open":
                 links.add(str(token.attrGet("href")))
@@ -49,6 +78,19 @@ def ParseMarkdownNavigation(text: str) -> tuple[set[str], set[tuple[str, str]]]:
                 images.add((token.content, str(token.attrGet("src"))))
 
     return links, images
+
+
+def CheckArchitecture(content: bytes) -> None:
+    """Require the shared diagram to be a well-formed SVG document in the selected source."""
+
+    try:
+        root = ElementTree.fromstring(content)
+
+    except (ElementTree.ParseError, LookupError, ValueError) as error:
+        raise ValueError(f"Invalid SVG document at {ARCHITECTURE}") from error
+
+    if root.tag != "{http://www.w3.org/2000/svg}svg":
+        raise ValueError(f"Expected an SVG document at {ARCHITECTURE}")
 
 
 def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> str:
@@ -67,6 +109,8 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
     if ("TKSBrokerAPI Logo", raw) not in images or not read(revision, LOGO).startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError(f"Missing pinned PNG logo at {revision}")
 
+    CheckArchitecture(read(revision, ARCHITECTURE))
+
     links = {
         "README.md": ("docs/1.x/README.md", "docs/migration.md", "docs/ru/migration.md"),
         "docs/1.x/README.md": ("README_RU.md", "../migration.md", "../../CHANGELOG.md"),
@@ -77,14 +121,38 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
         "docs/ru/CHANGELOG.md": ("migration.md",),
     }
     missing = []
+    headings: dict[str, set[str]] = {}
+    documents = {}
 
     for path, targets in links.items():
         # The English 1.x guide is reached from the package's English README.
         if path != "docs/1.x/README.md" and f"{BLOB}/{revision}/{path}" not in hyperlinks:
             missing.append(f"package -> {path}")
 
-        document, _ = ParseMarkdownNavigation(read(revision, path).decode("utf-8"))
+        headings[path] = set()
+        document, images = ParseMarkdownNavigation(read(revision, path).decode("utf-8"), headings=headings[path])
+        documents[path] = document
         missing.extend(f"{path} -> {target}" for target in targets if target not in document)
+
+        if path in ("docs/migration.md", "docs/ru/migration.md"):
+            diagram = posixpath.relpath(ARCHITECTURE, posixpath.dirname(path))
+
+            if diagram not in {src for _, src in images}:
+                missing.append(f"{path} -> {diagram}")
+
+    # Resolve links only within the guide set read from the advertised revision.
+    for path, document in documents.items():
+        for url in sorted(document):
+            parts = urlsplit(url)
+
+            if parts.scheme or parts.netloc or not parts.fragment:
+                continue
+
+            relative = unquote(parts.path)
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), relative)) if relative else path
+
+            if target in headings and unquote(parts.fragment).lower() not in headings[target]:
+                missing.append(f"{path} -> {url}")
 
     # The guides link to the package directory. Its marker is intentionally empty.
     read(revision, "tksbrokerapi/__init__.py")

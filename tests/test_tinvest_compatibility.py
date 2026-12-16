@@ -96,6 +96,12 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/bonds.py").is_file():
         expected.update({"InstrumentsService/BondBy", "InstrumentsService/GetAssetBy"})
 
+    option_route = "InstrumentsService/OptionBy"
+    assert rows.get(option_route) == "Adapter", f"Keep the optional {option_route} contract in {MATRIX.name}"
+
+    if (package / "connectors/tinvest/options.py").is_file():
+        expected.add(option_route)
+
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
 
 
