@@ -12,6 +12,8 @@ on 2026-12-15 and reuses Bonds for a total of 27. The
 The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py) adds OpenSandboxAccount and reuses GetAccounts.
 The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds SandboxPayIn and GetSandboxPositions.
 The [close adapter](../tksbrokerapi/connectors/tinvest/sandbox_close.py) adds CloseSandboxAccount.
+The shared reads in [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) reuse the positions route and add eight routes.
+[Order controls](test_sandbox_orders.py) add seven routes for a total of 48 package RPCs.
 A configured rate entry, an example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -73,6 +75,13 @@ No live or sandbox requests are required for this review.
 | [OperationsService/GetPositions](https://developer.tbank.ru/invest/api/operations-service-get-positions) | Partial | `accountId` → `money`, `blocked`, `securities`, `limitsLoadingInProgress`. Guard reservations and incomplete snapshots [#180]. |
 | [OperationsService/GetWithdrawLimits](https://developer.tbank.ru/invest/api/operations-service-get-withdraw-limits) | Matched | `accountId` → `money`, `blocked`, `blockedGuarantee` by currency. |
 | [OperationsService/GetOperations](https://developer.tbank.ru/invest/api/operations-service-get-operations) | Deprecated | `accountId`, `from`, `to` → `operations[]`. Migrate Deals to [GetOperationsByCursor](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor) with `items`, `hasNext`, `nextCursor` and replay checks [#180]. |
+| [InstrumentsService/GetInstrumentBy](https://developer.tbank.ru/invest/api/instruments-service-get-instrument-by) | Partial | Confirm share FIGI, UID, currency, lot, tick, direction, eligibility and normal trading session before async orders. |
+| [OrdersService/PostOrderAsync](https://developer.tbank.ru/invest/api/orders-service-post-order-async) | Partial | Submit once, then check state by the original UUID. |
+| [OrdersService/CancelOrders](https://developer.tbank.ru/invest/api/orders-service-cancel-orders) | Partial | Send exact IDs once and check each state, including on an uncertain receipt. |
+| [SandboxService/GetSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-orders) | Partial | Preflight the regular order ID set, direction and instruments. |
+| [SandboxService/GetSandboxOrderState](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-order-state) | Partial | Recover by request or exchange ID. Require consistent lots and status. |
+| [SandboxService/PostSandboxOrderAsync](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order-async) | Partial | Submit once with a UUID. A trade intent is not a fill. |
+| [SandboxService/CancelSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-orders) | Partial | One native batch, up to ten exact regular IDs. Check each resulting state. |
 | [OrdersService/PostOrder](https://developer.tbank.ru/invest/api/orders-service-post-order) | Blocked | `instrumentId`, `accountId`, lot `quantity`, BUY/SELL `direction`, MARKET/LIMIT `orderType`, UUID `orderId`, limit `price` → exchange `orderId`, `executionReportStatus`, `lotsExecuted`. Guard price units and precision [#179], ambiguous fills [#174]. |
 | [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
@@ -84,8 +93,16 @@ No live or sandbox requests are required for this review.
 | [UsersService/GetMarginAttributes](https://developer.tbank.ru/invest/api/users-service-get-margin-attributes) | Matched | `accountId` → `liquidPortfolio`, `startingMargin`, `minimalMargin`, `fundsSufficiencyLevel`. Account eligibility applies. |
 | [UsersService/GetUserTariff](https://developer.tbank.ru/invest/api/users-service-get-user-tariff) | Partial | `{}` → `unaryLimits`, `streamLimits`. Displaying limits alone does not enforce them [#176]. |
 | [OrdersService/GetOrderState](https://developer.tbank.ru/invest/api/orders-service-get-order-state) | Recovery | `accountId` and exchange `orderId` → `OrderState` including `stages`. To query by original key, send `orderIdType=ORDER_ID_TYPE_REQUEST` [#174]. |
+| [OperationsService/GetOperationsByCursor](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor) | Adapter | Bounded public cursor history with account/instrument scope, overlap deduplication and repeated-cursor rejection [#477]. |
+| [OrdersService/GetOrderPrice](https://developer.tbank.ru/invest/api/orders-service-get-order-price) | Adapter | Read-only limit preview with exact account, instrument, side, lots, price and typed monetary result [#477]. |
+| [OrdersService/GetMaxLots](https://developer.tbank.ru/invest/api/orders-service-get-max-lots) | Adapter | Independent account/instrument/optional-price query preserving unavailable limits [#477]. |
 | [SandboxService/GetSandboxPortfolio](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-portfolio) | Adapter | [#169] sends `accountId` and reads `positions[]` through the sandbox-specific method. Legacy sandbox mode uses OperationsService/GetPortfolio on the sandbox host. |
 | [MarketDataService/GetTradingStatuses](https://developer.tbank.ru/invest/api/market-data-service-get-trading-statuses) | Smoke | Repeated `instrumentId` → `tradingStatuses[]` for sandbox instrument selection. |
+| [SandboxService/GetSandboxOperations](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-operations) | Adapter | Shared bounded range history using the deprecated FIGI request contract [#477]. |
+| [SandboxService/GetSandboxOperationsByCursor](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-operations-by-cursor) | Adapter | Shared bounded cursor history using instrument ID, deduplication and loop prevention [#477]. |
+| [SandboxService/GetSandboxWithdrawLimits](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-withdraw-limits) | Adapter | Exact available, blocked and guarantee-blocked currency values [#477]. |
+| [SandboxService/GetSandboxOrderPrice](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-order-price) | Adapter | Shared read-only order preview; never submits an order [#477]. |
+| [SandboxService/GetSandboxMaxLots](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-max-lots) | Adapter | Shared buy/sell lot ceilings with no execution side effect [#477]. |
 | [SandboxService/OpenSandboxAccount](https://developer.tbank.ru/invest/api/sandbox-service-open-sandbox-account) | Adapter | Optional `name` → new `accountId`. The facade verifies full access against a second fresh directory without changing the selection. |
 | [SandboxService/SandboxPayIn](https://developer.tbank.ru/invest/api/sandbox-service-sandbox-pay-in) | Adapter | Explicit `accountId` and exact RUB `amount` → reported `balance`. One submission per call, including on response loss. |
 | [SandboxService/GetSandboxPositions](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-positions) | Adapter | Check `accountId`, `money`, `blocked` and complete limits before and after a deposit. No inferred zero for absent RUB. |
@@ -100,7 +117,7 @@ every provider method, message types, public Python and CLI coverage, selected
 host, permissions, side effects, retry policy, owner and offline test. The [1.55 contract artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
 (`ru.tinkoff.piapi:java-sdk-grpc-contract:1.55`) includes all 21 signatures.
 Its `sandbox.proto` SHA-256 is `533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3`.
-Native `CancelSandboxOrders` remains blocked pending the order integration in
+The shared order controls implement scoped `CancelSandboxOrders` for
 [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).
 
 ## Bond observations
@@ -183,7 +200,58 @@ operation pages [#180] in the [connector suite](test_TInvestREST.py) and [#173].
 The [provider warns](https://developer.tbank.ru/invest/services/operations/operations_problems)
 that operation IDs may change. The legacy method cannot be replaced by a URL edit.
 Release 1.55 adds optional client information, stop retention on position close and
-bulk cancellation. These are outside this client subset.
+bulk cancellation. The first two remain outside this subset.
+
+## Shared order controls
+
+Use `TInvest(sandbox=..., accountId=...)` with an explicit ID. Each control
+requests fresh account evidence. Both write operations require full access and
+a fresh canonical UUID. Persist that UUID before sending. Never submit again
+after a timeout. Reconcile with `ReconcileOrder(order_id, id_type="request")`
+or supply an exchange ID with `id_type="exchange"`.
+
+- `PostOrderAsync` takes a request UUID, Buy or Sell, a FIGI or UID, lots and
+  an optional Decimal limit in settlement currency per instrument. It does
+  no tick rounding. This path requires a verified share, an exact positive
+  price increment, non-margin lot capacity and normal trading permission for
+  the selected order type. Each submission rechecks instrument terms, market
+  status and current account limits. Bonds, derivatives, instruments requiring
+  qualification or tests, and unverified terms are unsupported under
+  [#177](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177).
+  The [asynchronous acknowledgement](https://developer.tbank.ru/invest/services/orders/async)
+  requires the exact request key and explicit status. The intent ID is optional.
+  Only the observed order state establishes fills. A best-price-only session
+  cannot authorize a market or limit order.
+- `CancelOrders` takes a fresh cancellation UUID, Buy or Sell, and an exact
+  tuple of one to ten regular order IDs in one namespace. Optional instrument
+  selectors (up to ten FIGIs or UIDs) must match the selected instruments.
+  The client checks instruments locally because the provider leaves the
+  combination of filter arrays unspecified. The native request sends only
+  the verified order ID array and direction. No account-wide, instrument-only
+  or stop cancellation is available through this command.
+- Each result keeps the acknowledgement separate from observed states in
+  input order. Missing or conflicting states remain unresolved. Check executed
+  lots even on cancelled orders. A late fill can change the position.
+- Existing `Trade`, `Order`, listing and single cancellation commands retain
+  their shared routes. Native replacement stays unavailable in both modes
+  until [#109](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/109)
+  and [#236](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/236)
+  establish DAY eligibility, final-fill accounting and stale-state guards.
+  No implicit cancel and repost.
+
+Use `tksbrokerapi orders --help` for the shared CLI. The following syntax
+uses placeholders. The submit and cancel commands change sandbox orders.
+Omitting `--sandbox` selects live mode. Use `state` for read-only recovery.
+The [exit codes](../docs/exit-codes.md) distinguish a verified rejection (63),
+an unresolved write (64), denied access (65) and partial cancellation after a
+late fill (70). A reporting or cleanup failure after an observed successful write
+returns 9 with a recovery notice. Check every state before placing another order.
+
+```text
+tksbrokerapi orders --sandbox --account-id ID submit UUID Buy FIGI 1 --limit PRICE
+tksbrokerapi orders --sandbox --account-id ID state request UUID
+tksbrokerapi orders --sandbox --account-id ID cancel NEW_UUID Buy exchange ID1 ID2
+```
 
 ## Updating this review
 
@@ -212,3 +280,5 @@ current REST pages even if an older proto still declares the RPC.
 [#183]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183
 [#283]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/283
 [#473]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/473
+
+[#477]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477

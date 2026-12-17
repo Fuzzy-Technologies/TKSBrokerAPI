@@ -138,7 +138,8 @@ def RepriceBond(
     seen = set()
 
     with localcontext(Context(prec=60)):
-        factor = 1 + yield_pct / 100
+        # Preserve the distance to -100% before division rounds the negative yield.
+        factor = (100 + yield_pct) / 100 if yield_pct < 0 else 1 + yield_pct / 100
         present = Decimal(0)
 
         for flow in cash_flows:
