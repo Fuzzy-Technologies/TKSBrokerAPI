@@ -210,6 +210,11 @@ class Scope:
             route = request.url.removeprefix(PREFIX)
             body = json.loads(request.body)
             self.Authorize(route, body)
+            full_inventory = route == LIST and body == ALL
+
+            if full_inventory:
+                # An interrupted refresh cannot leave an older snapshot eligible for a write.
+                self.latest = None
 
             if self.fixture is None:
                 Require(self.connected and os.environ.get("SANDBOX_LIFECYCLE") == "true" and bool(token.strip()))
@@ -226,12 +231,9 @@ class Scope:
                 response._content = json.dumps(self.Simulate(route, body)).encode()
                 response._content_consumed = True
 
-            if route == LIST and body == ALL:
-                self.latest = None
-
             Require(response.status_code == 200 and "Content-Range" not in response.headers)
 
-            if route == LIST and body == ALL:
+            if full_inventory:
                 self.latest = Index(response.json())
 
             if route in ("OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"):
