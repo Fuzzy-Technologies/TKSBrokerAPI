@@ -34,19 +34,19 @@ Use `tksbrokerapi shell --demo --line` for the plain scrolling interface. It als
 
 ## Choose a profile
 
-Run `mode` to change profiles or `token` to replace a key. Both leave the current session when safe. For a replacement, select profile 2, 3 or 4 and wait for the hidden prompt. In the regular picker, when a key is available, choose **1** to reuse it or **2** to supply a new one. The shortcuts `2n`, `3n` and `4n` go straight to hidden input. Never type a key into `tks>`.
+Run `mode` to change profiles or `token` to replace a key. Both leave the current session when safe. For a replacement, select profile 2, 3 or 4 and wait for the hidden prompt. In the regular picker, when a key is available, choose **1** to reuse it or **2** to supply a new one. The shortcuts `2n` (sandbox), `3n` (read only) and `4n` go straight to hidden input. Never type a key into `tks>`.
 
 ```console
 tksbrokerapi shell
 ```
 
-The profile picker runs outside the full-screen workspace. Type a number and press Enter. Press Enter at the empty prompt to quit. In an open session, `mode` returns to the picker when it is safe to leave. Check the environment, masked account and effective permissions in the header after every change.
+The profile picker runs outside the full-screen workspace. Type a number, correct it with Backspace if needed and press Enter. Press Enter at the empty prompt to quit. In an open session, `mode` returns to the picker when it is safe to leave. Check the environment, masked account and effective permissions in the header after every change.
 
 | Profile | Token | Account | Effect |
 | --- | --- | --- | --- |
 | 1 · DEMO | None | Synthetic | Offline sample data |
-| 2 · READ ONLY | `TKS_READONLY_TOKEN` | `TKS_ACCOUNT_ID` required | Read a real account |
-| 3 · SANDBOX | `TKS_SANDBOX_TOKEN` | `TKS_SANDBOX_ACCOUNT_ID` optional | Practice with virtual funds |
+| 2 · SANDBOX | `TKS_SANDBOX_TOKEN` | `TKS_SANDBOX_ACCOUNT_ID` optional | Practice with virtual funds |
+| 3 · READ ONLY | `TKS_READONLY_TOKEN` | `TKS_ACCOUNT_ID` required | Read a real account |
 | 4 · LIVE | `TKS_TRADING_TOKEN` | `TKS_ACCOUNT_ID` required | **Orders can use real money** |
 
 Each profile reads only its own token. The picker hides input when asking for a missing token or required account ID. Enter a token only in that prompt. Keep secrets and account identifiers out of commands, screenshots and logs.
@@ -91,8 +91,8 @@ The feed label distinguishes streaming for up to 30 non-currency instruments fro
 ### Add and remove a watchlist entry
 
 1. Enter `5` and press Enter. With an empty prompt, press `+` or Insert to open Search with `find ` already filled in.
-2. Type a ticker such as `SBER`, press Enter, choose the venue with Up or Down and press Enter again. Monitor marks the new favorite with a star. The direct command is `fav SBER:TQBR`.
-3. With the prompt empty, press Delete or `-` on a starred row, or enter `unfav SBER`. Holdings stay visible. Favorites last for this session. Enter on a monitor row opens the book.
+2. Type a ticker such as `TMON@`, press Enter, choose the venue with Up or Down and press Enter again. Monitor marks the new favorite with a star. The direct command is `fav TMON@`.
+3. With the prompt empty, press Delete or `-` on a starred row, or enter `unfav TMON@`. Holdings stay visible. Favorites last for this session. Enter on a monitor row opens the book.
 
 ### Read allocation and account details
 
