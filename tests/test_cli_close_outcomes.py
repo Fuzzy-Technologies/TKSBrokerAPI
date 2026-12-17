@@ -69,6 +69,20 @@ def Position(ticker: str, availableLots: int) -> dict:
     }
 
 
+def test_DuplicateCancellationStopsBeforeLookup(CloseCli, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject the entire command before asking the broker for either list."""
+
+    run, calls, _, _ = CloseCli
+    pending, stops = Mock(), Mock()
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", pending)
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", stops)
+
+    assert run("--cancel-orders", "ORDER-Z", "ORDER-A", "ORDER-Z") == ExitCode.PLATFORM_USAGE
+    assert calls == []
+    pending.assert_not_called()
+    stops.assert_not_called()
+
+
 @pytest.mark.parametrize(("firstReply", "expected"), [
     ({"time": "2026-01-01T10:00:00Z"}, ExitCode.OK),
     ({}, ExitCode.CONNECTOR_WRITE_UNRESOLVED),
@@ -76,7 +90,7 @@ def Position(ticker: str, availableLots: int) -> dict:
 def test_CancelOrdersDispatchesUniqueIdsInInputOrder(
     CloseCli, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], firstReply: dict, expected: ExitCode,
 ) -> None:
-    """Accept each distinct cancellation once, even when the first reply is inconclusive."""
+    """Only a confirmed regular cancellation permits the next stop cancellation."""
 
     run, calls, replies, _ = CloseCli
     pending = Mock(return_value=[{"orderId": "ORDER-Z"}])
@@ -85,19 +99,21 @@ def test_CancelOrdersDispatchesUniqueIdsInInputOrder(
     monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", stops)
     replies.extend([firstReply, {"time": "2026-01-01T10:00:01Z"}])
 
-    assert run("--cancel-orders", "ORDER-Z", "ORDER-A", "ORDER-Z", "ORDER-A") == expected
-    assert calls == [
+    assert run("--cancel-orders", "ORDER-Z", "ORDER-A") == expected
+    actions = [
         ("CancelOrder", {"accountId": "fixture-account", "orderId": "ORDER-Z"}),
         ("CancelStopOrder", {"accountId": "fixture-account", "stopOrderId": "ORDER-A"}),
     ]
-    assert not replies
+    dispatched = 2 if expected == ExitCode.OK else 1
+    assert calls == actions[:dispatched]
+    assert len(replies) == 2 - dispatched
     pending.assert_called_once_with()
     stops.assert_called_once_with()
     stderr = capsys.readouterr().err
 
     if expected == ExitCode.CONNECTOR_WRITE_UNRESOLVED:
         assert stderr.startswith("64 CONNECTOR_WRITE_UNRESOLVED ")
-        assert "[CONNECTOR_WRITE_UNRESOLVED, OK]" in stderr
+        assert "Ordered results" not in stderr
 
     else:
         assert not stderr
@@ -123,17 +139,24 @@ def test_ExplicitCloseFailsBeforeDispatchForUnusablePosition(
     assert capsys.readouterr().err.startswith(f"{int(expected)} {expected.name} ")
 
 
+_FILLED = {
+    "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "2", "lotsExecuted": "2",
+    "stages": [{"tradeId": "trade-A", "quantity": "2", "price": {"units": "100", "nano": 0, "currency": "rub"}}],
+}
+
+
 @pytest.mark.parametrize(("changes", "receipt", "expected", "ordered"), [
+    ({}, _FILLED, ExitCode.PLATFORM_PARTIAL, "OK, PLATFORM_CONTEXT_INVALID"),
+    ({"availableLots": 3}, _FILLED, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_INVALID_RESPONSE"),
     ({}, {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
-     ExitCode.PLATFORM_PARTIAL, "OK, PLATFORM_CONTEXT_INVALID"),
-    ({"availableLots": 3}, {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
-     ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_INVALID_RESPONSE"),
-    ({}, {}, ExitCode.CONNECTOR_WRITE_UNRESOLVED, "CONNECTOR_WRITE_UNRESOLVED, PLATFORM_CONTEXT_INVALID"),
+     ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
+    ({}, {key: value for key, value in _FILLED.items() if key != "stages"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
+    ({}, {}, ExitCode.CONNECTOR_WRITE_UNRESOLVED, ""),
 ])
 def test_ExplicitCloseKeepsMixedOutcomes(
     CloseCli, capsys: pytest.CaptureFixture[str], changes: dict, receipt: dict, expected: ExitCode, ordered: str,
 ) -> None:
-    """Keep the one dispatched close and the skipped position in the final outcome."""
+    """Distinguish a blocked second position from a halt before it was evaluated."""
 
     run, calls, replies, stats = CloseCli
     stats["Shares"] = [Position("FREE", 2), Position("BLOCKED", 0) | changes]
@@ -146,7 +169,22 @@ def test_ExplicitCloseKeepsMixedOutcomes(
     assert not replies
     stderr = capsys.readouterr().err
     assert stderr.startswith(f"{int(expected)} {expected.name} ")
-    assert f"[{ordered}]" in stderr
+    if ordered:
+        assert f"[{ordered}]" in stderr
+
+    else:
+        assert "Ordered results" not in stderr
+
+
+@pytest.mark.parametrize("changes", [{"availableLots": "0"}, {"volume": -2}])
+def test_CloseAllRejectsCorruptPositions(CloseCli, changes: dict) -> None:
+    """Never interpret malformed availability as an empty portfolio."""
+
+    run, calls, _, stats = CloseCli
+    stats["Shares"] = [Position("BLOCKED", 0) | changes]
+
+    assert run("--close-all", "--figi", "TEST-BLOCKED") == ExitCode.CONNECTOR_INVALID_RESPONSE
+    assert calls == []
 
 
 @pytest.mark.parametrize("hasPosition", [False, True])

@@ -5,12 +5,14 @@ import subprocess
 import sys
 from copy import deepcopy
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import requests
 from installed_lifecycle import (
     CLOSE, FIRST, OPEN, PAY, PREFIX, SCRIPT, SECOND, SYNTHETIC, TOTAL,
-    Exercise, Index, Main, Row, Rub, Scope,
+    Exercise, Index, Installed, Main, Row, Rub, Scope,
 )
 
 from tksbrokerapi.connectors.tinvest.sandbox_contract import SANDBOX_METHODS, ValidateSandboxLifecycleMessage
@@ -227,6 +229,47 @@ def test_LastBoundaryBlocksReplay() -> None:
             session.post(PREFIX + CLOSE, json=body, headers=headers)
 
     assert scope.fixture == {}
+
+
+@pytest.mark.parametrize(("account", "amount"), [
+    ("old-target", "102500.50"),
+    ("target", "1102500.50"),
+    ("target", "-102500.50"),
+    ("target", "0.00"),
+])
+def test_OverviewChecksNamedFields(account: str, amount: str) -> None:
+    """An unrelated RUB row or matching account suffix cannot certify the installed overview."""
+
+    client = MagicMock()
+    client.scope.target = "target"
+    client.broker.TInvest.return_value.__enter__.return_value.ReadPortfolio.return_value.account = SimpleNamespace(
+        account_id="target", environment=SimpleNamespace(value="sandbox"),
+    )
+    client.CLI.return_value = (
+        f"* **Account ID:** [{account}]\n* **Portfolio cost:** {amount} RUB\n"
+        "* **Current total portfolio cost:** 102500.50 RUB"
+    )
+
+    with pytest.raises(RuntimeError, match="Sandbox evidence incomplete"):
+        Installed.Reports(client)
+
+    client.CLI.assert_called_once_with("--account-id", "target", "--overview")
+
+
+@pytest.mark.parametrize("route", ["OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"])
+def test_NanounitPortfolioMismatch(route: str) -> None:
+    """A rounded CLI amount cannot hide a contradictory broker total on either portfolio route."""
+
+    scope = Scope(target="new", fixture={}, cash=TOTAL + Decimal("0.000000001"))
+    headers = {"Authorization": f"Bearer {SYNTHETIC}"}
+
+    with scope.Transport(), requests.Session() as session:
+        session.trust_env = False
+
+        with pytest.raises(RuntimeError, match="Sandbox evidence incomplete"):
+            session.post(PREFIX + route, json={"accountId": scope.target}, headers=headers)
+
+    assert scope.calls == 1, "A contradictory portfolio must not be retried"
 
 
 def test_ContractInventoryAndCap() -> None:

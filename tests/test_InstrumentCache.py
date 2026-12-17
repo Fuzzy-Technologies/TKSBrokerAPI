@@ -290,6 +290,7 @@ def test_OneOldLotWithPartialReservationAcrossMidnight(tmp_path, monkeypatch):
     client.GetCurrentPrices = Mock(return_value={"buy": [], "sell": [], "closePrice": 1, "lastPrice": 1})
     client.SendAPIRequest = Mock(return_value={
         "orderId": "sold", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "9",
+        "stages": [{"tradeId": "complete-sale", "quantity": "9"}],
     })
 
     def Close(units, reported_lots, expected_lots, available_lots):

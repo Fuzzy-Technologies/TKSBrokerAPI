@@ -100,7 +100,9 @@ def test_DocumentedCoverageHasNoUnownedGap() -> None:
         assert signature in row[1], f"{method.name} has an outdated request or response"
         assert owner in row[-1], f"{method.name} has the wrong implementation owner"
 
-    assert "Blocked" in rows["CancelSandboxOrders"][2]
+    assert "TInvest.CancelOrders" in rows["CancelSandboxOrders"][2]
+    assert "orders cancel" in rows["CancelSandboxOrders"][2]
+    assert "Blocked" in rows["ReplaceSandboxOrder"][2]
 
 
 def test_LifecycleSchemaAcceptsDistinctAbsentAndZero() -> None:
@@ -335,7 +337,7 @@ def test_IdentityAndUnsupportedOperationsFailClosed() -> None:
             "CloseSandboxAccount", {"accountId": "sandbox-a"}
         )
 
-    with pytest.raises(ValueError, match="bulk cancellation is blocked"):
+    with pytest.raises(ValueError, match="Use TInvest.CancelOrders"):
         ValidateSandboxLifecycleMessage("CancelSandboxOrders", {})
 
     with pytest.raises(ValueError, match="Unreviewed"):
