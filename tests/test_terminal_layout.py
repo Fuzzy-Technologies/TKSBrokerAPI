@@ -4,7 +4,11 @@ import re
 from datetime import UTC, datetime
 from unittest.mock import Mock
 
-from tksbrokerapi.account_discovery import AccountAccess, AccountDirectory, DirectoryEntry
+from tksbrokerapi.account_discovery import (
+    AccountAccess,
+    AccountDirectory,
+    DirectoryEntry,
+)
 from tksbrokerapi.connectors.contract import AccountRef, Environment
 from tksbrokerapi.terminal_editor import Editor
 from tksbrokerapi.terminal_layout import HelpLimit, Layout
@@ -118,11 +122,11 @@ def test_QuoteColors() -> None:
 
     ui = Mock(spec=Workspace, live=True, view="depth", selected=0, language="ru")
     ui.Panels.return_value = ()
-    rows = ("│ Прод 100 │ 2 ██ 200 RUB │", "│ Пок 99 │ 1 █ 99 RUB │", "│ AAA +3.15% -3.2 2026-01-02 │")
+    rows = ("│ Прод 100 │ 2  200 ██ │", "│ Пок 99 │ 1  99  █ │", "│ AAA +3.15% -3.2 2026-01-02 │")
     ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", rows)
     lines = Layout(ui, 80, 24, "", 0, color=True)[0]
-    assert "48;5;147m 200 RUB" in lines[4] and "48;5;84m 99 RUB" in lines[5]
-    assert "38;5;84;" in lines[6] and "38;5;203;" in lines[6] and "2026-01-02" in lines[6]
+    assert "48;5;147m200 " in lines[5] and "48;5;84m99 " in lines[6]
+    assert "38;5;84;" in lines[7] and "38;5;203;" in lines[7] and "2026-01-02" in lines[7]
     ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "Пауза", rows)
     paused = "\n".join(Layout(ui, 80, 24, "", 0, color=True)[0])
     assert "38;5;84;" not in paused and "48;5;147m" not in paused
@@ -132,16 +136,16 @@ def test_FirstUse() -> None:
     """Offer shortcuts only when available and keep notices ahead of contextual tips."""
 
     demo = "\n".join(Layout(DemoWorkspace(), 80, 24, "", 0, color=False)[0])
-    assert "Tab Next view" in demo and "find SBER" not in demo
+    assert "Tab Next view" in demo and "find TMON@" not in demo
     ui = Mock(spec=Workspace, live=True, selected=0, language="en", local_time=True)
     ui.Panels.return_value = ("monitor", "allocation", "account", "search", "calendar", "trade")
     ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", ())
     for language in ("en", "ru"):
         ui.language = language
         for view, expected in (
-            ("overview", ("find SBER", "Enter")),
+            ("overview", ("find TMON@", "Enter")),
             ("monitor", ("Ins/+", "Del/-", "*")),
-            ("search", ("find SBER", "Enter")),
+            ("search", ("find TMON@", "Enter")),
             ("allocation", ("←→", "allocation sector")),
             ("account", ("←→", "↑↓", "ID", "15", "mode", "token")),
         ):
@@ -150,6 +154,10 @@ def test_FirstUse() -> None:
             styled = Layout(ui, 80, 24, "", 0, color=True)[0]
             assert tuple(re.sub(r"\x1b\[[0-9;]+m", "", line) for line in styled) == plain
             assert all(label in "\n".join(plain) for label in expected)
+            if view == "overview":
+                examples = [row for row in styled if "find TMON@" in row]
+                assert examples and "48;5;51m" not in examples[0]
+                assert any(row.strip().startswith("0 ") for row in plain)
             assert len(plain) == 24 and all(len(line) == 79 for line in plain)
         ui.view = "search"
         pending = Layout(ui, 80, 24, "find ", 5, color=False)[0]
@@ -169,7 +177,12 @@ def test_WideHelp() -> None:
     assert ui.selected > 0 and HelpLimit(ui, 144, 38) == 0
     for language in ("en", "ru"):
         ui.language = language
-        screen = "\n".join(Layout(ui, 144, 38, "", 0, color=False)[0])
+        frame = Layout(ui, 144, 38, "", 0, color=False)[0]
+        screen = "\n".join(frame)
+        values = next(i for i, line in enumerate(frame) if "Science" in line)
+        assert len(frame[values].rstrip()) == len(frame[1].rstrip())
+        assert not frame[4].strip() and not frame[values - 1].strip()
+        assert "─" not in frame[values] and frame[values + 1].strip().startswith("──")
         assert all(label in screen for label in ("overview", "Insert / +", "Delete / -", "account id",
                                                 "mode", "token", "exit"))
         for group in ("type", "currency", "positions", "company", "sector", "country"):

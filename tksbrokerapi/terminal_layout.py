@@ -44,8 +44,8 @@ _TIPS = {
                  "Введите номер или команду и нажмите Enter. Пример — 5"),
     "monitor": ("* Favorite   Del/- removes the star and keeps holdings",
                 "* Избранное   Del/- снимает метку, позиции сохраняются"),
-    "search": ("find SBER + Enter   Enter on a result returns to Monitor",
-               "find SBER + Enter   Enter на результате откроет монитор"),
+    "search": ("find TMON@ + Enter   Enter on a result returns to Monitor",
+               "find TMON@ + Enter   Enter на результате откроет монитор"),
     "allocation": ("Try allocation sector for a breakdown by industry. F1 More",
                    "Введите allocation sector для разбивки по отраслям. F1 Ещё"),
     "account": ("mode Profiles   token Change key using hidden input only",
@@ -60,10 +60,13 @@ _EXAMPLES = {
     "help": ("See commands and keyboard shortcuts", "Команды и сочетания клавиш"),
 }
 _LIVE_EXAMPLES = {
+    "depth": ("2", "Open the order book", "Открыть стакан цен"),
+    "orders": ("3", "Review orders and stops", "Посмотреть заявки и стоп-заявки"),
     "monitor": ("5", "Watch quotes for holdings and favorites", "Котировки позиций и избранного"),
-    "search": ("find SBER", "Search for a ticker or company", "Поиск по тикеру или названию"),
+    "search": ("find TMON@", "Search for a ticker or company", "Поиск по тикеру или названию"),
     "allocation": ("6", "Explore portfolio breakdowns with ←→", "Переключать группировки стрелками ←→"),
     "account": ("7", "Check account and access details", "Сведения о счёте и правах"),
+    "trade": ("0", "Open the trade ticket", "Открыть форму заявки"),
 }
 _INK = "38;5;254;48;5;234"
 _MUTED = "38;5;250;48;5;234"
@@ -83,7 +86,7 @@ _WARNING = re.compile(
 _RULES = "┌┬┐├┼┤└┴┘─│"
 _DECORATE = re.compile(
     rf"([{_RULES}]+|(?=\b(?:Bid|Ask|Прод|Пок)\b)|(?<![\w.:])[-+−]\d+(?:[.,]\d+)?%?(?![\w.:])"
-    r"|(?<=█) +\d+(?:[.,]\d+)?(?: [A-Z]{3})?)"
+    r"|(?<=  )\d+(?:[.,]\d+)? +(?=█))"
 )
 
 _ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓←→−—–", "+++++++++-|.#^v<>---")
@@ -233,7 +236,7 @@ def _Help(panels: tuple[str, ...], live: bool, ru: bool) -> tuple[str, ...]:
     if live:
         if "monitor" in panels:
             Add("   Insert / +", "In Monitor, start a search with find", "В мониторе открыть поиск с find")
-            Add("   find SBER", "↑↓ Select, Enter adds a favorite", "↑↓ Выбор, Enter добавляет в избранное")
+            Add("   find TMON@", "↑↓ Select, Enter adds a favorite", "↑↓ Выбор, Enter добавляет в избранное")
             Add("   Delete / -", "Unstar in Monitor, keep holdings", "Снять * в мониторе, позиции остаются")
             Add("   fav TICKER", "Add to favorites", "Добавить в избранное")
             Add("   unfav TICKER", "Remove from favorites", "Убрать из избранного")
@@ -279,13 +282,19 @@ def _HelpRows(panels: tuple[str, ...], live: bool, ru: bool, width: int, budget:
     return rows
 
 
+def _TitleGap(view: str, height: int) -> bool:
+    """Preserve usable space on small terminals and the existing allocation grid."""
+
+    return height >= 16 and view != "allocation"
+
+
 def HelpLimit(workspace: Workspace, width: int, height: int) -> int:
     """Bound the help offset without rendering panels or reading the data source."""
 
-    budget = height - 8
-    banner = _Banner(width - 5, budget)
+    budget = height - 8 - int(_TitleGap("help", height))
+    banner = _Banner(width - 5, height - 8)
     if banner:
-        budget -= len(banner) + 1
+        budget -= len(banner) + 3
     count = len(_HelpRows(workspace.Panels(), workspace.live, False, width - 5, budget))
     return max(0, count - budget)
 
@@ -337,7 +346,6 @@ def Layout(
                 style = _NOTICE
             elif shown.lstrip(" │").startswith((">", "Spread", "Спред")):
                 style = _ACCENT
-            bar = False
             fragments = _DECORATE.split(padded)
             if view in ("allocation", "account"):
                 fragments = [piece for part in fragments for piece in re.split(r"(█+|·{2,}|\[[^\]]+\])", part)]
@@ -356,12 +364,11 @@ def Layout(
                 elif part[0] in _RULES:
                     ink = _ACCENT
                 elif not warning and not stale:
-                    if bar and part.lstrip()[:1].isdigit() and style in (_GREEN, _VIOLET):
+                    if view == "depth" and part[0].isdigit() and part.endswith(" ") and style in (_GREEN, _VIOLET):
                         ink = _BID_MONEY if style == _GREEN else _ASK_MONEY
                     elif part[0] in "+-−" and part[1:2].isdigit():
                         ink = _GREEN if part[0] == "+" else _LOSS
                 parts.append(Paint(part, ink))
-                bar = part.endswith("█")
             frame.append("".join(parts))
         elif highlight and highlight in shown:
             left, active, right = padded.partition(highlight)
@@ -381,7 +388,8 @@ def Layout(
 
     panels = workspace.Panels()
     live = getattr(workspace, "live", False)
-    budget = height - 8
+    gap = _TitleGap(view, height)
+    budget = height - 8 - int(gap)
     content = limit - 4
     boxed = not live and view in ("depth", "orders", "history", "reports") and budget >= 6
     identity, status, rows = workspace.Frame(content - 4 if boxed else content, budget - 2 if boxed else budget)
@@ -421,9 +429,9 @@ def Layout(
     stale = bool(_WARNING.search(" ".join((status, *rows))))
     banner: tuple[tuple[str, str, str], ...] = ()
     if view == "help":
-        banner = _Banner(content, budget)
+        banner = _Banner(content, height - 8)
         if banner:
-            budget -= len(banner) + 1
+            budget -= len(banner) + 3
         rows = _HelpRows(panels, live, ru, content, budget)
         offset = max(0, min(workspace.selected, len(rows) - budget))
         hint = "Esc Назад" if ru else "Esc Back"
@@ -433,12 +441,16 @@ def Layout(
     if len(title) + len(hint) + 2 > content:
         title = short_title
     Line("  " + title + " " * max(1, content - len(title) - len(hint)) + hint, _ACCENT)
+    if gap:
+        Line()
     if banner:
         for icon, left, right in banner:
             size = len(icon) + len(left) + len(right)
             frame.append(Paint("  " + icon, _GREEN) + Paint(left, _ACCENT)
                          + Paint(right, _VIOLET) + Paint(" " * (limit - size - 2), _INK))
-        Line("  " + _VALUES + " " + "─" * (content - len(_VALUES) - 1), _ACCENT)
+        Line()
+        Line("  " + _VALUES.rjust(len(navigation.removesuffix(" >"))), _ACCENT)
+        Line("  " + "─" * content, _ACCENT)
     if demo and view == "overview":
         labels = ("Позиции", "Лучшие цены", "Заявки", "История") if ru else (
             "Holdings", "Best prices", "Open orders", "Trade history",
@@ -458,16 +470,18 @@ def Layout(
         active = index == selected and view == "palette"
         Line(("  * " if active else "  ") + row, _BAR if active else _INK, data=not active and view != "help")
 
-    if view == "overview" and (demo or live) and len(frame) + 4 <= height - 4:
+    if view == "overview" and (demo or live) and len(frame) + 5 <= height - 4:
         Line()
         if live:
             Line("  С чего начать" if ru else "  Quick start", _ACCENT)
-            actions = [(key, label[ru]) for panel, (key, *label) in _LIVE_EXAMPLES.items() if panel in panels]
+            actions = [(key, label[ru]) for panel, (key, *label) in _LIVE_EXAMPLES.items()
+                       if panel in ("depth", "orders", *panels)]
         else:
             Line("  Введите команду и нажмите Enter" if ru else "  Try a command and press Enter", _ACCENT)
             actions = [(name, _EXAMPLES[name][ru]) for name in ("depth", *panels, "help") if name in _EXAMPLES]
+        Line()
         for key, action in actions[:height - 4 - len(frame)]:
-            Line(f"    {key:<16}{action}", _MUTED, highlight=key)
+            Line(f"    {key:<16}{action}")
 
     while len(frame) < height - 4:
         Line()
