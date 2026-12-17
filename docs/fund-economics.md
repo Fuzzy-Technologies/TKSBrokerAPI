@@ -59,9 +59,10 @@ could already cover the costs.
 Use `FundBreakEvenPlan` and `EstimateFundBreakEvenDays` from
 `tksbrokerapi.fund_break_even` only after declaring the complete eligible
 exit calendar. Each `FundExitWindow` contains one exit date and its explicit
-settlement date. The adapter matches the independent `FundProjection`
-endpoints by UTC calendar date. It never creates an intermediate endpoint,
-market calendar or settlement delay.
+settlement date. Settlement dates may coincide but must never move backward,
+even for an exit without a projection. The adapter matches the independent
+`FundProjection` endpoints by UTC calendar date. It never creates an
+intermediate endpoint, market calendar or settlement delay.
 
 An eligible date without a matching result remains a gap and blocks a later
 profit from being described as the first crossing. A `FundReason` marks an

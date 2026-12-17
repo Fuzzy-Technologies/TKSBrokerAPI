@@ -94,15 +94,19 @@ import re
 import json
 import traceback as tb
 import threading
+import unicodedata
+from copy import copy as _copy
+from datetime import UTC, datetime as _datetime
+from typing import cast
 from time import sleep, monotonic
 from uuid import UUID, uuid4
-from argparse import Action, ArgumentParser, Namespace
-from collections.abc import Sequence
-from functools import lru_cache
+from argparse import Action, ArgumentError, ArgumentTypeError, Namespace
+from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from math import ulp
 from importlib.metadata import version
 from multiprocessing import cpu_count
@@ -122,8 +126,14 @@ if packageDir not in sys.path:
     sys.path.insert(0, packageDir)
 
 # Local application imports:
+from tksbrokerapi import _cli_status, _sandbox_cli
+from tksbrokerapi._cli_status import ExitCode as _ExitCode
 from tksbrokerapi.instrument_cache import InstrumentCache
 from tksbrokerapi.history_chart import HistoryChart
+from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
+from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken, _TInvestTokenError
+from tksbrokerapi.connectors.contract import Environment
+from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
@@ -132,8 +142,8 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
-from tksbrokerapi._certificates import WriteBankTrustBundle as _WriteBankTrustBundle
-from tksbrokerapi.http_transport import _CaptureLegacyResponse
+from tksbrokerapi._bank_trust import BankTrustDirectory as _BankTrustDirectory
+from tksbrokerapi.http_transport import _CaptureLegacyResponse, _CompleteClientDenial
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
 from tksbrokerapi.tinvest import TInvest as TInvest
 
@@ -160,16 +170,6 @@ uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerA
 
 CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
-
-
-@lru_cache(maxsize=1)
-def _BankTrustDirectory() -> TemporaryDirectory:
-    """Combine the Requests CA roots and the T-Invest root in a private process-local directory."""
-
-    directory = TemporaryDirectory(prefix="tksbrokerapi-ca-")
-    _WriteBankTrustBundle(directory.name)
-
-    return directory
 
 
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
@@ -226,6 +226,41 @@ def _OrderPrice(
         tick = Quotation(cash_tick.amount, cash_tick.currency)
 
     return EncodeOrderPrice(price, tick=tick, rounding=TickRounding.EXACT)
+
+
+def _BondStopMark(instrument: dict, order: dict) -> tuple[float | str, float | None]:
+    """Compare the executable book side and a reported stop in clean cash per bond.
+
+    The legacy book labels asks as buy and bids as sell. GetStopOrders
+    returns cash, while book quotes are percentages of current nominal.
+    Withhold the comparison if it would require an FX rate or a missing quote.
+    """
+
+    side = {"STOP_ORDER_DIRECTION_BUY": "buy", "STOP_ORDER_DIRECTION_SELL": "sell"}.get(order["direction"])
+    levels = instrument["currentPrice"].get(side) if side else None
+
+    if not levels:
+        return "N/A", None
+
+    try:
+        nominal = DecodeMoney(instrument.get("nominal"))
+        target = DecodeMoney(order["stopPrice"])
+        point = Quotation(str(levels[0]["price"]), "percent")
+        mark = CleanBondValue(point, nominal)
+
+    except (KeyError, TypeError, ValueError):
+        return "N/A", None
+
+    if (
+        target.amount <= 0 or nominal.currency != target.currency
+        or any(str(value).upper() != target.currency for value in (instrument.get("currency"), order.get("currency")))
+    ):
+        return "N/A", None
+
+    # Form the ratio exactly before reducing the legacy output fields to floats.
+    change = 100 * (Fraction(mark.amount) / Fraction(target.amount) - 1)
+
+    return float(mark.amount), float(change)
 
 
 def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
@@ -384,100 +419,89 @@ class RateLimiter:
         self.methodLimits = methodLimits
         """Per-method RPM limits."""
 
-        self.counters = defaultdict(int)
+        self.counters: defaultdict[str, int] = defaultdict(int)
         """Number of requests sent per method in the current window."""
 
-        self.timestamps = defaultdict(float)
+        self.timestamps: defaultdict[str, float] = defaultdict(float)
         """Timestamp (monotonic) of the start of current window per method."""
 
-        self.events = defaultdict(threading.Event)
-        """Synchronization event for each method to coordinate waiting."""
+        self.events: defaultdict[str, threading.Event] = defaultdict(threading.Event)
+        """Retained for clients inspecting the legacy limiter state."""
+
+        self._window_lock = threading.Lock()
+        self._blocked_until: dict[str, float] = {}
 
         self.moreDebug = False
         """Enables more debug information in this class. `False` by default."""
 
-    def CheckRateLimit(self, methodName: str) -> None:
-        """
-        Check if the request for the method can proceed. Wait if needed.
+    def _ServerDelay(self, method_name: str, now: float) -> float:
+        """Consume a completed cooldown exactly once while holding the window lock."""
 
-        :param methodName: str with the method name.
-        """
-        now = monotonic()
+        deadline = self._blocked_until.get(method_name)
+
+        if deadline is None:
+            return 0.0
+
+        if deadline > now:
+            return deadline - now
+
+        del self._blocked_until[method_name]
+        self.timestamps[method_name] = now
+        self.counters[method_name] = 0
+
+        return 0.0
+
+    def CheckRateLimit(self, methodName: str) -> None:
+        """Reserve one slot atomically, rechecking after any local or server wait."""
+
         limit = self.methodLimits.get(methodName, self.methodLimits["default"])
 
-        if self.timestamps[methodName] == 0.0:
-            self.timestamps[methodName] = now
-            elapsed = 0.0
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("Requests per minute must be a positive integer")
 
-        else:
-            elapsed = now - self.timestamps[methodName]
+        while True:
+            with self._window_lock:
+                now = monotonic()
+                delay = self._ServerDelay(methodName, now)
 
-        if self.moreDebug:
-            uLogger.debug(f"[RateLimiter] Checking method='{_DiagnosticMethod(methodName)}': counter={self.counters[methodName]}, elapsed={elapsed:.2f}s, limit={limit}")
+                if not delay:
+                    start = self.timestamps.get(methodName)
 
-        # Reset counters if the time window has passed:
-        if elapsed > 60.0:
+                    # Looking up a public defaultdict entry before first use inserts zero.
+                    if not self.counters.get(methodName) or start is None or now >= start + 60:
+                        self.timestamps[methodName] = now
+                        self.counters[methodName] = 0
+
+                    if self.counters[methodName] < limit:
+                        self.counters[methodName] += 1
+
+                        return
+
+                    delay = self.timestamps[methodName] + 60 - now
+
             if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Resetting window for method='{_DiagnosticMethod(methodName)}' after {elapsed:.2f}s.")
+                uLogger.debug(f"[RateLimiter] Waiting {delay:.2f}s for method='{_DiagnosticMethod(methodName)}'.")
 
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = now
-            self.events[methodName].set()
-            self.events[methodName].clear()
-
-        # If the limit is exceeded, wait cooperatively:
-        if self.counters[methodName] >= limit:
-            event = self.events[methodName]
-
-            if event.is_set():
-                if self.moreDebug:
-                    uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' is waiting on event from another thread...")
-
-                event.wait()
-
-            else:
-                waitTime = max(0.0, 60.0 - elapsed)
-
-                uLogger.debug(f"[RateLimiter] 🔥 Limit reached for method='{_DiagnosticMethod(methodName)}'. Waiting {waitTime:.2f}s...")
-
-                sleep(waitTime)
-
-                self.counters[methodName] = 0
-                self.timestamps[methodName] = monotonic()
-
-                event.set()
-                event.clear()
-
-        self.counters[methodName] += 1
+            sleep(delay)
 
     def HandleServerRateLimit(self, methodName: str, waitTime: int) -> None:
-        """
-        Handle server-enforced rate limit using cooperative waiting.
+        """Share the longest server cooldown without holding a lock across sleep."""
 
-        :param methodName: str with the method name.
-        :param waitTime: int time in seconds to wait before retrying the request.
-        """
-        uLogger.debug(f"[RateLimiter] 🔥 Server-enforced limit for method='{_DiagnosticMethod(methodName)}', waitTime={waitTime}s.")
+        if type(waitTime) is not int or not 0 <= waitTime <= threading.TIMEOUT_MAX:
+            raise ValueError("Server delay must be a nonnegative integer within the supported timeout")
 
-        event = self.events[methodName]
+        with self._window_lock:
+            deadline = monotonic() + waitTime
+            self._blocked_until[methodName] = max(deadline, self._blocked_until.get(methodName, deadline))
 
-        if event.is_set():
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Method='{_DiagnosticMethod(methodName)}' waiting on event triggered by server limit...")
+        while True:
+            with self._window_lock:
+                delay = self._ServerDelay(methodName, monotonic())
 
-            event.wait()
+            if not delay:
+                return
 
-        else:
-            if self.moreDebug:
-                uLogger.debug(f"[RateLimiter] Sleeping {waitTime}s due to server rate limit for method='{_DiagnosticMethod(methodName)}'.")
-
-            sleep(waitTime)
-
-            self.counters[methodName] = 0
-            self.timestamps[methodName] = monotonic()
-
-            event.set()
-            event.clear()
+            sleep(delay)
 
 
 def _ReportError(method: str, payload: dict) -> RuntimeError:
@@ -500,16 +524,21 @@ class TinkoffBrokerServer:
 
     About `token`: https://developer.tbank.ru/invest/intro/intro/token
     """
+
+    _cli_writes: _cli_status.WriteEvidence | None = None
+    _cli_explicit_close = False
     _strict_order_receipts = False
     _instrument_cache = None
     _order_submission_failed = False
 
-    def __init__(self, token: str, accountId: str = None, useCache: bool = True, defaultCache: Optional[str] = None,
-                 moreDebug: bool = False, *, sandbox: bool = False) -> None:
+    def __init__(self, token: str | None = None, accountId: str = None, useCache: bool = True, defaultCache: Optional[str] = None,
+                 moreDebug: bool = False, *, sandbox: bool = False, environ: Mapping[str, str] | None = None) -> None:
         """
         Main class init.
 
-        :param token: Bearer token for Tinkoff Invest API. It can be set from environment variable `TKS_API_TOKEN`.
+        :param token: Explicit bearer token. Omit it or use `None` to read only `TKS_SANDBOX_TOKEN` in the
+                      sandbox or `TKS_API_TOKEN` in live mode.
+        :param environ: Optional replacement for the process environment when resolving the token and account ID.
         :param accountId: string with numeric user account ID in Tinkoff Broker. It can be found in broker's reports.
                           Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.
         :param useCache: reuse today's instrument catalogue by default. Set `False` to request a refresh at startup.
@@ -520,6 +549,9 @@ class TinkoffBrokerServer:
                           history segmentation, and other internal stages. Useful for development and diagnostics.
                           `False` by default.
         """
+
+        self._cli_writes = _cli_status.STARTING_CLIENT.get()
+        self.token = _TInvestToken(sandbox, token, environ).Value()
         self.moreDebug = moreDebug
         """Enables more debug information in this class, such as net request and response headers in all methods. `False` by default."""
 
@@ -529,30 +561,14 @@ class TinkoffBrokerServer:
         self._cooldown_lock = threading.Lock()
         self._cooldowns: dict[str, tuple[float, RateLimitHeaders]] = {}
 
-        if token is None or not token:
-            try:
-                self.token = r"{}".format(os.environ["TKS_API_TOKEN"])
-                if self.moreDebug:
-                    uLogger.debug("Bearer token for Tinkoff OpenAPI set up from environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
-
-            except KeyError:
-                uLogger.error("❌ Missing `--token` command-line argument or environment variable `TKS_API_TOKEN`. See https://developer.tbank.ru/invest/intro/intro/token")
-                raise Exception("Token required")
-
-        else:
-            self.token = token  # highly priority than environment variable 'TKS_API_TOKEN'
-            if self.moreDebug:
-                uLogger.debug("Bearer token for Tinkoff OpenAPI set up from class variable `token`")
-
         if accountId is None or not accountId:
-            try:
-                self.accountId = r"{}".format(os.environ["TKS_ACCOUNT_ID"])
-                if self.moreDebug:
-                    uLogger.debug("Account configured from environment variable `TKS_ACCOUNT_ID`")
+            self.accountId = _ConfiguredAccountId(os.environ if environ is None else environ)
 
-            except KeyError:
-                self.accountId = None
+            if self.accountId is None:
                 uLogger.debug("⚠️ `--account-id` key or environment variable `TKS_ACCOUNT_ID` is not defined. Some operations may be unavailable (overview, trading, etc).")
+
+            elif self.moreDebug:
+                uLogger.debug("Account configured from environment variable `TKS_ACCOUNT_ID`")
 
         else:
             self.accountId = accountId  # highly priority than environment variable 'TKS_ACCOUNT_ID'
@@ -1007,7 +1023,7 @@ class TinkoffBrokerServer:
         # Only known RPCs belong in diagnostics. A custom URL may contain credentials even in its path.
         rpc_method = url.partition("?")[0].partition("#")[0].rstrip("/").rsplit("/", 1)[-1]
         mandatory = ("GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders", "GetOrderState")
-        strict_transport = strict or rpc_method in mandatory
+        strict_transport = strict or rpc_method in mandatory or self._cli_writes is not None
         operation = rpc_method if rpc_method in TKS_METHOD_LIMITS or rpc_method in TKS_INSTRUMENTS or rpc_method in mandatory else None
         throttle_method = methodName or operation or "default"
 
@@ -1023,8 +1039,14 @@ class TinkoffBrokerServer:
             body = json.dumps(body)
 
         request_options = {"allow_redirects": False, "hooks": {"response": _CaptureLegacyResponse}}
+        order_write = None
 
         if url.startswith((TKS_PRODUCTION_REST_URL + "/", TKS_SANDBOX_REST_URL + "/")):
+            request_options["auth"] = _KeepAccountBearer
+
+            if reqType.upper() == "POST" and rpc_method == "PostOrder":
+                order_write = self._cli_writes
+
             if not (os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")):
                 trust_directory = _BankTrustDirectory()
                 request_options["verify"] = str(Path(trust_directory.name, "ca.pem"))
@@ -1038,6 +1060,15 @@ class TinkoffBrokerServer:
             response = self._SendWithRetry(url, send, body, request_options, throttle_method, operation)
 
         except requests.RequestException as error:
+            if self._cli_writes is not None and isinstance(error, requests.Timeout):
+                timeout = TimeoutError("Provider request timed out")
+
+                if order_write is not None and isinstance(error, requests.ConnectTimeout) and error.response is None:
+                    # This first connection failed before a request could be sent.
+                    order_write.DefiniteFailure(timeout)
+
+                raise timeout from None
+
             response = error.response
             interrupted = True
 
@@ -1063,6 +1094,12 @@ class TinkoffBrokerServer:
             uLogger.debug("Broker response: HTTP %s", status)
 
         if 200 <= status < 300:
+            if strict_transport and rpc_method == "GetAccounts" and (status != 200 or "Content-Range" in response.headers):
+                # A partial directory cannot establish how many accounts the token can access.
+                raise TransportError(
+                    TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
+                )
+
             if interrupted:
                 if strict_transport:
                     raise TransportError(
@@ -1076,11 +1113,28 @@ class TinkoffBrokerServer:
 
         order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
 
+        # A disabled margin account is a documented empty answer for --user-info.
+        if self._cli_writes is not None and rpc_method == "GetMarginAttributes" and status == 400 and not interrupted:
+            margin = self._ParseJSON(response.text)
+
+            if isinstance(margin, dict) and margin.get("code") == 3 and str(margin.get("description")) == "30051":
+                return margin
+
         if strict_transport or order_reply or 300 <= status < 400:
             # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
             payload = response.content if 200 <= status < 300 else b""
 
-            return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+            try:
+                return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+
+            except TransportError as error:
+                if order_write is not None and not interrupted and error.kind in (
+                    TransportErrorKind.AUTHENTICATION, TransportErrorKind.AUTHORIZATION, TransportErrorKind.RATE_LIMIT,
+                ):
+                    if _CompleteClientDenial(response):
+                        order_write.DefiniteFailure(error)
+
+                raise
 
         if interrupted:
             # Never ask Requests to read the remainder of a failed legacy error envelope.
@@ -1128,6 +1182,9 @@ class TinkoffBrokerServer:
             result = response.get("instruments")
 
             if "code" in response or not isinstance(result, list):
+                if self._cli_writes is not None:
+                    raise IncompleteQuery("Incomplete instrument catalogue")
+
                 raise RuntimeError(f"Could not retrieve the {iType} instrument catalogue")
 
         return iType, result
@@ -2023,6 +2080,14 @@ class TinkoffBrokerServer:
         :param instruments: list of strings with tickers or FIGIs.
         :return: list with unique instrument FIGIs only.
         """
+
+        figis, _ = self._ResolveUniqueFIGIs(instruments)
+
+        return figis
+
+    def _ResolveUniqueFIGIs(self, instruments: list[str]) -> tuple[list[str], int]:
+        """Resolve unique instruments and count requested targets that cannot be used."""
+
         requestedInstruments = []
         for iName in instruments:
             if iName not in self.aliases.keys():
@@ -2038,8 +2103,12 @@ class TinkoffBrokerServer:
             uLogger.debug("Requested instruments without duplicates of tickers or FIGIs: {}".format(requestedInstruments))
 
         onlyUniqueFIGIs = []
+        missing_targets = 0
+
         for iName in requestedInstruments:
             if iName in TKS_TICKERS_OR_FIGI_EXCLUDED:
+                missing_targets += 1
+
                 continue
 
             self._ticker = iName
@@ -2053,6 +2122,7 @@ class TinkoffBrokerServer:
 
                 if not iData:
                     self._figi = ""
+                    missing_targets += 1
                     uLogger.debug("🚫 Instrument [{}] not in list of available instruments for current token!".format(iName))
 
             if iData and iData["figi"] not in onlyUniqueFIGIs:
@@ -2061,7 +2131,7 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Unique list of FIGIs: {}".format(onlyUniqueFIGIs))
 
-        return onlyUniqueFIGIs
+        return onlyUniqueFIGIs, missing_targets
 
     def GetListOfPrices(self, instruments: list[str], show: bool = False, onlyFiles=False) -> list[dict]:
         """
@@ -2329,6 +2399,9 @@ class TinkoffBrokerServer:
 
         :return: raw portfolio and statistics. A position has `None` for unavailable FIFO average,
             expected profit, profit percentage, or RUB valuation when the required input is missing.
+            Futures keep the broker profit but lack a capital basis for percentProfit.
+            Bond stop rows compare clean cash per bond. Missing book or nominal data and
+            currency conflicts give currentPrice="N/A" and percentChanges=None.
             Each allocation lists its contributing sources. The analytics flag `allocationComplete`
             checks distinct sources, cash quantities, broker categories and total NAV.
             Native cash reconciles in integer billionths. See stat.fundsNanos for exact total,
@@ -2708,7 +2781,8 @@ class TinkoffBrokerServer:
 
                 percent_profit = None
 
-                if average is not None and profit is not None:
+                # A futures quote times quantity cannot establish capital committed to a position.
+                if kind != "futures" and average is not None and profit is not None:
                     percent_profit = 100 * profit / (average * volume) if average and volume else 0.
 
                 statData = {
@@ -2879,21 +2953,17 @@ class TinkoffBrokerServer:
                     expType = TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL"]
                     expDate = TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED"]
 
-                # current instrument's price (last sellers order if you buy, and last buyers order if you sell):
-                if item["direction"] == "STOP_ORDER_DIRECTION_BUY":
-                    lastPrice = instrument["currentPrice"]["sell"][0]["price"] if instrument["currentPrice"]["sell"] else "N/A"
-
-                else:
-                    lastPrice = instrument["currentPrice"]["buy"][0]["price"] if instrument["currentPrice"]["buy"] else "N/A"
-
-                # requested price when stop-order executed:
                 target = NanoToFloat(item["stopPrice"]["units"], item["stopPrice"]["nano"])
-
-                # price for limit-order, set up when stop-order executed:
                 limit = NanoToFloat(item["price"]["units"], item["price"]["nano"])
 
-                # necessary changes in percent to reach target from current price:
-                changes = 100 * (lastPrice - target) / target if lastPrice != "N/A" and target > 0 else 0
+                if _IsBond(instrument):
+                    lastPrice, changes = _BondStopMark(instrument, item)
+
+                else:
+                    side = "sell" if item["direction"] == "STOP_ORDER_DIRECTION_BUY" else "buy"
+                    levels = instrument["currentPrice"][side]
+                    lastPrice = levels[0]["price"] if levels else "N/A"
+                    changes = 100 * (lastPrice - target) / target if lastPrice != "N/A" and target > 0 else 0
 
                 view["stat"]["stopOrders"].append({
                     "orderID": item["stopOrderId"],  # stopOrderId number parameter of current stop-order
@@ -2939,25 +3009,19 @@ class TinkoffBrokerServer:
                 ])
 
             if details in ["full", "positions"]:
-                info.extend([
-                    "## 📈 Open positions\n\n",
-                    "| Ticker [FIGI]               | Volume (blocked)                | Lots     | Curr. price  | Avg. price   | Current volume cost | Profit (%)                   |\n",
-                    "|-----------------------------|---------------------------------|----------|--------------|--------------|---------------------|------------------------------|\n",
-                ])
+                def _CellWidth(value: str) -> int:
+                    """Count display columns for the raw Markdown, including double-width group icons."""
 
-                def _SplitStr(CostRUB: float = 0, typeStr: str = "", noTradeStr: str = "") -> list:
-                    """Start an asset class section with its RUB subtotal or a message for an empty position list."""
+                    if value.isascii():
+                        return len(value)
 
-                    return [
-                        "|                             |                                 |          |              |              |                     |                              |\n",
-                        "| {:<26} |                                 |          |              |              | {:>19} |                              |\n".format(
-                            noTradeStr if noTradeStr else typeStr,
-                            "" if noTradeStr else "**{:.2f} RUB**".format(CostRUB),
-                        ),
-                    ]
+                    return sum(
+                        2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+                        for char in value if not unicodedata.combining(char)
+                    )
 
-                def _InfoStr(data: dict, isCurr: bool = False) -> str:
-                    """Format a position row with held and blocked quantities, prices, value and profit."""
+                def _PositionCells(data: dict, isCurr: bool = False) -> tuple[str, ...]:
+                    """Format a holding before sizing the columns shared by the entire table."""
 
                     profit_text = "n/a"
 
@@ -2970,8 +3034,8 @@ class TinkoffBrokerServer:
                     blocked = data["blocked"]
                     blocked_text = f"{blocked:.2f}" if blocked is not None else "n/a"
 
-                    return "| {:<27} | {:>31} | {:<8} | {:>12} | {:>12} | {:>19} | {:<28} |\n".format(
-                        "{} [{}]".format(data["ticker"], data["figi"]),
+                    return (
+                        f"{data['ticker']} [{data['figi']}]",
                         "{:.2f} ({}) {}".format(
                             data["volume"],
                             blocked_text,
@@ -2987,56 +3051,44 @@ class TinkoffBrokerServer:
                         profit_text,
                     )
 
-                # --- Show currencies section:
-                if view["stat"]["Currencies"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["allCurrenciesCostRUB"], typeStr="💵 **Currencies:**"))
-                    for item in view["stat"]["Currencies"]:
-                        info.append(_InfoStr(item, isCurr=True))
+                headers = ("Ticker [FIGI]", "Volume (blocked)", "Lots", "Curr. price", "Avg. price", "Current volume cost", "Profit (%)")
+                rows: list[tuple[str, ...]] = [headers]
 
-                else:
-                    info.extend(_SplitStr(noTradeStr="💵 **Currencies:** no trades"))
+                for section, title, subtotal in (
+                    ("Currencies", "💵 **Currencies:**", "allCurrenciesCostRUB"),
+                    ("Shares", "📃 **Shares:**", "sharesCostRUB"),
+                    ("Bonds", "🧾 **Bonds:**", "bondsCostRUB"),
+                    ("Etfs", "🏦 **Etfs:**", "etfsCostRUB"),
+                    ("Futures", "⏳ **Futures:**", "futuresCostRUB"),
+                ):
+                    holdings = view["stat"][section]
+                    total = f"**{view['stat'][subtotal]:.2f} RUB**" if holdings else ""
+                    rows.append(("",) * len(headers))
+                    rows.append((title if holdings else f"{title} no trades", "", "", "", "", total, ""))
 
-                # --- Show shares section:
-                if view["stat"]["Shares"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["sharesCostRUB"], typeStr="📃 **Shares:**"))
+                    for item in holdings:
+                        rows.append(_PositionCells(item, isCurr=section == "Currencies"))
 
-                    for item in view["stat"]["Shares"]:
-                        info.append(_InfoStr(item))
+                # Keep the original layout for short values and expand only overflowing columns.
+                widths = [27, 31, 8, 12, 12, 19, 28]
 
-                else:
-                    info.extend(_SplitStr(noTradeStr="📃 **Shares:** no trades"))
+                for row in rows:
+                    for index, cell in enumerate(row):
+                        widths[index] = max(widths[index], _CellWidth(cell))
 
-                # --- Show bonds section:
-                if view["stat"]["Bonds"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["bondsCostRUB"], typeStr="🧾 **Bonds:**"))
+                info.append("## 📈 Open positions\n\n")
 
-                    for item in view["stat"]["Bonds"]:
-                        info.append(_InfoStr(item))
+                for number, row in enumerate(rows):
+                    cells = []
 
-                else:
-                    info.extend(_SplitStr(noTradeStr="🧾 **Bonds:** no trades"))
+                    for index, cell in enumerate(row):
+                        padding = " " * (widths[index] - _CellWidth(cell))
+                        cells.append(padding + cell if number and index in (1, 3, 4, 5) else cell + padding)
 
-                # --- Show etfs section:
-                if view["stat"]["Etfs"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["etfsCostRUB"], typeStr="🏦 **Etfs:**"))
+                    info.append("| " + " | ".join(cells) + " |\n")
 
-                    for item in view["stat"]["Etfs"]:
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="🏦 **Etfs:** no trades"))
-
-                # --- Show futures section:
-                if view["stat"]["Futures"]:
-                    info.extend(_SplitStr(CostRUB=view["stat"]["futuresCostRUB"], typeStr="⏳ **Futures:**"))
-
-                    for item in view["stat"]["Futures"]:
-                        if item["percentProfit"] is not None:
-                            item["percentProfit"] /= 10  # little hack for futures profit calculation
-                        info.append(_InfoStr(item))
-
-                else:
-                    info.extend(_SplitStr(noTradeStr="⏳ **Futures:** no trades"))
+                    if number == 0:
+                        info.append("|" + "|".join("-" * (width + 2) for width in widths) + "|\n")
 
             if details in ["full", "orders"]:
                 # --- Show pending limit orders section:
@@ -3089,7 +3141,10 @@ class TinkoffBrokerServer:
                                 "| {:<36} | {:<6} | {:>24} | {:>15} | {:>15} | {:<9} | {:<11} | {:<12} | {:<19} | {:<19} |\n".format(
                                     item["orderID"],
                                     item["lotsRequested"],
-                                    "{} {} ({}{:.2f}%)".format(item["currentPrice"] if isinstance(item["currentPrice"], str) else "{:.2f}".format(float(item["currentPrice"])), item["baseCurrencyName"], "+" if item["percentChanges"] > 0 else "", float(item["percentChanges"])),
+                                    "N/A" if item["percentChanges"] is None else "{} {} ({}{:.2f}%)".format(
+                                        item["currentPrice"] if isinstance(item["currentPrice"], str) else f"{item['currentPrice']:.2f}",
+                                        item["baseCurrencyName"], "+" if item["percentChanges"] > 0 else "", item["percentChanges"],
+                                    ),
                                     "{:.4f} {}".format(float(item["targetPrice"]), item["baseCurrencyName"]),
                                     "{:.4f} {}".format(float(item["limitPrice"]), item["baseCurrencyName"]) if item["limitPrice"] and item["limitPrice"] != item["targetPrice"] else TKS_ORDER_TYPES["ORDER_TYPE_MARKET"],
                                     item["action"],
@@ -3202,7 +3257,7 @@ class TinkoffBrokerServer:
             infoText = "".join(info)
 
             if show and not onlyFiles:
-                uLogger.info(infoText)
+                uLog._ShowAccountReport(infoText)
 
             if details == "full" and self.overviewFile:
                 filename = self.overviewFile
@@ -3616,9 +3671,8 @@ class TinkoffBrokerServer:
                     tempOld = None
                     lastTime = None
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.debug(f"⚠️ An issue occurred while loading file [{os.path.abspath(self.historyFile)}] — possibly due to incorrect format. It will be rewritten. Message: {e}")
+            except Exception:
+                uLogger.debug("Cannot read the existing history CSV. Check its format and permissions.")
 
         if dtStart >= dtEnd:
             raise InvalidDateRange("the resume point is outside the requested candle interval")
@@ -3798,6 +3852,12 @@ class TinkoffBrokerServer:
                 loadedHistory = self.priceModel.LoadFromFile(filePath)
 
             except Exception as e:
+                if self._cli_writes is not None:
+                    if isinstance(e, OSError):
+                        raise
+
+                    raise _InvalidHistoryFile from None
+
                 uLogger.debug(tb.format_exc())
                 uLogger.error("📝 Failed to load file [{}]! Possibly due to incorrect string format. Please check the file. Message: {}".format(os.path.abspath(filePath), e))
 
@@ -3813,6 +3873,9 @@ class TinkoffBrokerServer:
                     uLogger.warning(f"⚠️ Loaded empty candles history from file: [{os.path.abspath(filePath)}]")
 
         else:
+            if self._cli_writes is not None:
+                raise FileNotFoundError
+
             uLogger.error("📄 OHLCV-candles history file not found! Check the path: [{}]".format(filePath))
 
         return loadedHistory
@@ -3847,6 +3910,16 @@ class TinkoffBrokerServer:
         self.priceModel.Render(self.htmlHistoryFile, interact=interact, view=openInBrowser)
 
         uLogger.info(f"📊 Rendered candles chart: [{os.path.abspath(self.htmlHistoryFile)}]")
+
+    def _ObserveOrder(self, receipt: dict, id_field: str, request: dict) -> bool:
+        """Retain the typed write outcome before classic methods return their original receipt."""
+
+        accepted = self._OrderAccepted(receipt, id_field, request)
+
+        if self._cli_writes is not None:
+            self._cli_writes.Order(accepted, receipt, request)
+
+        return accepted
 
     def _OrderAccepted(self, receipt: dict, id_field: str, request: dict) -> bool:
         """Use only a matching acknowledgement as authority for a follow-up order."""
@@ -4012,9 +4085,13 @@ class TinkoffBrokerServer:
             "orderType": "ORDER_TYPE_MARKET",  # see: TKS_ORDER_TYPES
         }
         self.body = json.dumps(body)
+
+        if self._cli_writes is not None:
+            self._cli_writes.Begin()
+
         response = self.SendAPIRequest(openTradeURL, reqType="POST", _internalBody=body)
 
-        if self._OrderAccepted(response, "orderId", body):
+        if self._ObserveOrder(response, "orderId", body):
             status = response.get("executionReportStatus", "unreported")
             filled = int(response.get("lotsExecuted", lots if status == "EXECUTION_REPORT_STATUS_FILL" else 0))
             uLogger.info(
@@ -4032,10 +4109,14 @@ class TinkoffBrokerServer:
 
             if tp > 0 or sl > 0:
                 if filled < lots:
-                    uLogger.warning(f"Protective stops can cover only the [{filled}] confirmed filled lots.")
+                    if self._cli_writes is None:
+                        uLogger.warning(f"Protective stops can cover only the [{filled}] confirmed filled lots.")
 
                     if self._strict_order_receipts:
                         self._order_submission_failed = True
+
+                    if self._cli_writes is not None:
+                        self._cli_writes.IncompleteProtection()
 
                 for stop_type, price in (("TP", tp), ("SL", sl)):
                     if filled > 0 and price > 0:
@@ -4044,7 +4125,7 @@ class TinkoffBrokerServer:
                         self.Order(operation="Sell" if operation == "Buy" else "Buy", orderType="Stop",
                                    lots=filled, targetPrice=price, limitPrice=price, stopType=stop_type, expDate=expDate)
 
-        else:
+        elif self._cli_writes is None:
             uLogger.warning(f"⚠️ Market order for ticker [{self._ticker}] lacks confirmation. Reconcile before further action.")
 
         return response
@@ -4097,12 +4178,32 @@ class TinkoffBrokerServer:
             instruments = [instruments]
 
         self._RefreshInstrumentCatalogue()
-        uniqueInstruments = self.GetUniqueFIGIs(instruments)
+        explicitClose = self._cli_writes if self._cli_explicit_close else None
+
+        if self._cli_writes is None:
+            uniqueInstruments = self.GetUniqueFIGIs(instruments)
+
+        else:
+            uniqueInstruments, missing_targets = self._ResolveUniqueFIGIs(instruments)
+
+            for _ in range(missing_targets):
+                self._cli_writes.MissingTarget()
+
         if uniqueInstruments:
             if portfolio is None or not portfolio:
                 portfolio = self.Overview(show=False)
 
             positions = [item for iType in TKS_INSTRUMENTS for item in portfolio["stat"][iType]]
+
+            if self._cli_writes is not None:
+                position_figis = {position["figi"] for position in positions}
+
+                for figi in uniqueInstruments:
+                    if figi not in position_figis:
+                        self._cli_writes.MissingTarget()
+
+                uniqueInstruments = [figi for figi in uniqueInstruments if figi in position_figis]
+
             for figi in uniqueInstruments:
                 # The same FIGI can have a separate, depository-blocked portfolio row.
                 matches = [item for item in positions if item["figi"] == figi]
@@ -4110,6 +4211,10 @@ class TinkoffBrokerServer:
                     # Only legacy rows may omit availableLots. Never promote a fractional close to one lot.
                     if any(type(row.get("availableLots", 0)) is not int or row.get("availableLots", 0) < 0 for row in matches):
                         uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
+
+                        if explicitClose is not None:
+                            explicitClose.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
                         continue
 
                     instrument = max(matches, key=lambda item: item.get("availableLots", 0))
@@ -4122,10 +4227,26 @@ class TinkoffBrokerServer:
                                     or lots < 0 and volume < 0 and instrument.get("direction") == "Short")
                             or instrument.get("availableLots", 0) > abs(lots)):
                         uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
+
+                        if explicitClose is not None:
+                            explicitClose.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
                         continue
 
                     self._ticker = instrument["ticker"]
                     self._figi = instrument["figi"]
+
+                    tradeLots = instrument.get("availableLots")
+
+                    if tradeLots is None:
+                        # Historical caller-supplied snapshots use the original lot-based close contract.
+                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
+
+                    if tradeLots == 0 and explicitClose is not None:
+                        explicitClose.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
+                        uLogger.debug("No available lots for the requested close. Refresh the portfolio and check pending orders.")
+
+                        continue
 
                     uLogger.debug("📤 Closing trade of instrument: ticker [{}], FIGI[{}], lots [{}]{}. Please wait...".format(
                         self._ticker,
@@ -4133,11 +4254,6 @@ class TinkoffBrokerServer:
                         int(instrument["lots"]),
                         ", blocked [{}]".format(instrument["blocked"]) if instrument["blocked"] > 0 else "",
                     ))
-
-                    tradeLots = instrument.get("availableLots")
-                    if tradeLots is None:
-                        # Historical caller-supplied snapshots use the original lot-based close contract.
-                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
 
                     if tradeLots > 0:
                         if self._instrument_cache is not None:
@@ -4288,16 +4404,20 @@ class TinkoffBrokerServer:
                 "orderType": "ORDER_TYPE_LIMIT",  # see: TKS_ORDER_TYPES
             }
             self.body = json.dumps(body)
+
+            if self._cli_writes is not None:
+                self._cli_writes.Begin()
+
             response = self.SendAPIRequest(openOrderURL, reqType="POST", _internalBody=body)
 
-            if self._OrderAccepted(response, "orderId", body):
+            if self._ObserveOrder(response, "orderId", body):
                 uLogger.info(
                     f"📋 Limit-order [{response['orderId']}], ticker [{self._ticker}], FIGI [{self._figi}], "
                     f"action [{operation}], lots [{lots}], target price [{targetPrice} {instrument['currency']}], "
                     f"broker status [{response.get('executionReportStatus', 'unreported')}]."
                 )
 
-            else:
+            elif self._cli_writes is None:
                 uLogger.warning("⚠️ Limit order lacks confirmation. Reconcile before further action.")
 
         if orderType == "Stop":
@@ -4329,9 +4449,13 @@ class TinkoffBrokerServer:
                 body["expireDate"] = expDateUTC
 
             self.body = json.dumps(body)
+
+            if self._cli_writes is not None:
+                self._cli_writes.Begin()
+
             response = self.SendAPIRequest(openOrderURL, reqType="POST", _internalBody=body)
 
-            if self._OrderAccepted(response, "stopOrderId", body):
+            if self._ObserveOrder(response, "stopOrderId", body):
                 uLogger.info(
                     f"🔔 Stop-order [{response['stopOrderId']}] was created: "
                     f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}], "
@@ -4341,7 +4465,7 @@ class TinkoffBrokerServer:
                     f"expiration date [{datetime.strptime(expDateUTC, TKS_DATE_TIME_FORMAT_EXT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if expDateUTC else TKS_STOP_ORDER_EXPIRATION_TYPES['STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED']}] UTC"
                 )
 
-            else:
+            elif self._cli_writes is None:
                 uLogger.warning(
                     "⚠️ Stop order lacks confirmation. Reconcile before further action."
                 )
@@ -4425,6 +4549,9 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
 
+        if orderIDs and self._cli_writes is not None:
+            orderIDs = list(dict.fromkeys(orderIDs))
+
         if orderIDs:
             if allOrdersIDs is None:
                 rawOrders = self.RequestPendingOrders()
@@ -4439,13 +4566,19 @@ class TinkoffBrokerServer:
                 idInStopOrders = orderID in allStopOrdersIDs
 
                 if not (idInPendingOrders or idInStopOrders):
-                    uLogger.warning(
-                        f"⚠️ Order not found by ID: [{orderID}]. "
-                        f"Perhaps it has already been cancelled? "
-                        f"Check the current status using the `--overview` key."
-                    )
+                    if self._cli_writes is None:
+                        uLogger.warning(
+                            f"⚠️ Order not found by ID: [{orderID}]. "
+                            f"Perhaps it has already been cancelled? "
+                            f"Check the current status using the `--overview` key."
+                        )
+
                     if self._strict_order_receipts:
                         self._order_submission_failed = True
+
+                    if self._cli_writes is not None:
+                        self._cli_writes.MissingTarget()
+
                     continue
 
                 else:
@@ -4456,9 +4589,16 @@ class TinkoffBrokerServer:
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_CancelOrder
                         self.body = json.dumps({"accountId": self.accountId, "orderId": orderID})
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
+
+                        if self._cli_writes is not None:
+                            self._cli_writes.Begin()
+
                         responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
 
                         if _CancellationConfirmed(responseJSON):
+                            if self._cli_writes is not None:
+                                self._cli_writes.Cancelled()
+
                             if self.moreDebug:
                                 uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
 
@@ -4467,10 +4607,12 @@ class TinkoffBrokerServer:
                         else:
                             if self._strict_order_receipts:
                                 self._order_submission_failed = True
-                            uLogger.warning(
-                                f"⚠️ Unknown issue occurred while cancelling pending order with ID [{orderID}]. "
-                                "Reconcile the order state before any further action."
-                            )
+
+                            if self._cli_writes is None:
+                                uLogger.warning(
+                                    f"⚠️ Unknown issue occurred while cancelling pending order with ID [{orderID}]. "
+                                    "Reconcile the order state before any further action."
+                                )
 
                     elif idInStopOrders:
                         if self.moreDebug:
@@ -4479,9 +4621,16 @@ class TinkoffBrokerServer:
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/StopOrdersService/StopOrdersService_CancelStopOrder
                         self.body = json.dumps({"accountId": self.accountId, "stopOrderId": orderID})
                         closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
+
+                        if self._cli_writes is not None:
+                            self._cli_writes.Begin()
+
                         responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
 
                         if _CancellationConfirmed(responseJSON):
+                            if self._cli_writes is not None:
+                                self._cli_writes.Cancelled()
+
                             if self.moreDebug:
                                 uLogger.debug("Success time marker received from server: [{}] (UTC)".format(responseJSON["time"]))
 
@@ -4490,10 +4639,12 @@ class TinkoffBrokerServer:
                         else:
                             if self._strict_order_receipts:
                                 self._order_submission_failed = True
-                            uLogger.warning(
-                                f"⚠️ Unknown issue occurred while cancelling stop order with ID [{orderID}]. "
-                                "Reconcile the order state before any further action."
-                            )
+
+                            if self._cli_writes is None:
+                                uLogger.warning(
+                                    f"⚠️ Unknown issue occurred while cancelling stop order with ID [{orderID}]. "
+                                    "Reconcile the order state before any further action."
+                                )
 
                     else:
                         continue
@@ -4621,54 +4772,6 @@ class TinkoffBrokerServer:
                 uLogger.debug("Closing all available (not blocked) opened trade for the instrument with FIGI [{}]. Please wait...")
 
             self.CloseTrades(instruments=[instrument], portfolio=overview)
-
-    @staticmethod
-    def ParseOrderParameters(operation, **inputParameters):
-        """
-        Parse input dictionary of strings with order parameters and return dictionary with parameters to open all orders.
-
-        :param operation: string "Buy" or "Sell".
-        :param inputParameters: this is dict of strings that looks like this
-               `{"lots": "L_int,...", "prices": "P_float,..."}` where
-               "lots" key: one or more lot values (integer numbers) to open with every limit-order
-               "prices" key: one or more prices to open limit-orders
-               Counts of values in lots and prices lists must be equals!
-        :return: list of dictionaries with all lots and prices to open orders that looks like this `[{"lot": lots_1, "price": price_1}, {...}, ...]`
-        """
-        # TODO: update order grid work with api v2
-        pass
-        # uLogger.debug("Input parameters: {}".format(inputParameters))
-        #
-        # if operation is None or not operation or operation not in ("Buy", "Sell"):
-        #     uLogger.error("You must define operation type: 'Buy' or 'Sell'!")
-        #     raise Exception("Incorrect value")
-        #
-        # if "l" in inputParameters.keys():
-        #     inputParameters["lots"] = inputParameters.pop("l")
-        #
-        # if "p" in inputParameters.keys():
-        #     inputParameters["prices"] = inputParameters.pop("p")
-        #
-        # if "lots" not in inputParameters.keys() or "prices" not in inputParameters.keys():
-        #     uLogger.error("Both of 'lots' and 'prices' keys must be defined to open grid orders!")
-        #     raise Exception("Incorrect value")
-        #
-        # lots = [int(item.strip()) for item in inputParameters["lots"].split(",")]
-        # prices = [float(item.strip()) for item in inputParameters["prices"].split(",")]
-        #
-        # if len(lots) != len(prices):
-        #     uLogger.error("'lots' and 'prices' lists must have equal length of values!")
-        #     raise Exception("Incorrect value")
-        #
-        # uLogger.debug("Extracted parameters for orders:")
-        # uLogger.debug("lots = {}".format(lots))
-        # uLogger.debug("prices = {}".format(prices))
-        #
-        # # list of dictionaries with order's parameters: [{"lot": lots_1, "price": price_1}, {...}, ...]
-        # result = [{"lot": lots[item], "price": prices[item]} for item in range(len(prices))]
-        # uLogger.debug("Order parameters: {}".format(result))
-        #
-        # return result
 
     def IsInPortfolio(self, portfolio: dict = None) -> bool:
         """
@@ -5088,6 +5191,24 @@ class TinkoffBrokerServer:
                     uLogger.info(f"🌐 The report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
 
         return view
+
+    def _DiscoverAccounts(self, environment: Environment) -> dict[str, object]:
+        """Read all statuses once on the selected origin without changing the legacy client's retry policy."""
+
+        origin = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
+
+        if self.server != origin:
+            raise _InvalidAccountContext("account discovery origin mismatch")
+
+        reader = _copy(self)
+        del reader.accountId
+        reader.retry = 0
+        reader.moreDebug = False
+
+        return reader.SendAPIRequest(
+            origin + "/tinkoff.public.invest.api.contract.v1.UsersService/GetAccounts",
+            reqType="POST", _internalBody={"status": "ACCOUNT_STATUS_ALL"}, strict=True,
+        )
 
     def RequestAccounts(self) -> dict:
         """
@@ -5605,20 +5726,32 @@ class TinkoffBrokerServer:
         """
         rawAccounts = self.RequestAccounts()  # Raw responses with accounts
 
-        if not isinstance(rawAccounts.get("accounts"), list):
+        if isinstance(rawAccounts, dict) and rawAccounts.get("code") == 16 and self._cli_writes is None:
             raise _ReportError("GetAccounts", rawAccounts)
 
-        # This is an array of dict with user accounts, its `accountId`s and some parsed data:
-        accounts = {
-            item["id"]: {
-                "type": TKS_ACCOUNT_TYPES.get(item["type"], item["type"]),
-                "name": item["name"],
-                "status": TKS_ACCOUNT_STATUSES.get(item["status"], item["status"]),
-                "opened": isoparse(item["openedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                "closed": isoparse(item["closedDate"]).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if item.get("closedDate") and item["closedDate"] != "1970-01-01T00:00:00Z" else "—",
-                "access": TKS_ACCESS_LEVELS.get(item["accessLevel"], item["accessLevel"]),
-            } for item in rawAccounts["accounts"]
-        }
+        environment = Environment.SANDBOX if self.server == TKS_SANDBOX_REST_URL else Environment.LIVE
+
+        # Account labels can span lines. Validate the single-cell display form without changing raw data.
+        report = rawAccounts
+
+        if isinstance(rawAccounts, dict) and isinstance(rawAccounts.get("accounts"), list):
+            report = dict(rawAccounts, accounts=[
+                dict(row, name=" ".join(row["name"].splitlines()))
+                if isinstance(row, dict) and isinstance(row.get("name"), str) else row
+                for row in rawAccounts["accounts"]
+            ])
+
+        try:
+            directory = DecodeAccounts(report, environment=environment, observed_at=_datetime.now(UTC))
+
+        except ValueError:
+            raise IncompleteQuery("Unverified GetAccounts response") from None
+
+        # A dictionary keyed by account ID would silently discard conflicting observations.
+        if len({entry.account.account_id for entry in directory.entries}) != len(directory.entries):
+            raise IncompleteQuery("Duplicate GetAccounts identity")
+
+        accounts = {item["id"]: _AccountDetails(item) for item in rawAccounts["accounts"]}
 
         # Raw and parsed data with some fields replaced in "stat" section:
         view = {
@@ -5628,27 +5761,27 @@ class TinkoffBrokerServer:
 
         # --- Prepare simple text table with only accounts data in human-readable format:
         if show or onlyFiles:
+            id_width = 12
+
+            if self.server == TKS_SANDBOX_REST_URL:
+                for account_id in accounts:
+                    id_width = max(id_width, len(str(account_id)))
+
             info = [
                 "# User accounts\n\n",
                 "* **Actual date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "| Account ID   | Type                      | Status                    | Name                           |\n",
-                "|--------------|---------------------------|---------------------------|--------------------------------|\n",
+                f"| {'Account ID':<{id_width}} | Type                      | Status                    | Name                           |\n",
+                f"|{'-' * (id_width + 2)}|---------------------------|---------------------------|--------------------------------|\n",
             ]
 
-            for account in view["stat"].keys():
-                info.extend([
-                    "| {:<12} | {:<25} | {:<25} | {:<30} |\n".format(
-                        account,
-                        view["stat"][account]["type"],
-                        view["stat"][account]["status"],
-                        view["stat"][account]["name"],
-                    )
-                ])
+            for account_id, fields in accounts.items():
+                name = " ".join(str(fields["name"]).splitlines()).replace("|", r"\|")
+                info.append(f"| {account_id:<{id_width}} | {fields['type']:<25} | {fields['status']:<25} | {name:<30} |\n")
 
             infoText = "".join(info)
 
             if show and not onlyFiles:
-                uLogger.info(infoText)
+                uLog._ShowAccountReport(infoText)
 
             if self.userAccountsFile and (show or onlyFiles):
                 with open(self.userAccountsFile, "w", encoding="UTF-8") as fH:
@@ -5681,12 +5814,24 @@ class TinkoffBrokerServer:
         :return: dict with raw parsed data from server and some calculated statistics about it.
         """
 
+        return TinkoffBrokerServer._UserInfo(self, show, onlyFiles)
+
+    def _UserInfo(self, show: bool, only_files: bool, *, selected: dict[str, str] | None = None) -> dict[str, object]:
+        """Limit the one-shot report and its margin request to the verified account."""
+
         overview = self.Overview(show=False)
-        rawUserInfo = self.RequestUserInfo()  # Raw response with common user info
-        overviewAccount = self.OverviewAccounts(show=False)  # Raw and parsed accounts data
-        rawAccounts = overviewAccount["rawAccounts"]  # Raw response with user accounts data
-        accounts = overviewAccount["stat"]  # Dict with only statistics about user accounts
-        rawMargins = {account: self.RequestMarginStatus(accountId=account) for account in accounts.keys()}  # Raw response with margin calculation for every account ID
+        rawUserInfo = self.RequestUserInfo()
+
+        if selected is None:
+            overviewAccount = self.OverviewAccounts(show=False)
+            rawAccounts = overviewAccount["rawAccounts"]
+            accounts = overviewAccount["stat"]
+
+        else:
+            rawAccounts = {"accounts": [selected]}
+            accounts = {self.accountId: _AccountDetails(selected)}
+
+        rawMargins = {account: self.RequestMarginStatus(accountId=account) for account in accounts}
         rawTariffLimits = self.RequestTariffLimits()  # Raw response with limits of current tariff
 
         for method, response in (("GetInfo", rawUserInfo), ("GetUserTariff", rawTariffLimits)):
@@ -5752,7 +5897,7 @@ class TinkoffBrokerServer:
         }
 
         # --- Prepare text table with user information in human-readable format:
-        if show or onlyFiles:
+        if show or only_files:
             info = [
                 "# Full user information\n\n",
                 "* **Actual date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
@@ -5833,10 +5978,10 @@ class TinkoffBrokerServer:
 
             infoText = "".join(info)
 
-            if show and not onlyFiles:
+            if show and not only_files:
                 uLogger.info(infoText)
 
-            if self.userInfoFile and (show or onlyFiles):
+            if self.userInfoFile and (show or only_files):
                 with open(self.userInfoFile, "w", encoding="UTF-8") as fH:
                     fH.write(infoText)
 
@@ -5850,6 +5995,41 @@ class TinkoffBrokerServer:
                     uLogger.info(f"🌐 User data report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
 
         return view
+
+
+def _KeepAccountBearer(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    """Prevent ambient .netrc credentials from replacing the bearer, even at catalogue startup."""
+
+    return request
+
+
+def _AccountDetails(item: dict[str, str]) -> dict[str, str]:
+    """Translate a listed account or the verified CLI row into report fields."""
+
+    kind = item.get("type") or "—"
+    opened = item.get("openedDate")
+    closed = item.get("closedDate")
+
+    # Check before isoparse drops sub-microsecond precision.
+    if closed and re.fullmatch(r"1970-01-01T00:00:00(?:\.0{1,9})?(?:Z|\+00:00)", closed):
+        closed = None
+
+    return {
+        "type": TKS_ACCOUNT_TYPES.get(kind, kind),
+        "name": item["name"] if item.get("name") is not None else "—",
+        "status": TKS_ACCOUNT_STATUSES.get(item["status"], item["status"]),
+        "opened": isoparse(opened).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if opened else "—",
+        "closed": isoparse(closed).astimezone(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT) if closed else "—",
+        "access": TKS_ACCESS_LEVELS.get(item["accessLevel"], item["accessLevel"]),
+    }
+
+
+class _InvalidAccountContext(ValueError):
+    """The configured origin cannot be used with the selected environment."""
+
+
+class _InvalidHistoryFile(ValueError):
+    """The local input cannot provide a usable candle series."""
 
 
 class InvalidDateRange(ValueError):
@@ -5918,34 +6098,78 @@ def _QueryRows(payload: dict | None, key: str) -> list[dict]:
     return payload[key]
 
 
-def _HistoryAutoUpdaterWrapper(task: dict) -> None:
-    """
-    Internal wrapper used in `HistoryAutoUpdater()` for parallel history loading of a single ticker.
+def _HistoryAutoUpdaterWrapper(task: dict, *, credential: _TInvestToken | None = None) -> str:
+    """Return one bounded outcome. Only the scheduler owns the command log."""
 
-    :param task: Dictionary with keys:
-                 - 'ticker': ticker symbol.
-                 - 'kwargs': arguments passed to `TinkoffBrokerServer` class and `History()` method.
-    """
     try:
         ticker = task["ticker"]
-        kwargs = task["kwargs"]
-        token = kwargs.pop("token", "")
-        accountId = kwargs.pop("accountId", None)
-        useCache = kwargs.pop("useCache", True)
-        sandbox = kwargs.pop("sandbox", False)
-        outputDir = kwargs.pop("outputDir", None) or "./history"
-        filename = f"{ticker}_{kwargs['interval']}.csv"
+        options = task["kwargs"].copy()
+        token = credential.Value() if credential is not None else options.pop("token", None)
+        environ = options.pop("environ", None)
+        account_id = options.pop("accountId", None)
+        use_cache = options.pop("useCache", True)
+        sandbox = options.pop("sandbox", False)
+        directory = Path(options.pop("outputDir", None) or "./history")
+        path = directory / f"{ticker}_{options['interval']}.csv"
+        client = TinkoffBrokerServer(token, account_id, use_cache, sandbox=sandbox, environ=environ)
+        client.ticker = ticker
+        client.historyFile = str(path)
+        previous = path.stat() if path.is_file() else None
+        history = client.History(**options)
 
-        # Init class for updating history with Tinkoff Broker:
-        historyUpdater = TinkoffBrokerServer(token, accountId, useCache, sandbox=sandbox)
+        if isinstance(history, pd.DataFrame) and history.empty:
+            return "empty"
 
-        historyUpdater.ticker = ticker
-        historyUpdater.historyFile = str(Path(outputDir) / filename)
-        historyUpdater.History(**kwargs)
+        current = path.stat()
 
-    except Exception as e:
-        uLogger.debug(tb.format_exc())
-        uLogger.error(f"❌ Error in history updater thread for [{task.get('ticker')}]: {e}")
+        if not current.st_size or not path.is_file():
+            return "failed"
+
+        # File-only adapters must provide evidence beyond an old CSV from an earlier run.
+        if history is None and previous is not None and (
+            current.st_mtime_ns, current.st_size, current.st_ino
+        ) == (previous.st_mtime_ns, previous.st_size, previous.st_ino):
+            return "failed"
+
+        return "updated"
+
+    except Exception:
+        # Provider and filesystem exceptions can contain private values, even in tracebacks.
+        return "failed"
+
+
+def _LogHistoryIteration(iteration: int, tickers: list[str], outcomes: list[str]) -> None:
+    """Route ordered per-symbol results and a single summary through the parent command."""
+
+    for index, (ticker, outcome) in enumerate(zip(tickers, outcomes, strict=True), start=1):
+        label = ticker if re.fullmatch(r"[\w.@:+-]{1,64}", ticker) else f"item {index}"
+
+        if outcome == "failed":
+            uLogger.error("Error in history updater thread for [%s]. Check the symbol, data source and output.", label)
+
+        elif outcome == "empty":
+            uLogger.warning("History for [%s] is empty. CSV unchanged.", label)
+
+        else:
+            uLogger.info("History for [%s] written to CSV.", label)
+
+    counts = Counter(outcomes)
+    total = len(outcomes)
+
+    if counts["failed"] == total:
+        log, status = uLogger.error, "failed"
+
+    elif counts["updated"] == total:
+        log, status = uLogger.info, "completed"
+
+    else:
+        log = uLogger.warning
+        status = "empty" if counts["empty"] == total else "partial"
+
+    log(
+        "History update iteration [%d] %s. updated=%d, empty=%d, failed=%d, total=%d",
+        iteration, status, counts["updated"], counts["empty"], counts["failed"], total,
+    )
 
 
 def HistoryAutoUpdater(
@@ -5959,40 +6183,67 @@ def HistoryAutoUpdater(
 ) -> None:
     """
     Periodically updates history for a list of tickers using cron expression and multithreading.
-    This method blocks execution in an infinite loop. Can be used for --auto-update mode.
+    The `--history-auto-updater` command runs this loop until interrupted.
 
-    Required fields for history update must be passed via **kwargs and will be forwarded to self.History().
+    Each ticker writes `TICKER_INTERVAL.csv` in the output directory. The updater runs `History()` with `show=False`.
 
     Example:
         HistoryAutoUpdater(
             tickersList=["GAZP", "SBER"],
             crontabExpr="*/2 10-18,19-23 * * 0-6",
-            timeToSleep=300,
+            waitAfterIteration=300,
             interval="hour",
             onlyMissing=True,
-            show=True,
             csvSep=","
         )
+
+    Each cycle logs updated, empty and failed counts. An empty response leaves the CSV
+    untouched. A worker failure does not stop future cycles.
 
     :param tickersList: List of ticker symbols to update.
     :param dateStart: This is `start` parameter from `TinkoffBrokerServer.History()` method. Default is `-3`.
                       See also `TradeRoutines.GetDatesAsString()` method.
-    :param outputDir: Output directory where history files are stored. Default is `None` mean current workdir.
+    :param outputDir: Directory for CSV files. Defaults to the current working directory.
     :param crontabExpr: Cron-style schedule string (evaluated by pycron). Default is `*/5 10-23 * * 1-5`.
                         See example at https://crontab.guru/#*/5_10-23_*_*_1-5
     :param waitAfterIteration: Delay in seconds after each iteration completed, default is `60` seconds.
     :param waitNext: Technical pause (in seconds) between two crontab checks, default is `1` second.
-    :param kwargs: All additional keyword arguments are passed to the `History()` method of the `TinkoffBrokerServer()` class, include token and accountId.
+    :param kwargs: `sandbox`, `token`, `environ`, `accountId` and `useCache` configure the worker clients.
+                   The updater resolves the token once for the selected environment before starting the loop.
+                   Pass candle options such as `interval`, `onlyMissing` and `csvSep` to configure `History()`.
     """
+
+    effective_start = dateStart if dateStart is not None else "-3"
+    effective_interval = kwargs.get("interval", "hour")
+    _ValidateUpdaterRequest(
+        tickers=tickersList,
+        crontab=crontabExpr,
+        date_start=effective_start,
+        date_end=kwargs.get("end"),
+        interval=effective_interval,
+        csv_sep=kwargs.get("csvSep"),
+        wait_after_iteration=waitAfterIteration,
+        wait_next=waitNext,
+    )
+
     if isinstance(tickersList, str):
         tickersList = [tickersList]
 
-    kwargs["start"] = dateStart if dateStart is not None else "-3"
-    kwargs.setdefault("interval", "hour")
-    _HistoryDates(kwargs["start"], kwargs.get("end"), kwargs["interval"])
+    # Validate before creating files or waiting for cron. Keep credentials out of per-ticker task dictionaries.
+    environ = kwargs.pop("environ", None)
+    credential = _TInvestToken(kwargs.get("sandbox", False), kwargs.pop("token", None), environ)
+    credential.Value()
+    worker = partial(_HistoryAutoUpdaterWrapper, credential=credential)
 
-    if not tickersList or any(not isinstance(item, str) or not item.strip() for item in tickersList):
-        raise ValueError("history auto-update requires an instrument")
+    if environ is not None:
+        if not kwargs.get("accountId"):
+            kwargs["accountId"] = _ConfiguredAccountId(environ)
+
+        kwargs["environ"] = {}
+        del environ
+
+    kwargs["start"] = effective_start
+    kwargs["interval"] = effective_interval
 
     try:
         kwargs["show"] = False  # Silent mode for the `History()` method
@@ -6011,12 +6262,12 @@ def HistoryAutoUpdater(
 
                 uLogger.debug(f"🕓 Cron matched. Iteration [{iteration}]: starting history update for all tickers...")
 
-                paramsCollection = [{"ticker": ticker, "kwargs": kwargs.copy()} for ticker in tickersList]
-                with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(tickersList))) as executor:
-                    executor.map(_HistoryAutoUpdaterWrapper, paramsCollection)
+                tasks = [{"ticker": ticker, "kwargs": kwargs} for ticker in tickersList]
 
-                uLogger.info(f"✅ History update iteration [{iteration}] completed. Technical sleep for {waitAfterIteration} seconds...")
+                with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(tasks))) as executor:
+                    outcomes = list(executor.map(worker, tasks))
 
+                _LogHistoryIteration(iteration, tickersList, outcomes)
                 sleep(waitAfterIteration)  # Wait for the next working cycle
 
                 uLogger.info(f"⏳ Wait for the next iteration...")
@@ -6027,9 +6278,10 @@ def HistoryAutoUpdater(
     except KeyboardInterrupt:
         uLogger.warning("⚠️ HistoryAutoUpdater stopped by user")
 
-    except BaseException as be:
-        uLogger.debug(tb.format_exc())
-        uLogger.error("❌ HistoryAutoUpdater error: {}".format(be))
+    except Exception:
+        uLogger.error("History auto-update failed. Check the output directory and schedule.")
+
+        raise
 
 
 class Args:
@@ -6047,16 +6299,29 @@ class Args:
         return None
 
 
-class _OrderArguments(Action):
-    """Preserve the original argument list and reject repeated trading options."""
+class _AccountSelector(Action):
+    """Reject repeated IDs without echoing either value in the error."""
 
     def __call__(self, parser, namespace, values, option_string=None):
-        """Prevent a later, empty option from hiding an invalid explicit size."""
+        """Require one unambiguous account selector before constructing the client."""
 
         if getattr(namespace, self.dest, None) is not None:
-            parser.error("Repeated order option. Specify lots only once.")
+            parser.Usage("Specify --account-id only once.")
 
         setattr(namespace, self.dest, values)
+
+
+class _SingleArgument(Action):
+    """Reject repeated actions and schedule options, including equivalent aliases."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        """Keep explicit zeroes and empty argument lists distinct from omitted options."""
+
+        if self.dest in parser.supplied_options:
+            parser.Usage(f"Repeated option {self.option_strings[0]}. Specify it only once.")
+
+        parser.supplied_options.add(self.dest)
+        setattr(namespace, self.dest, True if self.nargs == 0 else values)
 
 
 def _ValidateCommandPrice(value, field: str, *, allow_zero: bool = False, check_wire: bool = True) -> None:
@@ -6083,7 +6348,7 @@ def _ValidateCommandPrice(value, field: str, *, allow_zero: bool = False, check_
 
 
 def _CommandLots(args: Args | Namespace) -> int | None:
-    """Validate the opening command and return its lot count before broker initialization."""
+    """Reject conflicting trading commands and validate opening lots before broker initialization."""
 
     commands = (
         ("--trade", args.trade, 1, 5, 1),
@@ -6097,15 +6362,38 @@ def _CommandLots(args: Args | Namespace) -> int | None:
     )
     selected = [command for command in commands if command[1] is not None]
 
-    if not selected:
-        return None
-
-    closing = getattr(args, "close_trade", False) or any(
+    closing = int(bool(args.close_trade)) + sum(
         getattr(args, name, None) is not None for name in ("close_order", "close_orders", "close_trades", "close_all")
     )
 
-    if len(selected) > 1 or closing:
-        raise ValueError("Conflicting order options. Specify a single order or position action.")
+    if not selected and not closing:
+        return None
+
+    # Keep historical precedence between reports, but never silently skip or execute a trading action.
+    reports = any((
+        args.version, args.list, args.list_xlsx, args.info, args.price, args.overview, args.overview_digest,
+        args.overview_positions, args.overview_orders, args.overview_analytics, args.overview_calendar,
+        args.limits, args.user_info, args.account,
+    )) or any(
+        getattr(args, name, None) is not None for name in (
+            "history_auto_updater", "bonds_xlsx", "search", "search_literal", "calendar",
+            "prices", "deals", "history", "load_history", "render_chart",
+        )
+    )
+
+    if len(selected) + closing > 1 or reports:
+        raise ValueError("Conflicting commands. Specify a single order or position action without other commands.")
+
+    if args.close_all is not None:
+        allowed = {"orders", *(kind.lower() for kind in TKS_INSTRUMENTS if kind != "Currencies")}
+
+        if not isinstance(args.close_all, (tuple, list)) or any(
+            not isinstance(scope, str) or scope.lower() not in allowed for scope in args.close_all
+        ):
+            raise ValueError("Invalid --close-all scope. Specify orders, shares, bonds, etfs or futures.")
+
+    if not selected:
+        return None
 
     option, values, minimum, maximum, index = selected[0]
 
@@ -6149,10 +6437,144 @@ def _CommandLots(args: Args | Namespace) -> int | None:
     return lots
 
 
+def _UpdaterDelay(value: str) -> int:
+    """Parse integer delays without exposing the supplied value on stderr."""
+
+    try:
+        return int(value)
+
+    except ValueError:
+        raise ArgumentTypeError("Supply a non-negative integer number of seconds.") from None
+
+
+def _ValidateCrontab(expression: str) -> None:
+    """Check all pycron fields before waiting, including terms skipped by a nonmatching clock."""
+
+    fields = expression.split(" ") if isinstance(expression, str) else []
+    limits = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 6))
+
+    if len(fields) != len(limits):
+        raise ValueError("Invalid --crontab. Supply five space-separated fields, e.g. '*/5 10-23 * * 1-5'.")
+
+    for index, (field, (low, high)) in enumerate(zip(fields, limits, strict=True)):
+        if field == "*":
+            continue
+
+        weekday = index == 4
+
+        for term in field.split(","):
+            span, slash, step = term.partition("/")
+
+            if slash and (not step.isdecimal() or int(step) == 0):
+                raise ValueError("Invalid --crontab. Supply a positive integer step.")
+
+            if span == "*" and slash:
+                continue
+
+            parts = span.split("-")
+
+            if len(parts) > 2 or (slash and (len(parts) != 2 or not parts[0].isdecimal())):
+                raise ValueError("Invalid --crontab. Use steps with a wildcard or a numeric range.")
+
+            bounds = []
+
+            for part in parts:
+                if part.isdecimal():
+                    value = int(part)
+
+                elif weekday and part.lower() in pycron.DAY_ABBRS:
+                    value = pycron.DAY_ABBRS.index(part.lower())
+
+                elif weekday and part.lower() in pycron.DAY_NAMES:
+                    value = pycron.DAY_NAMES.index(part.lower())
+
+                else:
+                    raise ValueError("Invalid --crontab. Supply a number, range, weekday name or wildcard.")
+
+                if not low <= value <= high:
+                    raise ValueError(f"Invalid --crontab. Field {index + 1} must be in {low}..{high}.")
+
+                bounds.append(value)
+
+            if not weekday and bounds[0] > bounds[-1]:
+                raise ValueError("Invalid --crontab. Use ascending numeric ranges.")
+
+
+def _ValidateUpdaterRequest(
+        *, tickers: object, date_start: object, date_end: object, interval: object, crontab: object,
+        csv_sep: object, wait_after_iteration: object, wait_next: object,
+) -> None:
+    """Validate every updater input before filesystem, scheduler or client side effects."""
+
+    if crontab is not None:
+        _ValidateCrontab(crontab)
+
+    selected = (tickers,) if isinstance(tickers, str) else tickers
+
+    if not isinstance(selected, (list, tuple)) or not selected or any(
+        not isinstance(ticker, str) or not ticker.strip() for ticker in selected
+    ):
+        raise ValueError("Supply at least one ticker after --history-auto-updater.")
+
+    try:
+        _HistoryDates(date_start, date_end, interval)
+
+    except InvalidDateRange:
+        raise
+
+    except (ValueError, OverflowError):
+        raise InvalidDateRange("invalid updater history") from None
+
+    if csv_sep is not None and (not isinstance(csv_sep, str) or len(csv_sep) != 1):
+        raise ValueError("Invalid --csv-sep. Supply a single character.")
+
+    for option, delay in (("--wait-next", wait_next), ("--wait-after-iteration", wait_after_iteration)):
+        if delay is not None and (type(delay) not in (int, float) or not 0 <= delay < float("inf")):
+            raise ValueError(f"Invalid {option}. Supply a non-negative number of seconds.")
+
+
+def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
+    """Validate the updater before client setup and preserve omitted Python defaults."""
+
+    selected = args.history_auto_updater
+
+    if selected is None:
+        return {}
+
+    try:
+        _ValidateUpdaterRequest(
+            tickers=selected,
+            crontab=args.crontab,
+            date_start=args.date_start,
+            date_end=None,
+            interval="hour" if args.interval is None else args.interval,
+            csv_sep=args.csv_sep,
+            wait_after_iteration=args.wait_after_iteration,
+            wait_next=args.wait_next,
+        )
+
+    except InvalidDateRange:
+        raise ValueError("Invalid updater history. Check --interval and --date-start.") from None
+
+    options = {
+        "crontabExpr": args.crontab, "waitAfterIteration": args.wait_after_iteration, "waitNext": args.wait_next,
+        "interval": args.interval, "onlyMissing": args.only_missing, "csvSep": args.csv_sep,
+    }
+
+    return {name: value for name, value in options.items() if value is not None}
+
+
 def ParseArgs() -> Namespace:
     """Parse command line keys and report malformed selected search patterns as usage errors."""
 
-    parser = _SearchArgumentParser(epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]")
+    if _sandbox_cli.IsManagement(sys.argv[1:]):
+        return _sandbox_cli.ParseManagement(sys.argv[1:], _SingleArgument)
+
+    parser = _SearchArgumentParser(
+        exit_on_error=False,
+        epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]. "
+        + _sandbox_cli.HELP,
+    )
 
     parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
     parser.usage = "\n/as module/ python TKSBrokerAPI.py [some options] [one command]\n/as CLI tool/ tksbrokerapi [some options] [one command]"
@@ -6160,9 +6582,9 @@ def ParseArgs() -> Namespace:
     # --- options:
 
     parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
-    parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox for all requests (requires a Sandbox token).")
-    parser.add_argument("--token", type=str, help="Option: Tinkoff service's api key. If not set then used environment variable `TKS_API_TOKEN`. See how to use: https://developer.tbank.ru/invest/intro/intro/token")
-    parser.add_argument("--account-id", type=str, default=None, help="Option: string with an user numeric account ID in Tinkoff Broker. It can be found in any broker's reports (see the contract number). Also, this variable can be set from environment variable `TKS_ACCOUNT_ID`.")
+    parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox. The default token source is TKS_SANDBOX_TOKEN.")
+    parser.add_argument("--token", type=str, help="Override the token for this invocation. Defaults to TKS_SANDBOX_TOKEN with --sandbox or TKS_API_TOKEN in live mode.")
+    parser.add_argument("--account-id", action=_AccountSelector, type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
 
     parser.add_argument("--ticker", "-t", type=str, help="Option: instrument's ticker, e.g. `IBM`, `YNDX`, `GOOGL` etc. Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR`.")
     parser.add_argument("--figi", "-f", type=str, help="Option: instrument's FIGI, e.g. `BBG006L8G4H1` (for `YNDX`).")
@@ -6173,13 +6595,20 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--output", type=str, default=None, help="Option: replace default paths to output files or dirs for some commands. If `None` then used default files or dirs.")
     parser.add_argument("--html", "--HTML", action="store_true", default=False, help="Option: if key present then TKSBrokerAPI generate also HTML reports from Markdown. False by default.")
 
-    parser.add_argument("--interval", type=str, default="hour", help="Option: available values are `1min`, `5min`, `15min`, `hour` and `day`. Used only with `--history` key. This is time period of one candle. Default: `hour` for every history candles.")
-    parser.add_argument("--only-missing", action="store_true", default=False, help="Option: if history file define by `--output` key then add only last missing candles, do not request all history length. `False` by default.")
-    parser.add_argument("--csv-sep", type=str, default=",", help="Option: separator if csv-file is used, `,` by default.")
-    parser.add_argument("--crontab", type=str, default="*/5 10-23 * * 1-5", help="Option: crontab expression in pycron format. Default: every 5 min during 10:00–23:55 on weekdays.")
-    parser.add_argument("--date-start", "-ds", type=str, default="-3", help="Option: start date to load with `--history-auto-updater`, e.g. `2025-01-02` or `-1` (yesterday). Default: `-3`.")
-    parser.add_argument("--wait-after-iteration", "-wa",  type=int, default=60, help="Option: delay in seconds after each iteration completed, default: 60.")
-    parser.add_argument("--wait-next", "-wn", type=int, default=1, help="Option: pause in seconds between cron checks, default: 1.")
+    parser.add_argument(
+        "--interval", action=_SingleArgument, type=str, default="hour",
+        help="Candle length for `--history` and `--history-auto-updater`. "
+             "Choose `1min`, `5min`, `15min`, `hour` (default) or `day`.",
+    )
+    parser.add_argument(
+        "--only-missing", action="store_true", default=False,
+        help="Resume from the last saved CSV candle and refresh it if it falls within the requested range.",
+    )
+    parser.add_argument("--csv-sep", action=_SingleArgument, type=str, default=",", help="Field separator for history CSV output (default comma).")
+    parser.add_argument("--crontab", action=_SingleArgument, type=str, default="*/5 10-23 * * 1-5", help="Option: crontab expression in pycron format. Default: every 5 min during 10:00–23:55 on weekdays.")
+    parser.add_argument("--date-start", "-ds", action=_SingleArgument, type=str, default="-3", help="Option: start date to load with `--history-auto-updater`, e.g. `2025-01-02` or `-1` (yesterday). Default: `-3`.")
+    parser.add_argument("--wait-after-iteration", "-wa",  action=_SingleArgument, type=_UpdaterDelay, default=60, help="Option: delay in seconds after each iteration completed, default: 60.")
+    parser.add_argument("--wait-next", "-wn", action=_SingleArgument, type=_UpdaterDelay, default=1, help="Option: pause in seconds between cron checks, default: 1.")
 
     parser.add_argument("--debug-level", "--log-level", "--verbosity", "-v", type=int, default=20, help="Option: showing STDOUT messages of minimal debug level, e.g. 10 = DEBUG, 20 = INFO, 30 = WARNING, 40 = ERROR, 50 = CRITICAL. INFO (20) by default.")
     parser.add_argument("--log-file", metavar="PATH", help="Write a rotating diagnostic log in addition to the console. Disabled by default.")
@@ -6211,37 +6640,43 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--history",  "--get-history",  "-gh", type=str, nargs="*", help="Action: get last history candles of the current instrument defined by `--ticker` or `--figi` (FIGI id) keys. History returned between two given dates: `start` and `end`. Minimum requested date in the past is `1970-01-01`. This action may be used together with the `--render-chart` key. Also, you can define `--output` key to save history candlesticks to file.")
     parser.add_argument("--load-history", "-lh", type=str, help="Action: try to load history candles from given csv-file as a Pandas Dataframe and print it in to the console. This action may be used together with the `--render-chart` key.")
     parser.add_argument("--render-chart", type=str, help="Action: render candlesticks chart. This key may only used with `--history` or `--load-history` together. Action has 1 parameter with two possible string values: `interact` (`i`) or `non-interact` (`ni`).")
-    parser.add_argument("--history-auto-updater", "-hu", type=str, nargs="*", metavar="TICKER", help="Action: run auto-updater loop for downloading history of multiple instruments in parallel using cron. Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. Used together with options: `--interval`, `--only-missing`, `--csv-sep`, `--show`, `--token`, `--account-id`. Also accepts cron-specific params: `--crontab`, `--wait-after-iteration`, `--wait-next`, `--date-start`.")
+    parser.add_argument(
+        "--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER",
+        help="Download history for one or more tickers on a cron schedule. "
+             "Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. "
+             "Use `--output` to choose a directory for TICKER_INTERVAL.csv files (default current directory). "
+             "Supports `--interval`, `--only-missing` and `--csv-sep`. "
+             "Set the schedule with `--crontab`, `--wait-after-iteration` and `--wait-next`.",
+    )
 
-    parser.add_argument("--trade", action=_OrderArguments, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
-    parser.add_argument("--buy", action=_OrderArguments, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
-    parser.add_argument("--sell", action=_OrderArguments, nargs="*", help="Action: immediately open SELL market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
+    parser.add_argument("--trade", action=_SingleArgument, nargs="*", help="Action: universal action to open market position for defined ticker or FIGI. You must specify 1-5 parameters: [direction `Buy` or `Sell`] [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. See examples in readme.")
+    parser.add_argument("--buy", action=_SingleArgument, nargs="*", help="Action: immediately open BUY market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
+    parser.add_argument("--sell", action=_SingleArgument, nargs="*", help="Action: immediately open SELL market position at the current price for defined ticker or FIGI. You must specify 0-4 parameters: [lots, >= 1] [take profit, >= 0] [stop loss, >= 0] [expiration date for TP/SL orders, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`].")
 
-    parser.add_argument("--order", action=_OrderArguments, nargs="*", help="Action: universal action to open limit or stop-order in any directions. You must specify 4-7 parameters: [direction `Buy` or `Sell`] [order type `Limit` or `Stop`] [lots] [target price] [maybe for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]]. See examples in readme.")
-    parser.add_argument("--buy-limit", action=_OrderArguments, nargs=2, help="Action: open pending BUY limit-order (below current price). You must specify only 2 parameters: [lots] [target price] to open BUY limit-order. A marketable limit order may fill immediately at its limit price or better.")
-    parser.add_argument("--sell-limit", action=_OrderArguments, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
-    parser.add_argument("--buy-stop", action=_OrderArguments, nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
-    parser.add_argument("--sell-stop", action=_OrderArguments, nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
-    # parser.add_argument("--buy-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending BUY limit-orders (below current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
-    # parser.add_argument("--sell-limit-order-grid", type=str, nargs="*", help="Action: open grid of pending SELL limit-orders (above current price). Parameters format: l(ots)=[L_int,...] p(rices)=[P_float,...]. Counts of values in lots and prices lists must be equals!")
+    parser.add_argument("--order", action=_SingleArgument, nargs="*", help="Action: universal action to open limit or stop-order in any directions. You must specify 4-7 parameters: [direction `Buy` or `Sell`] [order type `Limit` or `Stop`] [lots] [target price] [maybe for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]]. See examples in readme.")
+    parser.add_argument("--buy-limit", action=_SingleArgument, nargs=2, help="Action: open pending BUY limit-order (below current price). You must specify only 2 parameters: [lots] [target price] to open BUY limit-order. A marketable limit order may fill immediately at its limit price or better.")
+    parser.add_argument("--sell-limit", action=_SingleArgument, nargs=2, help="Action: open pending SELL limit-order (above current price). You must specify only 2 parameters: [lots] [target price] to open SELL limit-order. A marketable limit order may fill immediately at its limit price or better.")
+    parser.add_argument("--buy-stop", action=_SingleArgument, nargs="*", help="Action: open BUY stop-order. You must specify at least 2 parameters: [lots] [target price] to open BUY stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
+    parser.add_argument("--sell-stop", action=_SingleArgument, nargs="*", help="Action: open SELL stop-order. You must specify at least 2 parameters: [lots] [target price] to open SELL stop-order. In additional you can specify 3 parameters for stop-order: [limit price, >= 0] [stop type, Limit|SL|TP] [expiration date, Undefined|`%%Y-%%m-%%d %%H:%%M:%%S`]. When current price will go up or down to target price value then broker opens a limit order. Stop loss order always executed by market price.")
 
-    parser.add_argument("--close-order", "--cancel-order", type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
-    parser.add_argument("--close-orders", "--cancel-orders", type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
-    parser.add_argument("--close-trade", "--cancel-trade", action="store_true", help="Action: close only one position for instrument defined by `--ticker` (high priority) or `--figi` keys, including for currencies tickers.")
-    parser.add_argument("--close-trades", "--cancel-trades", type=str, nargs="+", help="Action: close positions for list of tickers or FIGIs, including for currencies tickers or FIGIs.")
-    parser.add_argument("--close-all", "--cancel-all", type=str, nargs="*", help="Action: close all available (not blocked) opened trades and orders, excluding for currencies. Also you can select one or more keywords case insensitive to specify trades type: `orders`, `shares`, `bonds`, `etfs` and `futures`, but not `currencies`. Currency positions you must closes manually using `--buy`, `--sell`, `--close-trade` or `--close-trades` operations. If the `--close-all` key present with the `--ticker` or `--figi` keys, then positions and all open limit and stop orders for the specified instrument are closed.")
+    parser.add_argument("--close-order", "--cancel-order", action=_SingleArgument, type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
+    parser.add_argument("--close-orders", "--cancel-orders", action=_SingleArgument, type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
+    parser.add_argument("--close-trade", "--cancel-trade", action=_SingleArgument, nargs=0, default=False, help="Action: close only one position for instrument defined by `--ticker` (high priority) or `--figi` keys, including for currencies tickers.")
+    parser.add_argument("--close-trades", "--cancel-trades", action=_SingleArgument, type=str, nargs="+", help="Action: close positions for list of tickers or FIGIs, including for currencies tickers or FIGIs.")
+    parser.add_argument("--close-all", "--cancel-all", action=_SingleArgument, type=str, nargs="*", help="Action: close all available (not blocked) opened trades and orders, excluding for currencies. Also you can select one or more keywords case insensitive to specify trades type: `orders`, `shares`, `bonds`, `etfs` and `futures`, but not `currencies`. Currency positions you must closes manually using `--buy`, `--sell`, `--close-trade` or `--close-trades` operations. If the `--close-all` key present with the `--ticker` or `--figi` keys, then positions and all open limit and stop orders for the specified instrument are closed.")
 
     parser.add_argument("--limits", "--withdrawal-limits", "-w", action="store_true", help="Action: show table of funds available for withdrawal for current `accountId`. You can change `accountId` with the key `--account-id`. Also, you can define `--output` key to save this information to file, default: `limits.md`.")
-    parser.add_argument("--user-info", "-u", action="store_true", help="Action: show all available user's data (`accountId`s, common user information, margin status and tariff connections limit). Also, you can define `--output` key to save this information to file, default: `user-info.md`.")
+    parser.add_argument("--user-info", "-u", action="store_true", help="Show user information, the selected account's margin status and tariff limits. Use --output to change the default user-info.md file.")
     parser.add_argument("--account", "--accounts", "-a", action="store_true", help="Action: show simple table with all available user accounts. Also, you can define `--output` key to save this information to file, default: `accounts.md`.")
 
     cmdArgs = parser.parse_args()
 
     try:
         _CommandLots(cmdArgs)
+        _UpdaterOptions(cmdArgs)
 
     except ValueError as error:
-        parser.error(str(error))
+        parser.Usage(str(error))
 
     return cmdArgs
 
@@ -6278,19 +6713,26 @@ def _CommandSearchPattern(args: Args | Namespace) -> str | None:
     return expression
 
 
-class _SearchArgumentParser(ArgumentParser):
+class _SearchArgumentParser(_cli_status.CommandParser):
     """Check selected search semantics after argparse handles help and syntax."""
 
     def parse_args(self, args: Sequence[str] | None = None, namespace: Namespace | None = None) -> Namespace:
         """Report a malformed search pattern without initializing the command."""
 
-        parsed = super().parse_args(args, namespace)
+        self.supplied_options: set[str] = set()
+        try:
+            parsed = super().parse_args(args, namespace)
+
+        except ArgumentError as error:
+            option = error.argument_name or "command"
+
+            self.Usage(f"Invalid argument for {option}.")
 
         try:
             _CommandSearchPattern(parsed)
 
         except (InvalidSearchPattern, _InvalidSearchOptions) as error:
-            self.error(str(error))
+            self.Usage(str(error))
 
         return parsed
 
@@ -6309,7 +6751,7 @@ def Main(**kwargs):
     if kwargs:
         return DebugWrapper(Args(**kwargs))
 
-    if sys.argv[1:2] == ["overview"]:
+    if sys.argv[1:2] == ["overview"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
         from tksbrokerapi.overview import _RunCommand
 
         raise SystemExit(_RunCommand(sys.argv[2:]))
@@ -6321,17 +6763,44 @@ def DebugWrapper(args: Args | Namespace) -> int:
     """Run one legacy command from `Args` or `ParseArgs()` with isolated diagnostics.
 
     This executes the selected action, including orders. Return its status or
-    2 if logging cannot start. Release command-owned handlers on every exit and
+    9 if logging cannot start. Release command-owned handlers on every exit and
     propagate interruptions without logging a successful completion.
     """
+
+    if _sandbox_cli.HasManagement(vars(args)):
+        return _sandbox_cli.RunManagement(vars(args), TInvest)
+
+    try:
+        _ValidateReportInput(args, args.search if args.search is not None else args.search_literal)
+
+    except ValueError as error:
+        return _cli_status.Report(_ExitCode.PLATFORM_USAGE, str(error))
+
+    if args.log_file is not None and not args.version:
+        # Validate before opening a file. Forward the snapshot without mutating the caller's arguments.
+        args = type(args)(**vars(args))
+
+        try:
+            args.token = _TInvestToken(
+                vars(args).get("sandbox", False),
+                args.token,
+                getattr(args, "environ", None),
+            ).Value()
+
+        except _TInvestTokenError as error:
+            return _cli_status.Report(_ExitCode.PLATFORM_CREDENTIALS_MISSING, str(error))
+
+        except TypeError:
+            return _cli_status.Report(_ExitCode.PLATFORM_CONTEXT_INVALID)
 
     try:
         log_token = uLog._StartCommand(args.log_file, args.debug_level, args.tag)
 
     except (OSError, ValueError, TypeError):
-        uLogger.error("Cannot initialize the requested log. Check its path, permissions and verbosity.")
+        return _cli_status.Report(_ExitCode.PLATFORM_IO_ERROR, "Cannot initialize the requested log.")
 
-        return 2
+    notice = ""
+    exit_code = _ExitCode.PLATFORM_ERROR
 
     try:
         start = datetime.now(tzutc())
@@ -6344,15 +6813,38 @@ def DebugWrapper(args: Args | Namespace) -> int:
                       start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
 
         try:
-            exit_code = _RunLegacyCommand(args)
+            writes = _cli_status.WriteEvidence()
 
-            if exit_code != 0:
-                uLogger.error("TKSBrokerAPI command failed with exit code %s.", exit_code)
+            with _cli_status.COMMAND_WRITES.set(writes):
+                exit_code = _ExitCode(_RunLegacyCommand(args))
 
-            elif args.more:
+            if exit_code != _ExitCode.OK and writes.steps and writes.steps != [exit_code]:
+                notice = writes.Describe()
+
+            if exit_code == _ExitCode.BROKER_ACCESS_DENIED:
+                uLogger.debug("Authentication token or permission denied.")
+
+            if exit_code != _ExitCode.OK:
+                uLogger.debug("TKSBrokerAPI command failed with exit code %s.", exit_code)
+
+            elif args.more and args.history_auto_updater is None:
                 uLogger.debug("All operations were finished success (summary code is 0).")
 
-            return exit_code
+        except AccountSelectionError as error:
+            notice = error.selection.notice
+
+            if isinstance(error.__cause__, _InvalidAccountContext) or error.selection.directory is not None:
+                exit_code = _ExitCode.PLATFORM_CONTEXT_INVALID
+
+            elif isinstance(error.__cause__, Exception):
+                exit_code = _cli_status.Failure(error.__cause__)
+
+            else:
+                exit_code = _ExitCode.CONNECTOR_INVALID_RESPONSE
+
+        except _TInvestTokenError as error:
+            notice = str(error)
+            exit_code = _ExitCode.PLATFORM_CREDENTIALS_MISSING
 
         finally:
             finish = datetime.now(tzutc())
@@ -6365,13 +6857,136 @@ def DebugWrapper(args: Args | Namespace) -> int:
                 uLogger.debug("=-" * 50)
 
     finally:
-        uLog._EndCommand(log_token)
+        try:
+            uLog._EndCommand(log_token)
+
+        except OSError:
+            if exit_code == _ExitCode.OK:
+                exit_code = _ExitCode.PLATFORM_IO_ERROR
+
+    return _cli_status.Report(exit_code, notice)
+
+
+def _BindReadAccount(trader: TinkoffBrokerServer, args: Args | Namespace) -> dict[str, str]:
+    """Verify one account for a selected report. Never grant a trading command this binding."""
+
+    environment = Environment.SANDBOX if args.sandbox else Environment.LIVE
+    environ = getattr(args, "environ", None)
+    source = os.environ if environ is None else environ
+    requested = args.account_id if args.account_id is not None else _ConfiguredAccountId(source)
+
+    cause = None
+
+    try:
+        payload = trader._DiscoverAccounts(environment)
+        directory = DecodeAccounts(payload, environment=environment, observed_at=_datetime.now(UTC))
+
+    except (TransportError, OSError, _InvalidAccountContext) as error:
+        # Keep the category until the command boundary. The original message is never rendered.
+        cause = error
+        directory = None
+
+    except ValueError:
+        directory = None
+
+    selection = ResolveAccount(directory, provider="t-invest", environment=environment, account_id=requested)
+
+    if selection.account is None:
+        raise AccountSelectionError(selection) from cause
+
+    trader.accountId = selection.account.account_id
+
+    if selection.notice:
+        print(selection.notice, file=sys.stderr)
+
+    rows = cast(list[dict[str, str]], payload["accounts"])
+
+    return next(row for row in rows if row["id"] == trader.accountId)
+
+
+def _OverviewCommand(args: Args | Namespace) -> tuple[str, str] | None:
+    """Preserve the historical priority and output path for the first selected overview."""
+
+    for selected, details, filename in (
+        (args.overview, "full", "overviewFile"),
+        (args.overview_digest, "digest", "overviewDigestFile"),
+        (args.overview_positions, "positions", "overviewPositionsFile"),
+        (args.overview_orders, "orders", "overviewOrdersFile"),
+        (args.overview_analytics, "analytics", "overviewAnalyticsFile"),
+        (args.overview_calendar, "calendar", "overviewBondsCalendarFile"),
+    ):
+        if selected:
+            return details, filename
+
+    return None
+
+
+def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
+    """Check selected command arguments before the client downloads its first catalogue."""
+
+    if isinstance(args, Namespace) and args.depth < 1:
+        raise ValueError("Supply a market depth of at least one.")
+
+    if (
+        args.version or getattr(args, "connectors", False) or args.history_auto_updater is not None
+        or args.list or args.list_xlsx or args.bonds_xlsx is not None or search is not None
+    ):
+        return
+
+    if args.info or (args.calendar is None and args.price):
+        if not (args.ticker or args.figi):
+            raise ValueError("Supply --ticker or --figi.")
+
+        return
+
+    if args.calendar is not None or args.prices is not None or _OverviewCommand(args) is not None:
+        return
+
+    dates = args.deals if args.deals is not None else args.history
+
+    if dates is not None:
+        if not isinstance(dates, (list, tuple)) or len(dates) > 2:
+            raise ValueError("Supply up to two dates.")
+
+        start = dates[0] if dates else None
+        end = dates[1] if len(dates) == 2 else None
+
+        try:
+            if args.deals is not None:
+                _QueryDates(start, end)
+
+            else:
+                _HistoryDates(start, end, args.interval or "hour")
+
+        except (ValueError, OverflowError):
+            raise ValueError("Invalid date range or interval.") from None
+
+        if args.deals is None and isinstance(args, Namespace) and not (args.ticker or args.figi):
+            raise ValueError("Supply --ticker or --figi.")
+
+        return
+
+    if not isinstance(args, Namespace):
+        return
+
+    if not (args.ticker or args.figi) and (args.close_trade or any(
+        getattr(args, action) is not None for action in ("trade", "buy", "sell", "order", "buy_limit", "sell_limit", "buy_stop", "sell_stop")
+    )):
+        raise ValueError("Supply --ticker or --figi.")
+
+    if not any((args.account, args.user_info, args.limits, args.close_trade)) and all(
+        getattr(args, action) is None for action in (
+            "load_history", "trade", "buy", "sell", "order", "buy_limit", "sell_limit", "buy_stop", "sell_stop",
+            "close_order", "close_orders", "close_trades", "close_all",
+        )
+    ):
+        raise ValueError("Specify a command.")
 
 
 def _RunLegacyCommand(args: Args | Namespace) -> int:
     """Return one legacy command status without owning the caller's file handlers."""
 
-    exitCode = 0
+    writes = _cli_status.COMMAND_WRITES.get() or _cli_status.WriteEvidence()
 
     # trying to calculate full current version:
     buildVersion = __version__
@@ -6390,17 +7005,18 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
         search_pattern = _CommandSearchPattern(args)
 
     except (InvalidSearchPattern, _InvalidSearchOptions) as error:
-        uLogger.error("%s", error)
+        uLogger.debug("%s", error)
 
-        return 255
+        return _ExitCode.PLATFORM_USAGE
 
     try:
         command_lots = _CommandLots(args)
+        updater_options = _UpdaterOptions(args)
 
     except ValueError as error:
         uLogger.warning("%s", error)
 
-        return 255
+        return _ExitCode.PLATFORM_USAGE
 
     try:
         if args.version:
@@ -6411,14 +7027,35 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
             uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
 
         else:
-            # Init class for trading with Tinkoff Broker:
-            trader = TinkoffBrokerServer(
-                token=args.token,
-                accountId=args.account_id,
-                useCache=not args.no_cache,
-                sandbox=args.sandbox,
-            )
+            sandbox = vars(args).get("sandbox", False)
+            environ = getattr(args, "environ", None)
+            account_id = args.account_id
 
+            if isinstance(args, Namespace) and (
+                command_lots is not None or args.close_trade or any(
+                    getattr(args, action) is not None for action in ("close_order", "close_orders", "close_trades", "close_all")
+                )
+            ):
+                # Mutations require a configured account. Only read commands may discover a default.
+                if account_id is None:
+                    account_id = _ConfiguredAccountId(os.environ if environ is None else environ)
+
+                if not account_id or account_id != account_id.strip() or not account_id.isprintable():
+                    _TInvestToken(sandbox, args.token, environ).Value()
+
+                    return _ExitCode.PLATFORM_CONTEXT_INVALID
+
+            with _cli_status.STARTING_CLIENT.set(writes):
+                trader = TinkoffBrokerServer(
+                    token=args.token,
+                    accountId=account_id,
+                    useCache=not args.no_cache,
+                    sandbox=sandbox,
+                    environ=environ,
+                )
+
+            trader._cli_writes = writes
+            trader._cli_explicit_close = bool(args.close_trade) or args.close_trades is not None
             trader._strict_order_receipts = True
 
             if args.tag is not None:
@@ -6460,16 +7097,12 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     tickersList=args.history_auto_updater,
                     dateStart=args.date_start,
                     outputDir=args.output,
-                    crontabExpr=args.crontab,
-                    waitAfterIteration=args.wait_after_iteration,
-                    waitNext=args.wait_next,
-                    token=args.token,
+                    token=trader.token,
                     accountId=args.account_id,
                     useCache=not args.no_cache,
-                    sandbox=args.sandbox,
-                    interval=args.interval,
-                    onlyMissing=args.only_missing,
-                    csvSep=args.csv_sep,
+                    sandbox=sandbox,
+                    environ=environ,
+                    **updater_options,
                 )  # Run auto updater in infinite mode
 
             elif args.list:
@@ -6499,8 +7132,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
             elif args.info:
                 if not (args.ticker or args.figi):
-                    uLogger.error("❌ Either `--ticker` or `--figi` key must be defined for this operation!")
-                    raise Exception("Ticker or FIGI required")
+                    return _ExitCode.PLATFORM_USAGE
 
                 if args.output is not None:
                     trader.infoFile = args.output
@@ -6526,7 +7158,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
             elif args.price:
                 if not (args.ticker or args.figi):
                     uLogger.error("❌ Either `--ticker` key or `--figi` key must be defined for this operation!")
-                    raise Exception("Ticker or FIGI required")
+                    return _ExitCode.PLATFORM_USAGE
 
                 trader.GetCurrentPrices(show=True)
 
@@ -6536,57 +7168,33 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
                 trader.GetListOfPrices(instruments=args.prices, show=True)  # WARNING: too long wait for a lot of instruments prices
 
-            elif args.overview:
+            elif (overview := _OverviewCommand(args)) is not None:
+                details, filename = overview
+                _BindReadAccount(trader, args)
+
                 if args.output is not None:
-                    trader.overviewFile = args.output
+                    setattr(trader, filename, args.output)
 
-                trader.Overview(show=True, details="full")
-
-            elif args.overview_digest:
-                if args.output is not None:
-                    trader.overviewDigestFile = args.output
-
-                trader.Overview(show=True, details="digest")
-
-            elif args.overview_positions:
-                if args.output is not None:
-                    trader.overviewPositionsFile = args.output
-
-                trader.Overview(show=True, details="positions")
-
-            elif args.overview_orders:
-                if args.output is not None:
-                    trader.overviewOrdersFile = args.output
-
-                trader.Overview(show=True, details="orders")
-
-            elif args.overview_analytics:
-                if args.output is not None:
-                    trader.overviewAnalyticsFile = args.output
-
-                trader.Overview(show=True, details="analytics")
-
-            elif args.overview_calendar:
-                if args.output is not None:
-                    trader.overviewBondsCalendarFile = args.output
-
-                trader.Overview(show=True, details="calendar")
+                trader.Overview(show=True, details=details)
 
             elif args.deals is not None:
                 if args.output is not None:
                     trader.reportFile = args.output
 
                 if 0 <= len(args.deals) < 3:
+                    start = args.deals[0] if args.deals else None
+                    end = args.deals[1] if len(args.deals) == 2 else None
+                    _BindReadAccount(trader, args)
                     trader.Deals(
-                        start=args.deals[0] if len(args.deals) >= 1 else None,
-                        end=args.deals[1] if len(args.deals) == 2 else None,
+                        start=start,
+                        end=end,
                         show=True,  # Always show deals report in console
                         showCancelled=not args.no_cancelled,  # If --no-cancelled key then remove cancelled operations from the deals report. False by default.
                     )
 
                 else:
                     uLogger.error("❌ You must specify 0 to 2 values after `--deals`: `[DATE_START] [DATE_END]`.")
-                    raise Exception("Incorrect value")
+                    return _ExitCode.PLATFORM_USAGE
 
             elif args.history is not None:
                 if args.output is not None:
@@ -6613,13 +7221,13 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
                 else:
                     uLogger.error("❌ You must specify 0 to 2 values after `--history`: `[DATE_START] [DATE_END]`.")
-                    raise Exception("Incorrect value")
+                    return _ExitCode.PLATFORM_USAGE
 
             elif args.load_history is not None:
                 histData = trader.LoadHistory(filePath=args.load_history)  # load data from file and show history in console
 
                 if histData is None or histData.empty:
-                    raise ValueError("No candles were loaded")
+                    raise _InvalidHistoryFile
 
                 if args.render_chart is not None:
                     iChart = False if args.render_chart.lower() == "ni" or args.render_chart.lower() == "non-interact" else True
@@ -6691,28 +7299,6 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     expDate=args.sell_stop[4] if len(args.sell_stop) == 5 else "Undefined",
                 )
 
-            # elif args.buy_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.buy_order_grid) == 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Buy", **dict(kw.split('=') for kw in args.buy_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Buy", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending BUY limit-orders (below current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
-            #
-            # elif args.sell_order_grid is not None:
-            #     # update order grid work with api v2
-            #     if len(args.sell_order_grid) >= 2:
-            #         orderParams = trader.ParseOrderParameters(operation="Sell", **dict(kw.split('=') for kw in args.sell_order_grid))
-            #
-            #         for order in orderParams:
-            #             trader.Order(operation="Sell", lots=order["lot"], price=order["price"])
-            #
-            #     else:
-            #         uLogger.error("To open grid of pending SELL limit-orders (above current price) you must specified 2 parameters: l(ots)=[L_int,...] p(rices)=[P_float,...]. See: `python TKSBrokerAPI.py --help`")
-
             elif args.close_order is not None:
                 trader.CloseOrders(args.close_order)  # close only one order
 
@@ -6721,8 +7307,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
             elif args.close_trade:
                 if not (args.ticker or args.figi):
-                    uLogger.error("❌ Either `--ticker` or `--figi` key must be defined for this operation!")
-                    raise Exception("Ticker or FIGI required")
+                    return _ExitCode.PLATFORM_USAGE
 
                 if args.ticker:
                     trader.CloseTrades([str(args.ticker).upper()])  # close only one trade by ticker (priority)
@@ -6744,16 +7329,20 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     trader.CloseAll(*args.close_all)
 
             elif args.limits:
+                _BindReadAccount(trader, args)
+
                 if args.output is not None:
                     trader.withdrawalLimitsFile = args.output
 
                 trader.OverviewLimits(show=True)
 
             elif args.user_info:
+                selected = _BindReadAccount(trader, args)
+
                 if args.output is not None:
                     trader.userInfoFile = args.output
 
-                trader.OverviewUserInfo(show=True)
+                trader._UserInfo(show=True, only_files=False, selected=selected)
 
             elif args.account:
                 if args.output is not None:
@@ -6762,26 +7351,27 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader.OverviewAccounts(show=True)
 
             else:
-                uLogger.error("🔴 No command to execute! You must specify one of the supported commands. See help: `--help`.")
-                raise Exception("No command to execute")
+                return _ExitCode.PLATFORM_USAGE
 
-            if trader._order_submission_failed is True:
-                exitCode = 1
+    except (AccountSelectionError, _TInvestTokenError):
+        raise
+
+    except UnresolvedOrder:
+        return _ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+    except IncompleteQuery:
+        return writes.Result(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
+    except InvalidDateRange:
+        return writes.Result(_ExitCode.PLATFORM_USAGE)
+
+    except _InvalidHistoryFile:
+        return writes.Result(_ExitCode.PLATFORM_INVALID_DATA)
 
     except Exception as error:
-        # Configuration and transport exceptions may contain credentials, even without --more.
-        uLogger.debug("CLI operation failed (%s).", type(error).__name__)
-        trace = tb.format_exc()
+        return writes.Result(_cli_status.Failure(error))
 
-        for e in ["socket.gaierror", "nodename nor servname provided", "or not known", "NewConnectionError", "[Errno 8]", "Failed to establish a new connection"]:
-            if e in trace:
-                uLogger.error("📡 Check your Internet connection! Failed to establish connection to broker server!")
-                break
-
-        uLogger.debug("🛠️ Please, check existing issues or request a new one at https://github.com/Tim55667757/TKSBrokerAPI/issues")
-        exitCode = 255  # an error occurred, must be open a ticket for this issue
-
-    return exitCode
+    return writes.Result()
 
 
 if __name__ == "__main__":

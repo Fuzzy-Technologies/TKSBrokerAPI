@@ -386,12 +386,12 @@ def RunMatrix(client, rpc):
         for mode in ("i", "ni"):
             Check("chart-" + mode, lambda: Chart(mode))
         Check("updater-one-cycle", Updater)
-        Check("bad-price-no-instrument", lambda: CLI("--price", expected=255))
+        Check("bad-price-no-instrument", lambda: CLI("--price", expected=2))
         Check("bad-buy-limit-arity", lambda: CLI("--buy-limit", "1", expected=2))
         Check("bad-empty-trade", lambda: CLI("--trade", expected="failure"))
         Check("bad-stop-arity", lambda: CLI("--sell-stop", "1", "2", "0", "SL", "Undefined", "extra", expected="failure"))
-        Check("missing-csv", lambda: CLI("--load-history", "absent-source.csv", expected=255))
-        Check("missing-csv-with-chart", lambda: CLI("--load-history", "absent-source.csv", "--render-chart", "ni", expected=255))
+        Check("missing-csv", lambda: CLI("--load-history", "absent-source.csv", expected=9))
+        Check("missing-csv-with-chart", lambda: CLI("--load-history", "absent-source.csv", "--render-chart", "ni", expected=9))
         client.figi = figi
         security = client.SearchByFIGI(requestPrice=True)
         price = Decimal(str(security["currentPrice"]["lastPrice"]))
@@ -495,7 +495,7 @@ def RunMatrix(client, rpc):
                 initialize(self, *args, **kwargs)
                 assert self.accountId == account
             with patch.object(api.TinkoffBrokerServer, "__init__", Init):
-                strategy = runpy.run_path(str(root / name))["TradeScenario"](userToken="", userAccount=account, userName="QA", comment="", pipelineId=1)
+                strategy = runpy.run_path(str(root / name))["TradeScenario"](userToken=None, userAccount=account, userName="QA", comment="", pipelineId=1)
                 strategy.count = 2
                 strategy.testMode = False
                 before = Active()

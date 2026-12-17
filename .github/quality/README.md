@@ -23,7 +23,8 @@ python -I .github/scripts/quality.py audit
 - Strict mypy checks the endpoint and rate-limit contracts in `TKSEnums`,
   the sandbox access script and the quality runner. The sandbox script is only
   analyzed statically. Extend the scope as more typed modules land.
-- Coverage runs the offline suite in a temporary copy with sockets disabled.
+- pytest-cov collects branch data in each pytest-xdist worker and writes one
+  combined JSON report in a temporary copy with sockets disabled.
   Like the installed runtime checks, it excludes timing benchmarks named
   `Performance`. Pytest discovers new transport, retry and trading tests automatically.
   Each critical function has a branch minimum rounded down to the nearest

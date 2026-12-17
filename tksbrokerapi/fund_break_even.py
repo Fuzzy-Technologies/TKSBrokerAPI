@@ -9,6 +9,7 @@ reads a provider.
 from dataclasses import dataclass
 from datetime import date
 from decimal import Context, Inexact, InvalidOperation, Overflow, localcontext
+from itertools import pairwise
 
 from tksbrokerapi.break_even import (
     BreakEvenPoint,
@@ -170,7 +171,7 @@ def AdaptFundBreakEven(plan: FundBreakEvenPlan) -> BreakEvenScenario:
         seen.add(candidate)
         points.append(_Point(plan, result, windows[candidate]))
 
-    return BreakEvenScenario(
+    adapted = BreakEvenScenario(
         plan.name,
         basis.instrument_id,
         InstrumentKind.FUND,
@@ -184,6 +185,13 @@ def AdaptFundBreakEven(plan: FundBreakEvenPlan) -> BreakEvenScenario:
         plan.limitations,
         basis=next((result.exit.basis for result in projection.results if result.exit is not None), basis),
     )
+
+    # The generic scenario can check settlement dates only for exits with supplied economics.
+    for earlier, later in pairwise(plan.eligible_exits):
+        if later.settlement_date < earlier.settlement_date:
+            raise ValueError("settlement dates cannot regress across eligible exits")
+
+    return adapted
 
 
 def EstimateFundBreakEvenDays(plan: FundBreakEvenPlan) -> BreakEvenResult:

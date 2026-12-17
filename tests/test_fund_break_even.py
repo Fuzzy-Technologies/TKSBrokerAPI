@@ -112,6 +112,28 @@ def test_MissingEligibleFundEndpointBlocksLaterProfit() -> None:
     assert result.blocked_date == (AT + DAY).date()
 
 
+@pytest.mark.parametrize("settlements", [(3, 2, 4), (1, 4, 3), (3, 3, 3)], ids=["into-gap", "out-of-gap", "equal"])
+def test_SettlementOrderAcrossMissingEndpoint(settlements: tuple[int, int, int]) -> None:
+    """A missing middle quote cannot hide a settlement reversal on either side of the gap."""
+
+    projection = _Projection((_Point(0, RATE), _Point(2, RATE)))
+    windows = tuple(
+        FundExitWindow((AT + day * DAY).date(), (AT + settlement * DAY).date())
+        for day, settlement in enumerate(settlements)
+    )
+    plan = _Plan(projection, windows=windows)
+
+    if settlements == (3, 3, 3):
+        result = EstimateFundBreakEvenDays(plan)
+        assert result.status is BreakEvenStatus.INSUFFICIENT_DATA, "Equal settlements must preserve the evidence gap"
+        assert result.reasons == (BreakEvenReason.MISSING_EXIT_POINT,), "A missing quote acquired a valuation"
+        assert result.blocked_date == (AT + DAY).date(), "The search skipped the unpriced middle exit"
+
+    else:
+        with pytest.raises(ValueError, match="settlement dates cannot regress"):
+            AdaptFundBreakEven(plan)
+
+
 def test_UnavailableFundEndpointPreservesModelReason() -> None:
     """Keep a missing rate distinct from a negative endpoint."""
 
@@ -182,6 +204,12 @@ def test_SettlementAndEndpointContradictionsFailClosed() -> None:
 
     with pytest.raises(ValueError, match="settlement dates"):
         AdaptFundBreakEven(_Plan(projection, windows=regressing, horizon=1))
+
+    with pytest.raises(ValueError, match="settlement dates cannot regress"):
+        AdaptFundBreakEven(_Plan(_Projection((_Point(0, RATE),)), windows=regressing, horizon=1))
+
+    with pytest.raises(ValueError, match="eligible exit dates must be unique"):
+        AdaptFundBreakEven(_Plan(projection, windows=(*regressing, regressing[1]), horizon=1))
 
     same_day = _Projection((
         _Point(0, FundPrice(Quotation("169.58", "RUB"))),
