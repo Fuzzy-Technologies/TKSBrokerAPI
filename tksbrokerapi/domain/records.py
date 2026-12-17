@@ -2,8 +2,9 @@
 
 from bisect import bisect_left
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
+from zoneinfo import ZoneInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,8 +60,8 @@ class SessionKind(StrEnum):
 def _Instant(value: datetime) -> datetime:
     """Compare instants in UTC, including repeated wall times at a daylight saving transition."""
 
-    if not isinstance(value, datetime) or value.utcoffset() is None:
-        raise ValueError("session time requires an explicit timezone")
+    if type(value) is not datetime or value.utcoffset() is None:
+        raise ValueError("session time requires an exact datetime with an explicit timezone")
 
     instant = value.astimezone(UTC)
 
@@ -68,6 +69,38 @@ def _Instant(value: datetime) -> datetime:
         raise ValueError("nonexistent local session time")
 
     return instant
+
+
+def _OwnedZone(value: tzinfo) -> tzinfo:
+    """Admit standard immutable zones without retaining caller-controlled callbacks."""
+
+    if type(value) not in (timezone, ZoneInfo):
+        raise TypeError("calendar requires an immutable standard timezone")
+
+    return value
+
+
+def _ScheduleBounds(starts_at: datetime, ends_at: datetime) -> tuple[datetime, datetime]:
+    """Use the same real UTC instants for a schedule request and its saved evidence."""
+
+    if (
+        not isinstance(starts_at, datetime)
+        or not isinstance(ends_at, datetime)
+        or starts_at.tzinfo is None
+        or ends_at.tzinfo is None
+    ):
+        raise ValueError("calendar query bounds require explicit timezones")
+
+    _OwnedZone(starts_at.tzinfo)
+    _OwnedZone(ends_at.tzinfo)
+
+    start = _Instant(starts_at)
+    end = _Instant(ends_at)
+
+    if start >= end:
+        raise ValueError("calendar query bounds require an increasing interval")
+
+    return start, end
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,12 +195,20 @@ class TradingDay:
 
 @dataclass(frozen=True, slots=True)
 class TradingCalendar:
-    """One provider and venue. None means unavailable, an empty tuple means a successful empty read."""
+    """One provider, venue and optional query interval.
+
+    ``days=None`` means unavailable and an empty tuple means a successful
+    empty read.  A pair of UTC-normalized bounds ties provider evidence to the
+    exact query that produced it; legacy locally constructed calendars may
+    omit both bounds but cannot satisfy an interval-scoped connector read.
+    """
 
     provider: str
     venue: str
     zone: tzinfo
     days: tuple[TradingDay, ...] | None
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
 
     def __post_init__(self) -> None:
         """Order venue dates and reject mismatched or duplicate observations."""
@@ -175,21 +216,53 @@ class TradingCalendar:
         if not all(isinstance(item, str) and item.strip() for item in (self.provider, self.venue)):
             raise ValueError("calendar requires provider and venue")
 
-        if not isinstance(self.zone, tzinfo):
-            raise TypeError("calendar requires an explicit timezone")
+        _OwnedZone(self.zone)
+
+        if (self.starts_at is None) != (self.ends_at is None):
+            raise ValueError("calendar query bounds must be provided together")
+
+        if self.starts_at is not None and self.ends_at is not None:
+            starts_at, ends_at = _ScheduleBounds(self.starts_at, self.ends_at)
+            object.__setattr__(self, "starts_at", starts_at)
+            object.__setattr__(self, "ends_at", ends_at)
 
         if self.days is None:
             return
 
-        if not isinstance(self.days, tuple) or not all(
-            isinstance(day, TradingDay) and day.venue == self.venue for day in self.days
-        ):
+        if not isinstance(self.days, tuple) or not all(isinstance(day, TradingDay) for day in self.days):
             raise ValueError("expected immutable days for one venue")
 
-        if len({day.day for day in self.days}) != len(self.days):
+        days = tuple(
+            TradingDay(
+                day.venue,
+                day.day,
+                day.trading,
+                day.opens_at,
+                day.closes_at,
+                tuple(
+                    TradingSession(phase.kind, phase.starts_at, phase.ends_at, phase.source_type)
+                    for phase in day.phases
+                ),
+                day.holiday,
+                day.shortened,
+            )
+            for day in self.days
+        )
+
+        if any(day.venue != self.venue for day in days):
+            raise ValueError("expected immutable days for one venue")
+
+        if len({day.day for day in days}) != len(days):
             raise ValueError("duplicate trading date")
 
-        object.__setattr__(self, "days", tuple(sorted(self.days, key=lambda row: row.day)))
+        if self.starts_at is not None and self.ends_at is not None:
+            first = self.starts_at.astimezone(self.zone).date()
+            last = (self.ends_at - timedelta(microseconds=1)).astimezone(self.zone).date()
+
+            if any(not first <= day.day <= last for day in days):
+                raise ValueError("trading date outside calendar query interval")
+
+        object.__setattr__(self, "days", tuple(sorted(days, key=lambda row: row.day)))
 
     def On(self, day: date) -> TradingDay | None:
         """Look up an exchange date without inventing a holiday for an absent row."""

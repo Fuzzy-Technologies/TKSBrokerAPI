@@ -15,7 +15,9 @@ from tksbrokerapi.bond_cashflows import (
     CouponEstimate,
     FloatingCouponRate,
     MeasureAccruedInterestChanges,
+    ModelDailyBondAccrual,
     ProjectBondCashFlows,
+    ProjectedPayment,
 )
 from tksbrokerapi.domain.money import Money, Quotation
 
@@ -320,6 +322,76 @@ def test_AccruedInterestMissingZeroAndConventionChangesStayDistinct() -> None:
     assert zero.amount == Money(0, "RUB"), "A confirmed zero became missing"
     assert changes[1].change is None and changes[1].gap == "incompatible_convention"
     assert changes[2].change == Money(1, "RUB") and changes[2].gap is None
+
+
+@pytest.mark.parametrize(("cash", "first", "later", "delta"), [
+    ("40.64", "29.48", "29.70", "0.22"),
+    ("29.92", "11.34", "11.51", "0.17"),
+])
+def test_ObservedAndModeledDailyAccrualStayDistinct(cash, first, later, delta):
+    """The two #370 controls have rounded one-day deltas and different full-period rates."""
+
+    start = date(2026, 12, 15)
+    end = date(2026, 12, 16)
+    boundary = date(2027, 2, 3) if cash == "40.64" else date(2027, 4, 7)
+    previous = date(2026, 8, 5) if cash == "40.64" else date(2026, 10, 7)
+    coupon = ProjectedPayment(boundary, Money(cash, "RUB"), "coupon", "schedule/v1", None)
+    observed, = MeasureAccruedInterestChanges((_Accrued(start, first), _Accrued(end, later)))
+
+    with localcontext() as caller:
+        caller.prec = 2
+        caller.traps[Inexact] = True
+        model = ModelDailyBondAccrual(coupon, day=end, period_start=previous, period_end=boundary)
+
+    assert observed.observed_daily_change == Money(delta, "RUB"), "Lost observed one-day movement"
+    assert model.day == end and model.period_days == 182, "Used payment lag or a fixed year fraction"
+    assert model.payment == coupon and model.daily_accrued_interest.currency == "RUB", "Lost provenance"
+    assert model.daily_accrued_interest != observed.change, "Extrapolated a rounded market change"
+    assert model.daily_accrued_interest.amount * model.period_days == Decimal(cash), "Coupon no longer reconciles"
+
+
+def test_DailyAccrualKeepsSparseEvidenceAndIrregularPeriodsSeparate():
+    """A leap day, weekend gap, reset and changed par do not imply an interpolated path."""
+
+    changes = MeasureAccruedInterestChanges((
+        _Accrued(_BUY, "5"), _Accrued(_RECORD, "6"), _Accrued(_FRIDAY, "0"),
+        _Accrued(_PARTIAL, "2", principal="700"),
+    ))
+    assert [item.observed_daily_change for item in changes] == [
+        Money(1, "RUB"), Money(-6, "RUB"), None,
+    ], "A reset delta was clipped or a weekend interval became a single day"
+    coupon = _Project().cash_flows[0]
+    model = ModelDailyBondAccrual(coupon, day=_RECORD, period_start=_BUY, period_end=_FRIDAY)
+    assert model.daily_accrued_interest == Money(15, "RUB"), "Used delayed payment instead of accrual end"
+
+    for day in (_BUY, _PARTIAL):
+        with pytest.raises(ValueError, match="period"):
+            ModelDailyBondAccrual(coupon, day=day, period_start=_BUY, period_end=_FRIDAY)
+
+    with pytest.raises(ValueError, match="coupon"):
+        ModelDailyBondAccrual(_Project().cash_flows[1], day=_RECORD, period_start=_BUY, period_end=_FRIDAY)
+
+
+def test_DailyAccrualRequiresConsistentForecastEvidence():
+    """An explicit zero remains a forecast even after principal changes."""
+
+    estimate = replace(_FORECAST, amount=Money(0, "RUB"))
+    payment = _Project(_FLOATING, estimates=(estimate,)).cash_flows[-2]
+    period = {"day": _RESET, "period_start": _PARTIAL, "period_end": _END}
+    model = ModelDailyBondAccrual(payment, **period)
+    assert model.daily_accrued_interest == Money(0, "RUB"), "An assumed zero disappeared"
+    assert model.payment.estimate == estimate and model.payment.source == estimate.source, "Forecast lost"
+
+    for changes in ({"source": ""}, {"amount": Money(-1, "RUB")}, {"amount": _PAR}):
+        with pytest.raises(ValueError):
+            ModelDailyBondAccrual(replace(payment, **changes), **period)
+
+    # Direct callers need the same evidence checks as the full schedule projection.
+    for changes in ({"convention": " "}, {"vintage": _RESET}, {"reset_date": date(2024, 6, 4)}):
+        supplied = replace(estimate, **changes)
+
+        with pytest.raises(ValueError, match="forecast"):
+            ModelDailyBondAccrual(replace(payment, estimate=supplied), **period)
 
 
 @pytest.mark.parametrize("observations", [

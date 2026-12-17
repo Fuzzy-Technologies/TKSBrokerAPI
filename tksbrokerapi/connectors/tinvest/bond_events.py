@@ -646,6 +646,21 @@ def ReconcileBondSchedule(
     ) -> None:
         """Keep one economic leg per date/kind while exposing revisions."""
 
+        # Validate every revision before choosing a diagnostic row. Otherwise
+        # a valid first report can mask a later payment in another currency.
+        if not opening_date < payment.payment_date <= covered_through:
+            raise ValueError("provider payment is outside schedule coverage")
+
+        if maturity is not None and payment.payment_date > maturity:
+            raise ValueError("provider payment follows maturity")
+
+        if payment.amount is not None and (
+            payment.amount.currency != nominal.currency
+            or payment.amount.amount < 0
+            or (payment.kind == "principal" and not payment.amount.amount)
+        ):
+            raise ValueError("provider payment has incompatible money evidence")
+
         key = payment.payment_date, payment.kind
         # A shared pair of UTC calendar dates raises a possible duplicate
         # across independent number spaces. Retain the exact source instants.
@@ -783,20 +798,6 @@ def ReconcileBondSchedule(
                     "conflicting_accrued_revision",
                 )
             )
-
-    for payment in selected.values():
-        if not opening_date < payment.payment_date <= covered_through:
-            raise ValueError("provider payment is outside schedule coverage")
-
-        if maturity is not None and payment.payment_date > maturity:
-            raise ValueError("provider payment follows maturity")
-
-        if payment.amount is not None and (
-            payment.amount.currency != nominal.currency
-            or payment.amount.amount < 0
-            or (payment.kind == "principal" and not payment.amount.amount)
-        ):
-            raise ValueError("provider payment has incompatible money evidence")
 
     for day, kind in sorted(disputed):
         conflicts.append(BondEvidenceConflict(day, kind, "conflicting_payment_date"))

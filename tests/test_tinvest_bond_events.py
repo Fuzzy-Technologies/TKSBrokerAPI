@@ -972,6 +972,28 @@ def test_ReconcileRejectsPaymentCurrencyMismatch():
         )
 
 
+@pytest.mark.parametrize("kind", ["coupon", "principal"])
+@pytest.mark.parametrize("foreign_first", [False, True])
+def test_RejectForeignMoneyInEveryRevision(kind: str, foreign_first: bool) -> None:
+    """A conflicting revision must pass the same currency checks as the retained event."""
+
+    if kind == "coupon":
+        row = _Event("EVENT_TYPE_CPN", "C", "2027-03-01", "30")
+
+    else:
+        row = _Event("EVENT_TYPE_MTY", "CA", "2027-03-01", "300")
+
+    foreign = row | {"payOneBond": _Cash("31", "usd")}
+    rows = [foreign, row] if foreign_first else [row, foreign]
+    events = DecodeBondEvents({"events": rows}, instrument_id=_ID)
+
+    with pytest.raises(ValueError, match="incompatible money"):
+        ReconcileBondSchedule(
+            instrument_id=_ID, nominal=_PAR, opening_date=_OPEN, observed_on=_OBSERVED,
+            maturity=_END, covered_through=_END, coupons=(), events=events, accrued_interests=(),
+        )
+
+
 def test_AccruedRevisionsRemainVisibleAndMakeEvidenceIncomplete():
     """Equal duplicates are harmless, while a changed same-time quote is preserved."""
 

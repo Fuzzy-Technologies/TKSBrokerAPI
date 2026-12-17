@@ -27,7 +27,15 @@ Neither a due date nor a projected payment establishes a personal receipt.
 
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow
+from decimal import (
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    Subnormal,
+)
 from itertools import pairwise
 from typing import Literal
 
@@ -167,6 +175,12 @@ class AccruedInterestChange:
     change: Money | None
     gap: AccruedInterestGap | None
 
+    @property
+    def observed_daily_change(self) -> Money | None:
+        """Expose a one-day observation, including reset drops, without filling sparse intervals."""
+
+        return self.change if self.elapsed_days == 1 else None
+
 
 def _AccruedObservationCopy(value: object) -> AccruedInterestObservation:
     """Revalidate and detach one exact observation at the public boundary."""
@@ -210,6 +224,78 @@ class ProjectedPayment:
     kind: PaymentKind
     source: str
     estimate: CouponEstimate | None
+
+
+@dataclass(frozen=True, slots=True)
+class DailyBondAccrual:
+    """One modeled daily amount per bond with the original coupon and any forecast evidence."""
+
+    payment: ProjectedPayment
+    day: date
+    period_start: date
+    period_end: date
+    daily_accrued_interest: Money
+    basis: str = field(init=False, default="coupon cash / actual calendar days in period")
+    rounding: str = field(init=False, default="60 significant digits, half even")
+
+    @property
+    def period_days(self) -> int:
+        """Return the length of the explicitly supplied accrual interval."""
+
+        return (self.period_end - self.period_start).days
+
+
+def ModelDailyBondAccrual(
+    payment: ProjectedPayment, *, day: date, period_start: date, period_end: date,
+) -> DailyBondAccrual:
+    """Allocate a known or explicitly estimated coupon linearly over (period_start, period_end].
+
+    Supply the actual accrual boundaries independently of payment lag. Each
+    period uses its own cash amount, including any change of principal or
+    reset. This model never infers a coupon rate from provider observations.
+    """
+
+    _Dates(day, period_start, period_end)
+
+    if type(payment) is not ProjectedPayment or payment.kind != "coupon":
+        raise ValueError("daily accrual requires an entitled coupon payment")
+
+    _Dates(payment.payment_date)
+
+    if not period_start < day <= period_end <= payment.payment_date:
+        raise ValueError("expected a day in the accrual period ending by payment")
+
+    if type(payment.source) is not str or not payment.source.strip():
+        raise ValueError("coupon source is required")
+
+    if (
+        type(payment.amount) is not Money or type(payment.amount.amount) is not Decimal
+        or not payment.amount.amount.is_finite() or payment.amount.amount < 0
+    ):
+        raise ValueError("coupon cash must be nonnegative money per bond")
+
+    estimate = payment.estimate
+
+    if estimate is not None and (
+        type(estimate) is not CouponEstimate or estimate.payment_date != payment.payment_date
+        or estimate.source != payment.source or estimate.amount != payment.amount
+    ):
+        raise ValueError("coupon estimate must match the projected payment")
+
+    if estimate is not None:
+        _Dates(estimate.vintage, estimate.reset_date, estimate.payment_date)
+
+        if (
+            not estimate.vintage < estimate.reset_date <= payment.payment_date
+            or type(estimate.convention) is not str or not estimate.convention.strip()
+        ):
+            raise ValueError("coupon forecast requires a convention and evidence dated before its reset")
+
+    context = Context(prec=60, rounding=ROUND_HALF_EVEN)
+    context.traps[Subnormal] = True
+    amount = context.divide(payment.amount.amount, Decimal((period_end - period_start).days))
+
+    return DailyBondAccrual(payment, day, period_start, period_end, Money(amount, payment.amount.currency))
 
 
 @dataclass(frozen=True, slots=True)

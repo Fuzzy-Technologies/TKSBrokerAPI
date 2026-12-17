@@ -17,7 +17,13 @@ from urllib.parse import urlsplit
 
 import requests
 
-from tksbrokerapi.transport_errors import ClassifyHTTPError, ParseRateLimitHeaders, TransportError, TransportErrorKind
+from tksbrokerapi.transport_errors import (
+    ClassifyHTTPError,
+    ParseRateLimitHeaders,
+    ParseSuccessPayload,
+    TransportError,
+    TransportErrorKind,
+)
 
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
@@ -90,6 +96,35 @@ def _CaptureLegacyResponse(received: requests.Response, **_options: object) -> N
         received.close()
 
         raise
+
+
+def _CompleteClientDenial(response: requests.Response) -> bool:
+    """Require a complete 4xx refusal with no contradictory response fields."""
+
+    status = response.status_code
+
+    if (
+        type(status) is not int or not 400 <= status < 500 or status in (408, 499)
+        or "Content-Range" in response.headers
+    ):
+        return False
+
+    try:
+        body = response.content
+
+        if not body:
+            return True
+
+        payload = ParseSuccessPayload(body, status_code=200)
+
+    except (requests.RequestException, TransportError):
+        return False
+
+    return (
+        payload.keys() <= {"code", "message", "description"}
+        and type(payload.get("code", 0)) in (int, str)
+        and all(isinstance(payload.get(field, ""), str) for field in ("message", "description"))
+    )
 
 
 class HTTPTransport:
@@ -181,6 +216,7 @@ class HTTPTransport:
 
         response = None
         interrupted = False
+        timed_out = False
 
         def BufferResponse(received: requests.Response, **_options: object) -> None:
             """Keep headers before Requests reads a body or prepares an unfollowed redirect."""
@@ -215,10 +251,11 @@ class HTTPTransport:
                         response = error.response
 
                     interrupted = True
+                    timed_out = isinstance(error, requests.Timeout)
 
             # Raise outside the handler so neither request details nor partial JSON are chained.
             if response is None:
-                raise TransportError(TransportErrorKind.NETWORK)
+                raise TransportError(TransportErrorKind.NETWORK, timed_out=timed_out)
 
             if not interrupted:
                 try:
@@ -237,6 +274,15 @@ class HTTPTransport:
                 raise failure
 
             raise TransportError(TransportErrorKind.INVALID_PAYLOAD, status_code=response.status_code, rate_limit=hints)
+
+        except TransportError as error:
+            if (
+                method == "POST" and response is not None and not interrupted
+                and error.status_code == response.status_code and _CompleteClientDenial(response)
+            ):
+                error._complete_http_denial = True
+
+            raise
 
         finally:
             if response is not None:
