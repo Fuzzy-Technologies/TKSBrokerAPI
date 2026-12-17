@@ -167,7 +167,12 @@ def _Replay(terminal: _Terminal, action: str, panels: bool, screen: bool) -> Non
                 Expect(check)
         terminal.write("token\r")
         Expect("Number >")
-        terminal.write("3\r")
+        terminal.write("3")
+        Expect("3")
+        terminal.write("\x7f" if os.name != "nt" else "\b")
+        terminal.write("2")
+        Expect("2")
+        terminal.write("\r")
         Expect("TKS_SANDBOX_TOKEN >")
         # Empty input cancels without contacting any provider.
         terminal.write("\r")
