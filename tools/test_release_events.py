@@ -21,7 +21,7 @@ LINUX_RUNNER = pytest.mark.skipif(
 )
 MASTER = "refs/heads/master"
 DEVELOP = "refs/heads/develop"
-WRITE = re.compile(r"twine upload|docker (?:image )?push|development_image\.sh publish")
+WRITE = re.compile(r"twine upload|docker (?:image )?push|development_image\.sh (?:stable-)?publish")
 
 
 # BaseLoader preserves the Actions 'on' key and unquoted expressions as strings.
@@ -169,13 +169,36 @@ def test_ValidationAndArtifactHandoff():
             f"{job} does not consume both artifacts from this run"
         )
         scripts = [step.get("run", "") for step in steps]
-        verify, = [index for index, code in enumerate(scripts) if "release_receipt.py verify" in code]
-        assert steps[verify]["env"]["EXPECTED_RECEIPT"] == "${{ needs.build-package.outputs.receipt }}", "Receipt not bound"
+        checks = [index for index, code in enumerate(scripts) if "release_receipt.py verify" in code]
+        assert len(checks) == (2 if job == "publish" else 1), "Missing artifact receipt check"
+        for index in checks:
+            assert steps[index]["env"]["EXPECTED_RECEIPT"] == "${{ needs.build-package.outputs.receipt }}", "Receipt not bound"
         writes = [i for i, code in enumerate(scripts) if WRITE.search(code)]
-        assert writes and verify < min(writes) and "if" not in steps[verify], f"{job} can skip receipt verification"
+        assert writes and checks[0] < min(writes) and "if" not in steps[checks[0]], f"{job} can skip receipt verification"
 
         if job == "publish-development":
             assert scripts.index("bash .github/scripts/development_gate.sh") < min(writes), "Late develop recheck"
+
+
+def test_StableRegistryOrder():
+    """Require both preflights before upload and verify the approved pair before any Docker write."""
+
+    steps = JOBS["publish"]["steps"]
+    scripts = [step.get("run", "") for step in steps]
+    preflight, = [i for i, step in enumerate(steps) if step.get("id") == "stable_preflight"]
+    upload, promote = [i for i, code in enumerate(scripts) if WRITE.search(code)]
+    verify, = [i for i, code in enumerate(scripts) if "check_development_pypi.py stable-verify" in code]
+    assert preflight < upload < verify < promote
+    assert "check_development_pypi.py stable-preflight" in scripts[preflight]
+    assert "development_image.sh stable-preflight" in scripts[preflight]
+    assert "twine upload" in scripts[upload]
+    assert scripts[verify].index("release_receipt.py verify") < scripts[verify].index("check_development_pypi.py")
+    assert scripts[promote] == "bash .github/scripts/development_image.sh stable-publish"
+    assert steps[promote]["env"]["ORIGINAL_LATEST"] == "${{ steps.stable_preflight.outputs.latest }}"
+    for i in (preflight, verify, promote):
+        assert steps[i]["env"]["RELEASE_VERSION"] == "${{ needs.build-package.outputs.version }}"
+    for i in (preflight, upload, verify, promote):
+        assert "if" not in steps[i] and "continue-on-error" not in steps[i]
 
 
 def _Triggered(event: str, branch: str, action: str) -> set[str]:
