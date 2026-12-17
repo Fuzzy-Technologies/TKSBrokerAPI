@@ -32,7 +32,8 @@ def test_HeartbeatDiagnostics(monkeypatch, capsys, reject):
     """Preserve valid opaque tokens and hide validation errors without retrying the request."""
 
     connection = Mock()
-    monkeypatch.setattr(http.client, "HTTPSConnection", Mock(return_value=connection))
+    connect = Mock(return_value=connection)
+    monkeypatch.setattr(http.client, "HTTPSConnection", connect)
     monkeypatch.setenv("TKS_SANDBOX_TOKEN", TOKEN)
 
     if reject:
@@ -52,6 +53,10 @@ def test_HeartbeatDiagnostics(monkeypatch, capsys, reject):
         runpy.run_path(str(SCRIPT), run_name="__main__")
         assert capsys.readouterr() == ("Sandbox GetAccounts succeeded.\n", "")
 
-    connection.request.assert_called_once()
-    assert connection.request.call_args.kwargs["headers"]["Authorization"] == f"Bearer {TOKEN}"
+    connect.assert_called_once()
+    assert connect.call_args.args == ("sandbox-invest-public-api.tbank.ru",), "Heartbeat left the sandbox host"
+    connection.request.assert_called_once_with(
+        "POST", "/rest/tinkoff.public.invest.api.contract.v1.UsersService/GetAccounts", body=b"{}",
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+    )
     connection.close.assert_called_once_with()

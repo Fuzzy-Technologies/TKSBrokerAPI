@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from fnmatch import fnmatchcase
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -335,6 +336,25 @@ def test_SandboxRoutes(ref, accounts, trade, expected):
         if (build or "build-package" not in JOBS[job]["needs"]) and _Enabled(JOBS[job]["if"], context)
     }
     assert active == expected, "The selected sandbox mode activated an unrelated job"
+
+
+def test_SandboxConflictExpression() -> None:
+    """Detect every competing dispatch mode before the Bash trade guard runs."""
+
+    guard = JOBS["sandbox-accounts"]["steps"][0]
+    context = {**SESSION, "github.ref": DEVELOP, "inputs.sandbox_trade": True}
+    assert _Enabled(guard["if"], context) and not _Enabled(guard["if"], SESSION), "Trade guard changed scope"
+
+    for values in product((False, True), (False, True), (False, True), ("", SHA), ("", SHA)):
+        accounts, development, release, dev_sha, release_sha = values
+        inputs = {
+            **context, "inputs.sandbox_accounts": accounts, "inputs.publish_development": development,
+            "inputs.publish_release": release, "inputs.development_sha": dev_sha, "inputs.release_sha": release_sha,
+        }
+        assert _Enabled(guard["if"], inputs), f"Trade guard was bypassed for {values}"
+        assert _Evaluate(guard["env"]["CONFLICTING_MODE"], inputs) is any(values), (
+            f"Incorrect dispatch conflict verdict for {values}"
+        )
 
 
 def test_HeartbeatStaysIndependent():

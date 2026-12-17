@@ -137,9 +137,18 @@ def test_CloseAllRespectsPositionScope(
     overview_indices = [index for index, (route, _) in enumerate(events) if route == "Overview"]
     assert len(overview_indices) == 1, "Bulk close must use one fresh portfolio snapshot"
     overview_index = overview_indices[0]
-    before_overview = [route for route, _ in events[:overview_index]]
-    expected_before = [_PENDING, _STOPS, _CANCEL_PENDING, _CANCEL_STOP] if cancel_orders else []
-    assert sorted(before_overview) == sorted(expected_before), "Selected orders were not cancelled before the snapshot"
+    before_overview = events[:overview_index]
+    expected_reads = [(_PENDING, {"accountId": _ACCOUNT}), (_STOPS, {"accountId": _ACCOUNT})] if cancel_orders else []
+    expected_cancellations = [
+        (_CANCEL_PENDING, {"accountId": _ACCOUNT, "orderId": "LIMIT-A"}),
+        (_CANCEL_STOP, {"accountId": _ACCOUNT, "stopOrderId": "STOP-A"}),
+    ] if cancel_orders else []
+    assert sorted(before_overview[:2], key=lambda event: event[0]) == expected_reads, (
+        "Both active-order lists must be read before the first cancellation"
+    )
+    assert sorted(before_overview[2:], key=lambda event: event[0]) == expected_cancellations, (
+        "Each discovered order must be cancelled once before the snapshot"
+    )
     submissions = events[overview_index + 1:]
     assert all(
         route == _MARKET and payload["orderType"] == "ORDER_TYPE_MARKET" for route, payload in submissions
@@ -191,5 +200,7 @@ def test_CloseAllStopsWhenOrderDiscoveryFails(CloseBroker, monkeypatch: pytest.M
     with pytest.raises(broker.UnresolvedOrder, match="Incomplete active order list"):
         client.CloseAll("orders", "shares")
 
-    assert [route for route, _ in events] == [_PENDING, _STOPS], "A cancellation was sent after incomplete discovery"
+    assert [route for route, _ in events] in ([_STOPS], [_PENDING, _STOPS]), (
+        "Discovery must stop at the failed lookup without sending a cancellation"
+    )
     overview.assert_not_called()

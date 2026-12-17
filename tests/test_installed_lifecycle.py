@@ -11,11 +11,26 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 from installed_lifecycle import (
-    CLOSE, FIRST, OPEN, PAY, PREFIX, SCRIPT, SECOND, SYNTHETIC, TOTAL,
-    Exercise, Index, Installed, Main, Row, Rub, Scope,
+    CLOSE,
+    OPEN,
+    PAY,
+    PREFIX,
+    SCRIPT,
+    SYNTHETIC,
+    TOTAL,
+    Exercise,
+    Index,
+    Installed,
+    Main,
+    Row,
+    Rub,
+    Scope,
 )
 
-from tksbrokerapi.connectors.tinvest.sandbox_contract import SANDBOX_METHODS, ValidateSandboxLifecycleMessage
+from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+    SANDBOX_METHODS,
+    ValidateSandboxLifecycleMessage,
+)
 
 
 class Scenario:
@@ -129,9 +144,11 @@ def test_PreserveInventory(count: int, reverse: bool) -> None:
     scenario = Scenario(count)
     Exercise(scenario, reverse=reverse)
     assert scenario.actions == [
-        ("open", reverse), ("pay", reverse, FIRST), ("pay", not reverse, SECOND), ("close", not reverse),
-    ]
-    assert scenario.balance == TOTAL and scenario.rows == scenario.original
+        ("open", reverse), ("pay", reverse, Decimal("100000.00")),
+        ("pay", not reverse, Decimal("2500.50")), ("close", not reverse),
+    ], "The two deposits must preserve their individual amounts and invocation channels"
+    assert scenario.balance == Decimal("102500.50"), "The two deposits did not reconcile to the required total"
+    assert scenario.rows == scenario.original, "Cleanup changed unrelated accounts"
     assert not scenario.scope.pending
 
 
