@@ -1,15 +1,11 @@
 name: Python Package CI/CD
 
 on:
-  push:
-    branches:
-      - 'release-*'
-      - master
-      - develop
   pull_request:
     branches:
       - 'release-*'
       - master
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       publish_development:
@@ -45,7 +41,9 @@ permissions:
 
 jobs:
 
-  pre_build:
+  prepare-package:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'pre_build (draft)' || 'pre_build' }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -83,10 +81,12 @@ jobs:
             exit 1
           fi
 
-  building:
-    needs: pre_build
+  build-package:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'building (draft)' || 'building' }}
+    needs: prepare-package
     if: >-
-      ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release) }}
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release)
     uses: ./.github/workflows/rest-compatibility.yml
     with:
       development_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_development }}
@@ -94,7 +94,7 @@ jobs:
 
   # The manual integration probe consumes the exact PR wheel after its matrix and Docker pass.
   sandbox-candidate:
-    needs: pre_build
+    needs: prepare-package
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release
     runs-on: ubuntu-latest
@@ -200,7 +200,7 @@ jobs:
           echo PASS
 
   sandbox-accounts:
-    needs: building
+    needs: build-package
     if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && (inputs.sandbox_accounts || inputs.sandbox_trade)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -215,11 +215,11 @@ jobs:
           python-version: '3.14'
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.building.outputs.package }}
+          artifact-ids: ${{ needs.build-package.outputs.package }}
           merge-multiple: true
       - name: Install the checked candidate wheel
         env:
-          EXPECTED_CHECKSUM: ${{ needs.building.outputs.checksum }}
+          EXPECTED_CHECKSUM: ${{ needs.build-package.outputs.checksum }}
         run: |
           echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
           sha256sum --strict --check SHA256SUMS
@@ -257,7 +257,7 @@ jobs:
 
   publish:
     name: Publish approved PyPI and Docker Hub release
-    needs: building
+    needs: build-package
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' &&
@@ -280,8 +280,8 @@ jobs:
       - name: Require approval for the checked artifacts from the current master SHA
         env:
           GH_TOKEN: ${{ github.token }}
-          PACKAGE_ARTIFACT: ${{ needs.building.outputs.package }}
-          IMAGE_ARTIFACT: ${{ needs.building.outputs.image }}
+          PACKAGE_ARTIFACT: ${{ needs.build-package.outputs.package }}
+          IMAGE_ARTIFACT: ${{ needs.build-package.outputs.image }}
         run: |
           if ! [[ "$PACKAGE_ARTIFACT" =~ ^[0-9]+$ && "$IMAGE_ARTIFACT" =~ ^[0-9]+$ ]]; then
             echo 'Both checked artifacts must come from the build job.' >&2
@@ -316,25 +316,25 @@ jobs:
       - name: Download the checked Python distributions
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.building.outputs.package }}
+          artifact-ids: ${{ needs.build-package.outputs.package }}
           merge-multiple: true
 
       - name: Download the checked release image
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.building.outputs.image }}
+          artifact-ids: ${{ needs.build-package.outputs.image }}
           merge-multiple: true
           path: ${{ runner.temp }}/release-image
 
       - name: Match the distributions and saved image to the approved receipt
         env:
-          RELEASE_VERSION: ${{ needs.building.outputs.version }}
-          EXPECTED_RECEIPT: ${{ needs.building.outputs.receipt }}
+          RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
+          EXPECTED_RECEIPT: ${{ needs.build-package.outputs.receipt }}
         run: python -I .github/scripts/release_receipt.py verify "$RUNNER_TEMP/release-image/release-image.tar"
 
       - name: Verify the downloaded release artifacts
         env:
-          RELEASE_VERSION: ${{ needs.building.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
         run: |
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           shopt -s nullglob
@@ -367,7 +367,7 @@ jobs:
 
       - name: Publish the checked image and promote it to latest
         env:
-          RELEASE_VERSION: ${{ needs.building.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
         run: |
           image=tim55667757/tksbrokerapi
           versioned_image="$image:$RELEASE_VERSION"
@@ -382,13 +382,15 @@ jobs:
           docker push "$image:latest"
 
   development-quality:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_development
-    needs: pre_build
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.publish_development || (!inputs.publish_release && !inputs.sandbox_accounts && !inputs.sandbox_trade))
+    needs: prepare-package
     uses: ./.github/workflows/quality.yml
 
   publish-development:
     name: Publish the checked development build
-    needs: [building, development-quality]
+    needs: [build-package, development-quality]
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' && github.actor_id == '7660870' &&
@@ -405,7 +407,7 @@ jobs:
       contents: read
       actions: read
     env:
-      RELEASE_VERSION: ${{ needs.building.outputs.version }}
+      RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
     outputs:
       digest: ${{ steps.push.outputs.digest }}
       identity: ${{ steps.push.outputs.identity }}
@@ -417,9 +419,9 @@ jobs:
           persist-credentials: false
       - name: Require this run's package, Docker archive and receipt
         env:
-          PACKAGE: ${{ needs.building.outputs.package }}
-          IMAGE: ${{ needs.building.outputs.image }}
-          RECEIPT: ${{ needs.building.outputs.receipt }}
+          PACKAGE: ${{ needs.build-package.outputs.package }}
+          IMAGE: ${{ needs.build-package.outputs.image }}
+          RECEIPT: ${{ needs.build-package.outputs.receipt }}
         run: |
           [[ "$PACKAGE" =~ ^[0-9]+$ && "$IMAGE" =~ ^[0-9]+$ && "$PACKAGE" != "$IMAGE" && -n "$RECEIPT" ]]
           [[ "$RELEASE_VERSION" == "2.0.dev$((GITHUB_RUN_NUMBER + 200))" ]]
@@ -428,18 +430,18 @@ jobs:
           python-version: '3.14'
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.building.outputs.package }}
+          artifact-ids: ${{ needs.build-package.outputs.package }}
           merge-multiple: true
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.building.outputs.image }}
+          artifact-ids: ${{ needs.build-package.outputs.image }}
           merge-multiple: true
           path: ${{ runner.temp }}/development
       - name: Verify the exact checked files and both registry destinations
         id: before
         env:
-          EXPECTED_RECEIPT: ${{ needs.building.outputs.receipt }}
-          EXPECTED_CHECKSUM: ${{ needs.building.outputs.checksum }}
+          EXPECTED_RECEIPT: ${{ needs.build-package.outputs.receipt }}
+          EXPECTED_CHECKSUM: ${{ needs.build-package.outputs.checksum }}
         run: |
           echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
           sha256sum --strict --check SHA256SUMS
@@ -483,14 +485,14 @@ jobs:
 
   verify-development:
     name: Install from PyPI and run the public Docker image
-    needs: [building, publish-development]
+    needs: [build-package, publish-development]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       actions: read
     env:
-      RELEASE_VERSION: ${{ needs.building.outputs.version }}
+      RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
       ORIGINAL_LATEST: ${{ needs.publish-development.outputs.latest }}
       DIGEST: ${{ needs.publish-development.outputs.digest }}
       IDENTITY: ${{ needs.publish-development.outputs.identity }}
@@ -504,14 +506,14 @@ jobs:
           python-version: '3.14'
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          artifact-ids: ${{ needs.building.outputs.package }}
+          artifact-ids: ${{ needs.build-package.outputs.package }}
           merge-multiple: true
       - name: Resolve the new tag, pull by digest and run the downloaded CLI
         run: bash .github/scripts/development_image.sh verify
       - name: Compare both PyPI hashes and install outside the checkout
         if: ${{ !cancelled() }}
         env:
-          EXPECTED_CHECKSUM: ${{ needs.building.outputs.checksum }}
+          EXPECTED_CHECKSUM: ${{ needs.build-package.outputs.checksum }}
         run: |
           echo "$EXPECTED_CHECKSUM  SHA256SUMS" | sha256sum --strict --check
           sha256sum --strict --check SHA256SUMS
