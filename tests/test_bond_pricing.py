@@ -82,6 +82,18 @@ def test_ContradictoryZeroCouponEvidence(changes):
         _Price(**(inputs | changes))
 
 
+def test_OneYearRepricingPreservesDistanceFromNegativeYieldBoundary() -> None:
+    """Retain the positive discount base when the decimal yield is close to -1."""
+
+    flows = (BondCashFlow(_SETTLEMENT + timedelta(days=365), _PAR, "principal"),)
+
+    with localcontext(Context(prec=140)):
+        base = Decimal("1.49e-60")
+        rate = (base - 1) * 100
+        price = RepriceBond(settlement=_SETTLEMENT, cash_flows=flows, yield_pct=rate)
+        assert abs(price.amount * base - _PAR.amount) < Decimal("1e-52"), "Discounting lost significant digits"
+
+
 def test_ZeroCouponFeeIsSeparateFromAccrual():
     """Only outlay changes with a valid fee. Missing accrual cannot be inferred from the terms."""
 

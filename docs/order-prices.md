@@ -35,3 +35,110 @@ order. Cross-currency bond conversion requires an explicit FX policy.
 A read can use different units. Bond `GetStopOrders` prices return in cash
 while `GetOrderState.stages[].price` is in points. Compare only after conversion
 to a common unit. The order builder leaves read-side interpretation to the caller.
+
+## Check both protective orders
+
+When the fill breakdown reconciles, `Trade`, `Buy` and `Sell` submit take profit
+first when both stops are requested. A refusal or an uncertain result ends the
+sequence immediately. This includes an explicit invalid-argument refusal. The
+client does not send the remaining stop, repeat the entry or close the position.
+The CLI returns a nonzero exit code.
+
+### Choose how to handle missing fill details
+
+Pass the keyword-only `fill_protection_policy` to `TinkoffBrokerServer` for
+`Trade`, `Buy` and `Sell`, or to `ExecutionBatch` for `Execute`. Both constructors
+accept the strings below or a `FillProtectionPolicy` member from
+`tksbrokerapi.execution`. Both policies apply the normal protection rules when
+the breakdown reconciles.
+
+| Policy | Coherent aggregate fill with no breakdown |
+| --- | --- |
+| `protect_then_pause` (default) | Allows one already validated, requested protective order sized to the confirmed filled lots, then pauses. If both stops were requested, the client chooses take profit. |
+| `strict_halt` | Pauses before sending any protective order. |
+
+Both policies pause before protection when any supplied breakdown is invalid or
+contradictory. An empty breakdown accompanying a positive fill counts as
+invalid. A coherent aggregate fill remains confirmed. The pause also applies to
+entries submitted without protection. If the aggregate acknowledgement itself
+is invalid or conflicts with the request, the order outcome stays unresolved and
+the client or batch blocks further order submissions.
+
+A change of account, endpoint, instrument identity, lot size or price terms
+between the entry and the protective order stops the sequence. The entry
+remains visible and unconfirmed protection does not count as coverage.
+
+Check `Paused` and reconcile the original order, fills and active stops before
+opening a fresh session. The `Trade` receipt describes the entry. When fill
+details are incomplete, the pause warning reports filled lots and lots without
+confirmed protection. With `ExecutionBatch`, inspect `FilledLots`, `ExposedLots`
+and `UnresolvedLots`. A balance refresh alone cannot reconcile the order.
+
+## Verify the account before continuing
+
+If a reply carries `accountId` or `brokerAccountId`, each supplied identifier
+must match the selected account. This applies to order and stop acknowledgements,
+order state lookups, active order lists and cancellations. Even one contradictory
+row or embedded error in an active list prevents cancellation. A continuation
+token or cursor also blocks cancellation, even when `hasNext` is false.
+A cancellation requires a timestamp. The broker may omit the order identifier.
+If supplied, it must match both the identifier and the order type being
+cancelled. A conflicting account, a different ID or a stop ID on a regular
+cancellation stops the sequence before the next request.
+
+For `--close-orders`, a duplicate target is a usage error (2). An ID shared
+by a regular and a stop order blocks the entire request (6). A missing target
+ends the sequence with 6, or 10 after a confirmed cancellation. An uncertain
+write takes priority (64), including after a prior success. Reconcile the
+affected order before issuing another command.
+
+## Check buying power before each purchase
+
+The 2.x `ExecutionBatch` accepts a shared `BuyingPowerGate` per provider, environment
+and account. Enable `require_funding=True` to check even the first buy. This example
+records a synthetic two-lot fill without reading an account or sending an order.
+
+```pycon
+>>> from unittest.mock import Mock
+>>> from tksbrokerapi.buying_power import BuyingPowerGate
+>>> from tksbrokerapi.tinvest_buying_power import TInvestPositionsReader
+>>> account = "sandbox/example"
+>>> reader = TInvestPositionsReader(account, "RUB", journal=Mock(), read=Mock(), settlement=Mock())
+>>> gate = BuyingPowerGate(account, reader, require_funding=True)
+>>> gate.Invalidate(account=account, executions=(("a", 1), ("b", 1)), filled_lots=2)
+2
+>>> gate.Current, gate.Halted
+(False, False)
+
+```
+
+Replace the mocks with trusted sources. Supply each match once, either through
+`Receipt.executions` with `Receipt.account` or as an external notification above.
+Each match advances both counters. An accepted stop advances only the reservation
+revision. The journal and independent settlement statement must agree on every
+execution ID, signed net movement and posted fee in billionths. Record a confirmed
+zero explicitly. Leave an unallocated fee unresolved.
+
+Pass `funding=` to `ExecutionBatch.Execute` with an `OrderFunding` bound to the same
+order object, account, currency and revision. Include an expiry and the maximum
+cash debit in major units, including fees and accrued interest. The gate checks
+this amount against unblocked cash. It cannot derive the debit from a quotation
+or verify that the sources are independent. Futures require `futures=True` and
+separate collateral excluding any cash counted above. Strict sessions reject a
+sale with a protective buy before entry.
+
+After dispatch finishes, check the fill and protection separately. A pending
+or unresolved fee can be checked with `ReconcileFee`. A newer observation for
+the same order retires older amounts even when its currency is disputed. Wait
+for a later consistent posting to confirm a charge or an explicit zero.
+An observation received at or after the deadline can only set the minimum
+revision for a subsequent read. To confirm the fee, read that revision or a
+newer one within a fresh time budget.
+
+Update the journal and settlement evidence, then call `gate.Refresh()`.
+`gate.Current` reports revision coverage. Checking `batch.Paused` also expires
+that coverage at the earliest deadline for positions, settlement or collateral,
+without reading the broker. Refresh the evidence before continuing. A refresh
+alone cannot approve a purchase. If `gate.Halted` remains true, reconcile the
+original request, fills and active stops manually before opening a fresh session.
+Never replay the order.

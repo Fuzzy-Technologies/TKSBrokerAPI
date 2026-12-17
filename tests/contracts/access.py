@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, TypeGuard
 
 
 class Result(StrEnum):
@@ -63,12 +63,12 @@ class ReadProbe(Protocol):
 
         ...
 
-    def GetAccounts(self, *, status: str) -> dict:
+    def GetAccounts(self, *, status: str) -> dict[str, object]:
         """Return every account, including closed entries."""
 
         ...
 
-    def GetPortfolio(self, *, account_id: str) -> dict:
+    def GetPortfolio(self, *, account_id: str) -> dict[str, object]:
         """Return a portfolio for the previously verified account."""
 
         ...
@@ -100,6 +100,135 @@ def _Bound(probe: ReadProbe, approved: Identity, revision: int) -> bool:
     return identity == approved and type(current) is int and current == revision
 
 
+def _MatchesAccount(record: Mapping[str, object], account_id: str) -> bool:
+    """Reject contradictory explicit account aliases without requiring an echo."""
+
+    return all(record.get(key, account_id) == account_id for key in ("accountId", "brokerAccountId"))
+
+
+def _CompletePage(record: Mapping[str, object]) -> bool:
+    """Reject any continuation before a scope check can accept a partial page."""
+
+    return record.get("hasNext", False) is False and all(
+        record.get(key, "") == "" for key in ("nextPageToken", "nextCursor")
+    )
+
+
+def _ValidRecord(record: object, account_id: str) -> TypeGuard[dict[str, object]]:
+    """Require an object without a provider error or a contradictory account."""
+
+    return isinstance(record, dict) and "code" not in record and "error" not in record and _MatchesAccount(record, account_id)
+
+
+def _ScopedAmounts(record: Mapping[str, object], account_id: str, *fields: str) -> bool:
+    """Reject error and account markers embedded in consumed amount objects."""
+
+    return all(
+        not isinstance(value, dict) or _ValidRecord(value, account_id)
+        for value in (record.get(field) for field in fields)
+    )
+
+
+def CheckAccounts(response: object, account_id: str) -> Result:
+    """Require one open, read-only account in the full inventory before a holdings query."""
+
+    if not isinstance(response, dict) or "code" in response or "error" in response:
+        return Result.ACCOUNTS
+
+    if not _CompletePage(response):
+        return Result.ACCOUNTS
+
+    accounts = response.get("accounts")
+
+    if not isinstance(accounts, list) or len(accounts) != 1 or not isinstance(accounts[0], dict):
+        return Result.ACCOUNTS
+
+    account = accounts[0]
+
+    if "code" in account or "error" in account:
+        return Result.ACCOUNTS
+
+    if (
+        account.get("id") != account_id or not _MatchesAccount(account, account_id)
+        or not _MatchesAccount(response, account_id)
+    ):
+        return Result.SCOPE
+
+    if (
+        account.get("status") != "ACCOUNT_STATUS_OPEN"
+        or account.get("closedDate") not in (None, "1970-01-01T00:00:00Z")
+        or account.get("accessLevel") != "ACCOUNT_ACCESS_LEVEL_READ_ONLY"
+    ):
+        return Result.ACCESS
+
+    return Result.PASS
+
+
+def _IdentifiedHolding(position: Mapping[str, object]) -> bool:
+    """Require a usable native identifier and reject conflicting UID aliases before custody."""
+
+    identifiers = {}
+
+    for key in ("uid", "instrumentUid", "figi", "positionUid"):
+        value = position.get(key)
+
+        if value is None or value == "":
+            continue
+
+        if not isinstance(value, str) or value.strip() != value:
+            return False
+
+        identifiers[key] = value
+
+    return bool(identifiers) and (
+        "uid" not in identifiers or "instrumentUid" not in identifiers
+        or identifiers["uid"] == identifiers["instrumentUid"]
+    )
+
+
+def CheckPortfolio(portfolio: object, account_id: str) -> Result:
+    """Reject missing, incomplete or foreign holdings before any further read."""
+
+    if not _ValidRecord(portfolio, account_id):
+        return Result.PORTFOLIO
+
+    positions = portfolio.get("positions")
+
+    if (
+        portfolio.get("accountId") != account_id or not _CompletePage(portfolio)
+        or not isinstance(positions, list) or not _ScopedAmounts(portfolio, account_id, "totalAmountPortfolio")
+    ):
+        return Result.PORTFOLIO
+
+    for position in positions:
+        if (
+            not _ValidRecord(position, account_id) or not _IdentifiedHolding(position)
+            or not _ScopedAmounts(position, account_id, "quantity", "quantityLots", "currentPrice", "currentNkd")
+        ):
+            return Result.PORTFOLIO
+
+    return Result.PASS
+
+
+def CheckCustody(custody: object, account_id: str) -> bool:
+    """Require complete scoped custody before it can reach the local projection."""
+
+    if (
+        not _ValidRecord(custody, account_id) or not _CompletePage(custody)
+        or custody.get("limitsLoadingInProgress") is not False
+        or not isinstance(custody.get("money"), list) or not isinstance(custody.get("blocked"), list)
+    ):
+        return False
+
+    for key in ("money", "blocked", "securities", "futures", "options"):
+        rows = custody.get(key, [])
+
+        if not isinstance(rows, list) or any(not _ValidRecord(row, account_id) for row in rows):
+            return False
+
+    return True
+
+
 def CheckManualRead(run: ManualRun, approved: Identity, probe: ReadProbe) -> Result:
     """Check all accounts before requesting any holdings. Return fixed codes on every failure."""
 
@@ -125,28 +254,10 @@ def CheckManualRead(run: ManualRun, approved: Identity, probe: ReadProbe) -> Res
         if not _Bound(probe, approved, revision):
             return Result.SCOPE
 
-        if not isinstance(response, dict) or "code" in response or "error" in response:
-            return Result.ACCOUNTS
+        result = CheckAccounts(response, approved.account_id)
 
-        if response.get("nextPageToken") or response.get("hasNext"):
-            return Result.ACCOUNTS
-
-        accounts = response.get("accounts")
-
-        if not isinstance(accounts, list) or len(accounts) != 1 or not isinstance(accounts[0], dict):
-            return Result.ACCOUNTS
-
-        account = accounts[0]
-
-        if account.get("id") != approved.account_id:
-            return Result.SCOPE
-
-        if (
-            account.get("status") != "ACCOUNT_STATUS_OPEN"
-            or account.get("closedDate") not in (None, "1970-01-01T00:00:00Z")
-            or account.get("accessLevel") != "ACCOUNT_ACCESS_LEVEL_READ_ONLY"
-        ):
-            return Result.ACCESS
+        if result is not Result.PASS:
+            return result
 
         if not _Bound(probe, approved, revision):
             return Result.SCOPE
@@ -156,17 +267,10 @@ def CheckManualRead(run: ManualRun, approved: Identity, probe: ReadProbe) -> Res
         if not _Bound(probe, approved, revision):
             return Result.SCOPE
 
-        if (
-            not isinstance(portfolio, dict) or "code" in portfolio or "error" in portfolio
-            or portfolio.get("accountId") != approved.account_id
-            or not isinstance(portfolio.get("positions"), list)
-        ):
-            return Result.PORTFOLIO
+        return CheckPortfolio(portfolio, approved.account_id)
 
     except Exception:  # noqa: BLE001 - only fixed diagnostics may leave the synthetic acceptance boundary.
         return Result.TRANSPORT
-
-    return Result.PASS
 
 
 def CheckRemoval(
