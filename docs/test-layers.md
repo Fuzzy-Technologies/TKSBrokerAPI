@@ -38,3 +38,41 @@ The policy fixtures do not authorize a real run. A separate trusted read-only jo
 The synthetic probe requires a trusted, monotonically increasing revision for the entire audit. A connector must increment it on every session, credential or route change, even when it restores the original value. A counter reset on reconnect or supplied by the caller cannot prove isolation. A real job must also bind the route and credential for the duration of each read. A revision mismatch can invalidate a result but cannot undo a request.
 
 The sandbox heartbeat uses `TKS_SANDBOX_TOKEN` only. A missing credential or failed sandbox call ends that check. No layer may switch to a different environment on failure.
+
+## Choosing a regression test
+
+Start with the incorrect outcome a user could observe. Use the closest existing test module that reaches that boundary. These examples are starting points for review. The collection command `python -m pytest -q --disable-socket --collect-only tests` lists the current cases, including opt-in performance tests.
+
+| Risk or contract | Product modules | Example in `tests/` | Independent check |
+| --- | --- | --- | --- |
+| Wrong account or environment | `account_discovery`, `tinvest` | `test_cli_account_discovery.py::test_NoImplicitTradingOrDiscovery` | Explicit account selection and zero unauthorized requests |
+| Unsupported provider operation | `connectors/contract`, `client` | `contracts/test_connectors.py::test_ProviderNeutralRead` | One supported read, no traffic for discovery or rejection |
+| Uncertain sandbox write | `_sandbox_cli`, `connectors/tinvest/sandbox_pay_in` | `test_sandbox_pay_in.py::test_UnknownOutcomeRequiresReconciliation` | One payment attempt and a separate balance read |
+| Wrong size, direction or price | `TKSBrokerAPI`, `domain/money` | `test_order_prices.py::test_CliOrderPayload` | Compare the prepared route, side, lot string and nanounits with the CLI inputs |
+| Truncated or stale book | `TKSBrokerAPI`, `depth` | `test_cli_patch.py::test_CliPriceDepth`, `test_depth.py::test_WholeLotReference` | Exact requested depth and a separate whole-lot calculation |
+| Stale holdings or reservations | `instrument_cache`, `_portfolio`, `TKSBrokerAPI` | `test_critical_regressions.py::test_RepeatedCloseAndExplicitCancellation` | Count free units after each read, cancellation and sale |
+| Replayed write or false acknowledgement | `http_transport`, `retry`, `_cli_status` | `test_cli_exit_codes.py::test_ClassicPostOrderFailureEvidence` | One write, a fixed status per response and no private diagnostics |
+| Partial fills during replacement | `execution`, `order_replacement` | `test_order_replacement.py::test_LateFillReducesFallbackReplacementQuantity` | Subtract confirmed fills from the original target |
+| Duplicated cash or charges | `ledger`, `cost_basis`, `exit_profit` | `test_cost_basis.py::test_FifoAndAverageReconcileEveryMinorUnit` | Match acquisition cost, allocated fees and residual holdings in minor units |
+| Mispriced instruments | `bond_calendar`, `fund_economics`, `futures_settlement` | `test_bond_calendar.py::test_PortfolioUnitsAndExport`, `test_futures_settlement.py::test_SignedSettlementAndTypedExit` | Check units, entitlement dates and signed cash against a hand ledger |
+| Out-of-order history or events | `connectors/history`, `series_alignment`, `connectors/streams` | `test_history_download.py::test_CompletionOrderCannotChangeTheClose`, `test_streams.py::test_OverflowInvalidatesOnlyLaggingConsumer` | Replay a different arrival order and isolate delayed readers |
+| Invented analytics | `TradeRoutines`, `timeframes` | `test_TradeRoutines.py::TestTradeRoutinesMethods::test_VolatilityPositive` | Hand-summed squared deviations and the selected degrees of freedom |
+| Reversed fuzzy decisions | `TradeRoutines` | `test_TradeRoutines.py` | Evaluate all 25 risk/reach pairs against each documented policy, including neutral Med/Med |
+| Changed account state during refresh | `buying_power`, `execution` | `test_execution.py` | No dispatch after a competing claim or fill. An executed stop invalidates funds again |
+| Accidental liquidation | `TKSBrokerAPI` | `test_sdk_close_all.py` | Check cancellation IDs before the fresh snapshot, free lots, direction, exempt currencies and no further action on failed discovery |
+| Net value hides unknown marks | `overview`, `exit_profit`, `futures_settlement` | `test_overview.py`, `test_exit_profit.py`, `test_futures_settlement.py` | Signed buckets, unpriced notes, each receipt's own FX rate and reversal after clearing |
+| Incorrect cash statement | `Deals` | `test_critical_regressions.py` | Reconcile signed RUB and USD movements and displayed columns to separate statement balances |
+| Offsetting report errors | `overview`, `projections`, `presentation` | `test_overview_integration.py::test_OffsettingErrorsAcrossExports` | Verify each bucket in independent output formats, even when the totals agree |
+
+Keep release tooling (`tools/test_*.py`), research (`research/`), explicit example and connector checks (`tests/example_workflows.py`, `tests/contract_tinvest_2x.py`) and installed-package provenance separate from the default collection. Run the relevant layer when changing its contract.
+
+Run `python -I tools/check_qa_mutations.py` separately to replay selected faults in isolated copies. Each group needs a clean baseline with identical case IDs. Inspect each detected failure and report surviving faults separately from skipped or invalid runs.
+
+### Writing and reviewing cases
+
+1. Name the violated contract in `test_PascalCase`. Keep synthetic state local to the test. Record calls at the last boundary needed to observe the fault. For invalid input, assert the specific failure and absence of side effects. Keep assertions outside exception handlers.
+2. Derive expected values from a hand calculation, a small independent model or a literal fixture. A receipt that echoes the submitted quantity cannot verify the requested size. Check the original intent against the outgoing payload.
+3. Keep explicit boundary and incident cases. For priced CLI orders, `test_CliOrderPairs` verifies every pair of side, order kind, lot count, command spelling and price notation. Market orders omit the target price and have their own default-size cases. For dependent factors, enumerate legal combinations first and compare the selected pairs with that projection. Test forbidden combinations separately.
+4. Use local seeded generators and report the seed through the pytest node ID. Replay one example with `python -m pytest -q --disable-socket 'tests/test_order_prices.py::test_ExactPriceAndAdjacentNanounits[0]'`. The oracle multiplies integer ticks, splits the result into units and nanounits and rejects both adjacent off-grid prices. Reduce any new failure to a named example.
+5. Verify the selected test on clean code, then change one behavior in a disposable copy. For example, cap CLI depth at two and rerun `tests/test_cli_patch.py::test_CliPriceDepth[five-levels]`. Require the assertion to show two requested levels instead of five. Import errors, empty selections and timeouts provide no evidence of detection. Record the revision, edit, node ID and result in the review.
+6. Before replacing a duplicate, compare typed inputs, setup, sequence, observed boundary and expected outcome. Retain every distinct case and rerun its fault checks. Two tests that detect the same size error can still cover different contracts, such as a single prepared order and a sequence of instrument switches.
