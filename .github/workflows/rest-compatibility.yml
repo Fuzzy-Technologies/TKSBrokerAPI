@@ -61,7 +61,7 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14'
-      - run: python -m pip install 'build>=1.2,<2' 'twine>=5' pytest pytest-socket PyYAML==6.0.4
+      - run: python -m pip install 'build>=1.2,<2' 'twine>=5' -r requirements-test.txt PyYAML==6.0.4
       - name: Test build metadata and release handoff offline
         run: |
           python -m pip install 'markdown-it-py>=3'

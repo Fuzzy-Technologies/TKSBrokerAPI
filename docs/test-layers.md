@@ -12,6 +12,15 @@ Run the offline layers from a clean checkout after installing the development de
 | Live read policy | `python -m pytest -q --disable-socket tests/contracts/test_access.py` | Offline simulation only. This branch contains no live job. |
 | Live order acceptance | Owner workstation only | Reconcile an independently authorized action using the original request key and confirmed broker state. No live trading credential or order belongs in CI. |
 
+## Parallel offline runs
+
+Install `requirements-dev.txt` or the `dev` extra. A full `python -m pytest -q --disable-socket tests` run uses up to four local worker processes. Idle workers take queued cases from busy ones. Each worker limits numerical thread pools to one thread. Wheel and source checks use separate environments, and the quality job merges branch data from all workers.
+
+- Use `-n 0` for a serial baseline or interactive debugging. Select a file, node, keyword or marker for a focused serial run.
+- Use `-n 2` to choose a worker count explicitly. For local pytest-cov runs, pass `-n auto` so coverage starts in distributed mode.
+- Run elapsed-time checks separately on an idle machine with `python -m pytest -q --disable-socket -n 0 --run-performance -m performance tests`.
+- Use `tmp_path` for mutable files. Keep shared fixtures immutable and restore process state with `monkeypatch`. Concurrent pytest invocations need distinct report paths, cache directories and any explicit `--basetemp` paths.
+
 ## Adding a provider
 
 Use `contracts.connectors.ExerciseRead` inside the contract suite with a fixture session, one supported read, one unsupported operation, its expected exception class and a send counter. Pass actual operation keys. Assert the resulting snapshot against an independent fixture. The helper verifies local discovery and rejection followed by exactly one read. Keep sandbox and live entry points outside test discovery.

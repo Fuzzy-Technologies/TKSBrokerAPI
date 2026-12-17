@@ -64,7 +64,7 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
     binaries = env / ("Scripts" if os.name == "nt" else "bin")
     python = binaries / ("python.exe" if os.name == "nt" else "python")
     cli = binaries / ("tksbrokerapi.exe" if os.name == "nt" else "tksbrokerapi")
-    dependencies = [archive, "pytest>=7.1.2", "pytest-socket>=0.7"]
+    dependencies = [archive, "-r", ROOT / "requirements-test.txt"]
 
     subprocess.run([python, "-I", "-m", "pip", "install", *dependencies], cwd=work, check=True)
     subprocess.run([python, "-I", "-m", "pip", "check"], cwd=work, check=True)
@@ -103,8 +103,9 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
     subprocess.run([python, "-I", "-c", "from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer"], cwd=work, check=True)
     StageTests(work)
     subprocess.run(
-        [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],
-        cwd=work, check=True,
+        [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-n", "auto",
+         "-k", "not Performance", "tests"],
+        cwd=work, env=environment, check=True,
     )
 
 
