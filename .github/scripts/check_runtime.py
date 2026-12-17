@@ -53,6 +53,10 @@ def StageTests(work: Path) -> None:
         tests,
         ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "__pycache__", ".pytest_cache"),
     )
+    for guide in ("docs/exit-codes.md", "docs/ru/exit-codes.md"):
+        (work / "tests" / guide).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / guide, work / "tests" / guide)
+
     shutil.copyfile(Path(__file__).with_name("installed_origin.py"), tests / "test_installed_origin.py")
 
 
@@ -103,6 +107,41 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
                 startup.chmod(0o700)
 
     subprocess.run([python, "-I", "-c", "from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer"], cwd=work, check=True)
+    def CheckFailure(entry: list[Path | str], status: int, symbol: str) -> None:
+        """Reject extra diagnostics, private inputs and accidental successful exits."""
+
+        result = subprocess.run(
+            entry, check=False, cwd=work, env=environment, capture_output=True, encoding="utf-8", timeout=60,
+        )
+
+        if (
+            result.returncode != status or result.stdout or not result.stderr.startswith(f"{status} {symbol} ")
+            or len(result.stderr.splitlines()) != 1 or "Traceback" in result.stderr or "private-input" in result.stderr
+        ):
+            raise RuntimeError(f"The installed command lost the {symbol} exit or stream contract")
+
+    invalid = startup / "bad.json"
+    invalid.write_text("{}", encoding="utf-8")
+
+    for entry in ([cli], [python, "-I", "-m", "tksbrokerapi"], [python, "-I", "-m", "tksbrokerapi.TKSBrokerAPI"]):
+        CheckFailure([*entry, "overview", invalid], 8, "PLATFORM_INVALID_DATA")
+
+    CheckFailure([python, "-I", "-m", "tksbrokerapi.overview", "missing.json"], 9, "PLATFORM_IO_ERROR")
+    CheckFailure([cli, "--invalid-private-input"], 2, "PLATFORM_USAGE")
+
+    # Capture the shell status before any later command can overwrite it.
+    environment["PATH"] = str(binaries) + os.pathsep + environment.get("PATH", "")
+
+    if os.name == "nt":
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+                   "tksbrokerapi overview missing.json; $status = $LASTEXITCODE; exit $status"]
+
+    else:
+        command = ["bash", "-c", 'status=0; tksbrokerapi overview missing.json || status=$?; exit "$status"']
+
+    CheckFailure(command, 9, "PLATFORM_IO_ERROR")
+    print(f"Verified CLI aliases and {command[0]} exit capture for {archive.name}", flush=True)
+
     StageTests(work)
     subprocess.run(
         [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-n", "auto",

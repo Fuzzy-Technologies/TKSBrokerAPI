@@ -62,7 +62,7 @@ def _ForbiddenImports(module: str, source: str) -> list[str]:
                 dependencies.append("tksbrokerapi.presentation.serialization")
 
             if statement.name == "_RunCommand":
-                dependencies.append("tksbrokerapi.presentation.renderers")
+                dependencies.extend(("tksbrokerapi.presentation.renderers", "tksbrokerapi._cli_status"))
 
         for node in ast.walk(statement):
             if isinstance(node, ast.Import):

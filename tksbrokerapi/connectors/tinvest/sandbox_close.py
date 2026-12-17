@@ -9,6 +9,7 @@ from tksbrokerapi.connectors.contract import AccountRef, Environment
 from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
     ReadDirectory,
     ReadDirectoryWithStatuses,
+    SandboxVerificationError,
 )
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
     SandboxRejected,
@@ -17,7 +18,6 @@ from tksbrokerapi.connectors.tinvest.sandbox_contract import (
 )
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_SANDBOX_REST_URL
-from tksbrokerapi.transport_errors import TransportError
 
 CLOSE_ACCOUNT_ROUTE: Final = "SandboxService/CloseSandboxAccount"
 _CLOSE_URL: Final = f"{TKS_SANDBOX_REST_URL}/tinkoff.public.invest.api.contract.v1.{CLOSE_ACCOUNT_ROUTE}"
@@ -42,17 +42,16 @@ def _SubmitClose(transport: HTTPTransport, payload: dict[str, str], attempted_id
         ValidateSandboxLifecycleMessage("CloseSandboxAccount", receipt, response=True)
 
     except Exception as error:  # noqa: BLE001 - Keep the provider response and transport details private.
-        status = error.status_code if type(error) is TransportError else None
-        rejected = type(status) is int and 400 <= status < 500 and status not in (408, 499)
+        rejected = SandboxRejected.FromError("The broker rejected the sandbox account close request", error)
 
     else:
         return True
 
-    if rejected:
+    if rejected is not None:
         # A definite refusal leaves the existing portfolio binding usable.
         attempted_ids.discard(account_id)
 
-        raise SandboxRejected("The broker rejected the sandbox account close request")
+        raise rejected
 
     return False
 
@@ -127,13 +126,16 @@ def CloseAccount(
         transport = get_transport()
         before = ReadDirectory(transport, environment, seen_ids=seen_ids)
 
+    except SandboxVerificationError:
+        raise
+
     except Exception:  # noqa: BLE001 - Suppress private transport setup details before reporting the failure.
         before = None
 
     if before is None or not any(
         row.account == target and row.is_open and row.access is AccountAccess.FULL for row in before.entries
     ):
-        raise RuntimeError("Unable to verify an open sandbox account with full access")
+        raise SandboxVerificationError("Unable to verify an open sandbox account with full access")
 
     acknowledged = _SubmitClose(transport, payload, attempted_ids)
     confirmed, observation = _ReconcileClose(transport, target, before, seen_ids)
