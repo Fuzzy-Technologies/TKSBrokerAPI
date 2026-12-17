@@ -34,7 +34,31 @@ MESSAGES = {
         b'order_id: "1c0c3f49-b40f-4d03-bbc4-b025937c6e19" order_id_type: ORDER_ID_TYPE_REQUEST'
     ),
     "CancelOrdersResponse": b'order_request_id: "70232c66-d570-4bf8-ac09-00aa7f753c39"',
+    "PostOrderAsyncResponse": (
+        b'order_request_id: "70232c66-d570-4bf8-ac09-00aa7f753c39" '
+        b'execution_report_status: EXECUTION_REPORT_STATUS_NEW'
+    ),
 }
+
+
+def CheckAsyncFields(source: str) -> None:
+    """Check annotations independently of proto3 encoding, which permits omitted scalar values."""
+
+    text = re.sub(r"//[^\n]*", "", source)
+    message = re.search(r"\bmessage\s+PostOrderAsyncResponse\s*\{([^}]*)\}", text)
+
+    if message is None:
+        raise ValueError("Missing PostOrderAsyncResponse")
+
+    fields = re.sub(r"\s+", "", message.group(1)).split(";")
+    expected = {
+        "stringorder_request_id=1[(google.api.field_behavior)=REQUIRED]",
+        "OrderExecutionReportStatusexecution_report_status=2[(google.api.field_behavior)=REQUIRED]",
+        "optionalstringtrade_intent_id=3",
+    }
+
+    if {entry for entry in fields if entry} != expected:
+        raise ValueError("Review the pinned asynchronous key, status and optional intent before accepting the response")
 
 
 def CheckSnapshot(root: Path) -> None:
@@ -54,6 +78,8 @@ def CheckSnapshot(root: Path) -> None:
     for name, digest in DIGESTS.items():
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
             raise ValueError(f"{name} SHA-256 mismatch. Verify the pinned revision and raw line endings.")
+
+    CheckAsyncFields((root / "orders.proto").read_text(encoding="utf-8"))
 
 
 def CheckMessages(root: Path, protoc: str) -> None:
@@ -101,7 +127,7 @@ def Main() -> None:
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
-    print("21 RPC signatures, 8 round trips, 4 invalid messages rejected. Bulk dispatch remains blocked.")
+    print("21 RPC signatures, 9 round trips, 4 invalid messages rejected. Async field annotations verified.")
 
 
 if __name__ == "__main__":

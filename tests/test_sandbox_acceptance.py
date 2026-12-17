@@ -12,6 +12,8 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
+
 HERE = Path(__file__).parent
 
 if not (HERE / "sandbox_trade_smoke.py").exists() and (HERE / "test_installed_origin.py").is_file():
@@ -19,6 +21,7 @@ if not (HERE / "sandbox_trade_smoke.py").exists() and (HERE / "test_installed_or
 
 import sandbox_matrix as matrix
 import sandbox_trade_smoke as smoke
+from tksbrokerapi import TKSBrokerAPI as broker
 
 
 @pytest.mark.parametrize("flag", [None, "false", "1", "TRUE"])
@@ -520,18 +523,34 @@ def test_CleanupRequiresFreshOwnership(sandbox, index, change):
     assert names.count("CancelOrder") == index - 2
 
 
-@pytest.mark.parametrize(("status", "partial", "raw"), [
-    (200, False, b"{}"), (200, False, b""), (200, True, b"{}"),
-    (201, False, b"{}"), (204, False, b"{}"), (206, False, b"{}"),
+@pytest.mark.parametrize(("route", "status", "partial", "raw"), [
+    ("SandboxService/CloseSandboxAccount", 200, False, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 200, False, b""),
+    ("SandboxService/CloseSandboxAccount", 200, True, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 201, False, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 204, False, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 206, False, b"{}"),
+    ("SandboxService/OpenSandboxAccount", 206, False, b'{"accountId":"temporary"}'),
+    ("SandboxService/SandboxPayIn", 200, True, b'{"balance":{"units":"100000","nano":0,"currency":"rub"}}'),
+    ("OperationsService/GetPortfolio", 206, False, b'{"positions":[]}'),
+    ("OperationsService/GetPositions", 200, True, b'{"securities":[]}'),
+    ("OrdersService/GetOrders", 206, False, b'{"orders":[]}'),
+    ("StopOrdersService/GetStopOrders", 200, True, b'{"stopOrders":[]}'),
+    ("OrdersService/CancelOrder", 202, False, b'{"time":"2026-01-02T03:04:05Z"}'),
+    ("StopOrdersService/CancelStopOrder", 200, True, b'{"time":"2026-01-02T03:04:05Z"}'),
+    ("OrdersService/PostOrder", 206, False, b'{"orderId":"regular","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}'),
+    ("StopOrdersService/PostStopOrder", 200, True, b'{"stopOrderId":"stop"}'),
 ])
-def test_CloseRequiresCompleteHttp200(monkeypatch, tmp_path, status, partial, raw):
-    """Exercise the strict package transport without contacting a broker."""
+def test_SandboxRequiresCompleteHttp200(monkeypatch, tmp_path, route, status, partial, raw):
+    """Partial but valid JSON must not certify funding, an idle account or a successful cleanup."""
 
     cache = tmp_path / "catalog.json"
     cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
     sent = []
 
     def Send(adapter, request, **kwargs):
+        """Supply a complete JSON document with potentially incomplete HTTP evidence."""
+
         sent.append((request.url, json.loads(request.body)))
         response = requests.Response()
         response.request = request
@@ -547,16 +566,33 @@ def test_CloseRequiresCompleteHttp200(monkeypatch, tmp_path, status, partial, ra
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
     client = smoke.TinkoffBrokerServer(token="synthetic", accountId="temporary", defaultCache=str(cache), sandbox=True)
-    route = "SandboxService/CloseSandboxAccount"
+    body = {"name": "temporary"} if route.endswith("OpenSandboxAccount") else {"accountId": "temporary"}
 
-    if status == 200 and not partial and raw == b"{}":
-        assert smoke.rpc(client, route, accountId="temporary") == {}
+    if route.endswith("SandboxPayIn"):
+        body["amount"] = {"units": "100000", "nano": 0, "currency": "rub"}
+
+    elif route.endswith("CancelOrder"):
+        body["orderId"] = "regular"
+
+    elif route.endswith("CancelStopOrder"):
+        body["stopOrderId"] = "stop"
+
+    if route.endswith(("PostOrder", "PostStopOrder")):
+        body.update(orderId="request", instrumentId="DEMO", quantity="1")
+
+        with pytest.raises(TransportError) as failure:
+            client.SendAPIRequest(smoke.PREFIX + route, reqType="POST", _internalBody=body)
+
+        assert failure.value.kind is TransportErrorKind.INVALID_PAYLOAD, "Partial submission must remain unresolved"
+
+    elif status == 200 and not partial and raw == b"{}":
+        assert smoke.rpc(client, route, **body) == {}, "A complete close acknowledgement must be accepted"
 
     else:
         with pytest.raises(RuntimeError):
-            smoke.rpc(client, route, accountId="temporary")
+            smoke.rpc(client, route, **body)
 
-    assert sent == [(smoke.PREFIX + route, {"accountId": "temporary"})]
+    assert sent == [(smoke.PREFIX + route, body)], "The original RPC was skipped, changed or replayed"
 
 
 @pytest.mark.parametrize(("endpoint", "body"), [
@@ -755,6 +791,42 @@ def test_UnverifiedReplyBlocksSubsequentSubmission(monkeypatch, status, data):
     transport.assert_called_once()
 
 
+@pytest.mark.parametrize(("route", "status", "raw"), [
+    ("OrdersService/PostOrder", 206, b'{"orderId":"one","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}'),
+    ("StopOrdersService/PostStopOrder", 200, b'{"stopOrderId":"stop"}'),
+    ("StopOrdersService/PostStopOrder", 400, b'{"code":3}'),
+    ("OrdersService/GetOrders", 200, b'{"orders":[]}'),
+])
+def test_PartialResponseStopsTradeScope(monkeypatch, route, status, raw):
+    """Hold the trading latch even when the CLI catches a partial reply and tries another write."""
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = raw
+
+    if status != 206:
+        response.headers["Content-Range"] = f"bytes 0-{len(raw) - 1}/{len(raw) + 1}"
+
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+    body = {"accountId": "temporary"}
+
+    if route in smoke.WRITES:
+        body.update(orderId="first", quantity="1")
+
+    if status == 400:
+        body.update(direction="STOP_ORDER_DIRECTION_BUY", stopOrderType="STOP_ORDER_TYPE_STOP_LOSS")
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", set()) as allow:
+        with allow(), pytest.raises(RuntimeError, match="Incomplete sandbox response"):
+            requests.post(smoke.PREFIX + route, json=body)
+
+        with pytest.raises(RuntimeError, match="scope violation"):
+            requests.post(smoke.PREFIX + "OrdersService/PostOrder", json={"accountId": "temporary"})
+
+    transport.assert_called_once()
+
+
 @pytest.mark.parametrize(("route", "status", "data"), [
     ("StopOrdersService/PostStopOrder", 200, b'{"stopOrderId":"stop"}'),
     ("OrdersService/PostOrder", 200, b'{"orderId":"id","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}'),
@@ -906,10 +978,9 @@ def test_MarketableStopRejectionIsSingleUse(monkeypatch):
     assert transport.call_count == 2
 
 
-@pytest.mark.parametrize("side", ["Buy", "Sell"])
-@pytest.mark.parametrize("kind", ["", "Limit", "Stop"])
-def test_ActualOrderBuilderUsesFigiAndCorrectDirection(monkeypatch, tmp_path, side, kind):
-    """Exercise all package paths with a distinct UID, exchange ID and request key."""
+@pytest.fixture
+def actual_order_builder(monkeypatch, tmp_path):
+    """Run the classic client with a synthetic receipt below the smoke request guard."""
 
     monkeypatch.chdir(tmp_path)
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "uid": "different", "lot": 1, "currency": "rub", "step": 0.01}
@@ -919,37 +990,78 @@ def test_ActualOrderBuilderUsesFigiAndCorrectDirection(monkeypatch, tmp_path, si
     client.ticker = "DEMO"
     client._strict_order_receipts = True
     client.GetCurrentPrices = Mock(return_value={"closePrice": None, "lastPrice": None})
+    sent = []
+
+    def Build(receipt):
+        def Send(adapter, request, **kwargs):
+            """Return the provider fixture with the original client request ID."""
+
+            body = json.loads(request.body)
+            sent.append((request.url.rsplit("/", 1)[-1], body["instrumentId"], body["direction"]))
+            data = {
+                **receipt, "orderRequestId": body["orderId"], "accountId": "temporary",
+                "instrumentUid": instrument["uid"], "figi": instrument["figi"],
+            }
+            response = requests.Response()
+            response.request = request
+            response.url = request.url
+            response.status_code = 200
+            response._content = json.dumps(data).encode()
+            response._content_consumed = True
+
+            return response
+
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+
+        return client, instrument, sent
+
+    return Build
+
+
+@pytest.mark.parametrize("side", ["Buy", "Sell"])
+@pytest.mark.parametrize("kind", ["", "Limit", "Stop"])
+def test_ActualOrderBuilderUsesFigiAndCorrectDirection(actual_order_builder, side, kind):
+    """Exercise all package paths with a distinct UID, exchange ID and request key."""
+
     stop = kind == "Stop"
     expected = ("STOP_" if stop else "") + "ORDER_DIRECTION_" + side.upper()
     identifier = "stopOrderId" if stop else "orderId"
-    sent = []
+    receipt = {identifier: "exchange", "direction": expected}
 
-    def Send(adapter, request, **kwargs):
-        """Return a synthetic provider acknowledgement from below the real request guard."""
+    if not stop:
+        receipt.update(
+            executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsRequested="1", lotsExecuted="1",
+            stages=[{"tradeId": "execution", "quantity": "1", "price": {"currency": "rub", "units": "1", "nano": 0}}],
+        )
 
-        body = json.loads(request.body)
-        sent.append((request.url.rsplit("/", 1)[-1], body["instrumentId"], body["direction"]))
-        data = {
-            identifier: "exchange", "orderRequestId": body["orderId"], "accountId": "temporary",
-            "instrumentUid": "different", "figi": "SYNTHETIC", "direction": expected,
-        }
-
-        if not stop:
-            data.update(executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsExecuted="1")
-
-        response = requests.Response()
-        response.request = request
-        response.url = request.url
-        response.status_code = 200
-        response._content = json.dumps(data).encode()
-        response._content_consumed = True
-
-        return response
-
-    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    client, _, sent = actual_order_builder(receipt)
 
     with smoke.TradeScope("temporary", set()):
         result = getattr(client, side + kind)(lots=1, **({"targetPrice": 1} if kind else {}))
 
-    assert result[identifier] == "exchange" and not client._order_submission_failed
+    assert result[identifier] == "exchange"
+    assert not client.Paused and not client._order_submission_failed
     assert sent == [("PostStopOrder" if stop else "PostOrder", "SYNTHETIC", expected)]
+
+
+def test_MarketRoundTripStopsOnOmittedStages(monkeypatch, actual_order_builder):
+    """The default pauses a coherent aggregate-only fill before the smoke runner can sell."""
+
+    client, instrument, sent = actual_order_builder({
+        "orderId": "exchange", "direction": "ORDER_DIRECTION_BUY",
+        "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "1", "lotsExecuted": "1",
+    })
+    rpc = Mock(return_value={"marketOrderAvailableFlag": True})
+    monkeypatch.setattr(smoke, "rpc", rpc)
+
+    with smoke.TradeScope("temporary", set()):
+        with pytest.raises(RuntimeError, match="Market order rejected"):
+            smoke.market_round_trip(client, instrument)
+
+        assert client.Paused and client._order_submission_failed
+
+        with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+            client.Sell(lots=1)
+
+    rpc.assert_called_once_with(client, "MarketDataService/GetTradingStatus", instrumentId="SYNTHETIC")
+    assert sent == [("PostOrder", "SYNTHETIC", "ORDER_DIRECTION_BUY")]

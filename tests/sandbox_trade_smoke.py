@@ -448,6 +448,9 @@ def TradeScope(account: str, attempts: set[tuple[str, str]]):
 
             response = send(session, request, **kwargs)
 
+            if scoped and ("Content-Range" in response.headers or 200 < response.status_code < 300):
+                raise RuntimeError("Incomplete sandbox response")
+
             if write:
                 CheckWrite(route, body, response, allow_rejection=allow)
 
