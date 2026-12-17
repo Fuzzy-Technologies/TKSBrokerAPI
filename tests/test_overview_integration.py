@@ -185,7 +185,7 @@ def test_RejectInvalidSnapshotsAndOutputs(
         with pytest.raises((ValueError, TypeError)):
             ReadOverview(text)
 
-        assert Command(monkeypatch, source, "--output", str(target)) == 2, "invalid input reached the exporter"
+        assert Command(monkeypatch, source, "--output", str(target)) == 8, "invalid input reached the exporter"
 
     source.write_text(wire, encoding="utf-8")
     assert Command(monkeypatch, source, "--format", "xlsx") == 2, "binary output reached the terminal"

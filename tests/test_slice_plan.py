@@ -180,6 +180,23 @@ def test_BalancedFixedCapProperties() -> None:
         assert all(1 <= lots <= cap for lots in sizes)
 
 
+def test_BalancedRecomputesCapacityAtEachChild() -> None:
+    """A higher ask reduces the next child's capacity from four lots to two."""
+
+    evidence = _Evidence(asks=((1000, 4), (1800, 2)))
+    policy = replace(_POLICY, max_children=2, max_order_amount=_Rub(40_000))
+
+    balanced = _Plan(6, evidence, policy)
+    assert [(child.lots, child.available_lots) for child in balanced.children] == [(3, 4), (2, 2)]
+    assert type(balanced.remaining_lots) is int and balanced.remaining_lots == 1
+    assert balanced.pause is Pause.COUNT
+
+    maximum = _Plan(6, evidence, replace(policy, mode=SplitMode.MAX))
+    assert [child.lots for child in maximum.children] == [4, 2]
+    assert type(maximum.remaining_lots) is int and maximum.remaining_lots == 0
+    assert maximum.pause is None
+
+
 def test_BondCashAndCommission() -> None:
     """A 99 percent quote on 1000 nominal produces 990 clean plus 10 accrued, with a separate 2 fee."""
 

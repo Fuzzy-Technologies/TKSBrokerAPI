@@ -33,6 +33,7 @@ def local_catalog(tmp_path, monkeypatch):
     handler = broker.uLog.EnableLogger(path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TKS_API_TOKEN", raising=False)
+    monkeypatch.delenv("TKS_SANDBOX_TOKEN", raising=False)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     Path("dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
 
@@ -58,7 +59,7 @@ def test_AccountsCliDoesNotLogRejectedBearer(monkeypatch, caplog, more):
         with pytest.raises(SystemExit) as result:
             broker.Main()
 
-    assert result.value.code == 255
+    assert result.value.code == 65
     assert send.call_count == 1
     assert send.call_args.args[0].headers["Authorization"] == f"Bearer {MARKER}"
     assert "Authentication token" in caplog.text
@@ -126,7 +127,7 @@ def test_CliDoesNotLogRequestConfigurationError(monkeypatch, caplog):
         with pytest.raises(SystemExit) as result:
             broker.Main()
 
-    assert result.value.code == 255
+    assert result.value.code == 9
     assert send.call_count == 1
     assert MARKER not in caplog.text, "Untrusted response data reached application diagnostics"
 
@@ -217,14 +218,16 @@ def test_ConsoleOnlyStartupAndExplicitLog(monkeypatch, tmp_path):
 def test_LogOpenFailureStopsCommand(monkeypatch, tmp_path):
     """Never start a trade if the explicitly requested diagnostic destination failed."""
 
+    monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
+
     with patch.object(broker, "TinkoffBrokerServer") as constructor:
-        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--log-file", str(tmp_path), "--buy"])
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--log-file", str(tmp_path), "--ticker", "DEMO", "--account-id", "demo", "--buy"])
 
         with pytest.raises(SystemExit) as result:
             broker.Main()
 
-        assert result.value.code == 2, "Log setup failures must retain their CLI status"
-        assert broker.Main(log_file=tmp_path, buy=[]) == 2, "Python must return the same setup status"
+        assert result.value.code == 9, "Log setup failures must report local I/O"
+        assert broker.Main(log_file=tmp_path, buy=[]) == 9, "Python must return the same setup status"
         constructor.assert_not_called()
 
 
@@ -237,7 +240,7 @@ def test_LogClosedOnInterrupt(tmp_path, interruption):
 
     with patch.object(broker, "TinkoffBrokerServer", side_effect=interruption):
         with pytest.raises(type(interruption)) as stopped:
-            broker.Main(log_file=path, account=True, more=True)
+            broker.Main(log_file=path, account=True, more=True, token="synthetic")
 
     log = path.read_text(encoding="utf-8")
     assert stopped.value is interruption, "Command diagnostics replaced the original interruption"
@@ -300,7 +303,7 @@ def test_ConcurrentCommandsKeepSeparateLogs(monkeypatch, tmp_path):
         """Run one Python command in its own logging context."""
 
         path = tmp_path / f"{name}.log"
-        assert broker.Main(account_id=name, log_file=path, tag=name, debug_level=level) == 0
+        assert broker.Main(account_id=name, log_file=path, tag=name, debug_level=level, token="synthetic") == 0
 
         return path.read_text(encoding="utf-8")
 
