@@ -143,7 +143,7 @@ import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
 from tksbrokerapi._bank_trust import BankTrustDirectory as _BankTrustDirectory
-from tksbrokerapi.http_transport import _CaptureLegacyResponse
+from tksbrokerapi.http_transport import _CaptureLegacyResponse, _CompleteClientDenial
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
 from tksbrokerapi.tinvest import TInvest as TInvest
 
@@ -170,29 +170,6 @@ uLogger.handlers[0].level = 20  # info level by default for STDOUT of TKSBrokerA
 
 CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
-
-
-def _CompleteDenial(response: requests.Response) -> bool:
-    """Accept only a complete, unambiguous broker error envelope with no execution evidence."""
-
-    if "Content-Range" in response.headers:
-        return False
-
-    if not response.content:
-        return True
-
-    try:
-        # The HTTP failure has already been classified. Reuse the strict JSON object decoder only.
-        denial = ParseSuccessPayload(response.content, status_code=200)
-
-    except TransportError:
-        return False
-
-    return (
-        denial.keys() <= {"code", "message", "description"}
-        and type(denial.get("code", 0)) in (int, str)
-        and all(isinstance(denial.get(field, ""), str) for field in ("message", "description"))
-    )
 
 
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
@@ -551,7 +528,9 @@ class TinkoffBrokerServer:
 
     About `token`: https://developer.tbank.ru/invest/intro/intro/token
     """
+
     _cli_writes: _cli_status.WriteEvidence | None = None
+    _cli_explicit_close = False
     _strict_order_receipts = False
     _instrument_cache = None
     _order_submission_failed = False
@@ -1159,7 +1138,7 @@ class TinkoffBrokerServer:
                 if order_write is not None and not interrupted and error.kind in (
                     TransportErrorKind.AUTHENTICATION, TransportErrorKind.AUTHORIZATION, TransportErrorKind.RATE_LIMIT,
                 ):
-                    if _CompleteDenial(response):
+                    if _CompleteClientDenial(response):
                         order_write.DefiniteFailure(error)
 
                 raise
@@ -4229,6 +4208,7 @@ class TinkoffBrokerServer:
             instruments = [instruments]
 
         self._RefreshInstrumentCatalogue()
+        explicitClose = self._cli_writes if self._cli_explicit_close else None
 
         if self._cli_writes is None:
             uniqueInstruments = self.GetUniqueFIGIs(instruments)
@@ -4261,6 +4241,10 @@ class TinkoffBrokerServer:
                     # Only legacy rows may omit availableLots. Never promote a fractional close to one lot.
                     if any(type(row.get("availableLots", 0)) is not int or row.get("availableLots", 0) < 0 for row in matches):
                         uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
+
+                        if explicitClose is not None:
+                            explicitClose.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
                         continue
 
                     instrument = max(matches, key=lambda item: item.get("availableLots", 0))
@@ -4273,10 +4257,26 @@ class TinkoffBrokerServer:
                                     or lots < 0 and volume < 0 and instrument.get("direction") == "Short")
                             or instrument.get("availableLots", 0) > abs(lots)):
                         uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
+
+                        if explicitClose is not None:
+                            explicitClose.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
                         continue
 
                     self._ticker = instrument["ticker"]
                     self._figi = instrument["figi"]
+
+                    tradeLots = instrument.get("availableLots")
+
+                    if tradeLots is None:
+                        # Historical caller-supplied snapshots use the original lot-based close contract.
+                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
+
+                    if tradeLots == 0 and explicitClose is not None:
+                        explicitClose.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
+                        uLogger.debug("No available lots for the requested close. Refresh the portfolio and check pending orders.")
+
+                        continue
 
                     uLogger.debug("📤 Closing trade of instrument: ticker [{}], FIGI[{}], lots [{}]{}. Please wait...".format(
                         self._ticker,
@@ -4284,11 +4284,6 @@ class TinkoffBrokerServer:
                         int(instrument["lots"]),
                         ", blocked [{}]".format(instrument["blocked"]) if instrument["blocked"] > 0 else "",
                     ))
-
-                    tradeLots = instrument.get("availableLots")
-                    if tradeLots is None:
-                        # Historical caller-supplied snapshots use the original lot-based close contract.
-                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
 
                     if tradeLots > 0:
                         if self._instrument_cache is not None:
@@ -4591,6 +4586,9 @@ class TinkoffBrokerServer:
         if not account_id:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
+
+        if orderIDs and self._cli_writes is not None:
+            orderIDs = list(dict.fromkeys(orderIDs))
 
         if orderIDs:
             if allOrdersIDs is None:
@@ -7155,6 +7153,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 )
 
             trader._cli_writes = writes
+            trader._cli_explicit_close = bool(args.close_trade) or args.close_trades is not None
             trader._strict_order_receipts = True
 
             if args.tag is not None:
