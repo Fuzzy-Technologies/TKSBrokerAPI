@@ -186,14 +186,61 @@ def test_LimitFillRequiresConsistentExecutionEvidence(trader, monkeypatch, opera
     assert [route for route, _ in sent] == ["PostOrder"], "The limit order was replayed"
 
 
-@pytest.mark.parametrize("field", ["lot", "currency", "uid", "step", "minPriceIncrement", "endpoint", "ticker", "classCode"])
+@pytest.mark.parametrize("kind", ["Limit", "Stop"])
+@pytest.mark.parametrize(("field", "changed"), [("ticker", "NEXT"), ("classCode", "SPBFUT"), ("uid", "uid-B")])
+def test_PinStandaloneIdentity(trader, monkeypatch, kind, field, changed):
+    """The live catalogue cannot rebind a standalone order while its receipt is in flight."""
+
+    row = trader.iList["Shares"]["DEMO"]
+    row.update(uid="uid-A", classCode="TQBR")
+    reply = {"stopOrderId": "stop"} if kind == "Stop" else {
+        "orderId": "limit", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+    }
+    reply["instrumentUid" if field == "uid" else field] = changed
+    sent = Record(monkeypatch, (200, reply))
+    send = trader.SendAPIRequest
+
+    def UpdateCatalogue(*args, **kwargs):
+        """Refresh the same row after dispatch and before validation."""
+
+        receipt = send(*args, **kwargs)
+        row[field] = changed
+
+        return receipt
+
+    monkeypatch.setattr(trader, "SendAPIRequest", UpdateCatalogue)
+
+    with pytest.raises(broker.UnresolvedOrder, match="identity"):
+        trader.Order("Buy", kind, 2, 1)
+
+    assert trader.Paused and len(sent) == 1, "A foreign acknowledgement authorized a retry"
+
+
+@pytest.mark.parametrize("origin", ["receipt", "first_stage"])
+def test_BoardConflictAcrossExecutionEvidence(trader, monkeypatch, origin):
+    """Enforce a single board even if the local catalogue omits it."""
+
+    entry = dict(_FILL, lotsExecuted="2", stages=[
+        {"tradeId": "a", "quantity": "1"}, {"tradeId": "b", "quantity": "1", "classCode": "SPBFUT"},
+    ])
+    source = entry if origin == "receipt" else entry["stages"][0]
+    source["classCode"] = "TQBR"
+    sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "unexpected"}))
+    assert trader.Buy(2, tp=1) == entry and trader.Paused, "A board conflict lost its fill or allowed a retry"
+    assert [route for route, _ in sent] == ["PostOrder"], "Mixed boards authorized protection"
+
+
+@pytest.mark.parametrize("field", [
+    "lot", "currency", "uid", "step", "minPriceIncrement", "endpoint", "ticker", "classCode",
+    "type", "instrumentType", "instrumentKind",
+])
 def test_ParentScopeSurvivesCatalogueMutation(trader, monkeypatch, field):
     """Stop when the provider scope or the same mutable catalogue row changes during dispatch."""
 
     sent = Record(monkeypatch, (200, _FILL), (200, {"stopOrderId": "unexpected"}))
     send = trader.SendAPIRequest
     row = trader.iList["Shares"]["DEMO"]
-    row["classCode"] = "TQBR"
+    row.update(classCode="TQBR", type="Shares", instrumentType="share", instrumentKind="INSTRUMENT_TYPE_SHARE")
     row["minPriceIncrement"] = {"units": "0", "nano": 10000}
 
     def ChangeAfterSubmit(url, *args, **kwargs):
@@ -210,6 +257,7 @@ def test_ParentScopeSurvivesCatalogueMutation(trader, monkeypatch, field):
         else:
             row[field] = {
                 "lot": 10, "currency": "eur", "uid": "changed", "step": 0.1, "ticker": "NEXT", "classCode": "SPBFUT",
+                "type": "Currencies", "instrumentType": "etf", "instrumentKind": "INSTRUMENT_TYPE_CURRENCY",
             }[field]
 
         return response

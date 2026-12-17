@@ -209,7 +209,15 @@ nominal scale is unverified, so the report withholds the book unit and percentag
 [Active reservations](test_pending_reservations.py) use only the remaining lots
 of new and partially filled orders. Inconsistent status, counts or direction
 block closes for that FIGI. Missing FIGIs, repeated order IDs and conflicting
-catalogue identities require a new snapshot before closing.
+catalogue identities require a new snapshot before closing. The [OrderState
+and OrderStage fields](https://developer.tbank.ru/invest/services/orders/methods)
+use lots for both `lotsExecuted` and stage `quantity`. Supplied stages must
+reconcile before a close. An empty GetPositions response can be valid but
+cannot authorize a security or futures close. Legacy blocked-only records
+can constrain a holding without an active order. With an active order, an
+explicit free balance is required. A standalone book read can match an
+explicit FIGI with a previously unknown UID. Ordering still requires the
+reported UID to agree with the local catalogue.
 
 The [wire test](test_tinvest_compatibility.py) sends method-specific **caller inputs**
 through the real order builders to a recording transport. It checks prepared JSON and
