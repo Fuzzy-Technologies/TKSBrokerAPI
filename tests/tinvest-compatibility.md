@@ -13,7 +13,9 @@ The [account adapter](../tksbrokerapi/connectors/tinvest/sandbox_accounts.py) ad
 The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds SandboxPayIn and GetSandboxPositions.
 The [close adapter](../tksbrokerapi/connectors/tinvest/sandbox_close.py) adds CloseSandboxAccount.
 The shared reads in [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) reuse the positions route and add eight routes.
-[Order controls](test_sandbox_orders.py) add seven routes for a total of 48 package RPCs.
+[Order controls](test_sandbox_orders.py) add seven routes. The [DAY replacement
+fallback](../docs/order-replacement.md) reuses the order state lookup and adds
+two sandbox routes for a total of 50 package RPCs.
 A configured rate entry, an example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -79,7 +81,7 @@ No live or sandbox requests are required for this review.
 | [OrdersService/PostOrderAsync](https://developer.tbank.ru/invest/api/orders-service-post-order-async) | Partial | Submit once, then check state by the original UUID. |
 | [OrdersService/CancelOrders](https://developer.tbank.ru/invest/api/orders-service-cancel-orders) | Partial | Send exact IDs once and check each state, including on an uncertain receipt. |
 | [SandboxService/GetSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-orders) | Partial | Preflight the regular order ID set, direction and instruments. |
-| [SandboxService/GetSandboxOrderState](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-order-state) | Partial | Recover by request or exchange ID. Require consistent lots and status. |
+| [SandboxService/GetSandboxOrderState](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-order-state) | Partial | Recover by request or exchange ID. Require consistent lots and status. The #109 DAY replacement fallback asks for `PRICE_TYPE_CURRENCY` by exchange ID and requires exact terminal evidence before reposting. |
 | [SandboxService/PostSandboxOrderAsync](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order-async) | Partial | Submit once with a UUID. A trade intent is not a fill. |
 | [SandboxService/CancelSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-orders) | Partial | One native batch, up to ten exact regular IDs. Check each resulting state. |
 | [OrdersService/PostOrder](https://developer.tbank.ru/invest/api/orders-service-post-order) | Blocked | `instrumentId`, `accountId`, lot `quantity`, BUY/SELL `direction`, MARKET/LIMIT `orderType`, UUID `orderId`, limit `price` → exchange `orderId`, `executionReportStatus`, `lotsExecuted`. Guard price units and precision [#179], ambiguous fills [#174]. |
@@ -92,11 +94,13 @@ No live or sandbox requests are required for this review.
 | [UsersService/GetInfo](https://developer.tbank.ru/invest/api/users-service-get-info) | Matched | `{}` → `tariff`, `qualStatus`, `qualifiedForWorkWith`. |
 | [UsersService/GetMarginAttributes](https://developer.tbank.ru/invest/api/users-service-get-margin-attributes) | Matched | `accountId` → `liquidPortfolio`, `startingMargin`, `minimalMargin`, `fundsSufficiencyLevel`. Account eligibility applies. |
 | [UsersService/GetUserTariff](https://developer.tbank.ru/invest/api/users-service-get-user-tariff) | Partial | `{}` → `unaryLimits`, `streamLimits`. Displaying limits alone does not enforce them [#176]. |
-| [OrdersService/GetOrderState](https://developer.tbank.ru/invest/api/orders-service-get-order-state) | Recovery | `accountId` and exchange `orderId` → `OrderState` including `stages`. To query by original key, send `orderIdType=ORDER_ID_TYPE_REQUEST` [#174]. |
+| [OrdersService/GetOrderState](https://developer.tbank.ru/invest/api/orders-service-get-order-state) | Recovery | `accountId` and order identity → `OrderState` including `stages`. To query by original key, send `orderIdType=ORDER_ID_TYPE_REQUEST` [#174]. The #109 DAY replacement fallback pins the exchange ID and `PRICE_TYPE_CURRENCY`. |
 | [OperationsService/GetOperationsByCursor](https://developer.tbank.ru/invest/api/operations-service-get-operations-by-cursor) | Adapter | Bounded public cursor history with account/instrument scope, overlap deduplication and repeated-cursor rejection [#477]. |
 | [OrdersService/GetOrderPrice](https://developer.tbank.ru/invest/api/orders-service-get-order-price) | Adapter | Read-only limit preview with exact account, instrument, side, lots, price and typed monetary result [#477]. |
 | [OrdersService/GetMaxLots](https://developer.tbank.ru/invest/api/orders-service-get-max-lots) | Adapter | Independent account/instrument/optional-price query preserving unavailable limits [#477]. |
 | [SandboxService/GetSandboxPortfolio](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-portfolio) | Adapter | [#169] sends `accountId` and reads `positions[]` through the sandbox-specific method. Legacy sandbox mode uses OperationsService/GetPortfolio on the sandbox host. |
+| [SandboxService/CancelSandboxOrder](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-order) | Adapter | [#109] cancels the exact exchange `orderId` once. A missing reply is resolved only by a later exact terminal state. |
+| [SandboxService/PostSandboxOrder](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order) | Adapter | [#109] requires caller-persisted DAY time-in-force and posts only the reconciled target remainder in currency units with the new UUID. The echoed UUID and price units, nanos and currency are mandatory; unknown acknowledgements are never retried. |
 | [MarketDataService/GetTradingStatuses](https://developer.tbank.ru/invest/api/market-data-service-get-trading-statuses) | Smoke | Repeated `instrumentId` → `tradingStatuses[]` for sandbox instrument selection. |
 | [SandboxService/GetSandboxOperations](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-operations) | Adapter | Shared bounded range history using the deprecated FIGI request contract [#477]. |
 | [SandboxService/GetSandboxOperationsByCursor](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-operations-by-cursor) | Adapter | Shared bounded cursor history using instrument ID, deduplication and loop prevention [#477]. |
@@ -233,11 +237,10 @@ or supply an exchange ID with `id_type="exchange"`.
   input order. Missing or conflicting states remain unresolved. Check executed
   lots even on cancelled orders. A late fill can change the position.
 - Existing `Trade`, `Order`, listing and single cancellation commands retain
-  their shared routes. Native replacement stays unavailable in both modes
-  until [#109](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/109)
-  and [#236](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/236)
-  establish DAY eligibility, final-fill accounting and stale-state guards.
-  No implicit cancel and repost.
+  their shared routes. The explicit `TinkoffBrokerServer.ReplaceOrder` Python
+  method uses the [DAY limit fallback](../docs/order-replacement.md) from
+  [#109](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/109).
+  The shared `orders` CLI exposes submission, cancellation and state lookup.
 
 Use `tksbrokerapi orders --help` for the shared CLI. The following syntax
 uses placeholders. The submit and cancel commands change sandbox orders.

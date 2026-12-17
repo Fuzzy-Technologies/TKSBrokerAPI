@@ -144,6 +144,13 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/sandbox_close.py").is_file():
         expected.add("SandboxService/CloseSandboxAccount")
 
+    if (package / "connectors/tinvest/order_replacement.py").is_file():
+        expected.update({
+            "SandboxService/CancelSandboxOrder",
+            "SandboxService/GetSandboxOrderState",
+            "SandboxService/PostSandboxOrder",
+        })
+
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
     summary = re.findall(
         r"for a total of (\d+) package RPCs\.",
