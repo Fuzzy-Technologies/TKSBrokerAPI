@@ -1210,7 +1210,8 @@ class TinkoffBrokerServer:
         :param strict: require a 2xx JSON object and raise TransportError on failure. Reservation and order
                        state reads always apply this contract. Other legacy calls preserve their original
                        failure payloads unless strict is set. Successful order submissions require a
-                       complete JSON object. Redirects always raise TransportError.
+                       complete JSON object. Strict account and order RPCs and successful submissions
+                       require a complete HTTP 200 reply. Redirects always raise TransportError.
         :return: response JSON (dictionary) from broker.
         """
 
@@ -1292,12 +1293,16 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Broker response: HTTP %s", status)
 
+        order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
+
         if 200 <= status < 300:
-            if (
-                strict_transport and rpc_method in ("GetAccounts", "GetOperations", "GetWithdrawLimits")
-                and (status != 200 or "Content-Range" in response.headers)
-            ):
-                # Account discovery and reports need complete unary replies.
+            # Partial JSON can resemble an empty inventory or a confirmed write.
+            account_reply = strict_transport and rpc_method in (
+                *mandatory, "GetAccounts", "GetOperations", "GetWithdrawLimits",
+                "OpenSandboxAccount", "SandboxPayIn", "CloseSandboxAccount", "CancelOrder", "CancelStopOrder",
+            )
+
+            if (order_reply or account_reply) and (status != 200 or "Content-Range" in response.headers):
                 raise TransportError(
                     TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
                 )
@@ -1312,8 +1317,6 @@ class TinkoffBrokerServer:
 
             if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= MAX_RETRY_DELAY:
                 self.rateLimiter.HandleServerRateLimit(throttle_method, rate_limit.reset_after)
-
-        order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
 
         # A disabled margin account is a documented empty answer for --user-info.
         if self._cli_writes is not None and rpc_method == "GetMarginAttributes" and status == 400 and not interrupted:
