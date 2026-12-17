@@ -14,7 +14,7 @@ from uuid import UUID
 from tksbrokerapi.account_discovery import AccountAccess, AccountSelection, AccountSelectionError, SelectionStatus
 from tksbrokerapi.connectors.contract import Capability, Environment, Operation, SessionConfig
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
-from tksbrokerapi.connectors.tinvest.reads import MaxLotsRequest, ReadMaxLots
+from tksbrokerapi.connectors.tinvest.reads import MaxLotsRequest, ReadMaxLots, _Record
 from tksbrokerapi.domain.money import Money, Quotation, TickRounding, _CurrencyCode
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import TransportError
@@ -204,13 +204,12 @@ def _Lots(value: object) -> int:
     return value
 
 
-def _State(row: object, account_id: str) -> OrderState:
+def _State(config: SessionConfig, value: object) -> OrderState:
     """Validate regular order identity, account scope, lifecycle and cumulative fills."""
 
-    if (
-        not isinstance(row, Mapping) or row.get("accountId", account_id) != account_id
-        or {"error", "code", "stopOrderId", "stopOrderType"}.intersection(row)
-    ):
+    row = _Record(config, value)
+
+    if {"stopOrderId", "stopOrderType"}.intersection(row):
         raise ValueError("Invalid regular order")
 
     exchange = _Identifier(row.get("orderId"))
@@ -233,14 +232,10 @@ def _State(row: object, account_id: str) -> OrderState:
     ):
         raise ValueError("Inconsistent regular order state")
 
-    raw_price = row.get("initialSecurityPrice")
-
-    if "initialSecurityPrice" in row and not isinstance(raw_price, Mapping):
-        raise ValueError("Invalid initial order price")
-
-    price = DecodeMoney(raw_price) if isinstance(raw_price, Mapping) else None
+    price = DecodeMoney(_Record(config, row["initialSecurityPrice"])) if "initialSecurityPrice" in row else None
+    executed_price = DecodeMoney(_Record(config, row["executedOrderPrice"])) if "executedOrderPrice" in row else None
     raw_currency = row.get("currency")
-    currency = price.currency if price is not None else None
+    currency = None
 
     if "currency" in row:
         if not isinstance(raw_currency, str):
@@ -248,8 +243,12 @@ def _State(row: object, account_id: str) -> OrderState:
 
         currency = _CurrencyCode(raw_currency)
 
-        if price is not None and price.currency != currency:
-            raise ValueError("Inconsistent order currency")
+    for money in (price, executed_price):
+        if money is not None:
+            if currency is not None and money.currency != currency:
+                raise ValueError("Inconsistent order currency")
+
+            currency = money.currency
 
     return OrderState(
         exchange, request, status.removeprefix("EXECUTION_REPORT_STATUS_"), requested, executed, direction,
@@ -257,7 +256,7 @@ def _State(row: object, account_id: str) -> OrderState:
     )
 
 
-def _Targets(payload: Payload, account_id: str, body: dict[str, object]) -> tuple[OrderState, ...]:
+def _Targets(config: SessionConfig, payload: Payload, body: dict[str, object]) -> tuple[OrderState, ...]:
     """Prove the entire scope against one active regular-order snapshot before dispatch."""
 
     rows = payload.get("orders")
@@ -269,7 +268,7 @@ def _Targets(payload: Payload, account_id: str, body: dict[str, object]) -> tupl
     seen: set[str] = set()
 
     for row in rows:
-        state = _State(row, account_id)
+        state = _State(config, row)
         keys = {state.exchange_id}
 
         if state.request_id is not None:
@@ -307,11 +306,11 @@ def _Targets(payload: Payload, account_id: str, body: dict[str, object]) -> tupl
     return targets
 
 
-def _Read(post: Post, url: str, account_id: str, body: Payload) -> OrderState:
+def _Read(config: SessionConfig, post: Post, url: str, body: Payload) -> OrderState:
     """Require positive identity evidence from the named namespace."""
 
     try:
-        state = _State(post(url, {**body, "accountId": account_id}), account_id)
+        state = _State(config, post(url, {**body, "accountId": config.account.account_id}))
 
     except (TypeError, ValueError):
         raise OrderEvidenceError("Invalid order state") from None
@@ -324,11 +323,11 @@ def _Read(post: Post, url: str, account_id: str, body: Payload) -> OrderState:
     return state
 
 
-def _Reconcile(post: Post, url: str, account_id: str, original: OrderState) -> OrderState | None:
+def _Reconcile(config: SessionConfig, post: Post, url: str, original: OrderState) -> OrderState | None:
     """Read one selected exchange ID even when a sibling lookup has already failed."""
 
     try:
-        state = _Read(post, url, account_id, StateRequest(original.exchange_id, "exchange"))
+        state = _Read(config, post, url, StateRequest(original.exchange_id, "exchange"))
 
     except (TransportError, ValueError):
         return None
@@ -365,11 +364,11 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
         prefix + "InstrumentsService/GetInstrumentBy",
         {"idType": "INSTRUMENT_ID_TYPE_UID" if by_uid else "INSTRUMENT_ID_TYPE_FIGI", "id": identifier},
     )
-    instrument = response.get("instrument")
 
-    if set(response) != {"instrument"} or not isinstance(instrument, Mapping):
+    if set(response) != {"instrument"}:
         raise OrderEvidenceError("Missing instrument terms")
 
+    instrument = _Record(config, response["instrument"])
     uid = _Key(instrument.get("uid"))
     figi = _Identifier(instrument.get("figi"))
     currency = _Identifier(instrument.get("currency")).upper()
@@ -387,16 +386,10 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
         or instrument.get("buyAvailableFlag" if buy else "sellAvailableFlag") is not True
         or instrument.get("tradingStatus") != normal or instrument.get("requiredTests") != []
         or any(instrument.get(key) is not False for key in ("blockedTcaFlag", "otcFlag", "forQualInvestorFlag"))
-        or "error" in instrument or "code" in instrument
     ):
         raise OrderEvidenceError("Unverified share identity, sizing or trading eligibility")
 
-    increment = instrument.get("minPriceIncrement")
-
-    if not isinstance(increment, Mapping):
-        raise OrderEvidenceError("Missing price increment")
-
-    tick = DecodeQuotation(increment, unit=currency)
+    tick = DecodeQuotation(_Record(config, instrument.get("minPriceIncrement")), unit=currency)
 
     if tick.value <= 0:
         raise OrderEvidenceError("Invalid price increment")
@@ -412,12 +405,11 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
         price = DecodeQuotation(raw, unit=currency)
         EncodeOrderPrice(price, tick=tick, rounding=TickRounding.EXACT)
 
-    status = post(prefix + "MarketDataService/GetTradingStatus", {"instrumentId": uid})
+    status = _Record(config, post(prefix + "MarketDataService/GetTradingStatus", {"instrumentId": uid}), instrument_id=uid)
 
     if (
         status.get("instrumentUid") != uid or status.get("figi") != figi or status.get("tradingStatus") != normal
         or status.get("apiTradeAvailableFlag") is not True or status.get("onlyBestPrice") is not False
-        or "code" in status or "error" in status
         or status.get("limitOrderAvailableFlag" if limit else "marketOrderAvailableFlag") is not True
     ):
         raise OrderEvidenceError("Trading status does not authorize this order")
@@ -447,7 +439,7 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
     return _Share(uid, figi, currency)
 
 
-def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload, share: _Share) -> OrderResult:
+def _Async(config: SessionConfig, post: Post, submit: str, lookup: str, body: Payload, share: _Share) -> OrderResult:
     """Send once and look up the original key, including after an interrupted response."""
 
     key = _Key(body["orderId"])
@@ -472,16 +464,20 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload,
         acknowledged = False
 
     try:
-        state = _Read(post, lookup, account_id, StateRequest(key, "request"))
+        state = _Read(config, post, lookup, StateRequest(key, "request"))
 
     except (TransportError, ValueError):
         return OrderResult(acknowledged, (None,))
 
+    # A limit state must prove the original price even if the request UUID matches.
+    initial_price = (
+        EncodeQuotation(Quotation(state.initial_price.amount, "native")) if state.initial_price is not None else None
+    )
+
     if (
-        state.exchange_id == intent or state.figi != share.figi or state.instrument_uid != share.uid
+        (acknowledged and state.exchange_id == intent) or state.figi != share.figi or state.instrument_uid != share.uid
         or state.currency not in (None, share.currency)
-        or (state.initial_price is not None and "price" in body
-            and EncodeQuotation(Quotation(state.initial_price.amount, "native")) != body["price"])
+        or ("price" in body and initial_price != body["price"])
         or state.direction != body["direction"] or state.order_type != body["orderType"]
         or str(state.requested) != body["quantity"] or body["instrumentId"] not in (state.instrument_uid, state.figi)
     ):
@@ -516,11 +512,12 @@ def _RunOrder(
         raise AccountSelectionError(selection)
 
     base, listing, lookup, submit, cancel = _ROUTES[environment]
+    config = SessionConfig(account, base)
     prefix = base + _PREFIX
     account_id = account.account_id
 
     if operation is READ_STATE:
-        return _Read(post, prefix + lookup, account_id, request)
+        return _Read(config, post, prefix + lookup, request)
 
     if not any(row.account == account and row.is_open and row.access is AccountAccess.FULL for row in selection.directory.entries):
         raise PermissionError("Order changes require full account access")
@@ -533,17 +530,17 @@ def _RunOrder(
 
     if operation is POST_ASYNC:
         try:
-            share = _CheckShare(SessionConfig(account, base), post, body)
+            share = _CheckShare(config, post, body)
 
         except (ValueError, TypeError):
             raise OrderEvidenceError("Unable to verify share terms and non-margin lot ceiling") from None
 
         attempted.add(key)
 
-        return _Async(post, prefix + submit, prefix + lookup, account_id, body, share)
+        return _Async(config, post, prefix + submit, prefix + lookup, body, share)
 
     try:
-        targets = _Targets(post(prefix + listing, {"accountId": account_id}), account_id, body)
+        targets = _Targets(config, post(prefix + listing, {"accountId": account_id}), body)
 
     except (ValueError, TypeError):
         raise OrderEvidenceError("Unable to verify the targeted orders") from None
@@ -557,5 +554,5 @@ def _RunOrder(
         acknowledged = False
 
     return OrderResult(
-        acknowledged, tuple(_Reconcile(post, prefix + lookup, account_id, item) for item in targets),
+        acknowledged, tuple(_Reconcile(config, post, prefix + lookup, item) for item in targets),
     )
