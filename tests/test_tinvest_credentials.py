@@ -183,7 +183,7 @@ def test_MissingCredentialPrecedesFileLogging(
     monkeypatch.setattr(broker.uLog, "EnableLogger", enable)
     status = broker.Main(sandbox=True, environ={}, account=True, log_file="fake/log")
     streams = capsys.readouterr()
-    assert status == 255 and _SANDBOX in streams.err, "Log setup masked the required sandbox variable"
+    assert status == 5 and _SANDBOX in streams.err, "Log setup masked the required sandbox variable"
     enable.assert_not_called()
     assert not captured, "The command reached the broker before credential validation"
 
