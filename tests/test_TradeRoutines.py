@@ -6,6 +6,8 @@
 import math
 import time
 from datetime import datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
 
 import numpy as np
 import pandas as pd
@@ -895,10 +897,15 @@ class TestTradeRoutinesMethods:
         assert isinstance(TradeRoutines.CanOpen("Min", "Min"), bool), "Not bool type returned!"
 
     def test_CanOpenPositive(self):
-        testData = [(TradeRoutines.FUZZY_LEVELS[i], TradeRoutines.FUZZY_LEVELS[j]) for i in range(len(TradeRoutines.FUZZY_LEVELS)) for j in range(len(TradeRoutines.FUZZY_LEVELS))]
+        """Check the documented default policy across all five risk and reach levels."""
 
-        for test in testData:
-            assert TradeRoutines.CanOpen(test[0], test[1]) == TradeRoutines.OPENING_RULES.loc[test[0], test[1]], "Incorrect output! {} {}".format(test[0], test[1])
+        levels = ("Min", "Low", "Med", "High", "Max")
+
+        for risk in levels:
+            for reach in levels:
+                # The default opening policy caps risk at Med and requires at least Med reach.
+                expected = risk in ("Min", "Low", "Med") and reach in ("Med", "High", "Max")
+                assert TradeRoutines.CanOpen(risk, reach) is expected, f"Opening policy changed for {risk=}, {reach=}"
 
     def test_CanOpenNegative(self):
         testData = [
@@ -920,10 +927,17 @@ class TestTradeRoutinesMethods:
         assert isinstance(TradeRoutines.CanClose("Min", "Min"), bool), "Not bool type returned!"
 
     def test_CanClosePositive(self):
-        testData = [(TradeRoutines.FUZZY_LEVELS[i], TradeRoutines.FUZZY_LEVELS[j]) for i in range(len(TradeRoutines.FUZZY_LEVELS)) for j in range(len(TradeRoutines.FUZZY_LEVELS))]
+        """Check the closing grid independently, including its neutral Med/Med boundary."""
 
-        for test in testData:
-            assert TradeRoutines.CanClose(test[0], test[1]) == TradeRoutines.CLOSING_RULES.loc[test[0], test[1]], "Incorrect output! {} {}".format(test[0], test[1])
+        levels = ("Min", "Low", "Med", "High", "Max")
+
+        for risk in levels:
+            for reach in levels:
+                expected = (
+                    risk == "Med" and reach in ("Min", "Low")
+                    or risk in ("High", "Max") and reach in ("Min", "Low", "Med")
+                )
+                assert TradeRoutines.CanClose(risk, reach) is expected, f"Closing policy changed for {risk=}, {reach=}"
 
     def test_CanCloseNegative(self):
         testData = [
@@ -1537,6 +1551,12 @@ class TestTradeRoutinesMethods:
 
             assert abs(result - expected) < 1e-10, f"Incorrect result for {p1}, {p2}: {result}, expected: {expected}"
 
+    @pytest.mark.parametrize("p1, p2", [(1e-50, np.float32(1)), (np.float32(1), 1e-50)])
+    def test_BayesianAggregationPreservesTinyMixedProbability(self, p1, p2):
+        """Keep a positive binary64 input when the other input is a float32 certainty."""
+
+        assert TradeRoutines.BayesianAggregation(p1, p2) == 1.0, "A positive probability is compatible with certainty"
+
     @pytest.mark.parametrize(
         "invalid, error",
         [
@@ -1547,6 +1567,13 @@ class TestTradeRoutinesMethods:
             (-math.inf, ValueError),
             ("bad", TypeError),
             (None, TypeError),
+            (True, TypeError),
+            (np.bool_(True), TypeError),
+            (np.complex128(0.5 + 0.9j), TypeError),
+            (np.array(0.5), TypeError),
+            (np.array([0.5]), TypeError),
+            (np.timedelta64(1, "s"), TypeError),
+            (Decimal("NaN"), ValueError),
         ],
     )
     @pytest.mark.parametrize("first", [True, False])
@@ -1576,6 +1603,8 @@ class TestTradeRoutinesMethods:
             (0.01, 0.02, 2 / 3),
             (0.0, 0.01, 1.0),
             (0.01, 0.0, 0.0),
+            (np.int64(2), np.uint64(3), 0.6),
+            (np.uint64(3), np.int64(2), 0.4),
         ]
 
         for sigma_low, sigma_high, expected in test_cases:
@@ -1590,15 +1619,20 @@ class TestTradeRoutinesMethods:
             (1e308, 1.5e308, 0.6),
             (np.float64(1.5e308), np.float64(1.5e308), 0.5),
             (np.float32(3e38), np.float32(3e38), 0.5),
+            (4e38, np.float32(3e38), 3 / 7),
+            (np.float32(3e38), 4e38, 4 / 7),
+            (10**400, 3 * 10**400, 0.75),
+            (1e-50, np.float32(0), 0.0),
+            (np.float32(0), 1e-50, 1.0),
         ],
     )
-    def test_VolatilityWeightLargeFinite(self, sigma_low, sigma_high, expected):
-        """Preserve the expected ratio when the unscaled sum would overflow."""
+    def test_VolatilityWeightExtremeFinite(self, sigma_low, sigma_high, expected):
+        """Preserve the expected ratio when a sum or a narrower type exceeds its range."""
 
-        with np.errstate(over="raise"):
+        with np.errstate(over="raise", invalid="raise"):
             result = TradeRoutines.VolatilityWeight(sigma_low, sigma_high)
 
-        assert result == pytest.approx(expected), f"Incorrect large-volatility weight: {result}"
+        assert result == pytest.approx(expected), f"Incorrect extreme-volatility weight: {result}"
 
     @pytest.mark.parametrize(
         "invalid, error",
@@ -1609,6 +1643,13 @@ class TestTradeRoutinesMethods:
             (-math.inf, ValueError),
             ("bad", TypeError),
             (None, TypeError),
+            (True, TypeError),
+            (np.bool_(True), TypeError),
+            (np.complex128(0.5 + 0.9j), TypeError),
+            (np.array(0.5), TypeError),
+            (np.array([0.5]), TypeError),
+            (np.timedelta64(1, "s"), TypeError),
+            (Decimal("NaN"), ValueError),
         ],
     )
     @pytest.mark.parametrize("first", [True, False])
@@ -1628,6 +1669,16 @@ class TestTradeRoutinesMethods:
 
         with pytest.raises(ZeroDivisionError):
             TradeRoutines.VolatilityWeight(zero, zero)
+
+    @pytest.mark.parametrize("first, second", [(Decimal("0.25"), Decimal("0.5")), (Fraction(1, 4), Fraction(1, 2))])
+    def test_AggregationsPreserveExactScalarTypes(self, first, second):
+        """Keep the precision of Decimal and Fraction inputs through arithmetic."""
+
+        probability = TradeRoutines.BayesianAggregation(first, second)
+        weight = TradeRoutines.VolatilityWeight(first, second)
+
+        assert type(probability) is type(first) and probability == first, "A neutral input must preserve exact odds"
+        assert type(weight) is type(first) and weight == type(first)(2) / 3, "The weight must retain exact-type arithmetic"
 
     def test_RollingMeanCheckType(self):
         series = self.GenerateSeries(length=100).values

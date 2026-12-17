@@ -35,6 +35,8 @@ The **TradeRoutines** library contains some methods used by trade scenarios impl
 # Standard library imports:
 import math
 from datetime import datetime, timedelta
+from decimal import Decimal
+from numbers import Real
 from typing import Union, Optional, Any
 
 # Third-party library imports:
@@ -1140,6 +1142,18 @@ def ZScore(logTargetRatio: float, meanReturn: float, volatility: float, horizon:
     return (logTargetRatio - effectiveDrift * horizon) / (volatility * math.sqrt(horizon))
 
 
+def _RealScalar(value: float) -> float:
+    """Keep real scalar values out of NumPy's narrow mixed-type arithmetic."""
+
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(value, (Real, Decimal)):
+        raise TypeError("Expected a real numeric scalar")
+
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise ValueError("Expected a finite real numeric scalar")
+
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def BayesianAggregation(p1: float, p2: float) -> float:
     """
     Combine two conditional probabilities using Bayesian aggregation.
@@ -1149,8 +1163,10 @@ def BayesianAggregation(p1: float, p2: float) -> float:
 
     :return: Aggregated probability, or 0.0 for opposing certainties (0 and 1).
     :raises ValueError: A probability is outside [0.0, 1.0] or nonfinite.
-    :raises TypeError: An argument is not a real number.
+    :raises TypeError: An argument is not a real numeric scalar or is a boolean.
     """
+
+    p1, p2 = _RealScalar(p1), _RealScalar(p2)
 
     if not (0 <= p1 <= 1 and 0 <= p2 <= 1):
         raise ValueError("Both probabilities must be finite and in [0.0, 1.0]")
@@ -1171,8 +1187,10 @@ def VolatilityWeight(sigmaLow: float, sigmaHigh: float) -> float:
     :return: Weight in [0.0, 1.0].
     :raises ValueError: A volatility is negative or nonfinite.
     :raises ZeroDivisionError: Both volatilities are zero.
-    :raises TypeError: An argument is not a real number.
+    :raises TypeError: An argument is not a real numeric scalar or is a boolean.
     """
+
+    sigmaLow, sigmaHigh = _RealScalar(sigmaLow), _RealScalar(sigmaHigh)
 
     if not (0 <= sigmaLow < math.inf and 0 <= sigmaHigh < math.inf):
         raise ValueError("Both volatilities must be finite and nonnegative")

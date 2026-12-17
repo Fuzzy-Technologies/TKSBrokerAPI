@@ -57,9 +57,16 @@ Start with the incorrect outcome a user could observe. Use the closest existing 
 | Mispriced instruments | `bond_calendar`, `fund_economics`, `futures_settlement` | `test_bond_calendar.py::test_PortfolioUnitsAndExport`, `test_futures_settlement.py::test_SignedSettlementAndTypedExit` | Check units, entitlement dates and signed cash against a hand ledger |
 | Out-of-order history or events | `connectors/history`, `series_alignment`, `connectors/streams` | `test_history_download.py::test_CompletionOrderCannotChangeTheClose`, `test_streams.py::test_OverflowInvalidatesOnlyLaggingConsumer` | Replay a different arrival order and isolate delayed readers |
 | Invented analytics | `TradeRoutines`, `timeframes` | `test_TradeRoutines.py::TestTradeRoutinesMethods::test_VolatilityPositive` | Hand-summed squared deviations and the selected degrees of freedom |
+| Reversed fuzzy decisions | `TradeRoutines` | `test_TradeRoutines.py` | Evaluate all 25 risk/reach pairs against each documented policy, including neutral Med/Med |
+| Changed account state during refresh | `buying_power`, `execution` | `test_execution.py` | No dispatch after a competing claim or fill. An executed stop invalidates funds again |
+| Accidental liquidation | `TKSBrokerAPI` | `test_sdk_close_all.py` | Check cancellation IDs before the fresh snapshot, free lots, direction, exempt currencies and no further action on failed discovery |
+| Net value hides unknown marks | `overview`, `exit_profit`, `futures_settlement` | `test_overview.py`, `test_exit_profit.py`, `test_futures_settlement.py` | Signed buckets, unpriced notes, each receipt's own FX rate and reversal after clearing |
+| Incorrect cash statement | `Deals` | `test_critical_regressions.py` | Reconcile signed RUB and USD movements and displayed columns to separate statement balances |
 | Offsetting report errors | `overview`, `projections`, `presentation` | `test_overview_integration.py::test_OffsettingErrorsAcrossExports` | Verify each bucket in independent output formats, even when the totals agree |
 
 Keep release tooling (`tools/test_*.py`), research (`research/`), explicit example and connector checks (`tests/example_workflows.py`, `tests/contract_tinvest_2x.py`) and installed-package provenance separate from the default collection. Run the relevant layer when changing its contract.
+
+Run `python -I tools/check_qa_mutations.py` separately to replay selected faults in isolated copies. Each group needs a clean baseline with identical case IDs. Inspect each detected failure and report surviving faults separately from skipped or invalid runs.
 
 ### Writing and reviewing cases
 

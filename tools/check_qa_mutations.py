@@ -29,10 +29,27 @@ class Mutation:
 
 FINANCE = "tksbrokerapi/cost_basis.py"
 FINANCE_TESTS = ("tests/test_cost_basis.py", "tests/test_execution_cost_basis_integration.py")
+OVERVIEW = "tksbrokerapi/overview.py"
+OVERVIEW_TESTS = ("tests/test_overview.py",)
 BROKER = "tksbrokerapi/TKSBrokerAPI.py"
 ORDER_PRICE_TESTS = ("tests/test_order_prices.py",)
 QUANTUM_ERROR = "tksbrokerapi.cost_basis.UnresolvedBasis: a cash component is not representable"
+POLICY = "tksbrokerapi/TradeRoutines.py"
+POLICY_TESTS = (
+    "tests/test_TradeRoutines.py::TestTradeRoutinesMethods::test_CanOpenPositive",
+    "tests/test_TradeRoutines.py::TestTradeRoutinesMethods::test_CanClosePositive",
+)
 MUTATIONS = {
+    "open-high-risk": Mutation(
+        POLICY, POLICY_TESTS,
+        "[False, False, False, False, False],  # High",
+        "[False, False, False, False, True],   # High",
+    ),
+    "close-neutral": Mutation(
+        POLICY, POLICY_TESTS,
+        "[True, True, False, False, False],    # Med",
+        "[True, True, True, False, False],     # Med",
+    ),
     "fee-one-remainder": Mutation(FINANCE, FINANCE_TESTS, "order[:remainder]", "order[:min(1, remainder)]"),
     "fee-float-floor": Mutation(
         FINANCE, FINANCE_TESTS,
@@ -70,6 +87,36 @@ MUTATIONS = {
         FINANCE, FINANCE_TESTS,
         "minor * weights[index] % total), index)",
         "weights[index]), index)",
+    ),
+    "overview-unsigned-total": Mutation(
+        OVERVIEW, OVERVIEW_TESTS,
+        "known = _Sum(row.value for row in positions",
+        "known = _Sum(row.value.copy_abs() for row in positions",
+    ),
+    "overview-unsigned-bucket": Mutation(
+        OVERVIEW, OVERVIEW_TESTS,
+        "total = _Sum(values)",
+        "total = _Sum(value.copy_abs() for value in values)",
+    ),
+    "overview-nav-only": Mutation(
+        OVERVIEW, OVERVIEW_TESTS,
+        "known == nav and all(row.value is not None for row in positions)",
+        "known == nav",
+    ),
+    "overview-partial-bucket": Mutation(
+        OVERVIEW, OVERVIEW_TESTS,
+        "_Sum(values) if len(values) == len(members) else None",
+        "_Sum(values) if values else None",
+    ),
+    "fx-first-receipt": Mutation(
+        "tksbrokerapi/exit_profit.py", ("tests/test_exit_profit.py",),
+        "rate = receipt.fx or identity",
+        "rate = basis.receipts[0].fx or identity",
+    ),
+    "futures-absolute-move": Mutation(
+        "tksbrokerapi/futures_settlement.py", ("tests/test_futures_settlement.py",),
+        "(period.price.value - price.value) / period.tick.value",
+        "abs(period.price.value - price.value) / period.tick.value",
     ),
     "cli-depth-cap": Mutation(
         BROKER, ("tests/test_cli_patch.py",),
@@ -110,7 +157,9 @@ def _Snapshot(source: Path, target: Path, tests: tuple[str, ...]) -> None:
     shutil.copytree(source / "tksbrokerapi", target / "tksbrokerapi", ignore=shutil.ignore_patterns("__pycache__"))
     (target / "tests").mkdir()
 
-    for path in ("pytest.ini", "tests/conftest.py", *tests):
+    files = dict.fromkeys(test.partition("::")[0] for test in tests)
+
+    for path in ("pytest.ini", "tests/conftest.py", *files):
         shutil.copyfile(source / path, target / path)
 
 
