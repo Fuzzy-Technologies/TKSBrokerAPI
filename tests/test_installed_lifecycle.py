@@ -11,7 +11,9 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 from installed_lifecycle import (
+    ALL,
     CLOSE,
+    LIST,
     OPEN,
     PAY,
     PREFIX,
@@ -246,6 +248,38 @@ def test_LastBoundaryBlocksReplay() -> None:
             session.post(PREFIX + CLOSE, json=body, headers=headers)
 
     assert scope.fixture == {}
+
+
+def test_FailedInventoryReadRevokesTheLastWriteProof(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A timeout on a fresh inventory read invalidates an earlier successful snapshot."""
+
+    scope = Scope(initial={}, fixture={"new": Row("new", "run")}, target="new", name="run")
+    scope.Bind(scope.fixture)
+    body = {"accountId": scope.target}
+    scope.permit = (CLOSE, body)
+    headers = {"Authorization": f"Bearer {SYNTHETIC}"}
+    simulate = scope.Simulate
+
+    def InterruptedInventory(route: str, payload: dict) -> dict:
+        """Time out only the next inventory read and leave the write observable."""
+
+        if route == LIST:
+            raise requests.Timeout
+
+        return simulate(route, payload)
+
+    with scope.Transport(), requests.Session() as session:
+        session.trust_env = False
+        assert session.post(PREFIX + LIST, json=ALL, headers=headers).status_code == 200
+        monkeypatch.setattr(scope, "Simulate", InterruptedInventory)
+
+        with pytest.raises(requests.Timeout):
+            session.post(PREFIX + LIST, json=ALL, headers=headers)
+
+        with pytest.raises(RuntimeError, match="Sandbox evidence incomplete"):
+            session.post(PREFIX + CLOSE, json=body, headers=headers)
+
+    assert scope.fixture == {"new": Row("new", "run")}
 
 
 @pytest.mark.parametrize(("account", "amount"), [
