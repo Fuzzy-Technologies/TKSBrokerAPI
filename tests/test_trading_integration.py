@@ -30,6 +30,7 @@ from test_order_acknowledgements import _FILL, _KEY, Record
 _ACCOUNT = "fixture"
 _RPC = broker.TKS_SANDBOX_REST_URL + "/tinkoff.public.invest.api.contract.v1."
 _SECOND = "00000000-0000-4000-8000-000000000002"
+_THIRD = "00000000-0000-4000-8000-000000000003"
 
 
 def Client(cache):
@@ -106,11 +107,16 @@ def test_SharedBarrierAndUncertainSecondSubmission(monkeypatch, tmp_path, latest
     reserved = {"currency": "rub", "units": "0", "nano": 0}
     stale = {"accountId": _ACCOUNT, "money": [funds], "limitsLoadingInProgress": True}
     reconciled = {**stale, "blocked": [reserved], "limitsLoadingInProgress": False}
+    first_fill = {**_FILL, "orderRequestId": _KEY, "stages": [{"tradeId": "first-match", "quantity": "1"}]}
+    false_fill = {
+        **_FILL, "orderId": "redirected-order", "orderRequestId": _SECOND,
+        "stages": [{"tradeId": "redirected-match", "quantity": "1"}],
+    }
     sent = Record(
-        monkeypatch, (200, {**_FILL, "orderRequestId": _KEY}),
+        monkeypatch, (200, first_fill),
         (429, {}, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2", "Retry-After": "1"}),
         (200, stale), (200, reconciled if latest else stale),
-        (307, _FILL, {"Location": _RPC + "OrdersService/PostOrder"}),
+        (307, false_fill, {"Location": _RPC + "OrdersService/PostOrder"}),
     )
     waits = []
 
@@ -136,7 +142,10 @@ def test_SharedBarrierAndUncertainSecondSubmission(monkeypatch, tmp_path, latest
 
         reply = trader.Order("Buy", "Limit", intent.lots, intent.limit, request_id=intent.request_id)
 
-        return Receipt(reply["orderRequestId"], intent.instrument_id, True, reply["orderId"], int(reply["lotsExecuted"]))
+        return Receipt(
+            reply["orderRequestId"], intent.instrument_id, True, reply["orderId"], int(reply["lotsExecuted"]),
+            account=_ACCOUNT, executions=tuple((stage["tradeId"], int(stage["quantity"])) for stage in reply["stages"]),
+        )
 
     gate = BuyingPowerGate(_ACCOUNT, Read, attempts=3, clock=lambda: sum(waits), wait=waits.append)
     batch = ExecutionBatch(Submit, lambda: timestamp, gate=gate)
@@ -150,6 +159,9 @@ def test_SharedBarrierAndUncertainSecondSubmission(monkeypatch, tmp_path, latest
 
             with pytest.raises(RuntimeError, match="paused"):
                 ExecutionBatch(Submit, lambda: timestamp, gate=gate).Execute(second, terms)
+
+            with pytest.raises(RuntimeError, match="paused"):
+                ExecutionBatch(Submit, lambda: timestamp, gate=gate).Execute(replace(second, request_id=_THIRD), terms)
 
         else:
             with pytest.raises(RuntimeError, match="unresolved"):

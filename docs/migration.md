@@ -13,6 +13,7 @@ Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment
 ## What changes
 
 The [2.x compatibility policy](compatibility-policy.md) defines the labels used here and in the release notes.
+The [legacy guide inventory](compatibility-policy.md#legacy-guide-inventory) maps the original English and Russian sections to proposed 2.0 topics for review.
 
 | Status | Impact and action |
 | --- | --- |
@@ -24,6 +25,7 @@ The [2.x compatibility policy](compatibility-policy.md) defines the labels used 
 | Breaking | File logging is opt-in. Use `--log-file PATH` for one command. In Python, save `handler = UniLogger.EnableLogger(path)` and call `UniLogger.DisableLogger(handler)` when finished. |
 | Changed | The history updater logs one outcome per ticker and totals for each cycle to the console and optional `--log-file`. Only a cycle that updates every CSV is `completed`. Empty responses leave files untouched. A partial or failed cycle keeps the schedule running. Ctrl+C stops it normally, so check the cycle log for the result. |
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
+| Breaking | Check the [fill and protection policy](order-prices.md#choose-how-to-handle-missing-fill-details) before continuing after incomplete or contradictory fill evidence. |
 | Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
 | Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
 | Compatible | Import `TInvest` alongside `TinkoffBrokerServer` and use `ReadPortfolio()` to retrieve a normalized portfolio in one call. |
@@ -45,6 +47,8 @@ Expect a list of virtual accounts, which may be empty. In 2.0, a missing or blan
 The CLI and `TinkoffBrokerServer` default to live. Choose the sandbox explicitly with `--sandbox` or `TinkoffBrokerServer(sandbox=True)`, including for the initial catalogue download. `TInvest` always requires an explicit mode. Neither token variable changes the mode.
 
 A valid `--token` or `token=` overrides the selected variable for that call only. Remove `--token ""` from wrappers. An empty or malformed override stops the call before any request. Python checks only the supplied `environ` mapping, even `{}`, or the process environment if no mapping is supplied.
+
+See [Sandbox accounts](sandbox-lifecycle.md) for verified account selection, funding and closure in Python and the CLI.
 
 ### Check a CLI wrapper offline
 
