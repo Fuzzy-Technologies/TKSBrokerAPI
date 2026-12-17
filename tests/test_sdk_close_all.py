@@ -44,7 +44,6 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _STOPS: {"stopOrders": [{"stopOrderId": "STOP-A"}]},
         _CANCEL_PENDING: {"time": "2026-01-01T10:00:00Z"},
         _CANCEL_STOP: {"time": "2026-01-01T10:00:00Z"},
-        _MARKET: {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
     }
 
     def Send(adapter, request: requests.PreparedRequest, **kwargs: object) -> requests.Response:
@@ -60,7 +59,8 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         response.status_code = 200
         response.request = request
         response.url = request.url
-        response._content = json.dumps(replies[route]).encode()
+        reply = replies[route][payload["instrumentId"]] if route == _MARKET else replies[route]
+        response._content = json.dumps(reply).encode()
         response._content_consumed = True
 
         return response
@@ -104,7 +104,17 @@ def test_CloseAllRespectsPositionScope(
 ) -> None:
     """Use one post-cancellation snapshot and trade only eligible positions in asset order."""
 
-    client, events, _ = CloseBroker
+    client, events, replies = CloseBroker
+    replies[_MARKET] = {
+        figi: {
+            "orderId": f"close-{figi}", "figi": figi, "direction": direction,
+            "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": lots, "lotsExecuted": lots,
+            "stages": [{
+                "tradeId": f"fill-{figi}", "quantity": lots, "price": {"currency": "rub", "units": "100", "nano": 0},
+            }],
+        }
+        for figi, direction, lots in expected
+    }
 
     def Overview(*, show: bool) -> dict:
         """Release reserved lots in the snapshot only after the cancel request."""
@@ -127,9 +137,18 @@ def test_CloseAllRespectsPositionScope(
     overview_indices = [index for index, (route, _) in enumerate(events) if route == "Overview"]
     assert len(overview_indices) == 1, "Bulk close must use one fresh portfolio snapshot"
     overview_index = overview_indices[0]
-    before_overview = [route for route, _ in events[:overview_index]]
-    expected_before = [_PENDING, _STOPS, _CANCEL_PENDING, _CANCEL_STOP] if cancel_orders else []
-    assert sorted(before_overview) == sorted(expected_before), "Selected orders were not cancelled before the snapshot"
+    before_overview = events[:overview_index]
+    expected_reads = [(_PENDING, {"accountId": _ACCOUNT}), (_STOPS, {"accountId": _ACCOUNT})] if cancel_orders else []
+    expected_cancellations = [
+        (_CANCEL_PENDING, {"accountId": _ACCOUNT, "orderId": "LIMIT-A"}),
+        (_CANCEL_STOP, {"accountId": _ACCOUNT, "stopOrderId": "STOP-A"}),
+    ] if cancel_orders else []
+    assert sorted(before_overview[:2], key=lambda event: event[0]) == expected_reads, (
+        "Both active-order lists must be read before the first cancellation"
+    )
+    assert sorted(before_overview[2:], key=lambda event: event[0]) == expected_cancellations, (
+        "Each discovered order must be cancelled once before the snapshot"
+    )
     submissions = events[overview_index + 1:]
     assert all(
         route == _MARKET and payload["orderType"] == "ORDER_TYPE_MARKET" for route, payload in submissions
@@ -139,6 +158,7 @@ def test_CloseAllRespectsPositionScope(
         for _, payload in submissions
     ]
     assert closed == expected, "A selected close was missed, misplaced or oversized, or an unrelated position was touched"
+    assert not client.Paused and not client._order_submission_failed, "Detailed full fills must complete the batch"
 
 
 @pytest.mark.parametrize(("pending", "stops"), [
@@ -177,8 +197,10 @@ def test_CloseAllStopsWhenOrderDiscoveryFails(CloseBroker, monkeypatch: pytest.M
     overview = Mock(side_effect=AssertionError("CloseAll read the portfolio after order discovery failed"))
     monkeypatch.setattr(client, "Overview", overview)
 
-    with pytest.raises(RuntimeError, match="Could not retrieve stop orders"):
+    with pytest.raises(broker.UnresolvedOrder, match="Incomplete active order list"):
         client.CloseAll("orders", "shares")
 
-    assert [route for route, _ in events] == [_PENDING, _STOPS], "A cancellation was sent after incomplete discovery"
+    assert [route for route, _ in events] in ([_STOPS], [_PENDING, _STOPS]), (
+        "Discovery must stop at the failed lookup without sending a cancellation"
+    )
     overview.assert_not_called()

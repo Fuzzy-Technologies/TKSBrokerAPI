@@ -48,10 +48,14 @@ def recorded_orders(monkeypatch, tmp_path):
         response.request = request
         response.url = request.url
         response.status_code = 200
-        receipt = {"orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": submitted[-1][1]["quantity"]}
+        quantity = submitted[-1][1]["quantity"]
+        receipt = {
+            "orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": quantity,
+            "stages": [{"tradeId": "trade-A", "quantity": quantity}],
+        }
 
         if method == "PostStopOrder":
-            receipt = {"stopOrderId": "protection"}
+            receipt = {"stopOrderId": f"protection-{len(submitted)}"}
 
         response._content = json.dumps(receipt).encode("utf-8")
         response._content_consumed = True
@@ -84,6 +88,63 @@ def test_PythonOrderPayload(recorded_orders, price):
     assert len(submitted) == 1
     assert submitted[0][0] == "PostOrder"
     assert submitted[0][1]["price"] == {"units": "0", "nano": 10_000}
+
+
+def test_OrderBookTickReachesTheLimitBuilder(recorded_orders, monkeypatch):
+    """Keep both quote sides on a sub-micro tick and send only the exact selected ask."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument["minPriceIncrement"]["nano"] = 10_001
+    client.figi = instrument["figi"]
+    ask = {"units": "0", "nano": 20_002}
+    bid = {"units": "0", "nano": 10_001}
+    reply = {"asks": [{"price": ask, "quantity": "3"}], "bids": [{"price": bid, "quantity": "2"}]}
+
+    with monkeypatch.context() as quote:
+        quote.setattr(client, "SendAPIRequest", lambda url, **kwargs: reply)
+        book = client.GetCurrentPrices(show=False)
+
+    assert book["buy"] == [{"price": 0.000020002, "quantity": 3}], "The ask left the tick grid"
+    assert book["sell"] == [{"price": 0.000010001, "quantity": 2}], "The bid left the tick grid"
+
+    with pytest.raises(ValueError, match="tick grid"):
+        client.BuyLimit(1, "0.000020003")
+
+    assert not submitted, "An off-grid neighbour reached the adapter"
+    client.BuyLimit(1, book["buy"][0]["price"])
+    request, = submitted
+    assert request[0] == "PostOrder" and request[1]["price"] == ask, "The order lost a quoted tick"
+
+
+@pytest.mark.parametrize(("ladder", "price"), [
+    ("asks", {"units": "0"}), ("bids", {"units": "invalid", "nano": 0}),
+])
+def test_IncompleteBookQuoteCannotBecomeZero(recorded_orders, monkeypatch, ladder, price):
+    """Reject invalid components on either side before returning a tradable quote."""
+
+    client, _, instrument, submitted = recorded_orders
+    client.figi = instrument["figi"]
+    reply = {"asks": [], "bids": [], ladder: [{"price": price, "quantity": "1"}]}
+    monkeypatch.setattr(client, "SendAPIRequest", lambda url, **kwargs: reply)
+
+    with pytest.raises(ValueError, match="units|nano"):
+        client.GetCurrentPrices(show=False)
+
+    assert not submitted, "A malformed quotation reached the order adapter"
+
+
+def test_OrderBookCannotSupplyAnotherInstrumentsQuote(recorded_orders, monkeypatch):
+    """Keep foreign prices out of active orders and the limit builder."""
+
+    client, _, instrument, submitted = recorded_orders
+    client.figi = instrument["figi"]
+    reply = {"figi": "OTHER", "asks": [{"price": {"units": "1", "nano": 0}, "quantity": "1"}], "bids": []}
+    monkeypatch.setattr(client, "SendAPIRequest", lambda url, **kwargs: reply)
+
+    with pytest.raises(ValueError, match="FIGI"):
+        client.GetCurrentPrices(show=False)
+
+    assert not submitted, "A foreign price reached the order adapter"
 
 
 _CLI_ORDERS = (

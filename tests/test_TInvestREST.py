@@ -130,13 +130,17 @@ def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
 
     cache = Path("cached.json")
     cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
-    client = broker.TinkoffBrokerServer(token=None, accountId="test-id", defaultCache=str(cache), sandbox=True)
-    client.ticker = "DEMO"
-    client.pause = 0
-    client.retry = 1
     instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "currency": "rub", "currentPrice": {}}
-    monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
     attempts = []
+
+    def Client(account):
+        client = broker.TinkoffBrokerServer(token=None, accountId=account, defaultCache=str(cache), sandbox=True)
+        client.ticker = "DEMO"
+        client.pause = 0
+        client.retry = 1
+        monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
+
+        return client
 
     def Send(session, request, **kwargs):
         """Simulate ambiguous server failure for each submitted order."""
@@ -146,9 +150,16 @@ def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
         return Reply(request, 503, {"code": 13, "message": "simulated server failure"})
 
     monkeypatch.setattr(requests.Session, "send", Send)
-    client.Trade("Buy")
-    client.Order("Buy", "Limit", 1, 100.0)
-    client.Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
+    market_client = Client("test-market")
+    market_client.Trade("Buy")
+    assert market_client.Paused
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        market_client.Order("Buy", "Limit", 1, 100.0)
+
+    assert len(attempts) == 1, "A paused account submitted a follow-up order"
+    Client("test-limit").Order("Buy", "Limit", 1, 100.0)
+    Client("test-stop").Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
 
     assert len(attempts) == 3, "A trading request was replayed after an ambiguous failure"
     assert [url.rsplit("/", 1)[1] for url, _ in attempts] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"
@@ -326,7 +337,8 @@ def test_ReservedPositionClose(rest_client, monkeypatch, quantity, blocked, bala
 
     pending = [{"figi": figi, "direction": "ORDER_DIRECTION_" + side, "lotsRequested": str(requested),
                 "lotsExecuted": str(filled), "orderId": str(i), "orderType": "ORDER_TYPE_LIMIT",
-                "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderDate": "2026-01-01T10:00:00Z",
+                "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL" if filled else "EXECUTION_REPORT_STATUS_NEW",
+                "orderDate": "2026-01-01T10:00:00Z",
                 "initialSecurityPrice": money, "currency": "rub"} for i, (side, requested, filled) in enumerate(orders)]
     monkeypatch.setattr(client, "RequestPortfolio", lambda: portfolio)
     monkeypatch.setattr(client, "RequestPositions", lambda: limits)
@@ -351,6 +363,8 @@ def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy_blocked, expected):
     """Pick the tradable custody row and keep the units of older Overview snapshots."""
 
     client = object.__new__(broker.TinkoffBrokerServer)
+    client.accountId = "paper"
+    client.server = broker.TKS_SANDBOX_REST_URL
     client.moreDebug = False
     share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 10}
     portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}
@@ -374,6 +388,8 @@ def test_RejectInconsistentCloseSnapshot(change):
     """Do not reverse a holding or promote an invalid quantity to a one-lot order."""
 
     client = object.__new__(broker.TinkoffBrokerServer)
+    client.accountId = "paper"
+    client.server = broker.TKS_SANDBOX_REST_URL
     client.moreDebug = False
     share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 0, "availableLots": 1}
     portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}

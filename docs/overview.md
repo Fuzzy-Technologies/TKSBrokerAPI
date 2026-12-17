@@ -103,10 +103,11 @@ to the original observation.
 
 Both replay and saved-file projection validate recorded optional blocks.
 Active orders must have distinct IDs and valid lot counts when supplied.
-Coupons must be nonnegative and unique per held bond and coupon number,
-with a payment date in the requested period. A UID learned only from
-custody can identify a calendar request. The saved payment retains the
-portfolio listing ID so the join is reproducible offline.
+Coupons must be nonnegative and unique per held bond and coupon number.
+Payment dates must fall in the requested period and be exactly representable
+at microsecond precision. A UID learned only from custody can identify a
+calendar request. The saved payment retains the portfolio listing ID so the
+join is reproducible offline.
 
 ```python
 def NoTransport(_config):

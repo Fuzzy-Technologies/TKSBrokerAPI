@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from fnmatch import fnmatchcase
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -337,6 +338,25 @@ def test_SandboxRoutes(ref, accounts, trade, expected):
     assert active == expected, "The selected sandbox mode activated an unrelated job"
 
 
+def test_SandboxConflictExpression() -> None:
+    """Detect every competing dispatch mode before the Bash trade guard runs."""
+
+    guard = JOBS["sandbox-accounts"]["steps"][0]
+    context = {**SESSION, "github.ref": DEVELOP, "inputs.sandbox_trade": True}
+    assert _Enabled(guard["if"], context) and not _Enabled(guard["if"], SESSION), "Trade guard changed scope"
+
+    for values in product((False, True), (False, True), (False, True), ("", SHA), ("", SHA)):
+        accounts, development, release, dev_sha, release_sha = values
+        inputs = {
+            **context, "inputs.sandbox_accounts": accounts, "inputs.publish_development": development,
+            "inputs.publish_release": release, "inputs.development_sha": dev_sha, "inputs.release_sha": release_sha,
+        }
+        assert _Enabled(guard["if"], inputs), f"Trade guard was bypassed for {values}"
+        assert _Evaluate(guard["env"]["CONFLICTING_MODE"], inputs) is any(values), (
+            f"Incorrect dispatch conflict verdict for {values}"
+        )
+
+
 def test_HeartbeatStaysIndependent():
     """The twice-daily master scheduler dispatches the sandbox check on develop only."""
 
@@ -504,3 +524,23 @@ gh() {
     )
     assert calls.read_text(encoding="utf-8").splitlines() == expected_reads
     assert result.returncode == int(not passed), f"Unexpected stable approval outcome for {case}"
+
+
+def test_OfflineContainerLifecycle() -> None:
+    """Require the network-isolated candidate probe after startup and before preserving an image."""
+
+    job = MATRIX["jobs"]["test-container"]
+    assert set(job["needs"]) == {"build-distributions", "test-installed-client"}
+    steps = job["steps"]
+    build, = [index for index, step in enumerate(steps) if "check_docker_cli.sh --wheel" in step.get("run", "")]
+    probe, = [index for index, step in enumerate(steps) if "installed_lifecycle.py" in step.get("run", "")]
+    save, = [index for index, step in enumerate(steps) if "docker image save" in step.get("run", "")]
+    assert build < probe < save
+    assert set(steps[probe]) == {"name", "shell", "run"} and steps[probe]["shell"] == "bash"
+    command = steps[probe]["run"]
+    assert "set -euo pipefail" in command
+    assert "docker run --rm --pull never --network none --entrypoint python" in command
+    assert "source=$GITHUB_WORKSPACE/tests/installed_lifecycle.py,target=/tmp/installed_lifecycle.py,readonly" in command
+    assert "tksbrokerapi:candidate -I -B /tmp/installed_lifecycle.py --offline" in command
+    assert 'test "$result" = PASS_OFFLINE_LIFECYCLE' in command
+    assert "secrets." not in command and "--authorized-sandbox" not in command

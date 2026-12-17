@@ -14,7 +14,7 @@ from typing import Any
 
 from tksbrokerapi._portfolio import _CASH_FIGI_CODES, _CASH_TICKER_CODES
 from tksbrokerapi.connectors.contract import SessionConfig
-from tksbrokerapi.connectors.tinvest.mapping import BindTInvest, _Count, _Text, _Uid
+from tksbrokerapi.connectors.tinvest.mapping import BindTInvest, _Count, _ExactTimestamp, _Text, _Uid
 from tksbrokerapi.connectors.tinvest.portfolio import (
     _INSTRUMENT_KINDS,
     _PORTFOLIO_ROUTES,
@@ -133,7 +133,11 @@ def _HoldingIdentity(row: _Row) -> tuple[str, str]:
     """Validate all aliases before selecting the custody source and listing identifiers."""
 
     uid, figi, source = _Uid(row), _Text(row, "figi"), _Text(row, "positionUid")
-    instrument = _Identity(uid or figi or source)
+
+    if uid is None and figi is None:
+        raise ValueError("T-Invest holding requires an instrument UID or FIGI")
+
+    instrument = _Identity(uid or figi)
 
     return _Identity(source or instrument), instrument
 
@@ -355,13 +359,15 @@ def _Orders(payload: _Row) -> tuple[_Row, ...]:
     for row in _Rows(payload, "orders"):
         order = mapper.Order(row)
         mapper.OpenOrder(order)
+        order_id = _Identity(order.order_id)
+        instrument_id = _Identity(order.instrument.primary.value)
 
-        if order.order_id in seen:
+        if order_id in seen:
             raise ValueError("duplicate active order identity")
 
-        seen.add(order.order_id)
+        seen.add(order_id)
         result.append({
-            "order_id": order.order_id, "instrument_id": order.instrument.primary.value,
+            "order_id": order_id, "instrument_id": instrument_id,
             "side": order.side, "status": order.status,
             "requested_lots": order.requested_lots, "filled_lots": order.filled_lots,
         })
@@ -422,9 +428,9 @@ def _Calendar(read: _Read, listings: Mapping[str, _Row], start: datetime, end: d
 
         for event in _Rows(payload, "events"):
             number = _Count(event, "couponNumber", positive=True)
-            stamp = datetime.fromisoformat(_Text(event, "couponDate") or "")
+            stamp = _ExactTimestamp(event, "couponDate")
 
-            if number is None or stamp.utcoffset() is None or not start <= stamp <= end:
+            if number is None or stamp is None or not start <= stamp <= end:
                 raise ValueError("missing or out-of-period coupon")
 
             if (instrument, number) in seen or not _Matches(aliases, event, match_position=False):
@@ -438,7 +444,7 @@ def _Calendar(read: _Read, listings: Mapping[str, _Row], start: datetime, end: d
 
             result.append({
                 "instrument_id": aliases.get("held_id", instrument), "coupon_number": number,
-                "coupon_date": stamp.astimezone(UTC),
+                "coupon_date": stamp,
                 "amount_per_bond": value.amount, "currency": value.currency,
             })
 

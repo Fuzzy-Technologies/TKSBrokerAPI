@@ -4,72 +4,128 @@ import csv
 import io
 import json
 import os
-import re
 import runpy
 import sys
 import time
-import traceback
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 import requests
-import yaml
 from openpyxl import load_workbook
+
 from tksbrokerapi import TKSBrokerAPI as api
 
 
-def RunMatrix(client, rpc):
+def SingleAccount(client, rpc, account: str) -> bool:
+    """Check the same default list that legacy --user-info uses for per-account margin reads."""
+
+    response = rpc(client, "UsersService/GetAccounts")
+    rows = response.get("accounts")
+
+    if not isinstance(rows, list) or response.get("hasNext", False) is not False or response.get("nextPageToken", "") != "":
+        raise RuntimeError("Incomplete sandbox account inventory")
+
+    ids = {row["id"] for row in rows}
+
+    if len(ids) != len(rows) or account not in ids or any(row.get("status") != "ACCOUNT_STATUS_OPEN" for row in rows):
+        raise RuntimeError("Unexpected sandbox account inventory")
+
+    return len(ids) == 1
+
+
+def RejectInvalidLots(cli, positions) -> None:
+    """Require a usage error and no broker request for explicit nonpositive sizes."""
+
+    before = positions()
+
+    with patch.object(requests.Session, "send", side_effect=AssertionError("unexpected broker request")) as send:
+        for side in ("--buy", "--sell"):
+            for size in ("0", "-1"):
+                with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+                    cli("-t", "SBER", side, size, expected=2)
+
+                send.assert_not_called()
+                assert "invalid lots" in diagnostics.getvalue().lower(), "missing lots diagnostic"
+
+    assert positions() == before, "invalid size changed the position"
+
+
+def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool:
+    """Stop on first failure. Skip only --user-info when it would query other accounts.
+
+    Return whether user info was exercised. The smoke command and CI emit
+    a fixed skip code when the default account list has multiple entries.
+    """
+
     account = client.accountId
-    os.environ["TKS_ACCOUNT_ID"] = account
+
+    if (
+        not __debug__ or os.environ.get("SANDBOX_TRADE") != "true"
+        or not account or account != os.environ.get("TKS_ACCOUNT_ID")
+        or client.server != "https://sandbox-invest-public-api.tbank.ru/rest"
+    ):
+        raise RuntimeError("Sandbox trading scope required")
+
     root = Path(__file__).resolve().parents[1] / "docs/examples"
     calls = []
-    results = []
-    notes = []
-    traces = []
+    user_info = False
+    writes_allowed = False
+    rejected = False
     send = requests.Session.send
 
     def Send(session, request, **kwargs):
-        assert request.url.startswith("https://sandbox-invest-public-api.tbank.ru/rest/")
+        """Forbid mutations in reporting and input-validation cases, even if the CLI catches errors."""
+
+        nonlocal rejected
         method = request.url.rsplit("/", 1)[-1]
-        if method.startswith(("Post", "Cancel", "Replace")):
-            assert json.loads(request.body)["accountId"] == account
+
+        if not request.url.startswith("https://sandbox-invest-public-api.tbank.ru/rest/"):
+            rejected = True
+
+            raise RuntimeError("Unexpected sandbox endpoint")
+
+        if method.startswith(("Post", "Cancel", "Replace")) and (
+            not writes_allowed or json.loads(request.body).get("accountId") != account
+        ):
+            rejected = True
+
+            raise RuntimeError("Unapproved sandbox mutation")
+
         response = send(session, request, **kwargs)
         data = response.json()
         calls.append((method, response.status_code, data))
+
         return response
 
     def Check(label, action):
+        """End the entire run on failure without leaking a private response or exception."""
+
         calls.clear()
-        notes.clear()
-        traces.clear()
+
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 action()
+
             failed = [
-                (method, status) for method, status, body in calls if status >= 400
+                method for method, status, body in calls if not 200 <= status < 300
                 and not (label == "user-info" and method == "GetMarginAttributes" and body.get("description") == "30051")
                 and not (label == "marketable-buy-stop" and method == "PostStopOrder" and status == 400 and body.get("code") == 3)
             ]
-            if failed:
-                raise AssertionError(str(sorted(set(failed))))
-            status = "PASS"
-        except Exception as error:
-            frame = traceback.extract_tb(error.__traceback__)[-1]
-            note = str(error)[:150] if isinstance(error, AssertionError) else ""
-            status = f"FAIL {type(error).__name__} {Path(frame.filename).name}:{frame.lineno} {note}"
-        results.append((label, status))
-        print(f"CASE {label} | {status} {notes} {traces[-2:]}", flush=True)
+
+            if rejected or failed:
+                raise RuntimeError("Unexpected sandbox response")
+
+        except Exception:  # noqa: BLE001 - expose the failing case name only.
+            raise RuntimeError(f"FAIL {label}") from None
+
+        print(f"CASE {label} | PASS", flush=True)
 
     def CLI(*args, expected=0):
-        def Diagnostic(message, *unused, **kwargs):
-            if not isinstance(message, str) or "Traceback (most recent call last)" not in message:
-                return
-            locations = re.findall(r'File "[^"]*/([a-zA-Z0-9_]+[.]py)", line (\d+)', message)
-            keys = re.findall(r"KeyError: '([a-zA-Z_]{1,40})'", message)
-            typ = re.findall(r"(?m)^([a-zA-Z_]+Error):", message)
-            traces.append((locations[-2:], typ[-1:], keys[-1:]))
-        with patch.object(api.uLogger, "debug", Diagnostic), patch.object(sys, "argv", ["tksbrokerapi", "--sandbox", *map(str, args)]):
+        """Invoke the installed entry point and verify its exit status."""
+
+        with patch.object(sys, "argv", ["tksbrokerapi", "--sandbox", *map(str, args)]):
             try:
                 api.Main()
             except SystemExit as ex:
@@ -101,8 +157,21 @@ def RunMatrix(client, rpc):
             File(path.with_suffix(".html"))
 
     def Active(stop=False):
+        """Read a complete active order list from the selected account."""
+
         method, key, field = ("StopOrdersService/GetStopOrders", "stopOrders", "stopOrderId") if stop else ("OrdersService/GetOrders", "orders", "orderId")
-        return {r[field] for r in rpc(client, method, accountId=account).get(key, [])}
+        response = rpc(client, method, accountId=account)
+        rows = response[key]
+
+        if not isinstance(rows, list) or response.get("hasNext", False) is not False or response.get("nextPageToken", "") != "":
+            raise RuntimeError("Incomplete order list")
+
+        keys = {row[field] for row in rows}
+
+        if len(keys) != len(rows) or any(row.get("accountId", account) != account for row in rows):
+            raise RuntimeError("Unverified order list")
+
+        return keys
 
     def Money(value):
         return Decimal(value["units"]) + Decimal(value.get("nano", 0)) / Decimal(10**9)
@@ -145,8 +214,6 @@ def RunMatrix(client, rpc):
                 holding = holdings[0] if holdings else {}
                 quantity, blocked_lots = holding.get("quantity"), holding.get("blockedLots")
                 balance, blocked = wallet.get("balance"), wallet.get("blocked")
-                raw = (f"{stage} lotSize={lot_size} quantity={quantity!r} balance={balance!r} "
-                       f"blocked={blocked!r} blockedLots={blocked_lots!r}")
                 try:
                     if wallet or total:
                         assert type(balance) is str and type(blocked) is str, "balance/blocked must be INT64 strings"
@@ -158,17 +225,13 @@ def RunMatrix(client, rpc):
                         Money(quantity) if holding else 0, int(balance) if wallet else 0,
                         int(blocked) if wallet else 0, Money(blocked_lots) if holding else 0,
                     )
-                    profile = "reported"
-                    if stage == "partial-close" and observed == (lot_size, lot_size, 0, 0):
-                        # The sandbox can clear both reserve fields while the passive sell remains active.
-                        profile = "active-order-only"
-                    else:
-                        assert observed == expected, f"expected (quantity,balance,blocked,blockedLots)={expected}"
-                    notes.append(f"RESERVATION_CONTRACT {raw} profile={profile}")
+                    # The sandbox can clear both reserve fields while the passive sell remains active.
+                    active_only = stage == "partial-close" and observed == (lot_size, lot_size, 0, 0)
+                    assert active_only or observed == expected, "Unexpected reservation units"
+
                     return
                 except (AssertionError, ValueError) as error:
                     if attempt == 7:
-                        notes.append(f"RESERVATION_CONTRACT mismatch {raw}")
                         raise AssertionError(f"{stage}: {error}") from error
                     time.sleep(.5)
 
@@ -183,7 +246,8 @@ def RunMatrix(client, rpc):
         assert len(orders) == 1, "passive sell was not listed"
         order_id = orders.pop()
         try:
-            order = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id)
+            order = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id,
+                        expected_figi=position_figi, expected_uid=instrument.get("uid"), expected_side="SELL")
             assert order["figi"] == position_figi
             assert order["direction"] == "ORDER_DIRECTION_SELL"
             assert int(order["lotsRequested"]) == 1 and int(order.get("lotsExecuted", 0)) == 0
@@ -191,21 +255,11 @@ def RunMatrix(client, rpc):
             raw = rpc(client, "OperationsService/GetPositions", accountId=account)
             records = [item for item in raw.get("securities", []) if item["figi"] == position_figi]
             assert records, "purchased security absent from GetPositions"
-            blocked = sum(int(item.get("blocked", 0)) for item in records)
-            reported_units = blocked if any("blocked" in item for item in records) else None
+            assert all(int(item.get("blocked", 0)) >= 0 for item in records), "invalid blocked securities"
             portfolio = rpc(client, "OperationsService/GetPortfolio", accountId=account)
             position = next(row for row in portfolio["positions"] if row["figi"] == position_figi)
-            blocked_lots = position.get("blockedLots")
-            balances = [item.get("balance") for item in records]
-            notes.append(
-                f"ticker={instrument['ticker']} lotSize={instrument['lot']} requested={order['lotsRequested']} "
-                f"executed={order.get('lotsExecuted', 0)} "
-                f"GetPortfolio.quantity={Money(position['quantity'])} GetPositions.balance={balances} "
-                f"GetPositions.blocked={reported_units} GetPortfolio.blockedLots={blocked_lots}"
-            )
             assert Money(position["quantity"]) == 2 * instrument["lot"], "incorrect quantity before partial close"
-            notes.append("broker reported reservation" if blocked or (blocked_lots and Money(blocked_lots)) else
-                         "active order seen; broker reported no positive reservation")
+            assert not position.get("blockedLots") or Money(position["blockedLots"]) >= 0, "invalid blocked lots"
 
             if check_contract:
                 Snapshot("reserved", 2, 1)
@@ -214,10 +268,10 @@ def RunMatrix(client, rpc):
             Change(["--close-trade"], -1, instrument)
             submitted = [body for method, _, body in calls[before_close:] if method == "PostOrder"]
             assert len(submitted) == 1 and int(submitted[0]["lotsRequested"]) == 1
-            fill = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=submitted[0]["orderId"])
+            fill = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=submitted[0]["orderId"],
+                       expected_figi=position_figi, expected_uid=instrument.get("uid"), expected_side="SELL")
             assert fill["figi"] == position_figi and int(fill.get("lotsExecuted", 0)) == 1
             assert order_id in Active(), "partial close removed the original passive sell"
-            notes.append(f"partial close filled {fill['lotsExecuted']} lot; {instrument['lot']} securities remain")
             if check_contract:
                 Snapshot("partial-close", 1, 1)
 
@@ -228,7 +282,8 @@ def RunMatrix(client, rpc):
             if check_contract:
                 CLI("--close-order", order_id)
                 for _ in range(8):
-                    cancelled = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id)
+                    cancelled = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order_id,
+                                    expected_figi=position_figi, expected_uid=instrument.get("uid"), expected_side="SELL")
                     if cancelled["executionReportStatus"] == "EXECUTION_REPORT_STATUS_CANCELLED" and order_id not in Active():
                         break
                     time.sleep(.5)
@@ -245,8 +300,6 @@ def RunMatrix(client, rpc):
                 raise AssertionError("cancel-and-close did not flatten the position")
             if check_contract:
                 Snapshot("flat-after", 0, 0)
-                notes.append("RESERVATION_CONTRACT signature=balance:securities,blocked:securities,blockedLots:lots")
-            notes.append("free lot closed; repeated close submitted zero orders; cancel-and-close flattened")
         finally:
             if order_id in Active():
                 CLI("--close-order", order_id)
@@ -341,6 +394,8 @@ def RunMatrix(client, rpc):
                 assert initialized, "no broker client created"
                 return
 
+            import yaml
+
             script = root / name
             config = yaml.safe_load(script.with_name("config.yaml").read_text())
             assert config["sandbox"] is True
@@ -361,7 +416,6 @@ def RunMatrix(client, rpc):
             assert "TinkoffBrokerServer" in initialized and "TradeScenario" in initialized
             outcomes = {"partial", "cancel"} if script.stem == "TKSAVDetector" else {"success"}
             assert len(worker_results) == 1 and worker_results[0]["result"] in outcomes, "unexpected worker result"
-            notes.append(f"manager and worker used sandbox; worker result={worker_results[0]['result']}")
 
     figi = "BBG004730N88"
     with patch.object(requests.Session, "send", Send):
@@ -376,7 +430,13 @@ def RunMatrix(client, rpc):
             ("deals", ["-d", "today", "--no-canceled"], None, True),
             *[(name, ["--" + name], None, False) for name in ("overview", "overview-digest", "overview-positions", "overview-orders", "overview-analytics", "overview-calendar")],
         ]:
-            Check(label, lambda: Report(label, args, marker=marker, html=html))
+            if label == "user-info":
+                user_info = SingleAccount(client, rpc, account)
+
+                if not user_info:
+                    continue
+
+            Check(label, partial(Report, label, args, marker=marker, html=html))
         Check("price", lambda: CLI("-t", "sber", "--depth", "5", "--price"))
         Check("catalog-xlsx", lambda: (CLI("-x"), File("dump.sandbox.xlsx")))
         bond = next(row["figi"] for row in client.iList["Bonds"].values() if row.get("ticker","").startswith("SU") and row.get("apiTradeAvailableFlag"))
@@ -384,7 +444,7 @@ def RunMatrix(client, rpc):
         Check("coupon-calendar", lambda: Report("coupons", ["-c", bond]))
         Check("history+increment", History)
         for mode in ("i", "ni"):
-            Check("chart-" + mode, lambda: Chart(mode))
+            Check("chart-" + mode, partial(Chart, mode))
         Check("updater-one-cycle", Updater)
         Check("bad-price-no-instrument", lambda: CLI("--price", expected=2))
         Check("bad-buy-limit-arity", lambda: CLI("--buy-limit", "1", expected=2))
@@ -397,6 +457,7 @@ def RunMatrix(client, rpc):
         price = Decimal(str(security["currentPrice"]["lastPrice"]))
         tick = Decimal(str(security["step"]))
         low, high = [str((price * k // tick) * tick) for k in (Decimal(".99"), Decimal("1.01"))]
+        writes_allowed = True
         Check("blocked-partial-full-and-release", lambda: ReservedPosition(security, high))
         Check("blocked-multiple-units-per-lot", ReserveMultipleUnitsPerLot)
         for label, args, delta in [
@@ -404,13 +465,14 @@ def RunMatrix(client, rpc):
             ("trade-buy", ["--trade", "Buy", "1"], 1),
             ("buy-limit-cross", ["--buy-limit", "1", high], 1),
         ]:
-            Check(label, lambda: Change(args, delta))
+            Check(label, partial(Change, args, delta))
         def Crossing(direction):
             bound = Decimal(high if direction == "buy" else low)
             CLI("-t", "SBER", "--" + direction + "-limit", "1", str(bound))
             order = next(body for method, _, body in calls if method == "PostOrder")
             for _ in range(12):
-                state = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order["orderId"])
+                state = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order["orderId"],
+                            expected_figi=figi, expected_uid=security.get("uid"), expected_side=direction.upper())
                 if state["executionReportStatus"] == "EXECUTION_REPORT_STATUS_FILL":
                     break
                 time.sleep(0.5)
@@ -418,53 +480,36 @@ def RunMatrix(client, rpc):
             prices = [Money(stage["price"]) for stage in state.get("stages", [])]
             if not prices:
                 prices = [Money(state["executedOrderPrice"])]
-            notes.append(f"lots=1 limit={bound} executions={prices}")
             assert all(0 < price <= bound if direction == "buy" else price >= bound for price in prices), "fill outside limit"
 
         Check("buy-limit-price", lambda: Crossing("buy"))
         Check("sell-limit-price", lambda: Crossing("sell"))
 
-        def RejectInvalidLots():
-            """Reject explicit zero and negative sizes before any sandbox submission."""
-
-            before = Positions()
-
-            with (
-                patch.object(requests.Session, "send", side_effect=AssertionError("unexpected broker request")) as send_mock,
-                patch.object(api.uLogger, "warning") as warn,
-            ):
-                for side in ("--buy", "--sell"):
-                    for size in ("0", "-1"):
-                        warn.reset_mock()
-                        CLI("-t", "SBER", side, size, expected="failure")
-                        send_mock.assert_not_called()
-                        assert any("lots" in str(call.args[0]) for call in warn.call_args_list), "missing lots warning"
-
-            assert Positions() == before, "invalid size changed the position"
-
-        Check("invalid-lots-no-submission", RejectInvalidLots)
+        Check("invalid-lots-no-submission", partial(RejectInvalidLots, CLI, Positions))
         Check("omitted-lots-default-one", lambda: Change(["--buy"], 1))
 
         def Trigger():
+            """Only this one marketable buy stop may return an explicit validation rejection."""
+
             before = Positions()
-            exit_code = CLI("-t", "SBER", "--buy-stop", "1", low, "0", "SL", expected=None)
+
+            with expected_rejection():
+                exit_code = CLI("-t", "SBER", "--buy-stop", "1", low, "0", "SL", expected=None)
+
             status, body = next((status, body) for method, status, body in calls if method == "PostStopOrder")
             if status == 400 and body.get("code") == 3:
                 assert exit_code != 0 and not body.get("stopOrderId") and Positions() == before
-                notes.append("broker rejected the stop; CLI reported failure; position unchanged")
                 return
             assert 200 <= status < 300 and exit_code == 0
             stop = body["stopOrderId"]
             for _ in range(15):
                 if Positions() == before + 1:
                     assert stop not in Active(True)
-                    notes.append("positionDelta=1 and stop left active list")
                     return
                 time.sleep(1)
             if stop in Active(True):
                 CLI("--cancel-order", stop)
                 assert stop not in Active(True)
-                notes.append("accepted; still pending at observation deadline; cancellation verified")
                 return
             raise AssertionError("stop disappeared without confirmed fill")
 
@@ -476,7 +521,7 @@ def RunMatrix(client, rpc):
             ("sell-stop", ["--sell-stop", "1", low, "0", "SL"], True, "--close-orders"),
             ("order-generic", ["--order", "Buy", "Limit", "1", low], False, "--close-order"),
         ]:
-            Check(label, lambda: Pending(args, stop, cancel))
+            Check(label, partial(Pending, args, stop, cancel))
         def Close(args):
             if not Positions():
                 Change(["--buy", "1"], 1)
@@ -486,7 +531,7 @@ def RunMatrix(client, rpc):
                 time.sleep(.5)
             raise AssertionError("position remains")
         for label, args in [("close-trade", ["-f", figi, "--close-trade"]), ("close-trades", ["--close-trades", "SBER"]), ("close-all", ["--close-all", "shares", "orders"])]:
-            Check(label, lambda: Close(args))
+            Check(label, partial(Close, args))
         def GridLive():
             name = "OrdersGridSetter/TKSOrdersGridSetter.py"
             initialize = api.TinkoffBrokerServer.__init__
@@ -510,8 +555,6 @@ def RunMatrix(client, rpc):
 
         Check("grid-2-live-cancel", GridLive)
         for name in ["scenario1.py", "scenario1a.py", "OrdersGridSetter/TKSOrdersGridSetter.py", "AnomalyVolumesDetector/TKSAVDetector.py"]:
-            Check(name, lambda: Example(name))
-    failed = sum(status != "PASS" for _, status in results)
-    print(f"MATRIX cases={len(results)} failed={failed}", flush=True)
-    if failed:
-        raise RuntimeError("Matrix found failing cases")
+            Check(name, partial(Example, name))
+
+    return user_info
