@@ -30,6 +30,7 @@ The [legacy guide inventory](compatibility-policy.md#legacy-guide-inventory) map
 | Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
 | Compatible | Import `TInvest` alongside `TinkoffBrokerServer` and use `ReadPortfolio()` to retrieve a normalized portfolio in one call. |
 | Compatible | Run `tksbrokerapi overview snapshot.json` offline on a [saved overview snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot). The classic `--overview` still requests account data. |
+| Compatible | For close sizing, use `Overview()` position field `availableLots`. It counts whole lots available after active reservations and custody checks. Missing or inconsistent evidence can prevent a close. Refresh the portfolio and reconcile pending orders before retrying. |
 | Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
 
 ### Sandbox credentials
@@ -65,7 +66,7 @@ with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
 
 In 1.6.287, `TinkoffBrokerServer.ParseOrderParameters()` appeared in the generated reference but always returned `None`. The 2.x API omits this stub. Neither version supports `--buy-limit-order-grid` or `--sell-limit-order-grid`. For a single limit order, use `--buy-limit` or `--sell-limit` as in the parser check above.
 
-In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `2` for an invalid expression.
+In the 2.0 preview, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `2` for an invalid expression.
 
 ## Before · Read the 1.6 response
 
