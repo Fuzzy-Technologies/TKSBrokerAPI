@@ -58,7 +58,7 @@ def test_KeywordSearchUsesTheEntirePattern(monkeypatch: pytest.MonkeyPatch, patt
     trader.SearchInstruments.assert_called_once_with(pattern=expected, show=True)
 
 
-def test_InvalidKeywordSearchRetainsLegacyStatus(
+def test_InvalidKeywordSearchReportsUsage(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Return a command failure to Python callers without opening the catalogue."""
@@ -67,7 +67,7 @@ def test_InvalidKeywordSearchRetainsLegacyStatus(
     monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
     pattern = "[fixture-sensitive"
 
-    assert broker.Main(search=pattern) == 255, "An invalid keyword search lost its legacy status"
+    assert broker.Main(search=pattern) == 2, "An invalid keyword search lost its usage status"
     constructor.assert_not_called()
     assert "Invalid instrument search regular expression" in caplog.text, "No actionable search diagnostic was emitted"
     assert pattern not in caplog.text, "The diagnostic exposed the original malformed pattern"
@@ -181,7 +181,7 @@ def test_KeywordSearchRejectsConflictingInputs(monkeypatch: pytest.MonkeyPatch, 
     constructor = Mock()
     monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
 
-    assert broker.Main(search="A.B", search_literal="") == 255, "Python accepted mutually exclusive options"
+    assert broker.Main(search="A.B", search_literal="") == 2, "Python accepted mutually exclusive options"
     assert "Choose either --search or --search-literal" in caplog.text
     constructor.assert_not_called()
 
@@ -193,7 +193,7 @@ def test_KeywordSearchRequiresTextBeforeInitializingClient(monkeypatch: pytest.M
     constructor = Mock()
     monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
 
-    assert broker.Main(**options) == 255, "A non-text search input was accepted"
+    assert broker.Main(**options) == 2, "A non-text search input was accepted"
     constructor.assert_not_called()
 
 
