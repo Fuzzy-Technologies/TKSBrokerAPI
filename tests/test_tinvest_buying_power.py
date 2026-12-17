@@ -8,7 +8,15 @@ from unittest.mock import Mock, call
 import pytest
 
 from tksbrokerapi.buying_power import BuyingPowerGate, OrderFunding, RateLimited
-from tksbrokerapi.execution import ExecutionBatch, FillProtectionPolicy, FillStatus, InstrumentTerms, OrderIntent, ProtectionStatus, Receipt
+from tksbrokerapi.execution import (
+    ExecutionBatch,
+    FillProtectionPolicy,
+    FillStatus,
+    InstrumentTerms,
+    OrderIntent,
+    ProtectionStatus,
+    Receipt,
+)
 from tksbrokerapi.tinvest_buying_power import (
     CashLedger,
     CollateralEvidence,
@@ -16,6 +24,7 @@ from tksbrokerapi.tinvest_buying_power import (
     SettlementEvidence,
     TInvestPositionsReader,
 )
+from tksbrokerapi.transport_errors import ClassifyHTTPError, ParseRateLimitHeaders
 
 _ACCOUNT = "sandbox/account"
 _NOW = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
@@ -37,6 +46,17 @@ _MARGIN = CollateralEvidence(_ACCOUNT, "RUB", 1, 3_000_000_001, _EXPIRY)
 _FUNDING = OrderFunding(_NEXT, _ACCOUNT, 1, "RUB", Decimal("87.999999998"), _EXPIRY)
 
 
+def _SingleAttemptGate(reader, *, require_funding=False, futures=False):
+    """Advance the account interval in virtual time between failed reads and recovery."""
+
+    waits = []
+
+    return BuyingPowerGate(
+        _ACCOUNT, reader, require_funding=require_funding, futures=futures,
+        attempts=1, clock=lambda: sum(waits), wait=waits.append,
+    )
+
+
 @pytest.mark.parametrize("change", [
     {"hasNext": True}, {"nextPageToken": "more"}, {"hasNext": False, "nextCursor": "more"}, {"nextCursor": None},
     {"accountId": "foreign"}, {"limitsLoadingInProgress": True}, {"limitsLoadingInProgress": 0},
@@ -53,7 +73,7 @@ def test_IncompleteOrConflictingPositions(change):
 
     source = Mock(return_value=replace(_OBSERVED, payload=_PAYLOAD | change))
     reader = TInvestPositionsReader(_ACCOUNT, "rub", lambda: _LEDGER, source)
-    gate = BuyingPowerGate(_ACCOUNT, reader, attempts=1)
+    gate = _SingleAttemptGate(reader)
     entry = Receipt("entry", "A", True, "broker", 1, executions=(("fill-A", 1),))
     submit = Mock(side_effect=[entry, Receipt("next", "B", False)])
     batch = ExecutionBatch(submit, lambda: _NOW, gate=gate)
@@ -110,7 +130,7 @@ def test_AcceptedProtectionNeedsFreshReservationEvidence():
     stop = replace(_ORDER, request_id="guard", kind="stop", side="sell", trigger=Decimal(9))
     source = Mock(return_value=_OBSERVED)
     journal = Mock(return_value=_LEDGER)
-    gate = BuyingPowerGate(_ACCOUNT, TInvestPositionsReader(_ACCOUNT, "RUB", journal, source), attempts=1)
+    gate = _SingleAttemptGate(TInvestPositionsReader(_ACCOUNT, "RUB", journal, source))
     submit = Mock(side_effect=[
         Receipt("entry", "A", True, "broker", 1, executions=(("fill-A", 1),)), Receipt("guard", "A", True, "stop"),
         Receipt("next", "B", False),
@@ -159,7 +179,7 @@ def _Session(*, posted=_POSTED, margin=None, observed=_CURRENT, futures=False, n
         _ACCOUNT, "rub", lambda: _LEDGER, read,
         settlement=lambda: posted, collateral=None if margin is None else lambda: margin,
     )
-    gate = BuyingPowerGate(_ACCOUNT, reader, require_funding=True, futures=futures, attempts=1)
+    gate = _SingleAttemptGate(reader, require_funding=True, futures=futures)
     gate.Invalidate(account=_ACCOUNT, executions=(("fill-A", 1),))
     send = Mock(return_value=Receipt("next", "B", False))
 
@@ -221,7 +241,7 @@ def test_OffsettingSettlementErrorsKeepTheAccountPaused():
     ))
     read = Mock(return_value=replace(_CURRENT, revision=2, settled_ids=("fill-A", "fill-B")))
     reader = TInvestPositionsReader(_ACCOUNT, "RUB", lambda: ledger, read, settlement=posted)
-    gate = BuyingPowerGate(_ACCOUNT, reader, require_funding=True, attempts=1)
+    gate = _SingleAttemptGate(reader, require_funding=True)
     gate.Invalidate(account=_ACCOUNT, executions=(("fill-A", 1), ("fill-B", 1)), filled_lots=2)
     send = Mock(return_value=Receipt("next", "B", False))
     batch = ExecutionBatch(send, lambda: _NOW, gate=gate)
@@ -410,7 +430,7 @@ def test_FundingCannotBeSilentlyIgnored():
         with pytest.raises(ValueError, match="strict gate"):
             ExecutionBatch(send, lambda: _NOW, gate=gate).Execute(_NEXT, _NEXT_TERMS, funding=_FUNDING)
 
-    strict = BuyingPowerGate(_ACCOUNT, reader, require_funding=True, attempts=1)
+    strict = _SingleAttemptGate(reader, require_funding=True)
     strict.Invalidate(account=_ACCOUNT, executions=(("fill-A", 1),))
     assert not strict.Refresh(), "A legacy reader bypassed independent settlement checks"
 
@@ -418,6 +438,50 @@ def test_FundingCannotBeSilentlyIgnored():
         ExecutionBatch(send, lambda: _NOW, gate=strict).Execute(_NEXT, _NEXT_TERMS, funding=_FUNDING)
 
     send.assert_not_called()
+
+
+@pytest.mark.parametrize("expires", [False, True])
+def test_StaleReservationsAfterThrottleKeepTheAccountInterval(expires):
+    """Two batches share the polling interval after a 429 and a stale final positions read."""
+
+    waits = []
+    movements = (("a", -6_000_000_000), ("b", -4_000_000_001))
+    fees = (("a", 0), ("b", 1))
+    ledger = replace(_LEDGER, revision=2, movements=movements, fees=fees)
+    posted = replace(_POSTED, revision=2, movements=movements[::-1], fees=fees[::-1])
+    current = replace(_CURRENT, revision=2, settled_ids=("a", "b"))
+    stale = replace(current, payload=dict(_PAYLOAD, blocked=[dict(_BLOCKED, nano=0)]))
+    hints = ParseRateLimitHeaders({"Retry-After": "1"})
+    read = Mock(side_effect=[ClassifyHTTPError(429, rate_limit=hints), stale, current])
+    reader = TInvestPositionsReader(_ACCOUNT, "RUB", lambda: ledger, read, settlement=lambda: posted)
+    gate = BuyingPowerGate(_ACCOUNT, reader, require_funding=True, attempts=2, clock=lambda: sum(waits), wait=waits.append)
+    gate.Invalidate(account=_ACCOUNT, executions=(("a", 1),))
+    gate.Invalidate(account=_ACCOUNT, executions=(("b", 1),))
+    send = Mock(return_value=Receipt("next", "B", False))
+    first = ExecutionBatch(send, lambda: _NOW + timedelta(seconds=sum(waits)), gate=gate)
+    second = ExecutionBatch(send, lambda: _NOW + timedelta(seconds=sum(waits)), gate=gate)
+    expiry = _NOW + timedelta(seconds=1.25) if expires else _EXPIRY
+    funding = replace(_FUNDING, revision=2, valid_until=expiry)
+
+    with pytest.raises(RuntimeError, match="unresolved"):
+        first.Execute(_NEXT, _NEXT_TERMS, funding=funding)
+
+    assert first.Paused and second.Paused and not gate.Current, "One missing blocked nano authorized a buy"
+    assert read.call_count == 2 and waits == [1], "The first batch exceeded its positions budget"
+    send.assert_not_called()
+
+    if expires:
+        with pytest.raises(RuntimeError, match="funding"):
+            second.Execute(_NEXT, _NEXT_TERMS, funding=funding)
+
+        send.assert_not_called()
+
+    else:
+        second.Execute(_NEXT, _NEXT_TERMS, funding=funding)
+        send.assert_called_once_with(_NEXT)
+
+    assert waits == [1, .25], "The second batch queried stale reservations again without waiting"
+    assert read.call_args_list == [call(_ACCOUNT, 3), call(_ACCOUNT, 2), call(_ACCOUNT, 2.75)], "Incorrect read budget"
 
 
 def test_QuoteExpiresDuringSharedRateLimitWait():
@@ -447,7 +511,7 @@ def _OpeningSession(*receipts, **policy):
     journal = Mock(return_value=replace(_LEDGER, revision=0, movements=(), fees=()))
     posted = Mock(return_value=replace(_POSTED, revision=0, movements=(), fees=()))
     reader = TInvestPositionsReader(_ACCOUNT, "RUB", journal, read, settlement=posted)
-    gate = BuyingPowerGate(_ACCOUNT, reader, require_funding=True, attempts=1)
+    gate = _SingleAttemptGate(reader, require_funding=True)
     send = Mock(side_effect=receipts)
     batch = ExecutionBatch(send, lambda: _NOW, gate=gate, **policy)
 
