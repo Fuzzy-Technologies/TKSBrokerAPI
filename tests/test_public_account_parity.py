@@ -114,7 +114,15 @@ def test_OneDirectoryAcrossPublicClients(
 
     if allowed:
         report = Path("check.md").read_text(encoding="utf-8")
-        assert _SELECTED in report and _OTHER not in report and f"{available[0].amount:.2f}" in report, "Wrong limits export"
+        assert f"* **Account ID:** [{_SELECTED}]" in report.splitlines() and _OTHER not in report, "Wrong report account"
+        heading, *rows = [
+            tuple(cell.strip() for cell in line.strip("|").split("|"))
+            for line in report.splitlines() if line.startswith("|")
+        ]
+        currency = f"[{available[0].currency.lower()}]"
+        row, = [line for line in rows if line[0] == currency]
+        column = heading.index("Available for withdrawal")
+        assert row[column] == f"{available[0].amount:.2f}", "Wrong available withdrawal amount"
 
     stdin.read.assert_not_called()
     stdin.readline.assert_not_called()

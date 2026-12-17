@@ -95,6 +95,11 @@ of two increasing timezone-aware datetimes requests a coupon schedule for
 each held bond. Coupon amounts are per bond. The adapter leaves unrequested
 blocks null and does not request stop orders.
 
+Set `include_exit_holdings=True` to keep native aliases and reported lots for
+[an optional exit estimate](portfolio-exits.md#use-the-same-observation-for-overview-and-exit-estimates)
+([пример на русском](portfolio-exits.md#тот-же-снимок-для-обзора-и-оценки-продажи)).
+The flag adds no reads. Pass the same flag when replaying an opt-in snapshot.
+
 Replay a previously collected immutable snapshot by passing it back through
 `snapshot`. The account, environment, order switch and normalized coupon
 window must match exactly. Replay performs no connector call and returns the
@@ -103,10 +108,11 @@ to the original observation.
 
 Both replay and saved-file projection validate recorded optional blocks.
 Active orders must have distinct IDs and valid lot counts when supplied.
-Coupons must be nonnegative and unique per held bond and coupon number,
-with a payment date in the requested period. A UID learned only from
-custody can identify a calendar request. The saved payment retains the
-portfolio listing ID so the join is reproducible offline.
+Coupons must be nonnegative and unique per held bond and coupon number.
+Payment dates must fall in the requested period and be exactly representable
+at microsecond precision. A UID learned only from custody can identify a
+calendar request. The saved payment retains the portfolio listing ID so the
+join is reproducible offline.
 
 ```python
 def NoTransport(_config):

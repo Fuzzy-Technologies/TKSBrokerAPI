@@ -5,16 +5,27 @@ reservations. Sequential REST responses carry no common settlement revision,
 so these observations can never establish an executable balance.
 """
 
+import json
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow, localcontext
+from hashlib import sha256
 from typing import Any
 
 from tksbrokerapi._portfolio import _CASH_FIGI_CODES, _CASH_TICKER_CODES
-from tksbrokerapi.connectors.contract import SessionConfig
-from tksbrokerapi.connectors.tinvest.mapping import BindTInvest, _Count, _Text, _Uid
+from tksbrokerapi.connectors.contract import (
+    AccountRef,
+    Environment,
+    InstrumentKind,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
+    PortfolioSnapshot,
+    SessionConfig,
+)
+from tksbrokerapi.connectors.tinvest.mapping import BindTInvest, _Count, _ExactTimestamp, _Text, _Uid
 from tksbrokerapi.connectors.tinvest.portfolio import (
     _INSTRUMENT_KINDS,
     _PORTFOLIO_ROUTES,
@@ -27,7 +38,7 @@ from tksbrokerapi.connectors.tinvest.portfolio import (
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
 from tksbrokerapi.domain.market import Conflict
 from tksbrokerapi.domain.money import Money
-from tksbrokerapi.overview import QueryOverview, ValuedHolding, _Identity
+from tksbrokerapi.overview import Positions, QueryOverview, ValuedHolding, _Identity, _SnapshotTime
 from tksbrokerapi.projections import Projection
 
 type _Row = Mapping[str, Any]
@@ -133,7 +144,11 @@ def _HoldingIdentity(row: _Row) -> tuple[str, str]:
     """Validate all aliases before selecting the custody source and listing identifiers."""
 
     uid, figi, source = _Uid(row), _Text(row, "figi"), _Text(row, "positionUid")
-    instrument = _Identity(uid or figi or source)
+
+    if uid is None and figi is None:
+        raise ValueError("T-Invest holding requires an instrument UID or FIGI")
+
+    instrument = _Identity(uid or figi)
 
     return _Identity(source or instrument), instrument
 
@@ -355,13 +370,15 @@ def _Orders(payload: _Row) -> tuple[_Row, ...]:
     for row in _Rows(payload, "orders"):
         order = mapper.Order(row)
         mapper.OpenOrder(order)
+        order_id = _Identity(order.order_id)
+        instrument_id = _Identity(order.instrument.primary.value)
 
-        if order.order_id in seen:
+        if order_id in seen:
             raise ValueError("duplicate active order identity")
 
-        seen.add(order.order_id)
+        seen.add(order_id)
         result.append({
-            "order_id": order.order_id, "instrument_id": order.instrument.primary.value,
+            "order_id": order_id, "instrument_id": instrument_id,
             "side": order.side, "status": order.status,
             "requested_lots": order.requested_lots, "filled_lots": order.filled_lots,
         })
@@ -422,9 +439,9 @@ def _Calendar(read: _Read, listings: Mapping[str, _Row], start: datetime, end: d
 
         for event in _Rows(payload, "events"):
             number = _Count(event, "couponNumber", positive=True)
-            stamp = datetime.fromisoformat(_Text(event, "couponDate") or "")
+            stamp = _ExactTimestamp(event, "couponDate")
 
-            if number is None or stamp.utcoffset() is None or not start <= stamp <= end:
+            if number is None or stamp is None or not start <= stamp <= end:
                 raise ValueError("missing or out-of-period coupon")
 
             if (instrument, number) in seen or not _Matches(aliases, event, match_position=False):
@@ -438,7 +455,7 @@ def _Calendar(read: _Read, listings: Mapping[str, _Row], start: datetime, end: d
 
             result.append({
                 "instrument_id": aliases.get("held_id", instrument), "coupon_number": number,
-                "coupon_date": stamp.astimezone(UTC),
+                "coupon_date": stamp,
                 "amount_per_bond": value.amount, "currency": value.currency,
             })
 
@@ -464,12 +481,120 @@ def _CouponPeriod(value: tuple[datetime, datetime] | None) -> tuple[datetime, da
     return period
 
 
+def _ExitHoldings(rows: list[_Row], holdings: tuple[ValuedHolding, ...]) -> tuple[_Row, ...]:
+    """Retain the lot and listing evidence omitted from the default valued holdings."""
+
+    result = []
+
+    for row, holding in zip(rows, holdings[:len(rows)], strict=True):
+        uid, figi = _Uid(row), _Text(row, "figi")
+        if uid is None and figi is None:
+            raise ValueError("T-Invest exit holding requires an instrument UID or FIGI")
+
+        lots = row.get("quantityLots")
+        result.append({
+            "source_id": holding.source_id,
+            "namespace": "instrument_uid" if uid else "figi",
+            "figi_alias": figi if uid else None,
+            "lots": None if lots is None else _DecodeQuantity(lots),
+        })
+
+    # Custody can contribute a cash row with no broker listing or observed lot count.
+    result.extend({
+        "source_id": holding.source_id, "namespace": "custody_currency", "figi_alias": None, "lots": None,
+    } for holding in holdings[len(rows):])
+
+    return tuple(result)
+
+
+def _ExitHoldingsChecksum(
+    account: AccountRef, observed_at: datetime, holdings: tuple[ValuedHolding, ...], evidence: tuple[_Row, ...],
+) -> str:
+    """Record consistency of the observed scope, holdings and exit fields in one checksum."""
+
+    values = (
+        account.provider, account.environment.value, account.account_id, observed_at.isoformat(),
+        tuple(
+            (
+                holding.source_id, holding.instrument_id, holding.asset, str(holding.quantity),
+                row["namespace"], row["figi_alias"], None if row["lots"] is None else str(row["lots"]),
+            ) for holding, row in zip(holdings, evidence, strict=True)
+        ),
+    )
+    return sha256(json.dumps(values, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def PortfolioFromTInvestOverview(snapshot: Projection) -> PortfolioSnapshot:
+    """Recover normalized holdings from an opt-in Overview observation without I/O.
+
+    Accept the original snapshot or its versioned JSON round trip. Missing
+    reported lots stay unknown. Custody-only cash has no listing or lot count.
+    The saved checksum checks consistency between blocks. Trust in the saved
+    file's origin is established separately.
+    """
+
+    if type(snapshot) is not Projection or snapshot.name != "overview_snapshot":
+        raise TypeError("expected a T-Invest Overview snapshot")
+
+    data = snapshot.data
+    environment, account_id = data.get("environment"), data.get("account_id")
+    if (
+        type(data.get("provider")) is not str or data["provider"] != _PROVIDER
+        or type(environment) is not str or type(account_id) is not str
+    ):
+        raise ValueError("expected a T-Invest Overview account scope")
+
+    account = AccountRef(_PROVIDER, Environment(environment), _Identity(account_id))
+    observed_at = _SnapshotTime(data.get("observed_at")).astimezone(UTC)
+    evidence = data.get("exit_holdings")
+
+    if type(evidence) is not tuple:
+        raise ValueError("the Overview snapshot requires opt-in exit holdings")
+
+    holdings = Positions(data)
+    if len(holdings) != len(evidence):
+        raise ValueError("exit holdings do not cover the Overview positions")
+
+    positions = []
+    for holding, row in zip(holdings, evidence, strict=True):
+        if not isinstance(row, Mapping) or row.keys() != {"source_id", "namespace", "figi_alias", "lots"}:
+            raise ValueError("invalid Overview exit holding fields")
+
+        source_id, namespace, alias, lots = (row[key] for key in ("source_id", "namespace", "figi_alias", "lots"))
+        if (
+            type(source_id) is not str or type(holding.source_id) is not str or source_id != holding.source_id
+            or type(holding.instrument_id) is not str or type(holding.asset) is not str
+            or type(holding.quantity) is not Decimal
+            or type(namespace) is not str or namespace not in ("instrument_uid", "figi", "custody_currency")
+            or (alias is not None and (type(alias) is not str or namespace != "instrument_uid"))
+            or (lots is not None and (type(lots) is not Decimal or not lots.is_finite()))
+            or (namespace == "custody_currency" and (
+                holding.asset != "cash" or source_id != holding.instrument_id or lots is not None
+            ))
+        ):
+            raise ValueError("exit holding does not match the Overview position")
+
+        kind = InstrumentKind.CURRENCY if holding.asset == "cash" else InstrumentKind(holding.asset)
+        instrument = InstrumentRef(
+            _PROVIDER, NativeIdentifier(namespace, holding.instrument_id),
+            () if alias is None else (NativeIdentifier("figi", _Identity(alias)),),
+        )
+        positions.append(PortfolioPosition(instrument, kind, holding.quantity, lots, source_id=source_id))
+
+    checksum = data.get("exit_holdings_checksum")
+    if type(checksum) is not str or checksum != _ExitHoldingsChecksum(account, observed_at, holdings, evidence):
+        raise ValueError("exit holdings do not match the recorded observation")
+
+    return PortfolioSnapshot(account, observed_at, tuple(positions))
+
+
 def _ReplayOverview(
     config: SessionConfig,
     snapshot: Projection,
     *,
     include_orders: bool,
     coupon_period: tuple[datetime, datetime] | None,
+    include_exit_holdings: bool,
 ) -> Projection:
     """Validate immutable supplied evidence under the same scope and selection with zero reads."""
 
@@ -490,6 +615,8 @@ def _ReplayOverview(
         or data.get("coupon_period") != coupon_period
         or (data.get("orders") is not None) != include_orders
         or (data.get("calendar") is not None) != (coupon_period is not None)
+        or ("exit_holdings" in data) != include_exit_holdings
+        or ("exit_holdings_checksum" in data) != include_exit_holdings
     ):
         raise ValueError("overview evidence does not match the session and selection")
 
@@ -499,6 +626,9 @@ def _ReplayOverview(
     # Re-run the provider-neutral invariants. The result is deliberately
     # discarded so replay returns the original immutable evidence object.
     QueryOverview(data, lambda _name, fields: fields)
+
+    if include_exit_holdings:
+        PortfolioFromTInvestOverview(snapshot)
 
     return snapshot
 
@@ -511,6 +641,7 @@ def ReadTInvestOverviewSnapshot(
     include_orders: bool = False,
     coupon_period: tuple[datetime, datetime] | None = None,
     snapshot: Projection | None = None,
+    include_exit_holdings: bool = False,
 ) -> Projection:
     """Read portfolio and custody once under a fixed endpoint and close the owned transport.
 
@@ -525,12 +656,18 @@ def ReadTInvestOverviewSnapshot(
     transport calls. Unrequested blocks remain null. Account errors, malformed replies and conflicting
     balances fail the read without a retry or a change of environment.
 
+    Set include_exit_holdings to retain observed lots and native aliases for
+    offline exit estimates on the same observation. This makes no extra requests.
+
     Pass the result's data to QueryOverview with Projection or serialize its
     name and data with SerializeProjection for the offline overview command.
     """
 
     if config.account.provider != _PROVIDER or type(include_orders) is not bool:
         raise ValueError("expected a T-Invest account and explicit boolean order selection")
+
+    if type(include_exit_holdings) is not bool:
+        raise ValueError("include_exit_holdings must be a boolean")
 
     _ValidateEndpoint(config)
     _Identity(config.account.account_id)
@@ -547,6 +684,7 @@ def ReadTInvestOverviewSnapshot(
 
         return _ReplayOverview(
             config, snapshot, include_orders=include_orders, coupon_period=coupon_period,
+            include_exit_holdings=include_exit_holdings,
         )
 
     account = config.account
@@ -599,6 +737,14 @@ def ReadTInvestOverviewSnapshot(
         if sources != tuple(item.source_id for item in holdings[:len(rows)]):
             raise ValueError("the original holdings changed during enrichment")
 
+        exit_evidence = {}
+        if include_exit_holdings:
+            exit_holdings = _ExitHoldings(rows, holdings)
+            exit_evidence = {
+                "exit_holdings": exit_holdings,
+                "exit_holdings_checksum": _ExitHoldingsChecksum(account, observed_at, holdings, exit_holdings),
+            }
+
         listings = _BondListings(rows, limits) if coupon_period is not None else {}
         orders = _Orders(Read("OrdersService/GetOrders", {"accountId": account.account_id})) if include_orders else None
         calendar = _Calendar(Read, listings, *coupon_period) if coupon_period is not None else None
@@ -609,7 +755,7 @@ def ReadTInvestOverviewSnapshot(
             "include_orders": include_orders, "coupon_period": coupon_period,
             "source_ids": sources + tuple(item.source_id for item in holdings[len(rows):]),
             "positions": tuple(asdict(item) for item in holdings),
-            "orders": orders, "calendar": calendar, **evidence,
+            "orders": orders, "calendar": calendar, **evidence, **exit_evidence,
         })
 
     finally:

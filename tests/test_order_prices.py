@@ -356,9 +356,33 @@ def test_FuturesLimitAndStopUseExplicitPoints(recorded_orders, metadata: dict) -
 
 
 @pytest.mark.parametrize("metadata", [
+    {},
+    {"type": "Currencies", "instrumentType": "currency", "instrumentKind": "INSTRUMENT_TYPE_CURRENCY"},
+    {"type": "Shares", "instrumentType": "share", "instrumentKind": "INSTRUMENT_TYPE_SHARE"},
+    {"type": "Etfs", "instrumentType": "etf", "instrumentKind": "INSTRUMENT_TYPE_ETF"},
+])
+def test_CashPriceKeepsTheLegacyWireContract(recorded_orders, metadata: dict) -> None:
+    """Retain cash pricing for supported non-point assets and old rows without type fields."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument.update(metadata)
+    client.SellLimit(1, "100.25")
+    client.BuyStop(1, "101.25", "101.5", stopType="Limit")
+    limit, stop = (body for _, body in submitted)
+    assert "priceType" not in limit and "priceType" not in stop
+    assert limit["price"] == {"units": "100", "nano": 250_000_000}
+    assert stop["stopPrice"] == {"units": "101", "nano": 250_000_000}
+    assert stop["price"] == {"units": "101", "nano": 500_000_000}
+
+
+@pytest.mark.parametrize("metadata", [
     {"type": "Bonds", "instrumentType": "future"},
     {"type": "Shares", "instrumentKind": "INSTRUMENT_TYPE_FUTURES"},
     {"instrumentType": "bond", "instrumentKind": "INSTRUMENT_TYPE_SHARE"},
+    {"instrumentType": "bond "},
+    {"instrumentKind": "INSTRUMENT_TYPE_UNSPECIFIED"},
+    {"type": ["Futures"]},
+    {"type": "Currencies", "instrumentType": "share"},
 ])
 def test_ContradictoryOrderUnitsPreventEntry(recorded_orders, metadata: dict) -> None:
     """Reject disputed price units before the parent or either priced order can be sent."""
@@ -371,6 +395,11 @@ def test_ContradictoryOrderUnitsPreventEntry(recorded_orders, metadata: dict) ->
             submit(1, 100)
 
         assert not submitted, "An ambiguous quote reached the broker"
+
+    with pytest.raises(ValueError, match="price units"):
+        client.Sell(1)
+
+    assert not submitted, "A disputed instrument class reached an unpriced order"
 
 
 def test_FuturesProtectionRequiresPointTick(recorded_orders) -> None:

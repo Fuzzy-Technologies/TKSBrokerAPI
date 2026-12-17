@@ -217,14 +217,19 @@ def test_PinStandaloneIdentity(trader, monkeypatch, kind, field, changed):
 
 
 @pytest.mark.parametrize("origin", ["receipt", "first_stage"])
-def test_BoardConflictAcrossExecutionEvidence(trader, monkeypatch, origin):
+@pytest.mark.parametrize("board", ["TQBR", None, " SPBFUT", "TQ\x00BR", 1])
+def test_BoardConflictAcrossExecutionEvidence(trader, monkeypatch, origin, board):
     """Enforce a single board even if the local catalogue omits it."""
 
     entry = dict(_FILL, lotsExecuted="2", stages=[
         {"tradeId": "a", "quantity": "1"}, {"tradeId": "b", "quantity": "1", "classCode": "SPBFUT"},
     ])
     source = entry if origin == "receipt" else entry["stages"][0]
-    source["classCode"] = "TQBR"
+    source["classCode"] = board
+
+    if board != "TQBR":
+        del entry["stages"][1]["classCode"]
+
     sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "unexpected"}))
     assert trader.Buy(2, tp=1) == entry and trader.Paused, "A board conflict lost its fill or allowed a retry"
     assert [route for route, _ in sent] == ["PostOrder"], "Mixed boards authorized protection"
@@ -390,18 +395,30 @@ def test_ClassicFillProtectionPolicySupportsSignatureInspection():
     assert option.default is FillProtectionPolicy.PROTECT_THEN_PAUSE
 
 
-def test_StaleExchangeAcknowledgementCannotAuthorizeProtection(trader, monkeypatch):
-    """A reused exchange ID cannot prove a fill for a second instrument on this client."""
+@pytest.mark.parametrize(("initial_rejected", "stale_rejected"), [(False, False), (False, True), (True, False), (True, True)])
+def test_StaleExchangeAcknowledgementCannotAuthorizeProtection(trader, monkeypatch, initial_rejected, stale_rejected):
+    """A reused exchange ID cannot identify a second submission, even on a refusal."""
 
-    sent = Record(monkeypatch, (200, _DETAILED_FILL), (200, _FILL), (200, _DETAILED_FILL))
-    assert trader.Buy() == _DETAILED_FILL and not trader.Paused
+    refusal = {**_FILL, "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": "0"}
+    first = refusal if initial_rejected else _DETAILED_FILL
+    reply = {**(refusal if stale_rejected else _FILL), "orderRequestId": _KEY}
+
+    sent = Record(monkeypatch, (200, first), (200, reply), (200, _DETAILED_FILL))
+    trader._cli_writes = broker._cli_status.WriteEvidence()
+    assert trader.Buy() == first and not trader.Paused
+    assert trader._cli_writes.Result() == (broker._ExitCode.BROKER_REJECTED if initial_rejected else broker._ExitCode.OK)
     trader.figi = ""
     trader.ticker = "NEXT"
 
     with pytest.raises(broker.UnresolvedOrder, match="earlier broker identifier"):
-        trader.Buy(tp=1, sl=.5)
+        trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY)
 
     assert trader.Paused, "A stale exchange ID failed to pause the client"
+    assert trader._cli_writes.Result() == broker._ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        trader.Trade("Buy", request_id=_KEY)
+
     assert [body["instrumentId"] for _, body in sent] == ["SYNTHETIC", "SYNTHETIC-NEXT"]
     fresh = broker.TinkoffBrokerServer(
         token="synthetic", accountId="fixture", defaultCache=trader.iListDumpFile, sandbox=True,

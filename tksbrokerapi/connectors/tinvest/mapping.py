@@ -184,18 +184,18 @@ _PHASES = (
     (SessionKind.EVENING_OPENING_AUCTION, "eveningOpeningAuctionStartTime", None),
     (SessionKind.EVENING, "eveningStartTime", "eveningEndTime"),
 )
-_SCHEDULE_TIME = re.compile(
+_EXACT_TIME = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6}0{0,3})?(?:Z|[+-][0-9]{2}:[0-5][0-9])"
 )
 
 
-def _SessionTime(row: Row, field: str) -> datetime | None:
+def _ExactTimestamp(row: Row, field: str) -> datetime | None:
     """Reject zone-free stamps and sub-microsecond precision that datetime would truncate."""
 
     value = _Text(row, field)
 
-    if value is not None and not _SCHEDULE_TIME.fullmatch(value):
+    if value is not None and not _EXACT_TIME.fullmatch(value):
         raise ValueError(f"{field} requires an explicit timezone and microsecond precision or coarser")
 
     return _Timestamp(value)
@@ -207,8 +207,8 @@ def _Phases(row: Row, trading: bool) -> tuple[TradingSession, ...]:
     phases = []
 
     for kind, first, last in _PHASES if trading else ():
-        start = _SessionTime(row, first)
-        end = _SessionTime(row, last) if last else None
+        start = _ExactTimestamp(row, first)
+        end = _ExactTimestamp(row, last) if last else None
 
         if start is not None or end is not None:
             phases.append(TradingSession(kind, start, end))
@@ -224,7 +224,7 @@ def _Phases(row: Row, trading: bool) -> tuple[TradingSession, ...]:
 
         name = _Required(item, "type")
         kind = SessionKind.DEALER if name == "dealer_regular_trading_session" else SessionKind.EXTENSION
-        phases.append(TradingSession(kind, _SessionTime(interval, "startTs"), _SessionTime(interval, "endTs"), name))
+        phases.append(TradingSession(kind, _ExactTimestamp(interval, "startTs"), _ExactTimestamp(interval, "endTs"), name))
 
     return tuple(phases)
 
@@ -250,15 +250,15 @@ def Schedule(exchange: Row, *, zone: tzinfo = UTC) -> tuple[TradingDay, ...]:
         if not isinstance(row, Mapping):
             raise TypeError("T-Invest trading day must be an object")
 
-        stamp = _SessionTime(row, "date")
+        stamp = _ExactTimestamp(row, "date")
         trading = row.get("isTradingDay")
 
         if stamp is None or type(trading) is not bool:
             raise ValueError("missing or invalid date or isTradingDay")
 
         day = stamp.astimezone(zone).date()
-        start = _SessionTime(row, "startTime") if trading else None
-        end = _SessionTime(row, "endTime") if trading else None
+        start = _ExactTimestamp(row, "startTime") if trading else None
+        end = _ExactTimestamp(row, "endTime") if trading else None
         result.append(TradingDay(venue, day, trading, start, end, _Phases(row, trading)))
 
     return tuple(result)

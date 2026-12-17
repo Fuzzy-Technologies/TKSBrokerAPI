@@ -10,8 +10,13 @@ rounded to zero by an explicit adapter policy is rejected.
 
 ## Bond prices
 
-With the default [T-Invest field units](https://developer.tbank.ru/invest/intro/developer/table_order_currency),
-the caller supplies the value per bond in the unit of the selected method.
+Supply a price per bond in the unit of the selected method. The client sends
+`PRICE_TYPE_CURRENCY` for a bond limit and `PRICE_TYPE_POINT` for a bond stop.
+For futures, both limits and stops use `PRICE_TYPE_POINT`. The provider
+[field table](https://developer.tbank.ru/invest/intro/developer/table_order_currency)
+and [conversion guide](https://developer.tbank.ru/invest/intro/useful-info/points)
+disagree on stop defaults. The [request](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order)
+sets the unit explicitly. Broker confirmation of both stop fields is still pending.
 
 | Call | Caller input | Validation step |
 | --- | --- | --- |
@@ -36,6 +41,11 @@ A read can use different units. Bond `GetStopOrders` prices return in cash
 while `GetOrderState.stages[].price` is in points. Compare only after conversion
 to a common unit. The order builder leaves read-side interpretation to the caller.
 
+A supplied `type`, `instrumentType` or `instrumentKind` must identify the
+same supported class as the other fields. This also applies before a market
+entry. Older hand-built cash catalogues without any of these fields retain
+their legacy behavior. Always supply the class for bonds and futures.
+
 ## Check both protective orders
 
 When the fill breakdown reconciles, `Trade`, `Buy` and `Sell` submit take profit
@@ -56,6 +66,11 @@ the breakdown reconciles.
 | --- | --- |
 | `protect_then_pause` (default) | Allows one already validated, requested protective order sized to the confirmed filled lots, then pauses. If both stops were requested, the client chooses take profit. |
 | `strict_halt` | Pauses before sending any protective order. |
+
+In the classic client both policies require an explicit `lotsExecuted` before any
+protection. Neither the requested quantity nor the sum of individual executions
+can replace it. A repeated broker order ID, including on a refusal, requires
+reconciliation. See the [CLI outcomes](exit-codes.md).
 
 Both policies pause before protection when any supplied breakdown is invalid or
 contradictory. An empty breakdown accompanying a positive fill counts as

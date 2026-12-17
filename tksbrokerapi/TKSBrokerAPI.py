@@ -129,7 +129,9 @@ if packageDir not in sys.path:
     sys.path.insert(0, packageDir)
 
 # Local application imports:
-from tksbrokerapi.connectors.tinvest.bond_enrichment import BondTradingFlags, CheckBondSource, DecodeBondMoney, EnrichBond
+from tksbrokerapi.connectors.tinvest.bond_enrichment import (
+    BondTradingFlags, CheckBondSource, DecodeBondMaturity, DecodeBondMoney, EnrichBond,
+)
 from tksbrokerapi import _cli_status, _sandbox_cli
 from tksbrokerapi._cli_status import ExitCode as _ExitCode
 from tksbrokerapi.instrument_cache import InstrumentCache
@@ -277,25 +279,41 @@ def _IsBond(instrument: dict) -> bool:
     return instrument.get("type") == "Bonds" or instrument.get("instrumentType") == "bond"
 
 
-_ORDER_PRICE_CLASSES = {
-    "type": {"Bonds": "bond", "Futures": "future"},
-    "instrumentType": {"bond": "bond", "future": "future", "futures": "future"},
-    "instrumentKind": {"INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future"},
+_ORDER_KINDS = {
+    "type": {"Bonds": "bond", "Futures": "future", "Shares": "share", "Etfs": "etf", "Currencies": "currency"},
+    "instrumentType": {
+        "bond": "bond", "future": "future", "futures": "future", "share": "share", "etf": "etf", "currency": "currency",
+    },
+    "instrumentKind": {
+        "INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future", "INSTRUMENT_TYPE_SHARE": "share",
+        "INSTRUMENT_TYPE_ETF": "etf", "INSTRUMENT_TYPE_CURRENCY": "currency",
+    },
 }
 
 
+def _OrderKinds(instrument: dict) -> set[str | None]:
+    """Normalize each supplied instrument discriminator and keep unknown values explicit."""
+
+    kinds = set()
+
+    for field, aliases in _ORDER_KINDS.items():
+        if field in instrument:
+            value = instrument[field]
+            kinds.add(aliases.get(value) if type(value) is str else None)
+
+    return kinds
+
+
 def _OrderPriceClass(instrument: dict) -> str:
-    """Require catalogue and provider fields to agree on the price convention."""
+    """Reject disputed price units while retaining old catalogues with no discriminators."""
 
-    classes = {
-        aliases.get(instrument[field], "other")
-        for field, aliases in _ORDER_PRICE_CLASSES.items() if field in instrument
-    }
+    kinds = _OrderKinds(instrument)
+    kind = next(iter(kinds), "other")
 
-    if len(classes) > 1:
-        raise ValueError("Conflicting instrument metadata for order price units")
+    if kind is None or len(kinds) > 1:
+        raise ValueError("Unknown or conflicting instrument metadata for order price units")
 
-    return next(iter(classes), "other")
+    return kind
 
 
 def _StopType(value: object) -> str:
@@ -424,30 +442,13 @@ def _InitialOrderPrice(order: dict) -> tuple[float | None, str | None]:
     return float(money.amount), price["currency"]
 
 
-_ACTIVE_ORDER_KINDS = {
-    "type": {"Bonds": "bond", "Futures": "future", "Shares": "share", "Etfs": "etf", "Currencies": "currency"},
-    "instrumentType": {
-        "bond": "bond", "future": "future", "futures": "future", "share": "share", "etf": "etf", "currency": "currency",
-    },
-    "instrumentKind": {
-        "INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future", "INSTRUMENT_TYPE_SHARE": "share",
-        "INSTRUMENT_TYPE_ETF": "etf", "INSTRUMENT_TYPE_CURRENCY": "currency",
-    },
-}
-
-
 def _ActiveOrderUnits(instrument: dict, initial_currency: str | None) -> tuple[str | None, str | None]:
     """Keep MarketData and OrderState units separate, even when both carry the same currency.
 
     See https://developer.tbank.ru/invest/intro/developer/table_order_currency
     """
 
-    kinds = set()
-
-    for field, aliases in _ACTIVE_ORDER_KINDS.items():
-        if field in instrument:
-            value = instrument[field]
-            kinds.add(aliases.get(value) if type(value) is str else None)
+    kinds = _OrderKinds(instrument)
 
     if len(kinds) != 1:
         return None, None
@@ -632,10 +633,19 @@ def _OrderRecordMatches(receipt: object, account_id: str) -> bool:
     )
 
 
+def _ValidFillBoard(row: dict) -> bool:
+    """Distinguish an omitted trading board from an explicit malformed one."""
+
+    board = row.get("classCode")
+    return "classCode" not in row or (
+        type(board) is str and bool(board) and board.isprintable() and board.strip() == board
+    )
+
+
 def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: dict) -> _FillBreakdown:
     """Validate supplied OrderStage identities and lot quantities against the aggregate fill."""
 
-    if any(field in receipt for field in ("executions", "trades", "orderTrades")):
+    if not _ValidFillBoard(receipt) or any(field in receipt for field in ("executions", "trades", "orderTrades")):
         return _FillBreakdown.INVALID
 
     currency = instrument.get("currency")
@@ -679,7 +689,7 @@ def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: d
 
         # Legacy catalogues may omit the board. The receipt and all stages must still agree.
         if "classCode" in stage:
-            if board is not None and stage["classCode"] != board:
+            if not _ValidFillBoard(stage) or (board is not None and stage["classCode"] != board):
                 return _FillBreakdown.INVALID
 
             board = stage["classCode"]
@@ -1225,7 +1235,7 @@ class TinkoffBrokerServer:
         self.calendarFile = "calendar.md"
         """Filename where bonds payment calendar will be saved. Default: `calendar.md`.
         
-        Pandas dataframe with only bonds payment calendar also will be stored to default file `calendar.xlsx`.
+        Pass `xlsx=True` to `CreateBondsCalendar()` to export a nonempty calendar to Excel (`calendar.xlsx` by default).
 
         See also: `CreateBondsCalendar()`, `ShowBondsCalendar()`, `ShowInstrumentInfo()`, `RequestBondCoupons()` and `ExtendBondsData()`.
         """
@@ -1517,9 +1527,11 @@ class TinkoffBrokerServer:
         :param _internalBody: DO NOT use this variable in your scripts! This is debug variable for internal used only.
         :param strict: require a 2xx JSON object and raise TransportError on failure. Reservation and order
                        state reads always apply this contract. Other legacy calls preserve their original
-                       failure payloads unless strict is set. Successful order submissions require a
-                       complete JSON object. Strict account and order RPCs and successful submissions
-                       require a complete HTTP 200 reply. Redirects always raise TransportError.
+                       failure payloads unless strict is set. Strict account, order and bond market RPCs
+                       and successful submissions require a complete HTTP 200 reply. Legacy incomplete
+                       books and trading statuses supply no data. Legacy coupon rows from an incomplete
+                       HTTP reply carry a partial marker.
+                       Redirects always raise TransportError.
         :return: response JSON (dictionary) from broker.
         """
 
@@ -1602,15 +1614,18 @@ class TinkoffBrokerServer:
             uLogger.debug("Broker response: HTTP %s", status)
 
         order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
+        incomplete = status != 200 or "Content-Range" in response.headers
+        partial_coupons = rpc_method == "GetBondCoupons" and 200 <= status < 300 and incomplete
 
         if 200 <= status < 300:
-            # Partial JSON can resemble an empty inventory or a confirmed write.
-            account_reply = strict_transport and rpc_method in (
+            # Partial JSON can resemble a complete observation or a confirmed write.
+            strict_complete_reply = strict_transport and rpc_method in (
                 *mandatory, "GetAccounts", "GetOperations", "GetWithdrawLimits",
                 "OpenSandboxAccount", "SandboxPayIn", "CloseSandboxAccount", "CancelOrder", "CancelStopOrder",
+                "GetOrderBook", "GetTradingStatus", "GetBondCoupons",
             )
 
-            if (order_reply or account_reply) and (status != 200 or "Content-Range" in response.headers):
+            if (order_reply or strict_complete_reply) and incomplete:
                 raise TransportError(
                     TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
                 )
@@ -1626,6 +1641,9 @@ class TinkoffBrokerServer:
             if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= MAX_RETRY_DELAY:
                 self.rateLimiter.HandleServerRateLimit(throttle_method, rate_limit.reset_after)
 
+            if incomplete and rpc_method in ("GetOrderBook", "GetTradingStatus"):
+                return {}
+
         # A disabled margin account is a documented empty answer for --user-info.
         if self._cli_writes is not None and rpc_method == "GetMarginAttributes" and status == 400 and not interrupted:
             margin = self._ParseJSON(response.text)
@@ -1633,14 +1651,19 @@ class TinkoffBrokerServer:
             if isinstance(margin, dict) and margin.get("code") == 3 and str(margin.get("description")) == "30051":
                 return margin
 
-        if strict_transport or order_reply or 300 <= status < 400:
+        if strict_transport or order_reply or partial_coupons or 300 <= status < 400:
             # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
             payload = response.content if 200 <= status < 300 else b""
 
             try:
-                return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+                data = ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+                # Validated rows from a partial response are calendar observations only.
+                return data | {"partial": True} if partial_coupons else data
 
             except TransportError as error:
+                if partial_coupons:
+                    return {}
+
                 if order_write is not None and not interrupted and error.kind in (
                     TransportErrorKind.AUTHENTICATION, TransportErrorKind.AUTHORIZATION, TransportErrorKind.RATE_LIMIT,
                 ):
@@ -2058,8 +2081,15 @@ class TinkoffBrokerServer:
             if "placementDate" in iJSON.keys() and iJSON["placementDate"]:
                 info.append("| Placement date:                                             | {:<54} |\n".format(iJSON["placementDate"].replace("T", " ").replace("Z", "")))
 
-            if "maturityDate" in iJSON.keys() and iJSON["maturityDate"]:
-                info.append("| Maturity date:                                              | {:<54} |\n".format(iJSON["maturityDate"].replace("T", " ").replace("Z", "")))
+            if iJSON.get("maturityDate"):
+                if iJSON["type"] == "Bonds":
+                    stamp = DecodeBondMaturity(iJSON)
+                    maturity_label = stamp.strftime(TKS_PRINT_DATE_TIME_FORMAT) if stamp is not None else "N/A"
+
+                else:
+                    maturity_label = iJSON["maturityDate"].replace("T", " ").replace("Z", "")
+
+                info.append(f"| Maturity date:                                              | {maturity_label:<54} |\n")
 
             if "perpetualFlag" in iJSON:
                 info.append(f"| Perpetual bond:                                             | {_FlagLabel(iJSON['perpetualFlag']):<54} |\n")
@@ -2387,10 +2417,10 @@ class TinkoffBrokerServer:
 
         return figiJSON
 
-    def _ReadOrderBook(self) -> dict:
+    def _ReadOrderBook(self, figi: str) -> dict:
         """Read the selected book without rounding prices for human display."""
 
-        self.body = json.dumps({"instrumentId": self._figi, "depth": self.depth})
+        self.body = json.dumps({"instrumentId": figi, "depth": self.depth})
         url = self.server + "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook"
 
         return self.SendAPIRequest(url, reqType="POST")
@@ -2462,7 +2492,7 @@ class TinkoffBrokerServer:
             if expected.get("figi") != self._figi:
                 expected = self._CatalogueTerms(catalogue, figi=self._figi) or {"figi": self._figi}
 
-            pricesResponse = self._ReadOrderBook()
+            pricesResponse = self._ReadOrderBook(expected["figi"])
 
             if pricesResponse and not ("code" in pricesResponse.keys() or "message" in pricesResponse.keys() or "description" in pricesResponse.keys()):
                 # A standalone FIGI lookup may predate UID support in the local catalogue.
@@ -4640,11 +4670,11 @@ class TinkoffBrokerServer:
         return response, accepted
 
     def _ObserveOrder(self, receipt: dict, id_field: str, request: dict) -> bool:
-        """Retain the typed write outcome before classic methods return their original receipt."""
+        """Bind accepted orders and verified refusals to distinct broker identifiers."""
 
         accepted = self._OrderAccepted(receipt, id_field, request)
 
-        if accepted:
+        if accepted or (id_field == "orderId" and _cli_status._Rejected(receipt, request)):
             order_id = receipt[id_field]
 
             if order_id in self._acknowledged_order_ids:
@@ -4840,6 +4870,9 @@ class TinkoffBrokerServer:
         self._figi = instrument["figi"]
         self._CheckOrderScope(account_id, server)
 
+        # Even an unpriced entry must not rely on inconsistent listing metadata.
+        price_class = _OrderPriceClass(instrument)
+
         # Validate protection before the entry and check expiration again at stop submission.
         if tp > 0 or sl > 0:
             _StopExpiry(expDate)
@@ -4930,7 +4963,6 @@ class TinkoffBrokerServer:
                         "figi", "uid", "ticker", "classCode", "lot", "currency", "step", "minPriceIncrement",
                         "type", "instrumentType", "instrumentKind",
                     )
-                    price_class = _OrderPriceClass(instrument)
 
                     if (
                         str(self.accountId) != body["accountId"] or self.server != server
@@ -6351,7 +6383,7 @@ class TinkoffBrokerServer:
             raise Exception("FIGI required")
 
         startDate = iJSON["placementDate"] if "placementDate" in iJSON.keys() else "1970-01-01T00:00:00.000Z"
-        endDate = iJSON["maturityDate"] if "maturityDate" in iJSON.keys() else "2099-12-31T23:59:59.000Z"
+        endDate = iJSON["maturityDate"] if DecodeBondMaturity(iJSON) is not None else "2099-12-31T23:59:59.000Z"
 
         if self.moreDebug:
             uLogger.debug("Requesting bond payment calendar, {}FIGI: [{}], from: [{}], to: [{}]. Please wait...".format(
@@ -6382,7 +6414,7 @@ class TinkoffBrokerServer:
         as_of = settlement or datetime.now(tzutc()).date()
 
         return EnrichBond(
-            instrument, self._ReadOrderBook(), self.RequestBondCoupons(iJSON=instrument),
+            instrument, self._ReadOrderBook(instrument["figi"]), self.RequestBondCoupons(iJSON=instrument),
             settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
         )
 
@@ -6484,7 +6516,7 @@ class TinkoffBrokerServer:
 
     def CreateBondsCalendar(self, extBonds: pd.DataFrame, xlsx: bool = False) -> pd.DataFrame:
         """
-        Creates bond payments calendar as Pandas DataFrame, and also save it to the XLSX-file, `calendar.xlsx` by default.
+        Build the bond payment calendar as a Pandas DataFrame. Excel export is optional.
 
         WARNING! This is too long operation if a lot of bonds requested from broker server.
 
@@ -6494,8 +6526,8 @@ class TinkoffBrokerServer:
                         extended information about bonds: main info, current prices, bond payment calendar,
                         coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param xlsx: if True then also exports Pandas DataFrame to file `calendarFile` + `".xlsx"`, `calendar.xlsx` by default,
-                     for further used by data scientists or stock analytics.
+        :param xlsx: if True, export a nonempty calendar to Excel. A trailing `.md` in `calendarFile` becomes `.xlsx`.
+                     Otherwise the workbook name appends `.xlsx`. The default is False.
         :return: Pandas DataFrame with only bond payments calendar data. Fields mean: https://tinkoff.github.io/investAPI/instruments/#coupon
         """
         if extBonds is None:
@@ -6581,9 +6613,9 @@ class TinkoffBrokerServer:
                         extended information about bonds: main info, current prices, bond payment calendar,
                         coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param show: if `True` then also printing bonds payment calendar to the console,
-                     otherwise save to file `calendarFile` only. `False` by default.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
+        :param show: if True (the default), display a nonempty calendar and save the Markdown report when configured.
+        :param onlyFiles: if True, suppress console output and write a nonempty calendar as Markdown and Excel.
+                          With both options False, return the text without writing calendar files.
         :return: multilines text in Markdown format with bonds payment calendar as a table.
         """
         if extBonds is None:
@@ -7598,7 +7630,12 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--search", "-s", type=str, nargs=1, help="Search ticker, FIGI or name with a case-insensitive regular expression. Use --search-literal for literal text. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--search-literal", metavar="TEXT", help="Search ticker, FIGI or name for a case-insensitive literal substring. Choose one search option per command. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. `--ticker` key or `--figi` key must be defined!")
-    parser.add_argument("--calendar", "-c", type=str, nargs="*", help="Action: show bonds payment calendar as a table. Calendar build for one or more tickers or FIGIs, or for all bonds if only key present. If the `--output` key present then calendar saves to file, default: `calendar.md`. Also, created XLSX-file with bond payments calendar for further used by data scientists or stock analytics, `calendar.xlsx` by default. WARNING! This is too long operation if a lot of bonds requested from broker server.")
+    parser.add_argument(
+        "--calendar", "-c", type=str, nargs="*",
+        help="Show scheduled payments for bond tickers or FIGIs. Without a list, request all bonds, which may take a long time. "
+             "Save a nonempty calendar as Markdown in calendar.md or the file selected with --output. "
+             "For Excel, use CreateBondsCalendar(..., xlsx=True) in Python.",
+    )
     parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. `--ticker` key or `--figi` key must be defined!")
     parser.add_argument("--prices", "-p", type=str, nargs="+", help="Action: get and print current prices for list of given instruments (by it's tickers or by FIGIs). WARNING! This is too long operation if you request a lot of instruments! Also, you can define `--output` key to save list of prices to file, default: `prices.md`.")
 
