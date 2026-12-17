@@ -13,14 +13,19 @@ from typing import Final, cast
 from tksbrokerapi.account_discovery import AccountAccess
 from tksbrokerapi.connectors.contract import Environment
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, EncodeMoney
-from tksbrokerapi.connectors.tinvest.sandbox_accounts import ReadDirectory
+from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
+    ReadDirectory,
+    SandboxVerificationError,
+)
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+    SandboxRejected,
+    SandboxUnresolved,
     ValidateSandboxLifecycleMessage,
 )
 from tksbrokerapi.domain.money import Money
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_SANDBOX_REST_URL
-from tksbrokerapi.transport_errors import TransportError
+from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
 
 PAY_IN_ROUTE: Final = "SandboxService/SandboxPayIn"
 POSITIONS_ROUTE: Final = "SandboxService/GetSandboxPositions"
@@ -58,7 +63,7 @@ class _Positions:
     blocked: Fraction
 
 
-def _Payload(environment: Environment, request: PayInRequest) -> dict[str, object]:
+def PayInPayload(environment: Environment, request: PayInRequest) -> dict[str, object]:
     """Validate the entire wire message before requesting a transport or inspecting the directory."""
 
     if environment is not Environment.SANDBOX:
@@ -164,8 +169,9 @@ def PayIn(
     from a position change or use a prior selection to authorize a payment.
     """
 
-    payload = _Payload(environment, request)
+    payload = PayInPayload(environment, request)
     account_id, amount = request.account_id, request.amount
+    failure = TransportError(TransportErrorKind.INVALID_PAYLOAD)
 
     try:
         transport = get_transport()
@@ -175,18 +181,25 @@ def PayIn(
             entry.account.account_id == account_id and entry.is_open and entry.access is AccountAccess.FULL
             for entry in directory.entries
         ):
-            raise ValueError("Sandbox account is unavailable for pay-in")
+            raise SandboxVerificationError("Unable to verify sandbox account access for pay-in")
 
         before = _ReadPositions(transport, account_id)
+
+    except SandboxVerificationError:
+        raise
+
+    except TransportError as error:
+        failure = error
+        transport = None
 
     except Exception:  # noqa: BLE001 - Do not chain account, provider or transport errors.
         transport = None
 
     if transport is None:
-        raise RuntimeError("Unable to verify the sandbox account, write access or positions before pay-in")
+        raise SandboxVerificationError("Unable to verify the sandbox account, write access or positions before pay-in", failure)
 
     balance = None
-    rejected = False
+    rejected = None
 
     try:
         response = transport.Post(_PREFIX + PAY_IN_ROUTE, payload)
@@ -194,11 +207,10 @@ def PayIn(
         balance = DecodeMoney(cast(Mapping[str, object], response["balance"]))
 
     except Exception as error:  # noqa: BLE001 - No raw response or private exception may escape.
-        status = error.status_code if type(error) is TransportError else None
-        rejected = type(status) is int and 400 <= status < 500 and status not in (408, 499)
+        rejected = SandboxRejected.FromError("The broker rejected the sandbox pay-in", error)
 
-    if rejected:
-        raise RuntimeError("The broker rejected the sandbox pay-in")
+    if rejected is not None:
+        raise rejected
 
     try:
         after = _ReadPositions(transport, account_id)
@@ -207,6 +219,6 @@ def PayIn(
         after = None
 
     if balance is None:
-        raise RuntimeError("Sandbox pay-in unresolved. Reconcile the account before taking further action.")
+        raise SandboxUnresolved("Sandbox pay-in unresolved. Reconcile the account before taking further action.")
 
     return SandboxPayInReceipt(balance, _DeltaMatches(before, amount, balance, after))

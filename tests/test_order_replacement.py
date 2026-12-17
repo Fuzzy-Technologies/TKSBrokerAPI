@@ -82,6 +82,23 @@ def test_NativePartialReplacementRetainsAtomicFillsAndWireMeaning(semantics) -> 
     assert evidence.wire_lots == (5 if semantics is NativeQuantitySemantics.DESIRED_TOTAL else 2)
 
 
+def test_NativeRejectionRetainsAtomicFillsAndBothRequestKeys() -> None:
+    """Keep a confirmed rejection and the provider's accounted fills after one attempt."""
+
+    rejected = ReplacementReceipt("request-new", False)
+    evidence = Native(filled_lots=3, semantics=NativeQuantitySemantics.WORKING_REMAINDER, receipt=rejected)
+    native = Mock(return_value=evidence)
+    result = ReplacementService(ReplacementSupport.NATIVE, native=native).Replace(REQUEST)
+
+    native.assert_called_once_with(REQUEST)
+    assert result.outcome is ReplacementOutcome.REJECTED, "The matching native reply explicitly rejected the order"
+    assert result.request == REQUEST, "Reconciliation requires both original and replacement request keys"
+    assert result.replacement is rejected and result.native_evidence is evidence, "Preserve the exact native reply"
+    assert (result.filled_lots, result.replacement_lots, result.RemainingLots) == (3, 2, 2), (
+        "Three atomically accounted fills leave two target lots after rejection"
+    )
+
+
 def test_NativeLostAcknowledgementPreservesOnlyAtomicFillEvidence() -> None:
     """Keep accounted fills unresolved without inventing a trusted mutation reply."""
 
@@ -123,6 +140,30 @@ def test_NativeEvidenceRejectsGuessedOrContradictoryQuantities(change) -> None:
 
     with pytest.raises((TypeError, ValueError)):
         replace(Native(), **change)
+
+
+def test_ConfirmedZeroFillRepostsFullTargetOnce() -> None:
+    """Use the full target after terminal cancellation confirms zero original fills."""
+
+    terminal = replace(TERMINAL, filled_lots=0)
+    adapter = Mock()
+    adapter.cancel.return_value = CANCELLED
+    adapter.reconcile.return_value = terminal
+    adapter.submit.return_value = ACCEPTED
+    result = ReplacementService(
+        ReplacementSupport.CANCEL_REPOST, cancel=adapter.cancel, reconcile=adapter.reconcile, submit=adapter.submit,
+    ).Replace(REQUEST)
+
+    assert adapter.mock_calls == [
+        call.cancel("order-old"), call.reconcile("order-old"), call.submit(REQUEST, 5),
+    ], "The full target must be reposted once after reconciling the original order"
+    assert result.outcome is ReplacementOutcome.ACCEPTED, "The matching repost acknowledgement confirms acceptance"
+    assert result.request == REQUEST, "The repost result must retain both request keys and the target"
+    assert result.cancellation is CANCELLED and result.original_state is terminal, "Preserve the terminal evidence"
+    assert result.replacement is ACCEPTED, "Keep the accepted replacement acknowledgement and its new order ID"
+    assert (result.filled_lots, result.replacement_lots, result.RemainingLots) == (0, 5, 5), (
+        "An accepted repost confirms zero fills and leaves all five target lots outstanding"
+    )
 
 
 def test_LateFillReducesFallbackReplacementQuantity() -> None:
