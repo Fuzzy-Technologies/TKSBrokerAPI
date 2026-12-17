@@ -16,6 +16,7 @@ The [2.x compatibility policy](compatibility-policy.md) defines the labels used 
 
 | Status | Impact and action |
 | --- | --- |
+| Breaking | Update scripts for the [CLI exit codes](exit-codes.md). Reconcile unresolved writes (`64`) before any further action. |
 | Breaking | The 2.0 build requires Python 3.14 or later. Use 3.14 or 3.15 for this checkout. Keep 1.6 on 3.12 or 3.13. |
 | Breaking | [Configure the sandbox token](#sandbox-credentials) as `TKS_SANDBOX_TOKEN` in 2.0. Keep `TKS_API_TOKEN` for live access. Replace `token=""` with `token=None` or omit the argument. |
 | Breaking | Only an omitted market order size defaults to one lot. For market, limit and stop orders, pass a built-in Python `int` from 1 through `2**63 - 1`. Explicit `None`, booleans and floats fail. Invalid sizes trigger a warning and prevent submission. Python raises `ValueError` and the CLI exits with a nonzero status. |
@@ -60,7 +61,7 @@ with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
 
 In 1.6.287, `TinkoffBrokerServer.ParseOrderParameters()` appeared in the generated reference but always returned `None`. The 2.x API omits this stub. Neither version supports `--buy-limit-order-grid` or `--sell-limit-order-grid`. For a single limit order, use `--buy-limit` or `--sell-limit` as in the parser check above.
 
-In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `255` for an invalid expression.
+In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `2` for an invalid expression.
 
 ## Before · Read the 1.6 response
 
@@ -104,7 +105,7 @@ The classic CLI checks `--account-id`, then the process variable `TKS_ACCOUNT_ID
 | One | `Auto-selected account ***101. Only one open account is accessible with this token.` | Normal report output |
 | Several | `Multiple accounts are accessible. Run --accounts and specify --account-id or TKS_ACCOUNT_ID.` | No report |
 
-Selection errors exit with 255. No prompt reads stdin. The same selection applies to all classic Overview variants, `--deals`, `--limits` and `--user-info`. The latter reads margin data only for the selected account. `--accounts` remains list-only. Automatic selection never authorizes a trade. Offline snapshot rendering needs no discovery.
+Selection errors exit with `6` for an invalid local choice or a [connector code](exit-codes.md) for a failed read. No prompt reads stdin. The same selection applies to all classic Overview variants, `--deals`, `--limits` and `--user-info`. The latter reads margin data only for the selected account. `--accounts` remains list-only. Automatic selection never authorizes a trade. Offline snapshot rendering needs no discovery.
 
 ### Try the connector offline
 

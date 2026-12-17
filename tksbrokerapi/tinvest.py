@@ -15,6 +15,7 @@ from tksbrokerapi.account_discovery import (
     AccountSelection,
     AccountSelectionError,
     ResolveAccount,
+    SelectionStatus,
 )
 from tksbrokerapi.client import BrokerClient
 from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken
@@ -35,6 +36,10 @@ from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
     OpenAccount,
     ReadDirectory,
 )
+from tksbrokerapi.connectors.tinvest.sandbox_close import (
+    CLOSE_ACCOUNT_ROUTE,
+    CloseAccount,
+)
 from tksbrokerapi.connectors.tinvest.sandbox_pay_in import (
     PAY_IN_ROUTE,
     POSITIONS_ROUTE,
@@ -54,6 +59,7 @@ from tksbrokerapi.transport_errors import (
 _GET_ACCOUNTS: Final[Operation[None, AccountDirectory]] = Operation("get_accounts", Capability.ACCOUNTS)
 _OPEN_ACCOUNT: Final[Operation[str | None, AccountRef]] = Operation("open_sandbox_account", Capability.SANDBOX)
 _PAY_IN: Final[Operation[PayInRequest, SandboxPayInReceipt]] = Operation("sandbox_pay_in", Capability.SANDBOX)
+_CLOSE_ACCOUNT: Final[Operation[str, None]] = Operation("close_sandbox_account", Capability.SANDBOX)
 
 
 def _DecodePortfolio(response: Response) -> Mapping[str, object]:
@@ -72,6 +78,9 @@ def _DecodePortfolio(response: Response) -> Mapping[str, object]:
 
     elif url.endswith(POSITIONS_ROUTE):
         operation = "get_sandbox_positions"
+
+    elif url.endswith(CLOSE_ACCOUNT_ROUTE):
+        operation = _CLOSE_ACCOUNT.name
 
     else:
         operation = READ_PORTFOLIO.name
@@ -135,6 +144,8 @@ class _PortfolioAccess:
         self.selection: AccountSelection | None = None
         # Negative evidence only. A later directory can omit an ID we already know.
         self._seen_ids: set[str] = set()
+        self._close_attempts: set[str] = set()
+        self._retirement_failed = False
 
     def Prepare(self) -> Self:
         """Validate the selected credential locally without opening files or HTTP."""
@@ -167,19 +178,46 @@ class _PortfolioAccess:
         except RuntimeError:
             directory = None
 
-        return ResolveAccount(
+        selection = ResolveAccount(
             directory, provider="t-invest", environment=self._environment, account_id=self._account_id,
         )
+
+        if selection.account is not None and selection.account.account_id in self._close_attempts:
+            return AccountSelection(SelectionStatus.UNAVAILABLE)
+
+        return selection
+
+    def _RetireSelection(self) -> None:
+        """Invalidate a possibly closed binding without auto-selecting another account."""
+
+        if self.selection is None or self.selection.account is None:
+            return
+
+        if self.selection.account.account_id not in self._close_attempts:
+            return
+
+        self.selection = AccountSelection(SelectionStatus.UNAVAILABLE)
+        session, self._session = self._session, None
+
+        if session is not None:
+            # The bound session owns this transport. A later list gets a fresh one.
+            self._transport = None
+
+            try:
+                session.Close()
+
+            except Exception:  # noqa: BLE001 - Report local cleanup at exit without obscuring the broker outcome.
+                self._retirement_failed = True
 
     def Invoke(
         self,
         operation: (
             Operation[None, PortfolioSnapshot] | Operation[None, AccountDirectory]
-            | Operation[str | None, AccountRef] | Operation[PayInRequest, SandboxPayInReceipt]
+            | Operation[str | None, AccountRef] | Operation[str, None] | Operation[PayInRequest, SandboxPayInReceipt]
         ),
         request: str | PayInRequest | None,
-    ) -> PortfolioSnapshot | AccountDirectory | AccountRef | SandboxPayInReceipt:
-        """Serialize unbound operations without selecting or changing the portfolio account."""
+    ) -> PortfolioSnapshot | AccountDirectory | AccountRef | SandboxPayInReceipt | None:
+        """Serialize account management and reads without switching portfolio bindings."""
 
         if operation is _GET_ACCOUNTS and request is None:
             try:
@@ -194,25 +232,41 @@ class _PortfolioAccess:
             return ReadDirectory(transport, self._environment, seen_ids=self._seen_ids)
 
         if operation is _PAY_IN and isinstance(request, PayInRequest):
+            if type(request.account_id) is str and request.account_id in self._close_attempts:
+                raise RuntimeError("A close was submitted for this account. Use GetAccounts() to reconcile its status.")
+
             return PayIn(self._Transport, self._environment, request, seen_ids=self._seen_ids)
 
         if operation is _OPEN_ACCOUNT and not isinstance(request, PayInRequest):
             return OpenAccount(self._Transport, self._environment, request, seen_ids=self._seen_ids)
 
+        if operation is _CLOSE_ACCOUNT:
+            if type(request) is not str:
+                raise TypeError("Closing a sandbox account requires an explicit string ID")
+
+            try:
+                CloseAccount(
+                    self._Transport, self._environment, request,
+                    seen_ids=self._seen_ids, attempted_ids=self._close_attempts,
+                )
+
+            finally:
+                self._RetireSelection()
+
+            return None
+
         if operation is not READ_PORTFOLIO or request is not None:
             raise ValueError("Unsupported T-Invest operation or request")
 
-        transport = self._Transport()
-
         if self.selection is None:
-            self.selection = self._Discover(transport)
+            self.selection = self._Discover(self._Transport())
 
         if self.selection.account is None:
             raise AccountSelectionError(self.selection)
 
         if self._session is None:
             config = SessionConfig(self.selection.account, self._endpoint)
-            self._session = OpenTInvestPortfolio(config, lambda _: transport)
+            self._session = OpenTInvestPortfolio(config, lambda _: self._Transport())
 
         return self._session.Invoke(operation, request)
 
@@ -221,6 +275,7 @@ class _PortfolioAccess:
 
         self._headers.clear()
         self._seen_ids.clear()
+        self._close_attempts.clear()
         session, self._session = self._session, None
         transport, self._transport = self._transport, None
 
@@ -230,9 +285,12 @@ class _PortfolioAccess:
         elif transport is not None:
             transport.Close()
 
+        if self._retirement_failed:
+            raise RuntimeError("Unable to release the retired T-Invest session")
+
 
 class TInvest:
-    """List accounts, open and fund sandbox accounts and read holdings from one verified account.
+    """Manage sandbox accounts and read the holdings of one verified account in either mode.
 
     Use as a context manager. Select the sandbox with ``sandbox=True`` or the
     official live endpoint with ``sandbox=False``. Construction and context
@@ -327,6 +385,18 @@ class TInvest:
         request = PayInRequest(account_id=accountId, amount=amount, currency=currency)
 
         return cast(SandboxPayInReceipt, self._client.Invoke(_PAY_IN, request))
+
+    def CloseSandboxAccount(self, *, accountId: str) -> None:
+        """Close only the specified sandbox account and verify it in a fresh directory.
+
+        Return None on confirmation. Live mode or invalid input fails before
+        I/O. An unresolved RuntimeError requires read-only reconciliation with
+        GetAccounts(). Never repeat a close blindly. Closing the selected
+        account retires its binding. Use a new context to select another one.
+        Exiting a context alone never closes a broker account.
+        """
+
+        self._client.Invoke(_CLOSE_ACCOUNT, accountId)
 
     def ReadPortfolio(self) -> PortfolioSnapshot:
         """Read holdings for the bound account inside the open context.
