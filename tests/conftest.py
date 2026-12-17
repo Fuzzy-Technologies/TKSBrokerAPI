@@ -33,8 +33,13 @@ def pytest_cmdline_main(config):
     if not hasattr(options, "numprocesses") or options.collectonly:
         return
 
-    if options.run_performance and options.numprocesses:
-        raise pytest.UsageError("Run performance checks in isolation with -n 0")
+    if options.run_performance:
+        has_distributed_targets = (
+            options.numprocesses is None and options.tx and (options.distload or options.dist != "no")
+        )
+
+        if options.numprocesses or has_distributed_targets:
+            raise pytest.UsageError("Run performance checks in isolation with -n 0")
 
     limit = min(4, os.process_cpu_count() or 1)
 

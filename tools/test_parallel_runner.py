@@ -36,6 +36,18 @@ def test_PrivateCache(case, tmp_path, monkeypatch, worker_id):
 '''
 
 
+def PytestEnvironment() -> dict[str, str]:
+    """Prevent a parent pytest session from configuring the child controller."""
+
+    environment = dict(os.environ)
+
+    for key in ("PYTHONPATH", "PYTHONHOME", "PYTEST_ADDOPTS", "PROBE_CASE", "PYTEST_XDIST_WORKER",
+                "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID"):
+        environment.pop(key, None)
+
+    return environment
+
+
 def test_ParallelCheckoutIsolation(tmp_path: Path) -> None:
     """Compare two simultaneous default sessions with the serial override."""
 
@@ -51,11 +63,7 @@ def test_ParallelCheckoutIsolation(tmp_path: Path) -> None:
         output = tmp_path / name
         output.mkdir()
         # Exercise the CPU cap even when the runner advertises more workers.
-        environment = dict(os.environ, PROBE_OUTPUT=str(output), PYTEST_XDIST_AUTO_NUM_WORKERS="5")
-
-        for key in ("PYTHONPATH", "PYTHONHOME", "PYTEST_ADDOPTS", "PROBE_CASE", "PYTEST_XDIST_WORKER",
-                    "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID"):
-            environment.pop(key, None)
+        environment = dict(PytestEnvironment(), PROBE_OUTPUT=str(output), PYTEST_XDIST_AUTO_NUM_WORKERS="5")
 
         options = {"serial": ["-n", "0", "tests"], "debug": ["--trace", "tests"]}.get(name, [])
         serial = name in ("serial", "debug")
@@ -80,3 +88,30 @@ def test_ParallelCheckoutIsolation(tmp_path: Path) -> None:
         first, second = pool.map(Run, ("first", "second"))
 
     assert len(serial | debug | first | second) == 48
+
+
+def test_BenchmarksRequireSerialExecution(tmp_path: Path) -> None:
+    """Reject explicit worker targets and accept the serial override."""
+
+    shutil.copyfile(ROOT / "tests/conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_performance.py").write_text('''import pytest
+
+
+@pytest.mark.performance
+def test_ExecutesInMainProcess(worker_id):
+    """Run the benchmark in the main pytest process."""
+
+    assert worker_id == "master", "A distributed worker executed the benchmark"
+''', encoding="utf-8")
+    environment = PytestEnvironment()
+    command = [sys.executable, "-I", "-m", "pytest", "-q", "--disable-socket", "--run-performance",
+               "--dist", "load", "--tx", "2*popen", "test_performance.py"]
+    distributed = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60)
+
+    assert distributed.returncode == 4, distributed.stdout + distributed.stderr
+    assert "Run performance checks in isolation with -n 0" in distributed.stderr
+
+    serial = subprocess.run([*command, "-n", "0"], cwd=tmp_path, env=environment, capture_output=True, text=True,
+                            timeout=60)
+
+    assert serial.returncode == 0, serial.stdout + serial.stderr
