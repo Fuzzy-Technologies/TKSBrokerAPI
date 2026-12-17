@@ -5,6 +5,7 @@ Every request is bound to the immutable account and environment in
 lifecycle operation.
 """
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,7 +14,7 @@ from types import MappingProxyType
 from tksbrokerapi.connectors.contract import Environment, SessionConfig
 from tksbrokerapi.connectors.tinvest.mapping import _Count, _Text
 from tksbrokerapi.connectors.tinvest.quotations import (
-    DecodeMoney,
+    DecodeMoneyRows,
     DecodeQuotation,
     EncodeQuotation,
 )
@@ -23,7 +24,7 @@ from tksbrokerapi.cost_evidence import (
     EvidenceStatus,
 )
 from tksbrokerapi.domain.money import Money, Quotation, _CurrencyCode
-from tksbrokerapi.TKSEnums import TKS_OPERATION_STATES
+from tksbrokerapi.TKSEnums import TKS_LEGACY_OPERATION_LIMIT, TKS_OPERATION_STATES
 
 type JSONValue = (
     None
@@ -60,6 +61,10 @@ _ROUTES = {
     },
 }
 _OPERATION_STATES = frozenset(TKS_OPERATION_STATES)
+_INSTRUMENT_UID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
+_OPERATION_TIME = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,9}))?(?:Z|[+-][0-9]{2}:[0-9]{2})"
+)
 
 
 def _Freeze(value: object) -> JSONValue:
@@ -87,12 +92,34 @@ def _URL(config: SessionConfig, route: str) -> str:
 
 
 def _Record(
-    config: SessionConfig, payload: object, *, required_scope: str | None = None
+    config: SessionConfig, payload: object, *, required_scope: str | None = None,
+    cursor_page: bool = False, instrument_id: str | None = None,
 ) -> Mapping[str, object]:
     """Reject explicit errors, foreign scopes and incomplete envelopes."""
 
     if not isinstance(payload, Mapping) or "error" in payload or "code" in payload:
         raise ValueError("invalid T-Invest read response")
+    if (
+        payload.get("isPartial", False) is not False
+        or payload.get("partial", False) is not False
+        or payload.get("isConsistent", True) is not True
+        or payload.get("nextPageToken", "") not in ("", None)
+        or not cursor_page and (
+            payload.get("hasNext", False) is not False
+            or payload.get("nextCursor", "") not in ("", None)
+        )
+    ):
+        raise ValueError("T-Invest read response is incomplete")
+
+    if (
+        payload.get("provider", config.account.provider) != config.account.provider
+        or payload.get("environment", config.account.environment) != config.account.environment
+    ):
+        raise ValueError("T-Invest response belongs to another provider or environment")
+
+    if instrument_id is not None and payload.get("instrumentId", instrument_id) != instrument_id:
+        raise ValueError("T-Invest response belongs to another instrument")
+
     account = config.account.account_id
     if any(
         payload.get(field, account) != account
@@ -131,18 +158,7 @@ def _MoneyRows(
 
     if not isinstance(value, list):
         raise TypeError("T-Invest money collection must be a list")
-    result: list[Money] = []
-    seen: set[str] = set()
-    for raw in value:
-        row = _Record(config, raw)
-        money = DecodeMoney(row)
-        if nonnegative and money.amount < 0:
-            raise ValueError("T-Invest reserved or withdrawal money must be nonnegative")
-        if money.currency in seen:
-            raise ValueError("duplicate T-Invest currency")
-        seen.add(money.currency)
-        result.append(money)
-    return tuple(result)
+    return DecodeMoneyRows((_Record(config, raw) for raw in value), nonnegative=nonnegative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +277,9 @@ class MaxLotsRequest:
         ):
             raise ValueError("max-lots price must be positive")
 
+        if self.price is not None and self.price.unit not in ("percent", "points"):
+            _CurrencyCode(self.price.unit)
+
 
 @dataclass(frozen=True, slots=True)
 class MaxLots:
@@ -345,56 +364,90 @@ def _Interval(request: OperationsRequest, *, cursor: bool) -> dict[str, object]:
     return body
 
 
+def _CheckCursorInstrument(row: Mapping[str, object], instrument: str) -> None:
+    """Compare only identifiers in the requested namespace, without a catalogue lookup."""
+
+    if _INSTRUMENT_UID.fullmatch(instrument):
+        uid = _Text(row, "instrumentUid")
+
+        if uid is not None and uid.lower() != instrument.lower():
+            raise ValueError("T-Invest operation belongs to another instrumentUid")
+
+    elif "_" in instrument:
+        ticker, board = _Text(row, "ticker"), _Text(row, "classCode")
+
+        if ticker and board and f"{ticker}_{board}" != instrument:
+            raise ValueError("T-Invest operation belongs to another instrument or trading board")
+
+    elif _Text(row, "figi") not in (None, instrument):
+        raise ValueError("T-Invest operation belongs to another instrument (figi)")
+
+
 def _OperationItem(
-    config: SessionConfig, value: object, *, cursor: bool
+    config: SessionConfig, value: object, *, cursor: bool, interval: OperationsRequest,
 ) -> tuple[str, Mapping[str, JSONValue]]:
-    """Validate and freeze one account-scoped operation with an identity."""
+    """Check the supplied operation fields against the requested scope and interval."""
 
     # The v1 range Operation has no account field. Its request binds the
     # account, while cursor OperationItem must echo broker_account_id.
-    row = _Record(config, value, required_scope="brokerAccountId" if cursor else None)
+    row = _Record(
+        config, value, required_scope="brokerAccountId" if cursor else None,
+        instrument_id=interval.instrument_id if cursor else None,
+    )
     identity = _Text(row, "id")
 
     if identity is None:
         raise ValueError("T-Invest operation requires an ID")
+
+    if interval.instrument_id is not None:
+        if cursor:
+            _CheckCursorInstrument(row, interval.instrument_id)
+
+        elif row.get("figi") not in (None, "", interval.instrument_id):
+            raise ValueError("T-Invest operation belongs to another FIGI")
+
+    if interval.state != "OPERATION_STATE_UNSPECIFIED" and row.get("state", interval.state) != interval.state:
+        raise ValueError("T-Invest operation contradicts the requested state")
+
+    date = row.get("date")
+
+    if date is not None:
+        stamp = _OPERATION_TIME.fullmatch(date) if isinstance(date, str) else None
+
+        if stamp is None:
+            raise ValueError("invalid T-Invest operation timestamp")
+
+        instant = datetime.fromisoformat(stamp[0])
+        start, end = interval.from_time.astimezone(UTC), interval.to_time.astimezone(UTC)
+        # Protobuf timestamps have nanosecond precision; datetime retains only microseconds.
+        submicroseconds = (stamp[1] or "")[6:].rstrip("0")
+
+        if not start <= instant <= end or (instant == end and submicroseconds):
+            raise ValueError("T-Invest operation lies outside the requested interval")
+
     frozen = _Freeze(row)
     assert isinstance(frozen, Mapping)
 
     return identity, frozen
 
 
-def _CheckHistoryEnvelope(payload: Mapping[str, object], *, cursor: bool) -> None:
-    """Reject continuation or completeness markers outside the chosen history contract."""
-
-    if (
-        payload.get("isPartial", False) is not False
-        or payload.get("partial", False) is not False
-        or payload.get("isConsistent", True) is not True
-        or payload.get("nextPageToken", "") not in ("", None)
-        or not cursor and (
-            payload.get("hasNext", False) is not False
-            or payload.get("nextCursor", "") not in ("", None)
-        )
-    ):
-        raise ValueError("T-Invest operations response is incomplete")
-
-
 def ReadOperations(
     config: SessionConfig, request: OperationsRequest, post: Post
 ) -> OperationHistory:
-    """Read one complete legacy range response without duplicate identities."""
+    """Read one legacy range and reject responses that hit the provider's 1000-row ceiling."""
 
     route = _ROUTES["operations"][config.account.environment]
     body = {"accountId": config.account.account_id, **_Interval(request, cursor=False)}
     payload = _Record(config, post(_URL(config, route), body))
-    _CheckHistoryEnvelope(payload, cursor=False)
     values = payload.get("operations")
     if not isinstance(values, list):
         raise TypeError("T-Invest operations must be a list")
+    if len(values) >= TKS_LEGACY_OPERATION_LIMIT:
+        raise ValueError("T-Invest operations reached the legacy limit; use ReadOperationsByCursor")
     items: list[Mapping[str, JSONValue]] = []
     seen: set[str] = set()
     for value in values:
-        identity, item = _OperationItem(config, value, cursor=False)
+        identity, item = _OperationItem(config, value, cursor=False, interval=request)
         if identity in seen:
             raise ValueError("duplicate T-Invest operation")
         seen.add(identity)
@@ -426,8 +479,9 @@ def ReadOperationsByCursor(
         if pages >= request.max_pages:
             raise ValueError("T-Invest operations exceeded the page bound")
         body = {**base, "cursor": cursor}
-        payload = _Record(config, post(_URL(config, route), body))
-        _CheckHistoryEnvelope(payload, cursor=True)
+        payload = _Record(
+            config, post(_URL(config, route), body), cursor_page=True, instrument_id=request.interval.instrument_id,
+        )
         pages += 1
         values, has_next = payload.get("items"), payload.get("hasNext")
 
@@ -438,7 +492,7 @@ def ReadOperationsByCursor(
             raise ValueError("T-Invest operations exceeded the requested page limit")
 
         for value in values:
-            identity, item = _OperationItem(config, value, cursor=True)
+            identity, item = _OperationItem(config, value, cursor=True, interval=request.interval)
             previous = items.get(identity)
             if previous is not None and previous != item:
                 raise ValueError("T-Invest operation changed on overlapping pages")
@@ -488,17 +542,33 @@ def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> M
     }
     if request.price is not None:
         body["price"] = EncodeQuotation(request.price)
-    payload = _Record(config, post(_URL(config, route), body))
+
+    def Record(value: object) -> Mapping[str, object]:
+        """Bind every reported limit and amount to the requested instrument."""
+
+        return _Record(config, value, instrument_id=request.instrument_id)
+
+    payload = Record(post(_URL(config, route), body))
     raw_currency = payload.get("currency")
 
     if not isinstance(raw_currency, str):
         raise TypeError("T-Invest maximum lots require a currency")
 
     currency = _CurrencyCode(raw_currency)
-    buy = _Record(config, payload.get("buyLimits", {}))
-    buy_margin = _Record(config, payload.get("buyMarginLimits", {}))
-    sell = _Record(config, payload.get("sellLimits", {}))
-    sell_margin = _Record(config, payload.get("sellMarginLimits", {}))
+
+    if request.price is not None:
+        price = request.price
+
+        if price.unit not in ("percent", "points") and _CurrencyCode(price.unit) != currency:
+            raise ValueError("T-Invest maximum-lots currency differs from the limit")
+
+        if "price" in payload and DecodeQuotation(Record(payload["price"]), unit=price.unit) != price:
+            raise ValueError("T-Invest maximum-lots response changed the requested price")
+
+    buy = Record(payload.get("buyLimits", {}))
+    buy_margin = Record(payload.get("buyMarginLimits", {}))
+    sell = Record(payload.get("sellLimits", {}))
+    sell_margin = Record(payload.get("sellMarginLimits", {}))
 
     def BuyingPower(row: Mapping[str, object]) -> Money | None:
         """Apply the response currency to the quotation-valued buying power."""
@@ -508,7 +578,7 @@ def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> M
         if raw is None:
             return None
 
-        quotation = DecodeQuotation(_Record(config, raw), unit=currency)
+        quotation = DecodeQuotation(Record(raw), unit=currency)
 
         if quotation.value < 0:
             raise ValueError("T-Invest maximum-lots buying power must be nonnegative")

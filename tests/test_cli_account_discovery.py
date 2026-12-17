@@ -142,7 +142,7 @@ def test_LegacyReportRequiresCompleteAccountResponse(
         args.append("--sandbox")
 
     complete = status == 200 and not (headers or patch)
-    expected = 0 if complete else 255
+    expected = 0 if complete else 68
     assert _Run(monkeypatch, streams, *args) == expected, "The CLI misclassified the response"
     first, second = [call.args[0] for call in send.call_args_list]
     origin = broker.TKS_SANDBOX_REST_URL if sandbox else broker.TKS_PRODUCTION_REST_URL
@@ -158,6 +158,70 @@ def test_LegacyReportRequiresCompleteAccountResponse(
 
     else:
         assert report == "previous evidence", "An incomplete response overwrote the prior report"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("count", [999, 1000])
+def test_DealsReportRejectsSaturatedRange(
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], sandbox: bool, count: int,
+) -> None:
+    """Preserve the previous report when GetOperations may have truncated the range."""
+
+    row = {"state": "OPERATION_STATE_EXECUTED", "operationType": "OPERATION_TYPE_INPUT",
+           "date": "2026-01-05T12:00:00Z", "figi": "", "quantity": "0",
+           "payment": {"currency": "rub", "units": "1", "nano": 0}}
+    send = Mock(side_effect=[_Reply(_BOTH), _Reply({"operations": [dict(row, id=str(n)) for n in range(count)]})])
+    monkeypatch.setattr(requests.Session, "send", send)
+    report = Path("deals.md")
+    report.write_bytes(b"previous deals evidence\n")
+    args = ["--account-id", _READ["id"], "--output", str(report), "--deals", "2026-01-05", "2026-01-05"]
+
+    if sandbox:
+        args.append("--sandbox")
+
+    if count == 999:
+        assert _Run(monkeypatch, streams, *args) == 0
+        assert "rub: +999.00" in report.read_text(encoding="utf-8")
+    else:
+        assert _Run(monkeypatch, streams, *args) == 68
+        assert report.read_bytes() == b"previous deals evidence\n"
+
+    assert send.call_count == 2
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("fault", ["duplicate-currency", "negative-reserve", "out-of-range-nano"])
+def test_WithdrawalReportPreservesPreviousFileOnInvalidAmounts(
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], sandbox: bool, fault: str,
+) -> None:
+    """Reject contradictory balances before printing or replacing a withdrawal report."""
+
+    payload = {
+        "money": [{"currency": "rub", "units": "200", "nano": 200_000_001}],
+        "blocked": [{"currency": "rub", "units": "13", "nano": 500_000_000}],
+        "blockedGuarantee": [{"currency": "rub", "units": "0", "nano": 0}],
+    }
+
+    if fault == "duplicate-currency":
+        payload["money"].append({"currency": "RUB", "units": "19", "nano": 0})
+    elif fault == "negative-reserve":
+        payload["blocked"][0].update(units="0", nano=-500_000_000)
+    else:
+        payload["blockedGuarantee"][0]["nano"] = 1_000_000_000
+
+    send = Mock(side_effect=[_Reply(_BOTH), _Reply(payload)])
+    monkeypatch.setattr(requests.Session, "send", send)
+    report = Path("withdrawal.md")
+    report.write_bytes(b"previous withdrawal evidence\n")
+    args = ["--account-id", _READ["id"], "--output", str(report), "--limits"]
+
+    if sandbox:
+        args.append("--sandbox")
+
+    assert _Run(monkeypatch, streams, *args) == 68
+    assert report.read_bytes() == b"previous withdrawal evidence\n"
+    assert "Available for withdrawal" not in streams[0].getvalue()
+    assert send.call_count == 2
 
 
 @pytest.mark.parametrize("command", ["--limits", "--accounts"])
@@ -277,7 +341,8 @@ def test_NoFallbackOrPortfolio(
         monkeypatch.setenv("TKS_ACCOUNT_ID", configured)
 
     flags = ["--account-id", explicit] if explicit is not None else []
-    assert _Run(monkeypatch, streams, "--sandbox", "--overview", *flags) == 255
+    expected = {302: 60, 403: 65, 429: 69, 503: 71}.get(status, 68 if reason == "verified" else 6)
+    assert _Run(monkeypatch, streams, "--sandbox", "--overview", *flags) == expected
     send.assert_called_once()
     overview.assert_not_called()
     assert stdout.getvalue() == "", "failure reached the report stream"
@@ -294,7 +359,7 @@ def test_RangedDirectory(monkeypatch: pytest.MonkeyPatch, streams: tuple[StringI
     overview = Mock()
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", overview)
-    assert _Run(monkeypatch, streams, "--sandbox", "--overview") == 255
+    assert _Run(monkeypatch, streams, "--sandbox", "--overview") == 68
     send.assert_called_once()
     overview.assert_not_called()
     assert streams[0].getvalue() == "" and "verified" in streams[1].getvalue()
@@ -317,13 +382,14 @@ def test_SelectedUserInfoOnly(monkeypatch: pytest.MonkeyPatch, streams: tuple[St
     assert _READ["id"] in report and all(row["id"] not in report for row in (_FULL, _CLOSED, _DENIED))
 
 
-@pytest.mark.parametrize(("args", "method"), [
-    (("--list", "--overview"), "ShowInstrumentsInfo"),
-    (("--buy",), "Buy"),
-    (("--sell",), "Sell"),
+@pytest.mark.parametrize(("args", "method", "account"), [
+    (("--list", "--overview"), "ShowInstrumentsInfo", None),
+    (("--buy", "--ticker", "DEMO"), "Buy", "configured"),
+    (("--sell", "--ticker", "DEMO", "--account-id", "selected"), "Sell", "selected"),
 ])
 def test_NoImplicitTradingOrDiscovery(
-    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...], method: str,
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], args: tuple[str, ...],
+    method: str, account: str | None,
 ) -> None:
     """Neither an unselected report nor a trading action may acquire a discovered account."""
 
@@ -337,10 +403,40 @@ def test_NoImplicitTradingOrDiscovery(
 
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker.TinkoffBrokerServer, method, Record)
+
+    if account is not None:
+        monkeypatch.setenv("TKS_ACCOUNT_ID", "configured")
+
     assert _Run(monkeypatch, streams, *args) == 0, "A supported command was not dispatched"
     send.assert_not_called()
-    assert seen == [(None, False)], "An unrelated action acquired a read-only account binding"
+    assert seen == [(account, False)], "The action acquired an unexpected account binding"
 
+
+
+@pytest.mark.parametrize("options", [(), ("--sandbox",)])
+@pytest.mark.parametrize("directory", [
+    {"accounts": [_READ, _FULL, dict(_READ, status="ACCOUNT_STATUS_CLOSED")]},
+    {"accounts": [_FULL, _FULL]},
+    {"accounts": [_READ], "hasNext": True},
+    {"accounts": [_READ, dict(_FULL, accessLevel="unknown")]},
+    {"accounts": [None]},
+    {"unrelated": []},
+])
+def test_RejectAmbiguousListBeforeExport(
+    monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO], options: tuple[str, ...], directory: dict,
+) -> None:
+    """Keep the previous report intact when a directory cannot support a complete listing."""
+
+    send = Mock(return_value=_Reply(directory))
+    monkeypatch.setattr(requests.Session, "send", send)
+    target = Path("directory.md")
+    target.write_text("previous verified report", encoding="utf-8")
+    status = _Run(monkeypatch, streams, *options, "--accounts", "--html", "--output", str(target))
+    assert status == 68 and streams[1].getvalue().startswith("68 CONNECTOR_INVALID_RESPONSE"), "Unverified list accepted"
+    assert target.read_text(encoding="utf-8") == "previous verified report", "A bad directory overwrote the report"
+    assert not target.with_suffix(".html").exists(), "A bad directory produced HTML"
+    assert "PRIVATE_ALIAS" not in "".join(stream.getvalue() for stream in streams), "Unverified account reached output"
+    send.assert_called_once()
 
 
 def test_ListOnly(monkeypatch: pytest.MonkeyPatch, streams: tuple[StringIO, StringIO]) -> None:
@@ -366,7 +462,7 @@ def test_RejectChangedOrigin(
     send = Mock()
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
-    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 255
+    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 6
     send.assert_not_called()
     assert "verified" in streams[1].getvalue()
 
@@ -379,7 +475,7 @@ def test_DiscoveryNetworkFailure(monkeypatch: pytest.MonkeyPatch, streams: tuple
     send = Mock(side_effect=requests.ConnectionError("SYNTHETIC_TOKEN"))
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
-    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 255
+    assert _Run(monkeypatch, streams, "--sandbox", "--deals") == 61
     send.assert_called_once()
     assert client.retry == retries and client.accountId == "previous"
     assert streams[0].getvalue() == "" and "verified" in streams[1].getvalue()
@@ -412,5 +508,5 @@ def test_InvalidDealsDoNotDiscover(
 
     send = Mock()
     monkeypatch.setattr(requests.Session, "send", send)
-    assert _Run(monkeypatch, streams, "--deals", *dates) == 255
+    assert _Run(monkeypatch, streams, "--deals", *dates) == 2
     send.assert_not_called()

@@ -495,6 +495,156 @@ def test_RangeRejectsContradictoryAccountExtensions(
     assert len(calls) == 2, "A foreign result triggered another request"
 
 
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("count", [999, 1000])
+def test_RangeRejectsProviderCeiling(monkeypatch: pytest.MonkeyPatch, sandbox: bool, count: int) -> None:
+    """A saturated legacy response cannot establish completeness."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Reply(adapter: object, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Return a valid response at or below the documented provider limit."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith("Operations"):
+            response._content = json.dumps({"operations": [{"id": str(n)} for n in range(count)]}).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Reply)
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        if count == 999:
+            assert len(client.ReadOperations(INTERVAL).items) == count
+        else:
+            with pytest.raises(ValueError, match="ReadOperationsByCursor"):
+                client.ReadOperations(INTERVAL)
+
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("extra", "error"), [
+    pytest.param({"figi": ""}, "", id="empty-figi"),
+    pytest.param({"figi": "other-instrument"}, "another FIGI", id="foreign-figi"),
+    pytest.param({"date": "2026-12-01T00:00:00Z"}, "", id="first-instant"),
+    pytest.param({"date": "2026-12-02T03:00:00.000000000+03:00"}, "", id="last-instant"),
+    pytest.param({"date": "2026-11-30T23:59:59.999999999Z"}, "outside", id="before-window"),
+    pytest.param({"date": "2026-12-02T00:00:00.000000001Z"}, "outside", id="after-window"),
+    pytest.param({"date": "2026-12-01T12:00:00"}, "timestamp", id="timezone-missing"),
+])
+def test_RangeChecksSuppliedFigiAndDate(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, extra: dict[str, str], error: str,
+) -> None:
+    """Check operation evidence without requiring fields that may be absent from the reply."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Reply(adapter: object, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Supply fields from the range Operation contract."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith("Operations"):
+            payload = json.loads(response.content)
+            payload["operations"][0].update(extra)
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Reply)
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        if error:
+            with pytest.raises(ValueError, match=error):
+                client.ReadOperations(INTERVAL)
+        else:
+            assert len(client.ReadOperations(INTERVAL).items) == 1
+
+    assert len(calls) == 2
+
+
+_CURSOR_UID = "11111111-2222-4333-8444-555555555555"
+_CURSOR_FIGI = "BBG000000001"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("cursor", ["", "next"], ids=["first", "later"])
+@pytest.mark.parametrize(("instrument", "extra", "error"), [
+    pytest.param(_CURSOR_UID, {"date": "2026-11-30T23:59:59.999999999Z"}, "outside", id="before-start"),
+    pytest.param(_CURSOR_UID, {"date": "2026-12-02T03:00:00.000000001+03:00"}, "outside", id="after-end"),
+    pytest.param(None, {"date": "2026-12-01T12:00:00"}, "timestamp", id="naive"),
+    pytest.param(_CURSOR_UID, {"instrumentUid": "11111111-2222-4333-8444-555555555556"}, "instrument", id="uid"),
+    pytest.param(_CURSOR_FIGI, {"figi": "BBG000000002"}, "instrument", id="figi"),
+    pytest.param("ABC_DEF_TQBR", {"ticker": "ABC_XYZ"}, "instrument", id="ticker"),
+    pytest.param("ABC_DEF_TQBR", {"classCode": "TQTF"}, "instrument", id="class"),
+    pytest.param(_CURSOR_UID, {"instrumentId": "foreign"}, "instrument", id="extension"),
+    pytest.param(None, {"state": "OPERATION_STATE_CANCELED"}, "state", id="state"),
+    pytest.param(_CURSOR_UID, {"instrumentId": _CURSOR_UID}, "", id="matching-uid"),
+    pytest.param(_CURSOR_FIGI, {"date": "2026-12-01T00:00:00Z"}, "", id="matching-figi"),
+    pytest.param("ABC_DEF_TQBR", {"date": "2026-12-01T23:59:59.999999999Z"}, "", id="matching-ticker"),
+    pytest.param(None, {"instrumentId": _CURSOR_UID}, "", id="unfiltered"),
+])
+def test_CursorChecksEachPageBeforeContinuing(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, cursor: str, instrument: str | None,
+    extra: dict[str, str], error: str,
+) -> None:
+    """Reject a contradictory operation before following its cursor or returning a partial window."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+    interval = OperationsRequest(START, INTERVAL.to_time, instrument_id=instrument)
+
+    def Reply(adapter: object, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Keep the repeated first operation identical and vary only the selected page's new row."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith("OperationsByCursor"):
+            payload = json.loads(response.content)
+            body = json.loads(request.body or b"{}")
+
+            for row in payload["items"]:
+                row.update(
+                    instrumentUid=_CURSOR_UID, figi=_CURSOR_FIGI, ticker="ABC_DEF", classCode="TQBR",
+                    state="OPERATION_STATE_EXECUTED", date="2026-12-02T03:00:00.000000000+03:00",
+                )
+
+                if row["id"] == ("operation-B" if cursor else "operation-A"):
+                    row.update(extra)
+
+            if error and body["cursor"] == cursor:
+                payload.update(hasNext=True, nextCursor="forbidden")
+
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Reply)
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        request = CursorRequest(interval, limit=2, max_pages=3)
+
+        if error:
+            with pytest.raises(ValueError, match=error):
+                client.ReadOperationsByCursor(request)
+
+        else:
+            result = client.ReadOperationsByCursor(request)
+            assert [row["id"] for row in result.items] == ["operation-A", "operation-B"], "Lost a valid boundary row"
+
+    bodies = [json.loads(call.body or b"{}") for call in calls[1:]]
+    expected = [""] if error and not cursor else ["", "next"]
+    assert [body["cursor"] for body in bodies] == expected, "Read continued past invalid evidence"
+    assert all(
+        "instrumentId" not in body if instrument is None else body.get("instrumentId") == instrument
+        for body in bodies
+    ), "The cursor filter changed"
+
+
 @pytest.mark.parametrize("missing", ["positions", "operation", "operation-later"])
 def test_MissingAccountScopeFailsClosed(
     monkeypatch: pytest.MonkeyPatch, missing: str
@@ -824,6 +974,9 @@ def test_RequestValidationPerformsNoIO(monkeypatch: pytest.MonkeyPatch) -> None:
         CursorRequest(INTERVAL, max_pages=0)
     with pytest.raises(ValueError, match="positive"):
         MaxLotsRequest("instrument-A", Quotation(0, "RUB"))
+
+    with pytest.raises(ValueError, match="currency"):
+        MaxLotsRequest("instrument-A", Quotation(10, "invalid"))
     assert calls == []
 
 
@@ -1052,3 +1205,61 @@ def test_HistoryUsesAbsoluteTimeAcrossClockChanges() -> None:
 
         with pytest.raises(ValueError, match="nonexistent"):
             OperationsRequest(gap, first)
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("route", "field", "extra"), [
+    ("Positions", "", {"isPartial": True}),
+    ("Positions", "securities", {"isConsistent": False}),
+    ("Positions", "", {"isPartial": 0}),
+    ("Positions", "", {"provider": "unrelated"}),
+    ("WithdrawLimits", "", {"environment": "unrelated"}),
+    ("WithdrawLimits", "", {"isConsistent": False}),
+    ("WithdrawLimits", "blocked", {"partial": True}),
+    ("WithdrawLimits", "", {"nextCursor": "more"}),
+    ("MaxLots", "buyMarginLimits", {"hasNext": True}),
+    ("MaxLots", "", {"instrumentId": "instrument-B"}),
+    ("MaxLots", "sellLimits", {"instrumentId": "instrument-B"}),
+    ("MaxLots", "", {"price": {"units": "10", "nano": 1}}),
+    ("MaxLots", "", {"currency": "usd"}),
+])
+def test_RejectInconsistentReadEvidence(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, route: str, field: str, extra: dict[str, object],
+) -> None:
+    """Reject explicit contradictions even when all balances and ceilings look usable."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Contradiction(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any,
+    ) -> requests.Response:
+        """Alter the selected response, leaving account discovery intact."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith(route):
+            payload = json.loads(response.content)
+            record = payload[field] if field else payload
+
+            if isinstance(record, list):
+                record = record[0]
+
+            record.update(extra)
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Contradiction)
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client, pytest.raises(ValueError):
+        if route == "Positions":
+            client.ReadPositions()
+
+        elif route == "WithdrawLimits":
+            client.ReadWithdrawLimits()
+
+        else:
+            client.ReadMaxLots(MaxLotsRequest("instrument-A", Quotation("10", "RUB")))
+
+    assert len(calls) == 2 and (calls[-1].url or "").endswith(route)

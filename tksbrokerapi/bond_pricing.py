@@ -273,7 +273,9 @@ def PriceBond(
     Supply a percent-of-face quote and one currency. Fee is an optional,
     nonnegative entry expense, excluded from gross YTM. Incompatible units or
     contradictory input conventions raise. Missing or unsupported observations
-    suppress only the metrics which rely on them.
+    suppress only the metrics which rely on them. Calendar distance is zero on
+    the maturity date and unavailable afterward. Annualized yield requires a
+    positive horizon.
     """
 
     _Calendar(settlement, day_basis)
@@ -325,7 +327,7 @@ def PriceBond(
     elif maturity is None:
         Missing("unknown_maturity", "days_to_maturity")
 
-    elif maturity <= settlement:
+    elif maturity < settlement:
         Missing("matured", "days_to_maturity")
 
     else:
@@ -407,8 +409,8 @@ def PriceBond(
         elif uncertain_flows:
             Missing("uncertain_flows", "cash_flows")
 
-        elif maturity is None or days is None:
-            Missing(reasons["days_to_maturity"], "cash_flows")
+        elif maturity is None or not days:
+            Missing(reasons.get("days_to_maturity", "matured"), "cash_flows")
 
         elif schedule_error:
             Missing(schedule_error, "cash_flows")
