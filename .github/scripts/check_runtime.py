@@ -68,13 +68,15 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
     binaries = env / ("Scripts" if os.name == "nt" else "bin")
     python = binaries / ("python.exe" if os.name == "nt" else "python")
     cli = binaries / ("tksbrokerapi.exe" if os.name == "nt" else "tksbrokerapi")
-    dependencies = [archive, "pytest>=7.1.2", "pytest-socket>=0.7"]
+    dependencies = [archive, "-r", ROOT / "requirements-test.txt"]
 
     subprocess.run([python, "-I", "-m", "pip", "install", *dependencies], cwd=work, check=True)
     subprocess.run([python, "-I", "-m", "pip", "check"], cwd=work, check=True)
 
-    environment = dict(os.environ, PYTHONUTF8="1")
+    # The worker bootstrap starts a separate interpreter without the controller's -I flag.
+    environment = dict(os.environ, PYTHONUTF8="1", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
     environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
 
     startup = work / "startup"
     startup.mkdir()
@@ -142,8 +144,9 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
 
     StageTests(work)
     subprocess.run(
-        [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],
-        cwd=work, check=True,
+        [python, "-I", "-X", "utf8", "-m", "pytest", "-q", "--disable-socket", "-n", "auto",
+         "-k", "not Performance", "tests"],
+        cwd=work, env=environment, check=True,
     )
 
 
