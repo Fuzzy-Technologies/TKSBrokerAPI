@@ -70,7 +70,8 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "full_catalog: use every instrument for aggregate and snapshot checks")
 
     if hasattr(config, "workerinput"):
-        for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMBA_NUM_THREADS"):
+        for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMBA_NUM_THREADS",
+                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ[name] = "1"
 
 

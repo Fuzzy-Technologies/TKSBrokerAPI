@@ -69,8 +69,10 @@ def CheckPackage(archive: Path, work: Path, version: str) -> None:
     subprocess.run([python, "-I", "-m", "pip", "install", *dependencies], cwd=work, check=True)
     subprocess.run([python, "-I", "-m", "pip", "check"], cwd=work, check=True)
 
-    environment = dict(os.environ, PYTHONUTF8="1")
+    # The worker bootstrap starts a separate interpreter without the controller's -I flag.
+    environment = dict(os.environ, PYTHONUTF8="1", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
     environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
 
     startup = work / "startup"
     startup.mkdir()

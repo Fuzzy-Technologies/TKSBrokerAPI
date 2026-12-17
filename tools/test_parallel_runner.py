@@ -19,6 +19,11 @@ def test_PrivateCache(case, tmp_path, monkeypatch, worker_id):
     """Reuse the same cache name and reject duplicate scheduling."""
 
     assert "PROBE_CASE" not in os.environ
+    if worker_id != "master":
+        for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMBA_NUM_THREADS",
+                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            assert os.environ[name] == "1"
+
     monkeypatch.setenv("PROBE_CASE", str(case))
     monkeypatch.chdir(tmp_path)
     cache = Path("dump.json")
@@ -45,9 +50,13 @@ def test_ParallelCheckoutIsolation(tmp_path: Path) -> None:
 
         output = tmp_path / name
         output.mkdir()
-        environment = dict(os.environ, PROBE_OUTPUT=str(output), PYTEST_XDIST_AUTO_NUM_WORKERS="2")
-        environment.pop("PYTEST_ADDOPTS", None)
-        environment.pop("PROBE_CASE", None)
+        # Exercise the CPU cap even when the runner advertises more workers.
+        environment = dict(os.environ, PROBE_OUTPUT=str(output), PYTEST_XDIST_AUTO_NUM_WORKERS="5")
+
+        for key in ("PYTHONPATH", "PYTHONHOME", "PYTEST_ADDOPTS", "PROBE_CASE", "PYTEST_XDIST_WORKER",
+                    "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID"):
+            environment.pop(key, None)
+
         options = ["-n", "0", "tests"] if name == "serial" else []
         result = subprocess.run(
             [sys.executable, "-I", "-X", "cpu_count=2", "-m", "pytest", "-q", "--disable-socket",

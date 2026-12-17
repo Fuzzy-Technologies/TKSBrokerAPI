@@ -36,3 +36,68 @@ jobs:
         run: .venv/bin/python -I .github/scripts/quality.py check
       - name: Audit the pinned runtime and transitive dependencies
         run: .venv/bin/python -I .github/scripts/quality.py audit
+
+  checkout-timing:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 523
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.14', '3.15']
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: baseline
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r candidate/requirements-dev.txt
+      - name: Compare external wall clock and case identities
+        run: |
+          python -u - <<'PY'
+          import os, sys, time, subprocess
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          from pathlib import Path
+
+          print(sys.version, "CPU", os.process_cpu_count())
+          results = []
+
+          def Measure(folder, name, *args):
+              report = Path(os.environ["RUNNER_TEMP"], name + ".xml")
+              command = [sys.executable, "-m", "pytest", "-q", "--disable-socket", "--junitxml=" + str(report), *args]
+              start = time.monotonic()
+              rc = subprocess.run(command, cwd=folder).returncode
+              elapsed = time.monotonic() - start
+              print(f"MEASURE {folder} {name} {elapsed:.3f}s rc={rc}")
+              results.append(rc)
+              cases = Counter()
+
+              if report.exists():
+                  for row in ET.parse(report).findall(".//testcase"):
+                      status = next((e.tag for e in row if e.tag in ("failure", "skipped", "error")), "pass")
+                      cases[row.get("classname"), row.get("name"), status] += 1
+
+              print("OUTCOMES", name, Counter(k[-1] for k in cases), "duplicates", cases.total() - len(cases))
+              return cases
+
+          reference = Measure("baseline", "original", "-n", "0", "tests")
+          serial = Measure("candidate", "serial", "-n", "0", "tests")
+          parallel = Measure("candidate", "parallel", "tests")
+          repeat = Measure("candidate", "repeat")
+          equal = reference == serial == parallel == repeat
+          print("IDENTICAL", equal)
+          Measure("candidate", "expanded", "tests", "tools", "research", "tests/example_workflows.py", "tests/contract_tinvest_2x.py")
+          assert equal and reference and reference.total() == len(reference) and not any(results)
+          PY
+      - name: Measure opt-in timing checks separately
+        if: always()
+        working-directory: candidate
+        run: time python -m pytest -q --disable-socket --run-performance -m performance tests
