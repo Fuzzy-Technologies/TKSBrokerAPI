@@ -39,7 +39,11 @@ def pytest_cmdline_main(config):
     limit = min(4, os.process_cpu_count() or 1)
 
     if options.numprocesses is None:
-        if limit == 1 or options.run_performance or options.usepdb or options.keyword or options.markexpr or options.tx:
+        if limit == 1 or options.run_performance or options.keyword or options.markexpr or options.tx:
+            return
+
+        # Interactive debugging requires access to the terminal in the main process.
+        if options.usepdb or options.trace or options.capture == "no":
             return
 
         # pytest-cov chooses its controller earlier. Coverage jobs request -n auto explicitly.

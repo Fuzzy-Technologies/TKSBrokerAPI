@@ -57,23 +57,26 @@ def test_ParallelCheckoutIsolation(tmp_path: Path) -> None:
                     "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID"):
             environment.pop(key, None)
 
-        options = ["-n", "0", "tests"] if name == "serial" else []
+        options = {"serial": ["-n", "0", "tests"], "debug": ["--trace", "tests"]}.get(name, [])
+        serial = name in ("serial", "debug")
         result = subprocess.run(
             [sys.executable, "-I", "-X", "cpu_count=2", "-m", "pytest", "-q", "--disable-socket",
              "-p", "no:cacheprovider", *options],
             cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60,
+            input="continue\n" * 12 if name == "debug" else None,
         )
         assert result.returncode == 0, result.stdout + result.stderr
         records = [path.read_text(encoding="utf-8").split(" ", 2) for path in output.iterdir()]
         assert {path.name for path in output.iterdir()} == {str(case) for case in range(12)}
-        assert {worker for worker, _, _ in records} == ({"master"} if name == "serial" else {"gw0", "gw1"})
-        assert len({pid for _, pid, _ in records}) == (1 if name == "serial" else 2)
+        assert {worker for worker, _, _ in records} == ({"master"} if serial else {"gw0", "gw1"})
+        assert len({pid for _, pid, _ in records}) == (1 if serial else 2)
 
         return {directory for _, _, directory in records}
 
     serial = Run("serial")
+    debug = Run("debug")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = pool.map(Run, ("first", "second"))
 
-    assert len(serial | first | second) == 36
+    assert len(serial | debug | first | second) == 48

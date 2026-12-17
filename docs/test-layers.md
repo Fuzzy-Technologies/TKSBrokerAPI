@@ -16,7 +16,7 @@ Run the offline layers from a clean checkout after installing the development de
 
 Install `requirements-dev.txt` or the `dev` extra. A full `python -m pytest -q --disable-socket tests` run uses up to four local worker processes. Idle workers take queued cases from busy ones. Each worker limits numerical thread pools to one thread. Wheel and source checks use separate environments, and the quality job merges branch data from all workers.
 
-- Use `-n 0` for a serial baseline or interactive debugging. Select a file, node, keyword or marker for a focused serial run.
+- Use `-n 0` for a serial baseline. Interactive `--pdb`, `--trace` and uncaptured `-s` runs stay serial by default. Select a file, node, keyword or marker for a focused serial run.
 - Use `-n 2` to choose a worker count explicitly. For local pytest-cov runs, pass `-n auto` so coverage starts in distributed mode.
 - Run elapsed-time checks separately on an idle machine with `python -m pytest -q --disable-socket -n 0 --run-performance -m performance tests`.
 - Use `tmp_path` for mutable files. Keep shared fixtures immutable and restore process state with `monkeypatch`. Concurrent pytest invocations need distinct report paths, cache directories and any explicit `--basetemp` paths.
