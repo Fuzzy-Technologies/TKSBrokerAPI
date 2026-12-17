@@ -220,7 +220,7 @@ def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, 
     rows, stats = client.Deals("2026-01-05", "2026-01-05", onlyFiles=True, showCancelled=show_cancelled)
 
     transport.assert_called_once_with(
-        client.server + "/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations", reqType="POST",
+        client.server + "/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations", reqType="POST", strict=True,
     )
     assert rows == operations, "Deals changed the raw broker rows while preparing the report"
     assert (stats["opsCount"], stats["buyCount"], stats["sellCount"]) == (5, 2, 3), (
