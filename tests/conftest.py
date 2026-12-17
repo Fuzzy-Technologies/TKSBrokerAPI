@@ -26,6 +26,10 @@ def pytest_cmdline_main(config):
 
     options = config.option
 
+    # xdist invokes this hook again in each worker after resetting its -n option.
+    if hasattr(config, "workerinput") or "PYTEST_XDIST_WORKER" in os.environ:
+        return
+
     if not hasattr(options, "numprocesses") or options.collectonly:
         return
 
