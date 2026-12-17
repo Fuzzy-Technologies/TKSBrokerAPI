@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import fields, make_dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal
+from itertools import permutations
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -133,15 +134,9 @@ def test_LaterCandleCorrectionIsOrderIndependentAndIdempotent() -> None:
     assert forward.bars[0].close == Quotation(102, "RUB") and forward.bars[0].volume == Decimal(13)
 
 
-@pytest.mark.parametrize("bars", [
-    lambda original, corrected, conflict: (original, corrected, conflict),
-    lambda original, corrected, conflict: (original, conflict, corrected),
-    lambda original, corrected, conflict: (corrected, original, conflict),
-])
-def test_RejectCorrectionConflictRegardlessOfReplayOrder(
-    bars: Callable[[CandleBar, CandleBar, CandleBar], tuple[CandleBar, ...]],
-) -> None:
-    """A newer winner cannot hide conflicting evidence at an older timestamp."""
+@pytest.mark.parametrize("order", list(permutations(("original", "corrected", "conflict"))), ids="-".join)
+def test_RejectCorrectionConflictRegardlessOfReplayOrder(order: tuple[str, str, str]) -> None:
+    """Reject the older timestamp conflict in both directions for every placement of the newer bar."""
 
     original = Bar(1, AT, AT + MINUTE)
     corrected = replace(
@@ -149,10 +144,11 @@ def test_RejectCorrectionConflictRegardlessOfReplayOrder(
         source_at=original.source_at + timedelta(seconds=2), revision="r2",
     )
     conflict = replace(original, close=Quotation("103", "RUB"), revision="rX")
+    bars = {"original": original, "corrected": corrected, "conflict": conflict}
 
     with pytest.raises(ValueError, match="conflicting duplicate"):
         AlignCandles(
-            INSTRUMENT, CALENDAR, bars(original, corrected, conflict),
+            INSTRUMENT, CALENDAR, tuple(bars[name] for name in order),
             interval=MINUTE, quote_unit="RUB", volume_unit="instrument_units",
         )
 

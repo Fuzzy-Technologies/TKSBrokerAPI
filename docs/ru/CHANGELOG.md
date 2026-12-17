@@ -6,6 +6,7 @@
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+* В [политике совместимости 2.x](../compatibility-policy.md) описаны три категории изменений — **Compatible**, **Deprecated** и **Breaking**.
 * 🇺🇸 [Release notes in English](../../CHANGELOG.md)
   * 💡 [Все запланированные релизы и вошедшие в них фичи](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
   * 📂 [Все открытые задачи в беклоге](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)

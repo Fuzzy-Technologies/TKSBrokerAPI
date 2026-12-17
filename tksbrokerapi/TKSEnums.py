@@ -298,8 +298,9 @@ TKS_ORDER_TYPES = {
     "ORDER_TYPE_UNSPECIFIED": "Undefined",
     "ORDER_TYPE_LIMIT": "Limit",
     "ORDER_TYPE_MARKET": "Market",
+    "ORDER_TYPE_BESTPRICE": "Best price",
 }
-"""Order type, enums: https://tinkoff.github.io/investAPI/orders/#ordertype"""
+"""Order type for display. See https://developer.tbank.ru/invest/services/orders/methods#ordertype"""
 
 TKS_STOP_ORDER_TYPES = {
     "STOP_ORDER_TYPE_UNSPECIFIED": "Undefined",

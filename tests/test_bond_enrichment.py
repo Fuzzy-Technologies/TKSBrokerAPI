@@ -14,6 +14,7 @@ from itertools import pairwise
 from unittest.mock import Mock, call
 
 import pytest
+import requests
 from openpyxl import load_workbook
 
 from tksbrokerapi import TKSBrokerAPI
@@ -588,6 +589,28 @@ def test_IncompleteBondCardKeepsUnavailableReason(bond_api, field, payload, reas
     assert ("992.20 rub" in text) == (field != "nominal"), "A failed nominal was used to convert a quote"
 
 
+def test_InvalidMaturityKeepsBondReportAndCouponRequest(bond_api):
+    """An invalid provider date cannot stop the report or enter the request window."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument["maturityDate"] = 20270203
+    requests_seen = []
+    respond = broker.SendAPIRequest.side_effect
+
+    def Capture(url, reqType):
+        """Record the body at the real coupon request boundary."""
+
+        requests_seen.append(json.loads(broker.body))
+
+        return respond(url, reqType)
+
+    broker.SendAPIRequest.side_effect = Capture
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "Unavailable (unknown_maturity)" in text and "992.20 rub" in text
+    assert "20270203" not in text
+    assert requests_seen[-1]["to"] == "2099-12-31T23:59:59.000Z"
+
+
 def test_AccountBoundCardCannotReadMarkets(bond_api):
     """Reject account-specific display inputs before any public read or output."""
 
@@ -693,6 +716,41 @@ def test_IncompleteEvidenceCannotYield(bond_api, source, marker, reason):
 
     else:
         assert row["days_to_maturity"] is None, "Malformed maturity became a valid date"
+
+
+@pytest.mark.parametrize(("source", "status", "headers", "reason"), [
+    ("GetOrderBook", 206, {}, "missing_quote"),
+    ("GetBondCoupons", 200, {"Content-Range": "bytes 0-152/500"}, "incomplete_coupon_schedule"),
+])
+def test_PartialHttpEvidenceCannotYield(bond_api, source, status, headers, reason):
+    """HTTP completeness matters even when the JSON contains no continuation fields."""
+
+    broker, responses = bond_api
+    broker._cli_writes = None
+    broker.exclude = []
+    del broker.SendAPIRequest
+
+    def Respond(url, send, body, request_options, throttle_method, operation):
+        """Return ordinary bond JSON with the specified HTTP metadata."""
+
+        method = url.rsplit("/", 1)[-1]
+        listing = json.loads(body)["instrumentId"]
+        partial = (listing, method) == (_SHORT, source)
+        response = requests.Response()
+        response.status_code = status if partial else 200
+        response.headers.update(headers if partial else {})
+        response._content = json.dumps(responses[listing][method]).encode()
+
+        return response
+
+    broker._SendWithRetry = Respond
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+    assert row["yield_to_maturity_pct"] is None and row["yield_to_maturity_pct_reason"] == reason
+    assert row["calendar"] and table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available"
+
+    if source == "GetBondCoupons":
+        assert row["clean_price"] == Decimal("992.20") and row["sumCoupons"] is None
 
 
 @pytest.mark.parametrize("defect", ["conflicting_uid", "cash_as_quote", "invalid_maturity", "missing_principal"])

@@ -23,6 +23,7 @@ from decimal import (
 )
 from enum import StrEnum
 from fractions import Fraction
+from itertools import pairwise
 from typing import TypeGuard
 
 LEDGER_PRECISION = 80
@@ -384,30 +385,61 @@ def _PostingKey(
     return posting.order_key, posting.kind, posting.event_key
 
 
+def _CheckedLotPeriods(periods: Iterable[LotPeriod]) -> tuple[LotPeriod, ...]:
+    """Collapse identical UTC terms and reject overlaps even outside the observed fills."""
+
+    identities: dict[tuple[str, str | None], set[LotPeriod]] = {}
+    result: list[LotPeriod] = []
+
+    for period in periods:
+        if not isinstance(period, LotPeriod):
+            raise UnresolvedHistory("expected a historical lot period")
+
+        _CheckInstrumentIdentity(
+            period.instrument_id,
+            period.instrument_namespace,
+            period.instrument_aliases,
+            "lot instrument",
+        )
+        start, end = _UTC(period.start), _UTC(period.end)
+
+        if type(period.lot_size) is not int or period.lot_size <= 0 or start >= end:
+            raise ValueError("a lot period needs positive size and increasing boundaries")
+
+        identity = period.instrument_id, period.instrument_namespace
+        terms = identities.setdefault(identity, set())
+        normalized = replace(period, start=start, end=end)
+
+        if normalized not in terms:
+            terms.add(normalized)
+            result.append(normalized)
+
+    for terms in identities.values():
+        ordered = sorted(terms, key=lambda row: (row.start, row.end))
+
+        for previous, current in pairwise(ordered):
+            if current.start < previous.end:
+                raise UnresolvedHistory("overlapping historical lot terms")
+
+    return tuple(result)
+
+
 def _LotSize(posting: Posting, terms: tuple[LotPeriod, ...]) -> int | None:
-    """Resolve the effective lot without rewriting trade units or guessing from current terms."""
+    """Resolve the effective lot from validated terms without rewriting trade units."""
 
     if posting.kind is PostingKind.FEE:
         return None
 
-    sizes = {
-        row.lot_size for row in terms
+    for row in terms:
         if (
-            row.instrument_id,
-            row.instrument_namespace,
-            row.instrument_aliases,
-        ) == (
-            posting.instrument_id,
-            posting.instrument_namespace,
-            posting.instrument_aliases,
-        )
-        and _UTC(row.start) <= _UTC(posting.occurred_at) < _UTC(row.end)
-    }
+            row.instrument_id == posting.instrument_id
+            and row.instrument_namespace == posting.instrument_namespace
+            and row.instrument_aliases == posting.instrument_aliases
+            and row.start <= posting.occurred_at < row.end
+        ):
+            return row.lot_size
 
-    if len(sizes) > 1:
-        raise UnresolvedHistory("conflicting historical lot terms")
-
-    return next(iter(sizes), None)
+    return None
 
 
 def _ApplyCash(
@@ -449,22 +481,7 @@ def ReconcileLedger(
         if not isinstance(rows, Iterable) or isinstance(rows, (Mapping, str, bytes, bytearray, memoryview)):
             raise UnresolvedHistory(f"expected a stream of normalized {name}")
 
-    terms = tuple(lot_history)
-
-    for period in terms:
-        if not isinstance(period, LotPeriod):
-            raise UnresolvedHistory("expected a historical lot period")
-
-        _CheckInstrumentIdentity(
-            period.instrument_id,
-            period.instrument_namespace,
-            period.instrument_aliases,
-            "lot instrument",
-        )
-
-        if type(period.lot_size) is not int or period.lot_size <= 0 or _UTC(period.start) >= _UTC(period.end):
-            raise ValueError("a lot period needs positive size and increasing boundaries")
-
+    terms = _CheckedLotPeriods(lot_history)
     instruments: dict[str, tuple[str, str | None, tuple[tuple[str, str], ...]]] = {}
     sides: dict[str, PostingKind] = {}
     events: dict[tuple[str, PostingKind, str], Posting] = {}

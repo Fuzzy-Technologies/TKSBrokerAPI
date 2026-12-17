@@ -52,12 +52,16 @@ def test_RefuseDifferentContext(field):
         Compare(Report(), candidate)
 
 
-def test_ChangedValuesHideDeltas():
-    """A stale result hash must not hide a changed numeric reference."""
+@pytest.mark.parametrize(("field", "value"), [
+    pytest.param("reference", {"value": 0.126}, id="reference-only"),
+    pytest.param("sha256", "different", id="digest-only"),
+])
+def test_ChangedValuesHideDeltas(field, value):
+    """Suppress both deltas when either the numeric reference or the result digest changes alone."""
 
     candidate = Report()
-    candidate["measurements"]["LogReturns"]["reference"]["value"] = 0.126
-    assert "| LogReturns | changed | — | — |" in Compare(Report(), candidate), "Different outputs have no speed delta"
+    candidate["measurements"]["LogReturns"][field] = value
+    assert "| LogReturns | changed | — | — |" in Compare(Report(), candidate), f"Changed {field} must hide both deltas"
 
 
 @pytest.mark.parametrize("field", ["elapsed_ns", "median_ns", "peak_bytes"])
