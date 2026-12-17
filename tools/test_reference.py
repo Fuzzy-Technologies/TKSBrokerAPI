@@ -6,6 +6,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import PDocBuilder as builder
 import pytest
@@ -19,19 +20,60 @@ def test_ImportBuilderAsModule() -> None:
     assert PDocBuilder.ROOT == builder.ROOT, "The module import changed the source directory"
 
 
-def test_LegacyGuideTopics() -> None:
-    """Keep the paired 1.x inventories and their local contents links intact during the 2.0 migration."""
+def test_FillProtectionGuideInPreview(tmp_path: Path) -> None:
+    """Follow the release and migration links to the staged fill policy without a network connection."""
 
+    builder._CopyGuides(tmp_path)
+    guide = tmp_path / "docs" / "order-prices.md"
+    assert guide.is_file(), "The offline preview omitted the order pricing guide"
+    headings: set[str] = set()
+    builder.ParseMarkdownNavigation(guide.read_text(encoding="utf-8"), headings=headings)
+
+    for page in (tmp_path / "CHANGELOG.md", tmp_path / "docs" / "migration.md"):
+        links, _ = builder.ParseMarkdownNavigation(page.read_text(encoding="utf-8"))
+        target = guide.relative_to(page.parent).as_posix()
+        anchor = "choose-how-to-handle-missing-fill-details"
+        assert f"{target}#{anchor}" in links and anchor in headings, f"Broken fill policy link from {page.name}"
+
+
+def test_LegacyGuideTopics() -> None:
+    """Keep every 1.x heading in the review inventory reached from both migration guides."""
+
+    policy = (builder.DOCS / "compatibility-policy.md").read_text(encoding="utf-8")
+    _, heading, review = policy.partition("\n## Legacy guide inventory\n")
+    assert heading, "The legacy guide review inventory is missing"
+    inventory, _ = builder.ParseMarkdownNavigation(review.partition("\n## ")[0])
     outlines = []
 
-    for name in ("README.md", "README_RU.md"):
+    for folder, name, policy_link in (
+        ("", "README.md", "compatibility-policy.md#legacy-guide-inventory"),
+        ("ru", "README_RU.md", "../compatibility-policy.md#legacy-guide-inventory"),
+    ):
+        migration, _ = builder.ParseMarkdownNavigation(
+            (builder.DOCS / folder / "migration.md").read_text(encoding="utf-8"),
+        )
+        assert policy_link in migration, f"The migration guide for {name} has no link to the legacy inventory"
+
         text = (builder.DOCS / "1.x" / name).read_text(encoding="utf-8")
         # Example reports have their own Markdown headings inside code blocks.
         prose = re.sub(r"^```.*?^```[^\n]*", "", text, flags=re.MULTILINE | re.DOTALL)
         headings = re.findall(r"^(#{2,}) (.+)$", prose, flags=re.MULTILINE)
         contents = re.findall(r"\[([^\]]+)\]\(#([^)]+)\)", prose.partition("\n## ")[0])
         titles = [title for _, title in headings]
-        assert len(headings) >= 38 and len(contents) >= 30, f"Missing legacy topics in {name}"
+        assert len(headings) == 38 and len(contents) == 30, f"The legacy guide outline changed in {name}"
+
+        anchors: set[str] = set()
+        document_title = re.search(r"^# .+$", prose, flags=re.MULTILINE)
+        assert document_title, f"The legacy guide title is missing in {name}"
+        title_anchors: set[str] = set()
+        builder.ParseMarkdownNavigation(text, headings=anchors)
+        builder.ParseMarkdownNavigation(document_title.group(), headings=title_anchors)
+        mapped = {
+            unquote(url.fragment) for link in inventory
+            if (url := urlsplit(link)).path == f"1.x/{name}" and not url.scheme and not url.netloc
+        }
+        expected = anchors - title_anchors
+        assert mapped == expected, f"Review links for {name} missing {expected - mapped}, extra {mapped - expected}"
 
         for label, fragment in contents:
             assert titles.count(label) == 1, f"Missing or ambiguous topic in {name}: {label}"
