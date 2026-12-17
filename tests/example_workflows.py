@@ -43,12 +43,12 @@ def IsolatedRun(tmp_path, monkeypatch, request):
     monkeypatch.setattr(multiprocessing, "cpu_count", lambda: 2)
     monkeypatch.setattr(broker, "uLogger", Mock(handlers=[Mock()]))
 
-    for variable in ("TKS_API_TOKEN", "TKS_ACCOUNT_ID", "TKS_BOT_TOKEN"):
+    for variable in ("TKS_API_TOKEN", "TKS_SANDBOX_TOKEN", "TKS_ACCOUNT_ID", "TKS_BOT_TOKEN"):
         monkeypatch.delenv(variable, raising=False)
 
 
 @pytest.mark.parametrize("guide", ["migration.md", "ru/migration.md"])
-def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the public facade and low-level portfolio examples from both guides offline."""
 
     text = (EXAMPLES.parent / guide).read_text(encoding="utf-8")
@@ -67,6 +67,12 @@ def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
     Run("cli", cli)
     assert capsys.readouterr().out.strip() == "['1', '12.50']", f"{guide} lost the 2.0 CLI input strings"
     Run("legacy", legacy)
+    directory = requests.Response()
+    directory.status_code = 200
+    directory._content_consumed = True
+    directory._content = json.dumps({"accounts": [{
+        "id": "demo", "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY",
+    }]}).encode()
     reply = requests.Response()
     reply.status_code = 200
     reply._content_consumed = True
@@ -75,10 +81,19 @@ def test_MigrationGuide(guide: str, capsys: pytest.CaptureFixture[str]) -> None:
         "quantity": {"units": "12", "nano": 500_000_000},
     }]}).encode()
 
-    with patch.object(requests.Session, "send", return_value=reply) as send:
-        public = Run("facade", 'token, account = "synthetic", "demo"', facade)
-        send.assert_called_once()
-        assert send.call_args.args[0].url.endswith("/GetSandboxPortfolio"), f"{guide} switched environments"
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic")
+    monkeypatch.setenv("TKS_API_TOKEN", "unused-live")
+
+    with patch.object(requests.Session, "send", side_effect=[directory, reply]) as send:
+        public = Run("facade", 'account = "demo"', facade)
+        assert send.call_count == 2, f"{guide} must discover once before reading the portfolio"
+        discovery, portfolio = (call.args[0] for call in send.call_args_list)
+        prefix = "https://sandbox-invest-public-api.tbank.ru/rest/tinkoff.public.invest.api.contract.v1."
+        assert discovery.url == prefix + "UsersService/GetAccounts", f"{guide} changed the directory route"
+        assert json.loads(discovery.body) == {"status": "ACCOUNT_STATUS_ALL"}, f"{guide} filtered the directory"
+        assert portfolio.url == prefix + "SandboxService/GetSandboxPortfolio", f"{guide} switched environments"
+        assert json.loads(portfolio.body) == {"accountId": "demo"}, f"{guide} read another account"
+        assert all(request.headers["Authorization"] == "Bearer synthetic" for request in (discovery, portfolio))
 
     scope = Run("portfolio", read, export)
     assert public["portfolio"].positions == scope["snapshot"].positions, f"{guide} changed the observed holdings"
@@ -111,6 +126,7 @@ def test_TradingExamples(script, monkeypatch):
             """Reject implicit production access before an example can trade."""
 
             assert sandbox is True, "Example did not explicitly select the sandbox"
+            assert token is None, "The example must defer token selection to the sandbox client"
             self.accountId = "synthetic"
             self.ticker = ""
             self.figi = ""
@@ -186,7 +202,9 @@ def test_TradingExamples(script, monkeypatch):
             # Exercise the order loop only on the replacement in-memory class.
             config["fields"].update(testMode=False, count=3, volume=1, direction="Sell")
 
-        secrets = {"userName": "demo", "userToken": "fake", "userAccount": "synthetic",
+        template = yaml.safe_load(path.with_name("secrets.example.yaml").read_text(encoding="utf-8"))
+        assert template["userToken"] is None, "The sample YAML must leave the token unset"
+        secrets = {"userName": "demo", "userToken": template["userToken"], "userAccount": "synthetic",
                    "comment": "fixture", "botToken": "fake", "chatId": "fixture"}
         Path("scenario.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
         Path("synthetic.yaml").write_text(yaml.safe_dump(secrets), encoding="utf-8")

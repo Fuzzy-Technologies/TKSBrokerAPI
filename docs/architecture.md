@@ -15,6 +15,12 @@ The diagram shows request flow. A broker implements the interface without becomi
 - Keep the callable implementations and import path in [TradeRoutines.py](../tksbrokerapi/TradeRoutines.py). Preserve formulas, defaults, fuzzy labels and the FuzzyRoutines integration. See [target probabilities](adr/0002-target-probability.md).
 - Maintain every shipped [example](examples), including both Hampel notebooks, throughout migration. Record intentional signature, return value, default and file changes with a runnable replacement. Private and third-party robots may require migration.
 
+### Before binding an account
+
+In 2.0 the [discovery step](adr/0011-account-discovery.md) fixes the provider and environment before resolving a native ID. The adapter supplies a complete token-scoped directory. A provider-neutral resolver validates the explicit or configured ID, or selects the sole accessible open account with a notice. Only successful selection can bind an immutable account session. Ambiguous, unavailable and unverified results stop account reads. Neither Python nor one-shot reports prompt for input.
+
+In 2.3 the [command registry](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/319) can surface the same typed result. The [shell](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/320) and [workspace](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/324) own interactive choice and context changes. Selection never upgrades access.
+
 ## Dependencies
 
 The entry points assemble the client. A command and its Python equivalent call the same application service. Services depend on domain values and small capability interfaces. Adapters implement these interfaces. Domain code imports no broker SDK, network client, logger setup, chart engine or renderer.

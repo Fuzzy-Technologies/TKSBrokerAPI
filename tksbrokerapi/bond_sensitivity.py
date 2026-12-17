@@ -183,7 +183,14 @@ def CalculateBondSensitivity(
     try:
         with localcontext(Context(prec=60)) as context:
             context.traps[Subnormal] = True
-            base = 1 + yield_pct / (100 * frequency)
+            # Add before dividing to preserve the distance from the negative
+            # rate boundary. A fine grid magnifies each period's rounding.
+            scale = Decimal(100 * frequency)
+
+            with localcontext() as compounding:
+                compounding.prec += Decimal(frequency).adjusted()
+                base = (scale + yield_pct) / scale
+
             if base <= 0 or (yield_pct and base == 1):
                 return replace(result, reason="numeric_range")
 

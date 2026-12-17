@@ -10,7 +10,7 @@ import pytest
 import tksbrokerapi
 
 CORE = (
-    "client", "configuration", "connectors.contract", "buying_power", "execution", "ledger", "projections",
+    "client", "configuration", "connectors.contract", "account_discovery", "buying_power", "execution", "ledger", "projections",
 )
 INFRASTRUCTURE = (
     "socket", "socketserver", "ssl", "ftplib", "smtplib", "imaplib", "poplib",
@@ -62,7 +62,7 @@ def _ForbiddenImports(module: str, source: str) -> list[str]:
                 dependencies.append("tksbrokerapi.presentation.serialization")
 
             if statement.name == "_RunCommand":
-                dependencies.append("tksbrokerapi.presentation.renderers")
+                dependencies.extend(("tksbrokerapi.presentation.renderers", "tksbrokerapi._cli_status"))
 
         for node in ast.walk(statement):
             if isinstance(node, ast.Import):

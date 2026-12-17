@@ -90,6 +90,33 @@ def test_EquivalentYieldsHaveDifferentDerivatives() -> None:
     assert effective.convexity_years_squared * Decimal("1.1025")**2 == 2, "Wrong effective convexity"
 
 
+@pytest.mark.parametrize("variable,frequency", [("annual_effective", 1), ("nominal", 2)])
+def test_DiscountBaseNearNegativeRateBoundary(variable: RateVariable, frequency: int) -> None:
+    """Preserve the exact positive distance to the rate boundary before division."""
+
+    with localcontext(Context(prec=150)):
+        distance = Decimal("1.49e-60")
+        rate = (distance - 1) * (100 * frequency)
+        expected = Decimal(1000) / distance**frequency
+        result = _Measure(yield_pct=rate, rate_variable=variable, frequency=frequency)
+        assert result.dirty_present_value and result.modified_duration_years and result.convexity_years_squared
+        assert abs(result.dirty_present_value.amount / expected - 1) < Decimal("1e-55"), "Lost discount digits"
+        assert abs(result.modified_duration_years * distance - 1) < Decimal("1e-55"), "Duration lost precision"
+        expected_curvature = 1 + Decimal(1) / frequency
+        assert abs(result.convexity_years_squared * distance**2 - expected_curvature) < Decimal("1e-55")
+
+
+def test_FineNominalPeriodsPreserveTheAnnualRate() -> None:
+    """A fine compounding grid must approach the continuous discount at the same rate."""
+
+    result = _Measure(yield_pct=Decimal(15), rate_variable="nominal", frequency=10**58)
+
+    with localcontext(Context(prec=80)):
+        expected = Decimal(1000) * Decimal("-0.15").exp()
+        assert result.dirty_present_value, "Lost a finite discount factor"
+        assert abs(result.dirty_present_value.amount - expected) < Decimal("1e-52"), "Rounded each period"
+
+
 @pytest.mark.parametrize(("variable", "frequency", "rate"), [
     ("annual_effective", 1, "0.053"), ("nominal", 2, "0.053"), ("nominal", 4, "-0.013"),
 ])
