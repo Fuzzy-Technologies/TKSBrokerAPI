@@ -91,8 +91,12 @@ The feed label distinguishes streaming for up to 30 non-currency instruments fro
 ### Add and remove a watchlist entry
 
 1. Enter `5` and press Enter. With an empty prompt, press `+` or Insert to open Search with `find ` already filled in.
-2. Type a ticker such as `TMON@`, press Enter, choose the venue with Up or Down and press Enter again. Monitor marks the new favorite with a star. The direct command is `fav TMON@`.
+2. Type a ticker such as `TMON@`, press Enter, use Up/Down to select the security and Left/Right for its board. Check the bracketed code, FIGI and ISIN. Press Enter again. Monitor marks the new favorite with a star. The direct command is `fav TMON@`.
 3. With the prompt empty, press Delete or `-` on a starred row, or enter `unfav TMON@`. Holdings stay visible. Favorites last for this session. Enter on a monitor row opens the book.
+
+Search groups listings by ISIN, falling back to FIGI. The note below explains the selected [MOEX board](https://docshub.moex.com/docs/protocols/equity-fx-money/trading_and_clearing_processes/asts_markets_and_boards). TQBR covers stocks, depositary receipts and funds. SPEQ is for stock futures delivery. A listing does not guarantee trading access. An existing ticker on another board cannot be replaced silently.
+
+Start typing a command or ticker. Suggestions use only holdings, favorites and the latest search. Tab completes the common prefix. Press Tab twice for all matches. Use Up/Down and Enter to copy a choice. A second Enter runs the command. Esc closes the list. Use `find TEXT` for a new instrument.
 
 ### Read allocation and account details
 
@@ -114,7 +118,9 @@ Each `export` uses the latest snapshot in this session without querying the brok
 
 ## Review a ticket
 
-Select an instrument first. Try `buy 1 market`, `sell 2 limit 100`, `sell 2 stop 97`, `sell 2 stop-limit 97 96` or `sell 2 take-profit 105`. Quantities are in lots. Use `grid buy 2 levels 100 99 97` for two lots at each of three prices and `split buy 11 4 limit 100` for parts of 4, 4 and 3 lots. These commands prepare a local preview. Leaving the ticket discards it.
+In Trade, Up/Down cycles through holdings and favorites. For another symbol, search, add it to Monitor and enter `0`. Switching instruments discards the preview. From Portfolio, Depth or Trade, `buy 2` and `sell 1` open a market preview on the selected instrument without submitting an order.
+
+Try `buy 1 market`, `sell 2 limit 100`, `sell 2 stop 97`, `sell 2 stop-limit 97 96` or `sell 2 take-profit 105`. Quantities are in lots. Use `grid buy 2 levels 100 99 97` for two lots at each of three prices and `split buy 11 4 limit 100` for parts of 4, 4 and 3 lots. These commands prepare a local preview. Leaving the ticket discards it.
 
 **Simulation.** In the paper ticket, `confirm` runs a one-time simulation against a book snapshot. It never submits a broker order. `status` shows local results and `clear` discards the preview. Simulated stops remain staged. Paper transactions do not change the account portfolio.
 
