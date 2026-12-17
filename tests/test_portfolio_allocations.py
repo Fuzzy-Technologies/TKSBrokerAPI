@@ -5,6 +5,7 @@ import re
 import sys
 from collections import Counter
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock
 from xml.etree import ElementTree
@@ -146,15 +147,15 @@ def CheckReports(monkeypatch, client, view, expected):
 
     monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview-analytics", "--html", "--output", "check.md"])
-    output = Mock()
-    monkeypatch.setattr(broker.uLogger, "info", output)
+    output = StringIO()
+    monkeypatch.setattr(broker.uLog.streamHandler, "stream", output)
 
     with pytest.raises(SystemExit) as result:
         broker.Main()
 
     assert result.value.code == 0, "The analytics CLI exited unsuccessfully"
     reports = {
-        "CLI": "\n".join(str(call.args[0]) for call in output.call_args_list),
+        "CLI": output.getvalue(),
         "Markdown": Path("check.md").read_text(encoding="utf-8"),
     }
     document = ElementTree.parse("check.html")
@@ -259,6 +260,15 @@ def test_PreserveBalances(tmp_path, monkeypatch, missing, blank, reserved):
 
         if code in missing:
             assert not row["metadataResolved"] and row["availableLots"] == 0, "Display metadata enabled trading"
+
+    # The independent 990 RUB control includes the reserved dollar exactly once.
+    amounts = {"rub": (500, RUB), "usd": (160, USD), "eur": (270, EUR), "cny": (60, CNY)}
+    expected = {code: (cost, 100 * cost / 990, [source]) for code, (cost, source) in amounts.items()}
+    CheckAllocations(view, {"Currencies": expected}, 990)
+    CheckReports(monkeypatch, client, view, {"Currencies": {
+        "rub": (500, 50.51, [RUB]), "usd": (160, 16.16, [USD]),
+        "eur": (270, 27.27, [EUR]), "cny": (60, 6.06, [CNY]),
+    }})
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -917,3 +927,106 @@ def test_PositionColumns(tmp_path, monkeypatch, details, ticker, figi):
     if ticker:
         assert values[label][-1] == "+1.00 eur (+2.50%)", "Lost the identifier or signed profit"
         assert values[f"USD [{USD}]"][0] == "1.00 (1.00) usd", "Lost the blocked balance"
+
+
+def _BondStopClient(tmp_path, monkeypatch):
+    """Provide one book and a stop reported in cash, with a different original face amount."""
+
+    client = Client(tmp_path, monkeypatch, ())
+    client.iList["Bonds"]["B"] = {
+        "figi": "B", "ticker": "B", "currency": "rub", "type": "Bonds", "lot": 5,
+        "nominal": Amount(800), "initialNominal": Amount(1000), "aciValue": Amount(3),
+    }
+    client.GetCurrentPrices = Mock(return_value={
+        "buy": [{"price": 97.5}], "sell": [{"price": 96.525}], "closePrice": None,
+    })
+    client.RequestStopOrders = Mock(return_value=[{
+        "figi": "B", "stopOrderId": "stop", "direction": "STOP_ORDER_DIRECTION_BUY",
+        "orderType": "STOP_ORDER_TYPE_STOP_LIMIT", "createDate": "2026-01-01T00:00:00Z",
+        "stopPrice": Amount(780), "price": Amount(781), "currency": "rub", "lotsRequested": "3",
+    }])
+
+    return client
+
+
+def test_BondStopCashAcrossReports(tmp_path, monkeypatch, capsys):
+    """Use asks to buy, bids to sell and current nominal once per bond without interest or lots."""
+
+    client = _BondStopClient(tmp_path, monkeypatch)
+    orders = client.RequestStopOrders.return_value
+    orders.append(dict(orders[0], stopOrderId="second", direction="STOP_ORDER_DIRECTION_SELL"))
+    raw = deepcopy(orders)
+    buy, sell = client.Overview(details="orders")["stat"]["stopOrders"]
+    assert (buy["currentPrice"], buy["targetPrice"], buy["limitPrice"]) == (780, 780, 781)
+    assert buy["percentChanges"] == 0, "A stop at the ask must have zero difference"
+    assert (sell["currentPrice"], sell["percentChanges"]) == (772.2, -1), "Wrong side or cash unit"
+    client.GetCurrentPrices.assert_called_once_with(show=False)
+
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=client))
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--overview-orders", "--html", "--output", "stop.md"])
+    # The account report goes to the command console independently of diagnostic logging.
+    monkeypatch.setattr(broker.uLog.streamHandler, "stream", sys.stdout)
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 0, "Orders CLI failed"
+    for report in (
+        capsys.readouterr().out,
+        Path("stop.md").read_text(encoding="utf-8"),
+        " ".join(ElementTree.parse("stop.html").getroot().itertext()),
+    ):
+        assert "780.00 rub (0.00%)" in report and "772.20 rub (-1.00%)" in report
+
+    assert orders == raw, "Reporting changed stop terms"
+
+
+@pytest.mark.parametrize("defect", ["book", "nominal", "zero", "currency", "target", "direction"])
+def test_BondStopUnavailable(tmp_path, monkeypatch, defect):
+    """Keep the original stop when a matching cash comparison is unavailable."""
+
+    client = _BondStopClient(tmp_path, monkeypatch)
+    bond = client.iList["Bonds"]["B"]
+    order = client.RequestStopOrders.return_value[0]
+
+    if defect == "book":
+        client.GetCurrentPrices.return_value["buy"] = []
+    elif defect == "nominal":
+        del bond["nominal"]
+    elif defect == "zero":
+        bond["nominal"] = Amount(0)
+    elif defect == "currency":
+        bond["nominal"] = Amount(800, "usd")
+    elif defect == "target":
+        order["stopPrice"] = Amount(780, "usd")
+    else:
+        order["direction"] = "STOP_ORDER_DIRECTION_UNSPECIFIED"
+
+    row = client.Overview(details="orders", onlyFiles=True)["stat"]["stopOrders"][0]
+    assert row["targetPrice"] == 780 and row["currentPrice"] == "N/A"
+    assert row["percentChanges"] is None, "A missing comparison cannot imply a match"
+    assert "N/A" in Path(client.overviewOrdersFile).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("profit", [-10, 0, 10])
+def test_FuturesProfitIndependentOfRendering(tmp_path, monkeypatch, profit):
+    """A broker cash mark and a contract price cannot establish a return on committed capital."""
+
+    client = Client(tmp_path, monkeypatch, ())
+    client.iList["Futures"]["F"] = {
+        "figi": "F", "ticker": "F", "currency": "rub", "type": "Futures", "lot": 1, "step": 1,
+    }
+    client.RequestPortfolio.return_value.update(
+        totalAmountFutures=Amount(200), totalAmountPortfolio=Amount(200),
+        positions=[{
+            "figi": "F", "instrumentType": "futures", "quantity": Amount(2), "currentPrice": Amount(100),
+            "averagePositionPriceFifo": Amount(90), "expectedYield": {"units": str(profit), "nano": 0},
+        }],
+    )
+    row = client.Overview()["stat"]["Futures"][0]
+    assert row["profit"] == profit and row["percentProfit"] is None
+
+    for detail, file in (("positions", client.overviewPositionsFile), ("full", client.overviewFile)):
+        exported = client.Overview(onlyFiles=True, details=detail)["stat"]["Futures"][0]
+        assert exported == row, "Rendering modified portfolio statistics"
+        assert f"{profit:.2f} rub (n/a)" in Path(file).read_text(encoding="utf-8")

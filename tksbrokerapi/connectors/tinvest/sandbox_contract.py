@@ -10,12 +10,37 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
+from tksbrokerapi.transport_errors import TransportError
+
 SANDBOX_HOST: Final = "https://sandbox-invest-public-api.tbank.ru/rest"
 SANDBOX_SERVICE: Final = "SandboxService"
 PINNED_SCHEMA_REVISION: Final = "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55"
 PINNED_SCHEMA_SHA256: Final = (
     "533a3e20ebb1f126a2b0e99879640d49497b0a8fc0a9cac8ee45b9cd1571fdb3"
 )
+
+
+class SandboxRejected(RuntimeError):
+    """The broker explicitly refused the sandbox mutation."""
+
+    def __init__(self, message: str, failure: TransportError | None = None) -> None:
+        """Retain the refusal category without any provider message or request."""
+
+        super().__init__(message)
+        self.failure = TransportError(failure.kind, status_code=failure.status_code) if failure else None
+
+    @staticmethod
+    def FromError(message: str, error: Exception) -> "SandboxRejected | None":
+        """Distinguish a definite client refusal from a lost or interrupted write."""
+
+        if type(error) is TransportError and error._complete_http_denial:
+            return SandboxRejected(message, error)
+
+        return None
+
+
+class SandboxUnresolved(RuntimeError):
+    """The sandbox mutation may have taken effect. Reconcile its outcome before further action."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,7 +309,7 @@ def ValidateSandboxLifecycleMessage(
     SandboxContract(method)
 
     if method == "CancelSandboxOrders":
-        raise ValueError("Sandbox bulk cancellation is blocked pending order integration")
+        raise ValueError("Use TInvest.CancelOrders for native order cancellation")
 
     if method == "OpenSandboxAccount":
         if response:
