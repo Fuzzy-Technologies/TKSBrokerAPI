@@ -13,6 +13,7 @@ import requests
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.account_discovery import AccountSelectionError
 from tksbrokerapi.connectors.contract import Capability, Operation
+from tksbrokerapi.connectors.tinvest.order_controls import OrderEvidenceError
 from tksbrokerapi.retry import RetryPolicy
 
 ACCOUNT = "fixture-account"
@@ -111,6 +112,18 @@ def _Cancel(client: broker.TInvest, **changes: Any) -> Any:
     })
 
 
+@pytest.fixture(params=["accountId", "brokerAccountId", "provider", "environment", "isPartial", "isConsistent"])
+def scope_conflict(request: pytest.FixtureRequest, sandbox: bool) -> dict[str, object]:
+    """Inject explicit contradictory metadata while keeping identity fields intact."""
+
+    values = {
+        "accountId": "foreign", "brokerAccountId": "foreign", "provider": "foreign",
+        "environment": "live" if sandbox else "sandbox", "isPartial": True, "isConsistent": False,
+    }
+
+    return {request.param: values[request.param]}
+
+
 @pytest.mark.parametrize("sandbox", [False, True])
 @pytest.mark.parametrize("id_type", ["request", "exchange"])
 def test_NativeBatchTen(monkeypatch: pytest.MonkeyPatch, sandbox: bool, id_type: str) -> None:
@@ -175,6 +188,24 @@ def test_RefuseUnprovenScope(monkeypatch: pytest.MonkeyPatch, rows: list[dict[st
         _Cancel(client, instrument_ids=(UID,))
 
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("location", ["directory", "row"])
+def test_ConflictingScopeCannotAuthorizeCancellation(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, location: str, scope_conflict: dict[str, object],
+) -> None:
+    """Refuse the entire active snapshot when its envelope or a selected row contradicts scope."""
+
+    listing = {"orders": [_Row(0, **scope_conflict)]} if location == "row" else {"orders": [_Row(0)], **scope_conflict}
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, listing, ACK, _Row(0, "CANCELLED"))
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client, pytest.raises(OrderEvidenceError):
+        _Cancel(client)
+
+    assert [route for route, _ in calls] == ["UsersService/GetAccounts", _Route(sandbox, "GetOrders")], (
+        "Contradictory order evidence must block cancellation dispatch"
+    )
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
@@ -267,6 +298,33 @@ def test_AckCannotEstablishFill(monkeypatch: pytest.MonkeyPatch, reply: object) 
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("location", ["order", "initialSecurityPrice", "executedOrderPrice"])
+def test_ConflictingScopeCannotConfirmFill(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, location: str, scope_conflict: dict[str, object],
+) -> None:
+    """Keep the receipt while rejecting contradictory order and price metadata."""
+
+    price = {"currency": "rub", "units": "10", "nano": 0}
+    fill = _Row(0, "FILL", 3, orderRequestId=KEY, initialSecurityPrice=price, executedOrderPrice=price)
+
+    if location == "order":
+        fill.update(scope_conflict)
+
+    else:
+        fill[location] = {**price, **scope_conflict}
+
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, ASYNC_ACK, fill)
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3, limit_price=Decimal(10))
+
+    assert result.acknowledged and result.states == (None,), "A scoped receipt cannot validate contradictory fill evidence"
+    assert [route for route, _ in calls[4:]] == [_Route(sandbox, "PostOrderAsync"), _Route(sandbox, "GetOrderState")], (
+        "An ambiguous fill must not cause another dispatch"
+    )
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
 def test_RequireLimitPriceForAsyncReadback(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> None:
     """Leave a limit fill unconfirmed when the state omits the original price."""
 
@@ -317,6 +375,27 @@ def test_BindAsyncFillCurrency(
 
     assert result.acknowledged and (result.states[0] is not None) is resolved, "The fill must match the verified currency"
     assert calls[-1][0] == _Route(sandbox, "GetOrderState") and len(calls) == 6
+
+
+@pytest.mark.parametrize("order_currency", [{}, {"currency": "rub"}], ids=["price-only", "order-and-price"])
+@pytest.mark.parametrize("executed_currency", ["RUB", "usd"])
+def test_BindExecutedPriceToSettlementCurrency(
+    monkeypatch: pytest.MonkeyPatch, order_currency: dict[str, str], executed_currency: str,
+) -> None:
+    """Use explicit executed price currency when checking the verified share settlement."""
+
+    fill = _Row(
+        0, "FILL", 3, orderRequestId=KEY, orderType="ORDER_TYPE_MARKET",
+        executedOrderPrice={"currency": executed_currency, "units": "30", "nano": 0}, **order_currency,
+    )
+    _Record(monkeypatch, True, DIRECTORY, *PREFLIGHT, ASYNC_ACK, fill)
+
+    with broker.TInvest(token="fixture", sandbox=True, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3)
+
+    state = result.states[0]
+    assert result.acknowledged, "Executed price currency is independent of the write receipt"
+    assert (state is not None) is (executed_currency == "RUB"), "The executed price must match the verified RUB share"
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
@@ -905,3 +984,33 @@ def test_RefuseBestPriceOnly(
         client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3, limit_price=price)
 
     assert len(calls) == 3 and calls[-1][0] == "MarketDataService/GetTradingStatus"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("location", ["instrument", "tick", "status"])
+def test_ConflictingPreflightCannotAuthorizeAsyncOrder(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, location: str, scope_conflict: dict[str, object],
+) -> None:
+    """Reject preflight evidence from a contradictory scope before any async submit."""
+
+    instrument = dict(SHARE)
+    status = dict(STATUS)
+
+    if location == "instrument":
+        instrument.update(scope_conflict)
+
+    elif location == "tick":
+        instrument["minPriceIncrement"] = {**SHARE["minPriceIncrement"], **scope_conflict}
+
+    else:
+        status.update(scope_conflict)
+
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, {"instrument": instrument}, status, LIMITS, ASYNC_ACK, _Row(0))
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client, pytest.raises(OrderEvidenceError):
+        client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3)
+
+    assert [route for route, _ in calls] == [
+        "UsersService/GetAccounts", "InstrumentsService/GetInstrumentBy",
+        *(["MarketDataService/GetTradingStatus"] if location == "status" else []),
+    ], "A scope conflict must stop the preflight at the offending response"

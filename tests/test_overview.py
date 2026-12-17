@@ -144,6 +144,27 @@ def test_IndependentNavAndUnpricedExposure() -> None:
     assert zero.data["allocation"]["currency"]["RUB"]["percent"] is None, "zero NAV produced a weight"
 
 
+def test_ShortAndUnpricedHoldingAtMatchingNav() -> None:
+    """A short offsets cash, but a matching net value cannot price an unmarked note."""
+
+    source = Snapshot(
+        1000,
+        Position("R", "RUB", 1200, 1200, "RU"),
+        Position("S", "USD", -2, -200, "US", asset="share"),
+        Position("N", "RUB", 1, 0, "RU", asset="note") | {"value": None},
+    )
+    data = QueryOverview(source, Result).data
+    assert data["totals"]["known_value"] == 1000, "The short must reduce net account value"
+    assert data["totals"]["complete"] is False, "Matching NAV concealed a missing mark"
+    currencies = data["allocation"]["currency"]
+    assert currencies["USD"] == {
+        "value": -200, "percent": -20, "sources": ("S",),
+    }, "The short became a positive currency exposure"
+    assert currencies["RUB"] == {
+        "value": None, "percent": None, "sources": ("R", "N"),
+    }, "The priced cash balance became a valuation of the entire RUB bucket"
+
+
 def test_MissingAndDuplicateIdentitiesFail() -> None:
     """Reject missing or doubled rows even before the total is examined."""
 

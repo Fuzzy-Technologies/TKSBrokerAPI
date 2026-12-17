@@ -90,6 +90,17 @@ def test_SignedSettlementAndTypedExit(side: FuturesSide) -> None:
         result.status = ExitStatus.REALIZED  # type: ignore[misc]
 
 
+def test_ShortReversalAfterClearing() -> None:
+    """Two shorts lose four ticks each at clearing, then earn six each on the decline."""
+
+    position = replace(POSITION, side=FuturesSide.SHORT)
+    first = replace(FIRST, posted=(MarginPosting(INSTRUMENT, BOUNDARY, "vm1", Rub(-80)),))
+    second = replace(SECOND, price=Points(99))
+    result = EstimateFuturesSettlement(position, (first, second), return_basis=BASIS)
+    assert result.gross_price_change == Rub(40), "The move from 102 to 99 must reverse the short's initial loss"
+    assert result.net_change == Rub(120), "The earlier debit was already settled at 102"
+
+
 def test_ChangingTickAndPartialExit() -> None:
     """Apply new tick economics to the next interval and no earlier exposure."""
 

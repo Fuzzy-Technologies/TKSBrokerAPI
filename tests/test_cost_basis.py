@@ -3,6 +3,9 @@
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
+from fractions import Fraction
+from itertools import product
+from math import ceil, floor
 from typing import Any, cast
 
 import pytest
@@ -171,16 +174,21 @@ def test_OrderLocalFeesHandleOpaqueKeysAndEarlierSecondOrder() -> None:
     (BasisMethod.AVERAGE, "1.00", "3.01"),
 ])
 def test_OrderLocalSplitFillAndPartialExit(method: BasisMethod, selected: str, remaining: str) -> None:
-    """Order A apportions 101 cents over two fills. Order B retains its own 300 cents."""
+    """Apportion both posted charges for order A while preserving order B's fee."""
 
     first, fee, second, other_fee = _ScopedOrders()
     rows = (
         replace(first, units=2, payment=Decimal(-200)), Buy("A", "2", 1, "100"),
-        replace(fee, payment=Decimal("-1.01")), second, other_fee,
+        replace(fee, payment=Decimal("-.60")), Fee("A", "fee-adjustment", ".41"), second, other_fee,
     )
     ledger = ReconcileLedger("demo", rows)
     book = BuildAcquisitionBook(ledger, "bond", "RUB", method=method, expected_units=4)
-    assert [row.fee for row in book.slices] == [Decimal(".67"), Decimal(".34"), Decimal(3)], "wrong fee split"
+    assert [(row.fee, row.fee_source_ids) for row in book.slices] == [
+        (Decimal(".67"), ("A-fee", "source-fee-adjustment")),
+        (Decimal(".34"), ("A-fee", "source-fee-adjustment")),
+        (Decimal(3), ("B-fee",)),
+    ], "one posted charge or its evidence was dropped during the order-local split"
+
     exit_basis = AllocateCostBasis(book, 1)
     assert exit_basis.totals.fee == Decimal(selected), "partial exit took another order's fee"
     assert exit_basis.remaining.totals.fee == Decimal(remaining), "remaining fee was lost or counted twice"
@@ -190,6 +198,51 @@ def test_OrderLocalSplitFillAndPartialExit(method: BasisMethod, selected: str, r
     after = ReconcileLedger("demo", (*rows, sale))
     replayed = BuildAcquisitionBook(after, "bond", "RUB", method=method, expected_units=3)
     assert replayed.totals == exit_basis.remaining.totals, "confirmed sale disagrees with partial allocation"
+
+
+def _FeeApportionmentOracle(minor_units: int, weights: tuple[int, ...]) -> tuple[int, ...]:
+    """Enumerate conserving allocations and minimize their error from the exact quotas."""
+
+    total_weight = sum(weights)
+    quotas = tuple(Fraction(minor_units * weight, total_weight) for weight in weights)
+    options = (range(floor(quota), ceil(quota) + 1) for quota in quotas)
+    candidates = (parts for parts in product(*options) if sum(parts) == minor_units)
+
+    # Prefer earlier executions when several allocations have the same error.
+    return min(candidates, key=lambda parts: (
+        sum((part - quota) ** 2 for part, quota in zip(parts, quotas, strict=True)),
+        tuple(-part for part in parts),
+    ))
+
+
+@pytest.mark.parametrize("fill_units", [(2, 2, 1), (3, 1, 1), (4, 2, 3)])
+@pytest.mark.parametrize("quantum", [Decimal("0.01"), Decimal("0.000000001")])
+def test_MultiFillFeeAcrossCurrencyPrecisions(fill_units: tuple[int, ...], quantum: Decimal) -> None:
+    """Preserve native minor units through multiple fill remainders and a partial exit."""
+
+    total_units = sum(fill_units)
+
+    for minor_units in (0, 1, total_units - 1, total_units, total_units + 1, 2**53 + 1):
+        posted_fee = minor_units * quantum
+        unit_price = max(Decimal(100), posted_fee * 100)
+        fills = tuple(
+            Buy("multi", f"fill-{index}", units, str(unit_price * units), at=AT + timedelta(seconds=index))
+            for index, units in enumerate(fill_units)
+        )
+        fee = Fee("multi", "commission", str(posted_fee), at=AT + timedelta(seconds=len(fills)))
+        ledger = ReconcileLedger("demo", (fee, *reversed(fills)))
+        book = BuildAcquisitionBook(ledger, "bond", "RUB", quantum=quantum, expected_units=total_units)
+        expected = _FeeApportionmentOracle(minor_units, fill_units)
+        expected_cash = tuple(part * quantum for part in expected)
+        context = f"charge={minor_units} minor units, fills={fill_units}, quantum={quantum}"
+        assert tuple(row.fee for row in book.slices) == expected_cash, f"incorrect fill fees for {context}"
+
+        allocation = AllocateCostBasis(book, 1)
+        selected, left = _FeeApportionmentOracle(expected[0], (1, fill_units[0] - 1))
+        assert allocation.totals.fee == selected * quantum, f"incorrect selected fee for {context}"
+        assert tuple(row.fee for row in allocation.remaining.slices) == (left * quantum, *expected_cash[1:]), (
+            f"incorrect remaining fees for {context}"
+        )
 
 
 def test_ReusedFillCannotSupplyMissingOrConflictingFeeEvidence() -> None:
