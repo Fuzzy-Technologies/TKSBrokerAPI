@@ -41,7 +41,10 @@ def _Client(orders, quantity=50):
         })
 
     client.RequestPortfolio = Mock(return_value=portfolio)
-    client.RequestPositions = Mock(return_value={"money": [], "blocked": []})
+    client.RequestPositions = Mock(return_value={"money": [], "blocked": [], "securities": [
+        {"figi": "A", "balance": str(quantity), "blocked": "0"},
+        {"figi": "B", "balance": "30", "blocked": "0"},
+    ]})
     client.RequestStopOrders = list
     client.SendAPIRequest = Mock(return_value={"orders": orders})
     client.GetCurrentPrices = Mock(return_value={"buy": [], "sell": [], "closePrice": None})
@@ -311,3 +314,127 @@ def test_DuplicateCatalogueUidBlocksLegacyHoldingWithoutUid():
         client.CloseTrades(["B"])
 
     client.Trade.assert_not_called()
+
+
+@pytest.mark.parametrize(("stages", "expected"), [
+    ([], 4),
+    ([{"tradeId": "one", "quantity": "3"}, {"tradeId": "two", "quantity": 1}], 4),
+    ([{"tradeId": "one", "quantity": "1"}], 0),
+    ([{"tradeId": "one", "quantity": "40"}], 0),
+    ([{"tradeId": "one", "quantity": "2"}] * 2, 0),
+    ([{"tradeId": "one", "quantity": 4.5}], 0),
+])
+def test_ActiveStagesReconcileInLots(stages, expected: int) -> None:
+    """GetOrders stages count lots, so a four-lot fill of a ten-unit lot cannot report forty."""
+
+    order = dict(_ORDER, lotsRequested="5", lotsExecuted="4", executionReportStatus=_PARTIAL, stages=stages)
+    client = _Client([order])
+    view = client.Overview()
+    assert view["stat"]["Shares"][0]["availableLots"] == expected, "The active fill disagrees with supplied stages"
+    client.CloseTrades(["A"], view)
+
+    if expected:
+        client.Trade.assert_called_once_with(operation="Sell", lots=expected)
+
+    else:
+        client.Trade.assert_not_called()
+
+
+def test_NewOrderCannotAlreadyHaveAnExecution() -> None:
+    """An active order with a zero fill must carry no trades."""
+
+    client = _Client([dict(_ORDER, stages=[{"tradeId": "first", "quantity": "1"}])])
+    client.CloseTrades(["A"])
+    client.Trade.assert_not_called()
+
+
+@pytest.mark.parametrize("limits", [{}, {"securities": []}, {"futures": [{"figi": "A", "balance": "50", "blocked": "0"}]}])
+def test_EmptySecurityInventoryKeepsHoldingsVisibleWithoutPermittingClose(limits: dict) -> None:
+    """A missing custody line cannot authorize a close against an earlier portfolio read."""
+
+    client = _Client([_ORDER])
+    client.RequestPositions.return_value = limits
+    view = client.Overview()
+    assert view["stat"]["Shares"][0]["volume"] == 50, "An empty custody read erased the earlier holding"
+    assert view["stat"]["Shares"][0]["availableLots"] == 0, "Empty securities inventory released the holding"
+    client.CloseTrades(["A"], view)
+    client.Trade.assert_not_called()
+
+
+@pytest.mark.parametrize("limits", [
+    {"message": "failed"}, {"hasNext": True}, {"nextCursor": "other"}, {"isPartial": True},
+    {"securities": [{"figi": "A", "balance": 3.99, "blocked": 2.99}]},
+    {"securities": [{"figi": "A", "balance": "4", "blocked": True}]},
+    {"securities": [{"figi": "A", "balance": "50", "blocked": None}]},
+    {"securities": [{"figi": "B", "instrumentUid": "uid-A", "balance": "0", "blocked": "50"}]},
+    {"securities": [{"figi": "A", "instrumentUid": "uid-B", "balance": "50", "blocked": "0"}]},
+])
+def test_ContradictoryCustodyCannotAuthorizeClose(limits: dict) -> None:
+    """Reject partial responses, lossy counts and conflicting secondary identities before dispatch."""
+
+    client = _Client([dict(_ORDER, instrumentUid="uid-A")])
+    client.iList["Shares"]["A"]["uid"] = "uid-A"
+    client.iList["Shares"]["B"]["uid"] = "uid-B"
+    client.RequestPositions.return_value = limits
+
+    with pytest.raises(broker.UnresolvedOrder, match="custody"):
+        client.CloseTrades(["A"])
+
+    client.Trade.assert_not_called()
+
+
+def test_ReadOnlyBookAcceptsMatchingFigiWithUnpinnedUid() -> None:
+    """Support old catalogues for quotes without letting that exception authorize a write."""
+
+    client = _Client([])
+    client.figi = "A"
+    client.ticker = ""
+    client.depth = 1
+    del client.GetCurrentPrices
+    book = {
+        "figi": "A", "instrumentUid": "uid-A", "asks": [{"price": {"units": "1", "nano": 2}, "quantity": "1"}], "bids": [],
+    }
+    client.SendAPIRequest.return_value = book
+    assert client.GetCurrentPrices(show=False)["buy"][0]["price"] == 1.000000002, "An unpinned UID blocked a matching quote"
+
+    with pytest.raises(ValueError, match="order book"):
+        client.BuyLimit(1, 1)
+
+    assert all(call.args[0].endswith("/GetOrderBook") for call in client.SendAPIRequest.call_args_list), "A write escaped"
+    client.iList["Shares"]["B"]["uid"] = "uid-A"
+
+    with pytest.raises(ValueError, match="order book"):
+        client.GetCurrentPrices(show=False)
+
+
+def test_FuturesCloseUsesFuturesOnly() -> None:
+    """An empty securities section cannot hide a valid futures balance."""
+
+    client = _Client([_ORDER])
+    client.RequestPortfolio.return_value["positions"][0]["instrumentType"] = "futures"
+    future = client.iList["Shares"].pop("A")
+    client.iList["Futures"]["A"] = dict(future, type="Futures")
+    client.RequestPositions.return_value = {"futures": [{"figi": "A", "balance": "30", "blocked": "20"}]}
+    client.CloseTrades(["B", "A"])
+    client.Trade.assert_called_once_with(operation="Sell", lots=3)
+    assert client.figi == "A", "The futures balance authorized another holding"
+
+
+def test_IncompleteCustodyWithActiveOrderRequiresBalance() -> None:
+    """A positive blocked amount alone cannot substantiate the available remainder of an active order."""
+
+    client = _Client([_ORDER])
+    client.RequestPositions.return_value = {"securities": [{"figi": "A", "blocked": "1"}]}
+    client.CloseTrades(["A"])
+    client.Trade.assert_not_called()
+
+
+def test_MalformedActiveRequestKeyBlocksOnlyItsOwnHolding() -> None:
+    """An unhashable order key must not hide an unrelated available position."""
+
+    order = dict(_ORDER, orderRequestId=[], lotsExecuted="1", executionReportStatus=_PARTIAL,
+                 stages=[{"tradeId": "first", "quantity": "1"}])
+    client = _Client([order])
+    client.CloseTrades(["A", "B"])
+    client.Trade.assert_called_once_with(operation="Sell", lots=3)
+    assert client.figi == "B", "An invalid active key authorized the disputed holding"
