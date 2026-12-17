@@ -444,6 +444,7 @@ def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: d
         return _FillBreakdown.INVALID
 
     executions = []
+    board = receipt.get("classCode")
 
     for stage in stages:
         if (
@@ -454,6 +455,13 @@ def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: d
             or not _OrderInstrumentMatches(stage, instrument)
         ):
             return _FillBreakdown.INVALID
+
+        # Legacy catalogues may omit the board. The receipt and all stages must still agree.
+        if "classCode" in stage:
+            if board is not None and stage["classCode"] != board:
+                return _FillBreakdown.INVALID
+
+            board = stage["classCode"]
 
         quantity = stage.get("quantity")
 
@@ -4503,7 +4511,10 @@ class TinkoffBrokerServer:
                     # The same ticker can identify a share and an ETF. Pin protection to the fill.
                     self._ticker, self._figi = "", body["instrumentId"]
                     stop_instrument = self._TradeInstrument()
-                    fields = ("figi", "uid", "ticker", "classCode", "lot", "currency", "step", "minPriceIncrement")
+                    fields = (
+                        "figi", "uid", "ticker", "classCode", "lot", "currency", "step", "minPriceIncrement",
+                        "type", "instrumentType", "instrumentKind",
+                    )
                     price_class = _OrderPriceClass(instrument)
 
                     if (
@@ -4841,7 +4852,7 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        instrument = self._TradeInstrument()
+        instrument = _deepcopy(self._TradeInstrument())
         self._CheckOrderScope(account_id, server)
         self._ticker = instrument["ticker"]
         self._figi = instrument["figi"]
