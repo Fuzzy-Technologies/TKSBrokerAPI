@@ -13,13 +13,16 @@ The [design brief](../architecture.md) describes the system. Each architecture d
 | [0007](0007-public-contracts.md) | Version public behavior and document replacements | Accepted |
 | [0008](0008-broker-facade.md) | Open a T-Invest session and read a portfolio through a public facade | Accepted |
 | [0010](0010-critical-risk-evidence.md) | Withhold fuzzy risk scores when critical evidence is unreliable | Accepted |
-| [0012](0012-reference-provider.md) | Evaluate OANDA Practice as the second portfolio connector | Proposed |
+
+[ADR 0014](0014-reference-provider.md) · Evaluate OANDA Practice as the second portfolio connector · **Proposed**
 
 The [architecture issue](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) records acceptance of 0001 and 0002. Their links and the [original brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/architecture.md) preserve the reviewed versions from [PR #277](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/277).
 
 [PR #361](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/361) records the project owner’s acceptance of 0003 through 0007. The [owner decision in #200](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/200#issuecomment-7713175325) makes the first usable facade mandatory for 2.0.
 
 ADR 0009 is reserved by the proposed bond-yield decision in [PR #409](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/409). The [owner decision in #394](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/394#issuecomment-7727323669) accepts ADR 0010's fail-closed public risk boundary while leaving the model and weights under research.
+
+[ADR 0011](0011-account-discovery.md) proposes the pre-session account selection boundary for [#422](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/422). It extends the public facade in ADR 0008.
 
 ## Record a decision
 

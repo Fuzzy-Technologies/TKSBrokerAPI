@@ -1,10 +1,13 @@
 """Immutable client settings and session-scoped credential resolution for 2.x."""
 
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from math import isfinite
 from pathlib import Path
 from typing import Protocol
+
+from tksbrokerapi.connectors.contract import Environment
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +81,12 @@ class _Account(Protocol):
 
         ...
 
+    @property
+    def environment(self) -> Environment:
+        """Identify the selected environment independently of the available credentials."""
+
+        ...
+
 
 class _Session(Protocol):
     """Only the account is inspected. Identity binds the complete immutable session."""
@@ -87,6 +96,77 @@ class _Session(Protocol):
         """Return the account selected by the host."""
 
         ...
+
+
+class _TInvestTokenError(RuntimeError):
+    """Local validation failure containing only the expected credential source."""
+
+
+def _ConfiguredAccountId(environ: Mapping[str, str]) -> str | None:
+    """Distinguish a missing account from invalid data without invoking a mapping's default factory."""
+
+    missing = object()
+
+    try:
+        value = environ.get("TKS_ACCOUNT_ID", missing)
+
+    except Exception:  # noqa: BLE001 - Discard private mapping errors before raising a safe diagnostic.
+        pass
+
+    else:
+        if value is missing:
+            return None
+
+        if type(value) is not str:
+            raise ValueError("Configured account ID must be non-empty")
+
+        return value
+
+    raise RuntimeError("Unable to read TKS_ACCOUNT_ID")
+
+
+class _TInvestToken:
+    """Snapshot one environment-specific credential without retaining the caller's mapping."""
+
+    __slots__ = ("_value", "_variable")
+
+    def __init__(
+        self, sandbox: bool, token: str | None, environ: Mapping[str, str] | None = None,
+    ) -> None:
+        """Never consult an environment variable when an explicit token was supplied."""
+
+        if type(sandbox) is not bool:
+            raise TypeError("sandbox must be a boolean")
+
+        self._variable: str | None = None
+        self._value = token
+
+        if token is None:
+            self._variable = "TKS_SANDBOX_TOKEN" if sandbox else "TKS_API_TOKEN"
+            source = os.environ if environ is None else environ
+
+            try:
+                self._value = source.get(self._variable)
+
+            except Exception:  # noqa: BLE001 - A mapping error can contain private values.
+                self._value = None
+
+    def Value(self) -> str:
+        """Reject empty, padded and non-ASCII input before opening a file or transport."""
+
+        value = self._value
+
+        if type(value) is not str or not value.isascii() or not value.isprintable() or not value or " " in value:
+            suffix = f". Check {self._variable}" if self._variable else ""
+
+            raise _TInvestTokenError(f"Unable to resolve connector credentials{suffix}")
+
+        return value
+
+    def __call__(self) -> dict[str, str]:
+        """Return a fresh bearer header for the selected session."""
+
+        return {"Authorization": f"Bearer {self.Value()}"}
 
 
 class Authentication:
@@ -105,25 +185,26 @@ class Authentication:
     def TInvest(
         cls, config: _Session, *, token: str | None = None, environ: Mapping[str, str] | None = None,
     ) -> "Authentication":
-        """Consult the caller's environment only if the explicit token was omitted."""
+        """Bind credentials to the selected provider and environment before the first read."""
 
-        value = (environ or {}).get("TKS_API_TOKEN") if token is None else token
+        if config.account.provider != "t-invest":
+            raise ValueError("Authentication provider does not match the connector")
 
-        def ResolveBearer() -> Mapping[str, str]:
-            """Build headers at the point of use without exposing credentials to configuration."""
+        environment = config.account.environment
 
-            if not isinstance(value, str) or not value.isascii() or not value.isprintable() or not value or " " in value:
-                raise ValueError("Invalid bearer credential")
+        if not isinstance(environment, Environment):
+            raise TypeError("Expected a T-Invest session environment")
 
-            return {"Authorization": f"Bearer {value}"}
-
-        return cls(config, "t-invest", ResolveBearer)
+        return cls(config, "t-invest", _TInvestToken(environment is Environment.SANDBOX, token, environ))
 
     def Headers(self, config: _Session) -> dict[str, str]:
         """Resolve a private copy without forwarding credential-provider error text."""
 
         if config is not self._config:
             raise ValueError("Credentials belong to a different connector session")
+
+        if type(self._resolve) is _TInvestToken:
+            return self._resolve()
 
         try:
             headers = dict(self._resolve())
