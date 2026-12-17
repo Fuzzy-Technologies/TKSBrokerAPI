@@ -1,13 +1,14 @@
 """Verify that malformed management commands never dispatch and uncertain writes are never replayed."""
 
 import builtins
+import logging
 import os
 import sys
 from collections.abc import Callable, Mapping
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pytest
 import requests
@@ -28,7 +29,7 @@ from test_sandbox_accounts import (
 from tinvest_fixtures import AccountList
 
 from tksbrokerapi import TKSBrokerAPI as broker
-from tksbrokerapi import UniLogger
+from tksbrokerapi import UniLogger, _sandbox_cli
 
 type Command = list[str] | dict[str, Any]
 type RunFailure = Callable[[Command, int], str]
@@ -89,7 +90,7 @@ def run_failure(
 
         streams = capsys.readouterr()
         assert status == expected, "The command returned the wrong failure category"
-        assert streams.err.strip(), "A caller needs an actionable diagnostic on stderr"
+        assert streams.err.startswith(f"{expected} "), "A caller needs the status and an actionable diagnostic on stderr"
         assert before == {key: os.getenv(key) for key in _CREDENTIALS}, "The command changed process configuration"
         assert not set(tmp_path.iterdir()) - {log}, "A failed mutation created a catalogue or report"
         diagnostics = streams.err + streams.out + caplog.text + console.getvalue()
@@ -114,6 +115,7 @@ def run_failure(
     ["--sandbox", "--confirm-close"],
     ["--sandbox", "--account-name", NAME],
     ["--sandbox", "--accounts", "--confirm-close"],
+    ["--sandbox", "--connectors", *_CLOSE],
     ["--sandbox", *_OPEN, "--confirm-close"],
     ["--sandbox", *_PAY, "--confirm-close"],
     ["--sandbox", *_CLOSE, "--account-name", NAME],
@@ -260,7 +262,7 @@ def test_RejectMissingSandboxToken(
         monkeypatch.setenv("TKS_SANDBOX_TOKEN", credential)
 
     captured = _Record(monkeypatch)
-    error = run_failure(["--sandbox", *action], 255)
+    error = run_failure(["--sandbox", *action], 5)
     assert "TKS_SANDBOX_TOKEN" in error, "Credential errors must identify the selected source"
     assert not captured, "A bad token reached account discovery"
 
@@ -279,7 +281,7 @@ def test_RejectInvalidCredentialOverride(
     """An explicit invalid credential or empty mapping cannot use a valid ambient token."""
 
     captured = _Record(monkeypatch)
-    error = run_failure(command, 255)
+    error = run_failure(command, 5)
 
     if isinstance(command, dict) and "environ" in command:
         assert "TKS_SANDBOX_TOKEN" in error, "Empty mapping did not suppress process credentials"
@@ -287,24 +289,27 @@ def test_RejectInvalidCredentialOverride(
     assert not captured, "An explicit invalid credential fell back to the environment"
 
 
-@pytest.mark.parametrize("directory", [
-    None, 401, 403, _Directory(SECOND), AccountList(FIRST), _Directory(FIRST, FIRST),
-    _Directory(FIRST, status="ACCOUNT_STATUS_CLOSED"), {"message": DETAIL},
+@pytest.mark.parametrize(("directory", "status"), [
+    (None, 61), (401, 65), (403, 65), (429, 69), (503, 71),
+    (_Directory(SECOND), 6), (AccountList(FIRST), 6), (_Directory(FIRST, FIRST), 68),
+    (_Directory(FIRST, status="ACCOUNT_STATUS_CLOSED"), 6), ({"message": DETAIL}, 68),
 ])
 @pytest.mark.parametrize("action", [_PAY, _CLOSE])
 def test_FailedVerificationIsNotBrokerRejection(
-    monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, directory: object, action: list[str],
+    monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, directory: object, action: list[str], status: int,
 ) -> None:
     """Verify permission before the first mutation and keep directory errors distinct from write errors."""
 
     captured = _Record(monkeypatch, directory)
-    run_failure(["--sandbox", *action], 255)
+    run_failure(["--sandbox", *action], status)
     assert _Calls(captured) == [LIST], "An unverified ID triggered a mutation or instrument lookup"
 
 
 @pytest.mark.parametrize("keyword", [False, True])
 @pytest.mark.parametrize("action", ["open", "pay", "close"])
-@pytest.mark.parametrize(("reply", "status"), [(403, 3), (408, 4), (503, 4), (None, 4), ({"message": DETAIL}, 4)])
+@pytest.mark.parametrize(("reply", "status"), [
+    (400, 63), (401, 65), (403, 65), (429, 69), (408, 64), (503, 64), (None, 64), ({"message": DETAIL}, 64),
+])
 def test_ProviderFailures(
     monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, keyword: bool, action: str, reply: object, status: int,
 ) -> None:
@@ -322,7 +327,7 @@ def test_ProviderFailures(
         responses.insert(1, {"accountId": FIRST, "money": []})
         expected = [LIST, _POSITIONS, _PAYMENT]
 
-        if status == 4:
+        if status == 64:
             responses.append({"accountId": FIRST, "money": [_ONE]})
             expected.append(_POSITIONS)
 
@@ -331,31 +336,65 @@ def test_ProviderFailures(
         options = {"account_id": FIRST, "close_account": True, "confirm_close": True}
         expected = [LIST, _CLOSURE]
 
-        if status == 4:
+        if status == 64:
             responses.append(_Directory(SECOND))
             expected.append(LIST)
 
     captured = _Record(monkeypatch, *responses)
     command: Command = {"sandbox": True, **options} if keyword else ["--sandbox", *flags]
     error = run_failure(command, status)
-    assert ("rejected" if status == 3 else "unresolved") in error.lower(), "Unsafe or ambiguous provider diagnostic"
+    symbols = {63: "BROKER_REJECTED", 64: "CONNECTOR_WRITE_UNRESOLVED", 65: "BROKER_ACCESS_DENIED", 69: "BROKER_RATE_LIMITED"}
+    assert symbols[status] in error, "Unsafe or ambiguous provider diagnostic"
     assert _Calls(captured) == expected, "A failed mutation was replayed or followed by an unrelated operation"
 
 
-@pytest.mark.parametrize("cleanup", ["client", "log"])
-@pytest.mark.parametrize(("reply", "status"), [({}, 0), (403, 3), (None, 4)])
-def test_LocalCleanupPreservesCloseOutcome(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cleanup: str, reply: object, status: int,
+@pytest.mark.parametrize(("timeout_at", "status"), [(1, 67), (2, 64), (3, 64)])
+def test_SandboxTimeoutByDispatchPhase(
+    monkeypatch: pytest.MonkeyPatch, run_failure: RunFailure, timeout_at: int, status: int,
 ) -> None:
-    """Keep the verified outcome and report only safe diagnostics if local teardown fails."""
+    """The same HTTP timeout blocks a preflight or leaves the single submitted open unresolved."""
 
+    _Record(monkeypatch, _Directory(), {"accountId": FIRST})
+    send = requests.adapters.HTTPAdapter.send
+    attempts: list[requests.PreparedRequest] = []
+
+    def Send(adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Interrupt exactly one call at the HTTP adapter without sending any traffic."""
+
+        attempts.append(request)
+
+        if len(attempts) == timeout_at:
+            raise requests.Timeout(DETAIL, request=request)
+
+        return send(adapter, request, **options)
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    error = run_failure(["--sandbox", *_OPEN], status)
+    assert ("CONNECTOR_TIMEOUT" if timeout_at == 1 else "CONNECTOR_WRITE_UNRESOLVED") in error
+    assert _Calls(attempts) == [LIST, OPEN, LIST][:timeout_at]
+
+
+@pytest.mark.parametrize("cleanup", ["client", "log"])
+@pytest.mark.parametrize(("reply", "status", "symbol"), [
+    ({}, 0, "OK"), (400, 63, "BROKER_REJECTED"), (403, 65, "BROKER_ACCESS_DENIED"),
+    (429, 69, "BROKER_RATE_LIMITED"), (None, 64, "CONNECTOR_WRITE_UNRESOLVED"),
+])
+def test_LocalCleanupPreservesCloseOutcome(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    cleanup: str, reply: object, status: int, symbol: str,
+) -> None:
+    """Keep the original broker outcome and report a log flush failure after a confirmed write."""
+
+    monkeypatch.chdir(tmp_path)
     responses = [_Directory(FIRST), reply]
 
-    if status != 3:
+    if status in (0, 64):
         responses.append(_Directory())
 
     captured = _Record(monkeypatch, *responses)
-    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *_CLOSE, "--token", TOKEN])
+    monkeypatch.setattr(
+        sys, "argv", ["tksbrokerapi", "--sandbox", *_CLOSE, "--token", TOKEN, "--log-file", "command.log"],
+    )
 
     if cleanup == "client":
         release = requests.Session.close
@@ -370,24 +409,95 @@ def test_LocalCleanupPreservesCloseOutcome(
         monkeypatch.setattr(requests.Session, "close", Release)
 
     else:
-        end_command = UniLogger._EndCommand
+        disable = UniLogger.DisableLogger
 
-        def EndCommand(token: Any) -> None:
-            """Fail only after the command has restored its logging state."""
-
-            end_command(token)
+        def Flush() -> None:
+            """Simulate a file error while flushing the requested log."""
 
             raise OSError(DETAIL)
 
-        monkeypatch.setattr(UniLogger, "_EndCommand", EndCommand)
+        def Disable(handler: logging.Handler, parentHandler: logging.Logger) -> None:
+            """Exercise the real log teardown and release the file even when the flush fails."""
+
+            if not isinstance(handler, logging.FileHandler):
+                disable(handler, parentHandler)
+
+                return
+
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(handler, "flush", Flush)
+                    disable(handler, parentHandler)
+
+            finally:
+                disable(handler, parentHandler)
+
+        monkeypatch.setattr(UniLogger, "DisableLogger", Disable)
 
     with pytest.raises(SystemExit) as stopped:
         broker.Main()
 
     output = capsys.readouterr()
-    assert stopped.value.code == status
     assert output.out == (f"Closed sandbox account {FIRST}\n" if status == 0 else "")
-    diagnostic = {0: "cleanup failed", 3: "rejected", 4: "unresolved"}[status]
-    assert diagnostic in output.err
-    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL))
-    assert _Calls(captured) == [LIST, _CLOSURE, *([LIST] if status != 3 else [])]
+
+    if status == 0 and cleanup == "log":
+        assert stopped.value.code == 9
+        assert output.err.startswith("9 PLATFORM_IO_ERROR Sandbox action confirmed.")
+        assert "Never repeat a write" in output.err
+
+    else:
+        assert stopped.value.code == status
+
+        if status == 0:
+            assert "Local client cleanup failed." in output.err
+
+        else:
+            assert output.err.startswith(f"{status} {symbol} ")
+
+    if cleanup == "log":
+        assert "Sandbox command log cleanup failed." in output.err
+
+    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL, "Traceback"))
+    assert _Calls(captured) == [LIST, _CLOSURE, *([LIST] if status in (0, 64) else [])]
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize(("before", "warning"), [
+    ([], "Balance change unverified."),
+    ([_ONE], "Balance discrepancy."),
+])
+def test_PayInOutputFailurePreservesConfirmation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    stream: str, before: list[dict[str, str | int]], warning: str,
+) -> None:
+    """Report a confirmed deposit if writing its result or balance warning fails."""
+
+    monkeypatch.chdir(tmp_path)
+    balance = {"currency": "rub", "units": "3", "nano": 0}
+    captured = _Record(
+        monkeypatch, _Directory(FIRST), {"accountId": FIRST, "money": before},
+        {"balance": balance}, {"accountId": FIRST, "money": [balance]},
+    )
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *_PAY, "--token", TOKEN])
+
+    def Print(message: str, *, file: TextIO | None = None, flush: bool = False) -> None:
+        """Fail only the selected sandbox output and let the shared status reporter write stderr."""
+
+        if (file is None and stream == "stdout") or (file is sys.stderr and stream == "stderr"):
+            raise OSError(DETAIL)
+
+        builtins.print(message, file=file, flush=flush)
+
+    monkeypatch.setattr(_sandbox_cli, "print", Print, raising=False)
+
+    with pytest.raises(SystemExit) as stopped:
+        broker.Main()
+
+    output = capsys.readouterr()
+    assert stopped.value.code == 9
+    assert output.out == ("" if stream == "stdout" else "3 RUB\n")
+    assert output.err.startswith("9 PLATFORM_IO_ERROR Sandbox action confirmed.")
+    assert "Never repeat a write" in output.err
+    assert warning in output.err
+    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL, "Traceback"))
+    assert _Calls(captured) == [LIST, _POSITIONS, _PAYMENT, _POSITIONS]
