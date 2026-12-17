@@ -189,16 +189,50 @@ def _IsBond(instrument: dict) -> bool:
     return instrument.get("type") == "Bonds" or instrument.get("instrumentType") == "bond"
 
 
+_ORDER_PRICE_CLASSES = {
+    "type": {"Bonds": "bond", "Futures": "future"},
+    "instrumentType": {"bond": "bond", "future": "future", "futures": "future"},
+    "instrumentKind": {"INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future"},
+}
+
+
+def _OrderPriceClass(instrument: dict) -> str:
+    """Require catalogue and provider fields to agree on the price convention."""
+
+    classes = {
+        aliases.get(instrument[field], "other")
+        for field, aliases in _ORDER_PRICE_CLASSES.items() if field in instrument
+    }
+
+    if len(classes) > 1:
+        raise ValueError("Conflicting instrument metadata for order price units")
+
+    return next(iter(classes), "other")
+
+
+def _StopType(value: object) -> str:
+    """Keep the CLI expiry placeholder but never substitute another order for an unknown stop."""
+
+    if value is None or (type(value) is str and value == ""):
+        return "Limit"
+
+    if type(value) is not str or value not in ("Limit", "SL", "TP"):
+        raise ValueError("Invalid stop type. Specify Limit, SL or TP.")
+
+    return value
+
+
 def _OrderPrice(
     value: float | Decimal | int | str, instrument: dict, *, limit_order: bool = False,
 ) -> dict[str, str | int]:
     """Validate a caller-supplied price in the units of the destination RPC.
 
     A bond limit uses clean cash per bond. Its raw tick is in percentage
-    points. Both fields of a bond stop use the original points instead.
+    points. Bond stops and both priced futures operations use points.
     """
 
     price = _NativePrice(value)
+    price_class = _OrderPriceClass(instrument)
 
     if price.value <= 0:
         raise ValueError("order price must be positive")
@@ -209,14 +243,14 @@ def _OrderPrice(
     elif "step" in instrument:
         tick = _NativePrice(instrument["step"])
 
-    elif _IsBond(instrument):
-        raise ValueError("bond price validation requires a point tick")
+    elif price_class in ("bond", "future"):
+        raise ValueError(f"{price_class} price validation requires a point tick")
 
     else:
         # Legacy catalogs without tick metadata can only enforce wire precision.
         tick = _NativePrice("1e-9")
 
-    if limit_order and _IsBond(instrument):
+    if limit_order and price_class == "bond":
         if instrument.get("nominal") is None:
             raise ValueError("bond limit price validation requires the current nominal")
 
@@ -335,9 +369,7 @@ def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = 
 
     status = receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW" if stop else None)
     requested = receipt.get("lotsRequested", quantity)
-    # Only a full-fill acknowledgement with a known submission can omit the executed count.
-    default = quantity if status == "EXECUTION_REPORT_STATUS_FILL" else 0
-    executed = receipt.get("lotsExecuted", default)
+    executed = receipt.get("lotsExecuted", 0)
     counts = (executed, requested) if quantity is not None or "lotsRequested" in receipt else (executed,)
 
     for count in counts:
@@ -356,6 +388,12 @@ def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = 
     if total == 0 or (stop and status != "EXECUTION_REPORT_STATUS_NEW"):
         return False
 
+    # Preserve the acknowledgement separately from the evidence needed to size a stop.
+    if quantity is not None and "lotsExecuted" not in receipt and status in (
+        "EXECUTION_REPORT_STATUS_FILL", "EXECUTION_REPORT_STATUS_PARTIALLYFILL",
+    ):
+        return True
+
     return (
         (status in ("EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_REJECTED") and filled == 0)
         or (status == "EXECUTION_REPORT_STATUS_FILL" and filled > 0 and total in (None, filled))
@@ -373,7 +411,7 @@ def _OrderRecordMatches(receipt: object, account_id: str) -> bool:
     )
 
 
-def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: dict) -> _FillBreakdown:
+def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: dict) -> _FillBreakdown:
     """Validate supplied OrderStage identities and lot quantities against the aggregate fill."""
 
     if any(field in receipt for field in ("executions", "trades", "orderTrades")):
@@ -455,6 +493,10 @@ def _OrderInstrumentMatches(receipt: dict, instrument: dict) -> bool:
 
     return (
         receipt.get("figi", figi) == figi
+        and all(
+            receipt[field] == instrument[field]
+            for field in ("ticker", "classCode") if field in receipt and instrument.get(field)
+        )
         and ("instrumentUid" not in receipt or bool(uid) and receipt["instrumentUid"] == uid)
         and ("instrumentId" not in receipt or receipt["instrumentId"] == figi
              or bool(uid) and receipt["instrumentId"] == uid)
@@ -4244,6 +4286,9 @@ class TinkoffBrokerServer:
         if not _OrderLotsMatch(receipt, request["quantity"], stop=id_field == "stopOrderId"):
             raise UnresolvedOrder("Inconsistent execution status or lot count. Reconcile before continuing.")
 
+        if receipt.get("executionReportStatus") == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and "lotsExecuted" not in receipt:
+            return False
+
         if (
             receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW") == "EXECUTION_REPORT_STATUS_NEW"
             and not _cli_status._UnfilledOrderDetailMatches(receipt)
@@ -4251,6 +4296,28 @@ class TinkoffBrokerServer:
             raise UnresolvedOrder("Execution detail conflicts with an unfilled order acknowledgement.")
 
         return True
+
+    def _ConfirmedOrderFill(
+        self, receipt: dict, request: dict, instrument: dict,
+    ) -> tuple[int | None, _FillBreakdown]:
+        """Check execution evidence before sizing protection or reporting a successful limit fill."""
+
+        if receipt["executionReportStatus"] == "EXECUTION_REPORT_STATUS_NEW":
+            return 0, _FillBreakdown.COMPLETE
+
+        # PostOrderResponse reports lotsExecuted. OrderState stages are never a substitute.
+        filled = int(receipt["lotsExecuted"]) if "lotsExecuted" in receipt else None
+        breakdown = _OrderFillBreakdown(receipt, request, filled, instrument) if filled is not None else _FillBreakdown.INVALID
+
+        if filled is None or (request["orderType"] == "ORDER_TYPE_LIMIT" and breakdown is _FillBreakdown.INVALID):
+            self._PauseTrade()
+
+            if self._cli_writes is not None:
+                self._cli_writes.IncompleteProtection()
+
+            uLogger.warning("Trading paused. Reconcile the original order and executed lots before continuing.")
+
+        return filled, breakdown
 
     def ReconcileOrder(self, request_id: str) -> dict:
         """Read a market or limit order by its original request key, including after a restart.
@@ -4298,7 +4365,9 @@ class TinkoffBrokerServer:
     ) -> dict:
         """
         Universal method to create market order and make deal at the current price for current `accountId`. Returns JSON data with response.
-        Stops cover only confirmed fills. If both are requested, take profit goes first.
+        Stops cover only explicit executed lots. A fill without lotsExecuted pauses before protection.
+        If both stops are requested, take profit goes first.
+        Both protective prices use points for bonds and futures.
         A refused or unconfirmed stop pauses the session. A fill with absent stages may receive one
         validated stop before pausing under the default policy. Strict halt and contradictory stages
         pause before any stop. The return value remains the primary order receipt.
@@ -4376,8 +4445,11 @@ class TinkoffBrokerServer:
 
         if accepted:
             status = response.get("executionReportStatus", "unreported")
-            filled = int(response.get("lotsExecuted", lots if status == "EXECUTION_REPORT_STATUS_FILL" else 0))
-            breakdown = _MarketFillBreakdown(response, body, filled, instrument) if filled else _FillBreakdown.COMPLETE
+            filled, breakdown = self._ConfirmedOrderFill(response, body, instrument)
+
+            if filled is None:
+                return response
+
             uLogger.info(
                 f"🛒 [{operation}] market order [{response['orderId']}], ticker [{self._ticker}], "
                 f"status [{status}], filled [{filled}/{lots}] lots."
@@ -4431,12 +4503,13 @@ class TinkoffBrokerServer:
                     # The same ticker can identify a share and an ETF. Pin protection to the fill.
                     self._ticker, self._figi = "", body["instrumentId"]
                     stop_instrument = self._TradeInstrument()
-                    fields = ("figi", "uid", "lot", "currency", "step", "minPriceIncrement")
+                    fields = ("figi", "uid", "ticker", "classCode", "lot", "currency", "step", "minPriceIncrement")
+                    price_class = _OrderPriceClass(instrument)
 
                     if (
                         str(self.accountId) != body["accountId"] or self.server != server
-                        or _IsBond(stop_instrument) != _IsBond(instrument)
-                        or (_IsBond(instrument) and stop_instrument.get("nominal") != instrument.get("nominal"))
+                        or _OrderPriceClass(stop_instrument) != price_class
+                        or (price_class == "bond" and stop_instrument.get("nominal") != instrument.get("nominal"))
                         or any(stop_instrument.get(key) != instrument.get(key) for key in fields)
                     ):
                         raise UnresolvedOrder("Endpoint or instrument terms changed while preparing protection.")
@@ -4711,11 +4784,13 @@ class TinkoffBrokerServer:
         :param lots: volume, integer count of lots >= 1.
         :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
                             Both bond stop-order prices take percentage points of outstanding nominal.
+                            Futures limits and both futures stop-order prices use points.
         :param limitPrice: limit price >= 0. This parameter only makes sense for stop-order. If limitPrice = 0, then it set as targetPrice.
                            Broker will create limit-order with price equal to limitPrice, when current price goes to target price of stop-order.
         :param stopType: string "Limit" by default. This parameter only makes sense for stop-order. There are 3 stop-order types
                          "SL", "TP", "Limit" for "Stop loss", "Take profit" and "Stop limit" types accordingly.
-                         Stop loss order always executed by market price.
+                         A missing type or the empty expiry placeholder selects "Limit".
+                         An unrecognized value raises ValueError before instrument lookup.
         :param expDate: string "Undefined" by default or local date in the future.
                         String has a format like this: `%Y-%m-%d %H:%M:%S`.
                         This date is converting to UTC format for server. This parameter only makes sense for stop-order.
@@ -4757,8 +4832,8 @@ class TinkoffBrokerServer:
         if limitPrice == 0:
             limitPrice = targetPrice
 
-        if stopType is None or not stopType or stopType not in ("SL", "TP", "Limit"):
-            stopType = "Limit"
+        if orderType == "Stop":
+            stopType = _StopType(stopType)
 
         expDateUTC = _StopExpiry(expDate) if orderType == "Stop" else ""
 
@@ -4780,10 +4855,12 @@ class TinkoffBrokerServer:
         target_payload = _OrderPrice(targetPrice, instrument, limit_order=True)
 
         if orderType == "Limit":
+            price_class = _OrderPriceClass(instrument)
+            quote_unit = "points" if price_class == "future" else instrument["currency"]
             uLogger.debug(
                 f"📋 Creating pending limit-order: "
                 f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}] "
-                f"and the target price [{targetPrice} {instrument['currency']}]. Please wait..."
+                f"and the target price [{targetPrice} {quote_unit}]. Please wait..."
             )
 
             openOrderURL = server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
@@ -4796,12 +4873,24 @@ class TinkoffBrokerServer:
                 "accountId": str(account_id),
                 "orderType": "ORDER_TYPE_LIMIT",  # see: TKS_ORDER_TYPES
             }
+
+            if price_class == "bond":
+                body["priceType"] = "PRICE_TYPE_CURRENCY"
+
+            elif price_class == "future":
+                body["priceType"] = "PRICE_TYPE_POINT"
+
             response, accepted = self._DispatchOrder(openOrderURL, body, instrument, "orderId")
 
             if accepted:
+                self._ConfirmedOrderFill(response, body, instrument)
+
+                if self.Paused:
+                    return response
+
                 uLogger.info(
                     f"📋 Limit-order [{response['orderId']}], ticker [{self._ticker}], FIGI [{self._figi}], "
-                    f"action [{operation}], lots [{lots}], target price [{targetPrice} {instrument['currency']}], "
+                    f"action [{operation}], lots [{lots}], target price [{targetPrice} {quote_unit}], "
                     f"broker status [{response.get('executionReportStatus', 'unreported')}]."
                 )
 
@@ -4816,7 +4905,8 @@ class TinkoffBrokerServer:
     ) -> dict:
         """Submit a stop using the supplied account and instrument scope."""
 
-        quote_unit = "points" if _IsBond(instrument) else instrument["currency"]
+        in_points = _OrderPriceClass(instrument) in ("bond", "future")
+        quote_unit = "points" if in_points else instrument["currency"]
         uLogger.debug(
             f"🔔 Creating stop-order: ticker [{instrument['ticker']}], FIGI [{instrument['figi']}], "
             f"action [{operation}], lots [{lots}], target price [{target_price} {quote_unit}], "
@@ -4838,6 +4928,9 @@ class TinkoffBrokerServer:
             "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE" if expires_at else "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",
             "stopOrderType": stop_order_type,
         }
+
+        if in_points:
+            body["priceType"] = "PRICE_TYPE_POINT"
 
         if expires_at:
             body["expireDate"] = expires_at
@@ -4873,7 +4966,7 @@ class TinkoffBrokerServer:
         See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
+        :param targetPrice: positive price. Bond limits take clean cash per bond. Futures limits take points.
         :return: JSON with response from broker server.
         """
         return self.Order(operation="Buy", orderType="Limit", lots=lots, targetPrice=targetPrice)
@@ -4886,7 +4979,7 @@ class TinkoffBrokerServer:
         target price value then broker opens a limit order. See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
+        :param targetPrice: positive trigger price. Both stop prices use points for bonds and futures. Bond points are percentages of nominal.
         :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
                            with price equal to limitPrice, when current price goes to target price of buy stop-order.
         :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
@@ -4905,7 +4998,7 @@ class TinkoffBrokerServer:
         See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
+        :param targetPrice: positive price. Bond limits take clean cash per bond. Futures limits take points.
         :return: JSON with response from broker server.
         """
         return self.Order(operation="Sell", orderType="Limit", lots=lots, targetPrice=targetPrice)
@@ -4918,7 +5011,7 @@ class TinkoffBrokerServer:
         target price value then broker opens a limit order. See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
+        :param targetPrice: positive trigger price. Both stop prices use points for bonds and futures. Bond points are percentages of nominal.
         :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
                            with price equal to limitPrice, when current price goes to target price of sell stop-order.
         :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
@@ -6927,8 +7020,8 @@ def _CommandLots(args: Args | Namespace) -> int | None:
             # The generic limit command historically accepts an unused stop-limit price.
             _ValidateCommandPrice(prices[1], "limit price", allow_zero=True, check_wire=stop_order)
 
-        if stop_order and len(prices) > 2 and prices[2] not in (None, "", "Limit", "SL", "TP"):
-            raise ValueError(f"Invalid {option} stop type. Specify Limit, SL or TP.")
+        if stop_order and len(prices) > 2:
+            _StopType(prices[2])
 
     return lots
 

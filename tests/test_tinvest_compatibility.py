@@ -252,8 +252,8 @@ def test_BondWireUnits(tmp_path, monkeypatch):
     assert limit["quantity"] == stop["quantity"] == "1"
     assert limit["price"] == cash
     assert stop["price"] == stop["stopPrice"] == points
-    assert limit.get("priceType", "PRICE_TYPE_CURRENCY") == "PRICE_TYPE_CURRENCY"
-    assert stop.get("priceType", "PRICE_TYPE_POINT") == "PRICE_TYPE_POINT"
+    assert limit["priceType"] == "PRICE_TYPE_CURRENCY", "The bond limit must declare cash"
+    assert stop["priceType"] == "PRICE_TYPE_POINT", "Both stop prices must declare points"
     assert readback["orderId"] == state["orderId"] != limit["orderId"]
     assert listed["price"] == listed["stopPrice"] == receipt["initialSecurityPrice"]
     stage, = state["stages"]

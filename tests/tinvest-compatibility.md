@@ -82,10 +82,10 @@ No live or sandbox requests are required for this review.
 | [SandboxService/GetSandboxOrderState](https://developer.tbank.ru/invest/api/sandbox-service-get-sandbox-order-state) | Partial | Recover by request or exchange ID. Require consistent lots and status. |
 | [SandboxService/PostSandboxOrderAsync](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order-async) | Partial | Submit once with a UUID. A trade intent is not a fill. |
 | [SandboxService/CancelSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-orders) | Partial | One native batch, up to ten exact regular IDs. Check each resulting state. |
-| [OrdersService/PostOrder](https://developer.tbank.ru/invest/api/orders-service-post-order) | Blocked | `instrumentId`, `accountId`, lot `quantity`, BUY/SELL `direction`, MARKET/LIMIT `orderType`, UUID `orderId`, limit `price` → exchange `orderId`, `executionReportStatus`, `lotsExecuted`. Guard price units and precision [#179], ambiguous fills [#174]. |
+| [OrdersService/PostOrder](https://developer.tbank.ru/invest/api/orders-service-post-order) | Blocked | `instrumentId`, `accountId`, lot `quantity`, BUY/SELL `direction`, MARKET/LIMIT `orderType`, UUID `orderId`, limit `price` → exchange `orderId`, `executionReportStatus`, `lotsExecuted`. Bond limits send clean cash and futures limits send points. External settlement and recovery remain open [#177](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177). |
 | [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
-| [StopOrdersService/PostStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order) | Blocked | `instrumentId`, `accountId`, UUID `orderId`, lots, direction, `price`, `stopPrice`, `stopOrderType`, `expirationType` and dated `expireDate` → `stopOrderId`. Legacy supports TP/SL/stop-limit. Bond inputs need points [#179]. |
+| [StopOrdersService/PostStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order) | Blocked | `instrumentId`, `accountId`, UUID `orderId`, lots, direction, `price`, `stopPrice`, `stopOrderType`, `expirationType` and dated `expireDate` → `stopOrderId`. TP/SL/stop-limit only. Both prices use points for bonds and futures. Confirm broker readback before operational use [#177](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/177). |
 | [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Partial | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview converts bond book points to the reported stop currency only with matching nominal and settlement currencies [#180]. |
 | [StopOrdersService/CancelStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-cancel-stop-order) | Matched | `accountId`, `stopOrderId` → `time`. Keep stop and exchange IDs distinct [#174]. |
 | [UsersService/GetAccounts](https://developer.tbank.ru/invest/api/users-service-get-accounts) | Matched | List with `{}`. Discover with `status=ACCOUNT_STATUS_ALL` before binding. Verify `accounts[]` with `id`, `status` and `accessLevel`. Preserve the optional name. An open account may omit `closedDate`. |
@@ -171,8 +171,20 @@ Never copy it to a shared public cache or display it in a report.
 
 For one bond in the same nominal and settlement currency, face value 800 and a 97.5
 point quote give **780 clean**. The [conversion rules](https://developer.tbank.ru/invest/intro/useful-info/points)
-also cover differing currencies. Follow the [field table](https://developer.tbank.ru/invest/intro/developer/table_order_currency)
-when `priceType` is omitted.
+also cover differing currencies. The classic client rejects a bond limit that would need FX conversion.
+
+Reviewed 2026-12-17 against [release 1.55](https://developer.tbank.ru/invest/release/latest).
+The [field table](https://developer.tbank.ru/invest/intro/developer/table_order_currency)
+specifies currency for bond limits and points for futures limits and both bond and
+futures stops. The conversion guide above lists settlement currency for both
+stop inputs. The [stop request schema](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order)
+explicitly allows points for these two classes. The client chooses `PRICE_TYPE_POINT`
+for both stops and futures limits, and `PRICE_TYPE_CURRENCY` for bond limits.
+Conflicting price conventions and missing point increments block submission.
+[PostOrder responses](https://developer.tbank.ru/invest/services/orders/methods)
+report the exchange order ID and executed lots. [PostStopOrder responses](https://developer.tbank.ru/invest/services/stop-orders/stoporders)
+identify the stop. Confirm activation and prices separately. A recorded request
+alone cannot prove broker interpretation.
 
 | Field | Fixture value | Unit |
 | --- | ---: | --- |
@@ -184,9 +196,8 @@ when `priceType` is omitted.
 
 The [wire test](test_tinvest_compatibility.py) sends method-specific **caller inputs**
 through the real order builders to a recording transport. It checks prepared JSON and
-reads synthetic replies. It does not certify automatic price conversion. At the baseline
-the same number passed to both builders is forwarded unchanged. Also, a direct comparison
-of a book price of 97.5 with a listed stop of 780 gives −87.5% instead of 0%.
+reads synthetic replies. The caller supplies the appropriate unit for each method.
+A direct comparison of a book price of 97.5 with a listed stop of 780 gives −87.5% instead of 0%.
 The [Overview regression](test_portfolio_allocations.py) checks that the same ask
 and stop produce 780 and 0% for a buy. A bid of 96.525 gives 772.20 and −1% for
 a sell. An unavailable comparison keeps the stop and omits the percentage [#180].

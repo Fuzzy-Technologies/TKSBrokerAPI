@@ -94,7 +94,7 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
     (["--buy", "1"], {
         "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
-        "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+        "lotsExecuted": "1", "stages": [{"tradeId": "trade-A", "quantity": "1"}],
     }, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
@@ -137,6 +137,36 @@ def test_MainPropagatesInterruptions(monkeypatch, error_type, options):
         broker.Main(**options)
 
     assert result.value is interruption, "Main replaced an interruption raised by the command"
+
+
+@pytest.mark.parametrize(("args", "detail"), [
+    (["--buy", "2", "105", "95"], {}),
+    (["--sell", "2", "95", "105"], {}),
+    (["--buy-limit", "2", "105"], {}),
+    (["--sell-limit", "2", "95"], {"lotsExecuted": "2", "stages": [{"tradeId": "one", "quantity": "1"}]}),
+])
+def test_UnverifiedExecutionStopsAfterOneSubmission(sandbox_cli, args: list[str], detail: dict) -> None:
+    """Preserve the acknowledged order but report incomplete evidence without another write."""
+
+    run, submitted, responses = sandbox_cli
+    responses.extend([
+        {"orderId": "exchange", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", **detail},
+        {"stopOrderId": "unexpected"},
+    ])
+    assert run(*args) == 70, "An incomplete fill was reported as fully verified"
+    assert [route for route, _ in submitted] == ["PostOrder"], "An unverified fill triggered a second submission"
+
+
+def test_MissingPartialCountCannotBeReconstructedFromOneStage(sandbox_cli) -> None:
+    """A partial receipt gives no evidence that the supplied stage covers every execution."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append({
+        "orderId": "exchange", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL",
+        "stages": [{"tradeId": "one", "quantity": "1"}],
+    })
+    assert run("--buy", "3", "105", "95") == 64, "The CLI reported an unverified partial fill as confirmed"
+    assert [route for route, _ in submitted] == ["PostOrder"], "A partial stage authorized protection"
 
 
 def test_PartialFillAndRejectedProtection(sandbox_cli):
@@ -435,7 +465,7 @@ def test_CliMarketLots(sandbox_cli, args, size):
     run, submitted, responses = sandbox_cli
     responses.append({
         "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
-        "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
+        "lotsExecuted": (size or ["1"])[0], "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
     })
     assert run(*args, *size) == 0
     assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
