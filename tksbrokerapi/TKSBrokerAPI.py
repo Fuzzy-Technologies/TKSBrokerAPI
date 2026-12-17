@@ -391,6 +391,10 @@ class UnresolvedOrder(RuntimeError):
     """The broker has not confirmed the outcome of an earlier order request."""
 
 
+class _OrderScopeChanged(ValueError):
+    """The command's active account or endpoint changed before a remaining order action."""
+
+
 def _CancellationConfirmed(receipt: dict) -> bool:
     """Require a broker timestamp with a time zone and no contradictory error."""
 
@@ -4725,6 +4729,12 @@ class TinkoffBrokerServer:
         """
         return self.Order(operation="Sell", orderType="Stop", lots=lots, targetPrice=targetPrice, limitPrice=limitPrice, stopType=stopType, expDate=expDate)
 
+    def _CheckOrderScope(self, account_id: str, server: str) -> None:
+        """Abort remaining order actions if their account or broker origin has changed."""
+
+        if self.accountId != account_id or self.server != server:
+            raise _OrderScopeChanged("Account or endpoint changed during the order operation. Check affected orders before continuing.")
+
     def CloseOrders(self, orderIDs: list, allOrdersIDs: list = None, allStopOrdersIDs: list = None) -> None:
         """
         Cancel order or list of orders by its `orderId` or `stopOrderId` for current `accountId`.
@@ -4734,7 +4744,9 @@ class TinkoffBrokerServer:
                              This avoids unnecessary downloading data from the server.
         :param allStopOrdersIDs: pre-received lists of all active stop orders.
         """
-        if self.accountId is None or not self.accountId:
+        account_id, server = self.accountId, self.server
+
+        if not account_id:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
 
@@ -4743,12 +4755,21 @@ class TinkoffBrokerServer:
 
         if orderIDs:
             if allOrdersIDs is None:
+                self._CheckOrderScope(account_id, server)
                 rawOrders = self.RequestPendingOrders()
+                self._CheckOrderScope(account_id, server)
                 allOrdersIDs = [item["orderId"] for item in rawOrders]  # all pending limit orders ID
 
             if allStopOrdersIDs is None:
+                self._CheckOrderScope(account_id, server)
                 rawStopOrders = self.RequestStopOrders()
+                self._CheckOrderScope(account_id, server)
                 allStopOrdersIDs = [item["stopOrderId"] for item in rawStopOrders]  # all stop orders ID
+
+            if len(set(orderIDs)) != len(orderIDs) or any(
+                identifier in allOrdersIDs and identifier in allStopOrdersIDs for identifier in orderIDs
+            ):
+                raise ValueError("Duplicate or ambiguous order ID. Check both regular and stop orders before cancelling.")
 
             for orderID in orderIDs:
                 idInPendingOrders = orderID in allOrdersIDs
@@ -4776,13 +4797,15 @@ class TinkoffBrokerServer:
                             uLogger.debug("Cancelling pending order with ID: [{}]. Please wait...".format(orderID))
 
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_CancelOrder
-                        self.body = json.dumps({"accountId": self.accountId, "orderId": orderID})
-                        closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
+                        body = json.dumps({"accountId": account_id, "orderId": orderID})
+                        closeURL = server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/CancelOrder"
+                        self._CheckOrderScope(account_id, server)
+                        self.body = body
 
                         if self._cli_writes is not None:
                             self._cli_writes.Begin()
 
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
+                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", _internalBody=body, strict=True)
 
                         if _CancellationConfirmed(responseJSON):
                             if self._cli_writes is not None:
@@ -4808,13 +4831,15 @@ class TinkoffBrokerServer:
                             uLogger.debug("Cancelling stop order with ID: [{}]. Please wait...".format(orderID))
 
                         # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/StopOrdersService/StopOrdersService_CancelStopOrder
-                        self.body = json.dumps({"accountId": self.accountId, "stopOrderId": orderID})
-                        closeURL = self.server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
+                        body = json.dumps({"accountId": account_id, "stopOrderId": orderID})
+                        closeURL = server + r"/tinkoff.public.invest.api.contract.v1.StopOrdersService/CancelStopOrder"
+                        self._CheckOrderScope(account_id, server)
+                        self.body = body
 
                         if self._cli_writes is not None:
                             self._cli_writes.Begin()
 
-                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", strict=True)
+                        responseJSON = self.SendAPIRequest(closeURL, reqType="POST", _internalBody=body, strict=True)
 
                         if _CancellationConfirmed(responseJSON):
                             if self._cli_writes is not None:
@@ -4842,11 +4867,16 @@ class TinkoffBrokerServer:
         """
         Gets a list of open pending and stop orders and cancel it all.
         """
+        account_id, server = self.accountId, self.server
+        self._CheckOrderScope(account_id, server)
         rawOrders = self.RequestPendingOrders()
+        self._CheckOrderScope(account_id, server)
         allOrdersIDs = [item["orderId"] for item in rawOrders]  # all pending limit orders ID
         lenOrders = len(allOrdersIDs)
 
+        self._CheckOrderScope(account_id, server)
         rawStopOrders = self.RequestStopOrders()
+        self._CheckOrderScope(account_id, server)
         allStopOrdersIDs = [item["stopOrderId"] for item in rawStopOrders]  # all stop orders ID
         lenSOrders = len(allStopOrdersIDs)
 
@@ -4855,6 +4885,7 @@ class TinkoffBrokerServer:
                 f"🔎 Found [{lenOrders}] pending orders and [{lenSOrders}] stop orders. Attempting to cancel all — please wait..."
             )
 
+            self._CheckOrderScope(account_id, server)
             self.CloseOrders(allOrdersIDs + allStopOrdersIDs, allOrdersIDs, allStopOrdersIDs)
 
         else:
@@ -6764,7 +6795,7 @@ def ParseArgs() -> Namespace:
     parser = _SearchArgumentParser(
         exit_on_error=False,
         epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]. "
-        + _sandbox_cli.HELP,
+        + _sandbox_cli.HELP + " Regular order controls: tksbrokerapi orders --help.",
     )
 
     parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
@@ -6941,6 +6972,11 @@ def Main(**kwargs):
 
     if kwargs:
         return DebugWrapper(Args(**kwargs))
+
+    if sys.argv[1:2] == ["orders"]:
+        from tksbrokerapi.order_cli import RunOrders
+
+        raise SystemExit(RunOrders(sys.argv[2:]))
 
     if sys.argv[1:2] == ["bonds"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
         from tksbrokerapi.bond_reports import Main as BondReportCommand
@@ -7554,6 +7590,9 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     except UnresolvedOrder:
         return _ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+    except _OrderScopeChanged:
+        return writes.Result(_ExitCode.PLATFORM_CONTEXT_INVALID)
 
     except IncompleteQuery:
         return writes.Result(_ExitCode.CONNECTOR_INVALID_RESPONSE)
