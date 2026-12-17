@@ -4,7 +4,7 @@ from typing import Any
 
 from tksbrokerapi.terminal_catalogue import Activity
 from tksbrokerapi.terminal_positions import BREAKDOWNS, Allocation, Positions
-from tksbrokerapi.terminal_tables import OrderedRows, RenderTable
+from tksbrokerapi.terminal_tables import OrderedRows, RenderTable, _Money
 
 
 def _Wire(units: int, nano: int = 0, currency: str = "rub") -> dict[str, object]:
@@ -84,8 +84,8 @@ def test_PortfolioAndAllocation() -> None:
     portfolio = {"positions": positions, "totalAmountPortfolio": _Wire(2500), "totalAmountCurrencies": _Wire(180),
                  "totalAmountShares": _Wire(2160), "totalAmountBonds": _Wire(160)}
     symbols = {"BBB": "b", "AAA": "s"}
-    source: dict[str, Any] = dict(portfolio=portfolio, symbols=symbols, symbol="AAA", prices={}, book={},
-                                  instruments={"s": {"name": "Very long company name " * 10, "figi": "SYNTHETIC"}})
+    source: dict[str, Any] = {"portfolio": portfolio, "symbols": symbols, "symbol": "AAA", "prices": {}, "book": {},
+                                  "instruments": {"s": {"name": "Very long company name " * 10, "figi": "SYNTHETIC"}}}
     overview = "\n".join(RenderTable("overview", 120, 16, grouped=True, figi=True, **source))
     assert "+4 " in overview and "+20.00%" in overview and "-25.00%" in overview
     assert "SYNTHETIC" in overview and "company" in overview and "…" in overview
@@ -103,12 +103,12 @@ def test_QuotesAndDepth() -> None:
     """Check favorite marks, a UTC year boundary, a zero volume and the bond lot multiplier."""
 
     instrument = {"instrumentType": "bond", "lot": 5, "currency": "rub", "nominal": _Wire(800)}
-    source: dict[str, Any] = dict(
-        portfolio={}, symbols={"BOND": "b"}, symbol="BOND", instruments={"b": instrument},
-        prices={"b": {"price": {"units": "98", "nano": 0}, "time": "2026-01-01T01:00:00+03:00"}},
-        daily={"b": {"volume": "0", "closePrice": {"units": "100", "nano": 0}}},
-        book={"asks": [{"price": _Wire(97, 500000000), "quantity": "3"}]},
-    )
+    source: dict[str, Any] = {
+        "portfolio": {}, "symbols": {"BOND": "b"}, "symbol": "BOND", "instruments": {"b": instrument},
+        "prices": {"b": {"price": {"units": "98", "nano": 0}, "time": "2026-01-01T01:00:00+03:00"}},
+        "daily": {"b": {"volume": "0", "closePrice": {"units": "100", "nano": 0}}},
+        "book": {"asks": [{"price": _Wire(97, 500000000), "quantity": "3"}]},
+    }
     monitor = "\n".join(RenderTable("monitor", 100, 12, local=False, lang="ru", **source))
     assert "BOND*" in monitor and "-2.00%" in monitor and "31.12.25 22:00:00" in monitor
     assert "Лоты" in monitor and " 0 " in monitor
@@ -140,7 +140,7 @@ def test_AllocationDimensions() -> None:
         "BBB": {"issuerName": "Fuel", "sector": "Energy", "countryOfRisk": "ru", "name": "Bond 10"},
         "CCC": {"uid": "other", "sector": "energy", "companyName": "Fuel"},  # Foreign metadata must be ignored.
     }
-    source: dict[str, Any] = dict(portfolio=portfolio, instruments=instruments, prices={}, book={}, symbol="", symbols={})
+    source: dict[str, Any] = {"portfolio": portfolio, "instruments": instruments, "prices": {}, "book": {}, "symbol": "", "symbols": {}}
     rows = Positions("allocation", portfolio, {}, {}, instruments, False, "")
     for mode in BREAKDOWNS:
         groups = Allocation(portfolio, rows, mode)
@@ -151,6 +151,7 @@ def test_AllocationDimensions() -> None:
             frame = RenderTable("allocation", width, 16, lang=lang, breakdown=mode, **source)
             assert all(len(line) == width for line in frame)
             assert "█" in "".join(frame) and "← →" in frame[-1]
+            assert "%" not in next(line for line in frame if ("Доля" if lang == "ru" else "Weight") in line)
     assert Allocation(portfolio, rows, "currency")["USD"] == 90_000_000_000
     assert Allocation(portfolio, rows, "company")["Fuel"] == 255_000_000_000
     assert Allocation(portfolio, rows, "country")["RU"] == 256_000_000_000
@@ -168,13 +169,32 @@ def test_AllocationScroll() -> None:
 
     positions = [{"ticker": f"T{index}", "instrumentUid": str(index), "instrumentType": "share",
                   "currentPrice": _Wire(10), "quantity": _Wire(-1 if index == 9 else 1)} for index in range(10)]
-    source: dict[str, Any] = dict(
-        portfolio={"positions": positions, "totalAmountShares": _Wire(80), "totalAmountPortfolio": _Wire(80)},
-        prices={}, book={}, symbol="", symbols={"VERYLONGWATCHLISTSYMBOL": "favorite"},
-    )
+    source: dict[str, Any] = {
+        "portfolio": {"positions": positions, "totalAmountShares": _Wire(80), "totalAmountPortfolio": _Wire(80)},
+        "prices": {}, "book": {}, "symbol": "", "symbols": {"VERYLONGWATCHLISTSYMBOL": "favorite"},
+    }
     screen = "\n".join(RenderTable("allocation", 80, 10, offset=100, breakdown="positions", **source))
     assert "T9" in screen and "-12.50%" in screen and "7–10 / 10" in screen
     assert "…*" in "\n".join(RenderTable("monitor", 60, 10, **source))
+
+
+def test_monitor_venues_and_timestamps() -> None:
+    """Keep comments tied to instrument identity and both dates on the right."""
+
+    source: dict[str, Any] = {
+        "portfolio": {"positions": [{"instrumentUid": "a", "classCode": "TQBR", "name": "Alpha"}]},
+        "prices": {"a": {"price": _Wire(9), "time": "2026-12-01T10:00:00Z"}},
+        "instruments": {"a": {"uid": "other", "classCode": "SPEQ"}, "b": {"uid": "b", "classCode": "SPEQ"}},
+        "book": {}, "symbol": "AAA", "symbols": {"AAA": "a", "BBB": "b"},
+    }
+    for language in ("en", "ru"):
+        frame = RenderTable("monitor", 160, 9, lang=language, local=False, **source)
+        name, comment, day = ("Имя", "Комментарий", "День") if language == "ru" else ("Name", "Comment", "Day")
+        assert frame[0].index(name) < frame[0].index(comment) < frame[0].index(day)
+        first = next(line for line in frame if "AAA" in line)
+        assert first.index("Alpha") < first.index("TQBR") and "SPEQ" not in first
+        assert len(first) == 160 and first.endswith("10:00:00")
+        assert "SPEQ" in next(line for line in frame if "BBB*" in line)
 
 
 def test_depth_and_history_alignment() -> None:
@@ -195,5 +215,8 @@ def test_depth_and_history_alignment() -> None:
                                        "payment": _Wire(15)}], 0, 100, 14, language == "ru", False)
         assert history[1].index("Тикер" if language == "ru" else "Ticker") == history[3].index("AAA")
         assert history[1].index("Операция" if language == "ru" else "Operation") == history[3].index("BUY")
-        assert history[1].index("Сумма" if language == "ru" else "Payment") == history[3].index("15 RUB")
+        assert history[1].index("Сумма" if language == "ru" else "Payment") == history[3].index("+15 RUB")
         assert not history[2].strip(" │")
+    assert _Money(_Wire(0), signed=True) == "0 RUB"
+    assert _Money(_Wire(0, 1), signed=True) == "+0.000000001 RUB"
+    assert _Money(_Wire(0, -1), signed=True) == "-0.000000001 RUB"

@@ -23,6 +23,7 @@ from tksbrokerapi.terminal_catalogue import Activity, Calendar, Search
 from tksbrokerapi.terminal_positions import BREAKDOWNS, Allocation, Positions
 from tksbrokerapi.terminal_positions import Text as _Text
 from tksbrokerapi.terminal_tables import OrderedRows, RenderTable
+from tksbrokerapi.terminal_venues import Groups
 
 _ACTIVITY = ("orders", "stops", "history")
 _ERRORS = (OSError, HTTPException, LookupError, TypeError, ValueError, AttributeError)
@@ -84,6 +85,7 @@ class LiveSession:
         self._coupons: dict[str, list[Row]] = {}
         self._favorites: dict[str, str] = {}
         self._found: list[Row] = []
+        self._venue = 0
         self._query: tuple[str, str] | None = None
         self._notice = ""
         self._stops = False
@@ -126,6 +128,13 @@ class LiveSession:
                     *(f"sort {key}" for key in ("ticker", "name", "type", "qty", "price", "value", "pnl", "pct")),
                     *(f"depth {key.lower()}" for key in self._symbols))
 
+    def Tickers(self) -> tuple[str, ...]:
+        """Return local symbols only. Typing never starts a broker request."""
+
+        with self._lock:
+            matches = (str(row.get("ticker", "")).upper() for row in self._found)
+            return tuple(dict.fromkeys((*self._symbols, *(key for key in matches if _SYMBOL.fullmatch(key)))))
+
     def CanSwitch(self) -> bool:
         """Block a profile change while a broker operation is still being processed."""
 
@@ -154,7 +163,7 @@ class LiveSession:
             self._symbol = symbol
             self._trade = None
 
-    def _Favorite(self, row: Row) -> None:
+    def _Favorite(self, row: Row) -> bool:
         """Keep favorites scoped to the current session, keyed by stable instrument ID."""
 
         name = str(row.get("ticker", "")).upper()
@@ -173,6 +182,8 @@ class LiveSession:
             self._Select(name)
             self._notice = (self._Say("Already held · ", "Уже в портфеле · ") if held else
                             self._Say("★ Added · ", "★ Добавлено · ")) + name
+            return True
+        return False
 
     def _Move(self, view: str, step: int) -> None:
         if view in self._offset:
@@ -184,10 +195,15 @@ class LiveSession:
                 last = len(self._Events()) - 1
             elif view == "account":
                 last = self._last_account_row
+            elif view == "search":
+                self._venue = 0
+                last = len(Groups(self._found)) - 1
             else:
-                last = len(self._found if view == "search" else self._activity.get(view, [])) - 1
+                last = len(self._activity.get(view, [])) - 1
             self._offset[view] = max(0, min(min(self._offset[view], last) + step, last))
-        elif view in ("depth", "overview", "monitor"):
+        elif view in ("depth", "overview", "monitor", "trade"):
+            if not self.CanSwitch():
+                return
             order = OrderedRows("overview" if view == "overview" else "monitor", portfolio=self._portfolio,
                                 symbols=self._symbols, instruments=self._instruments, prices=self._prices,
                                 grouped=self._group, sort=self._sort)
@@ -206,6 +222,10 @@ class LiveSession:
             if verb in ("snapshot", "export"):
                 self._Export(view, verb, value)
                 return None
+            if view == "search" and self._found and key in ("left", "right"):
+                group = Groups(self._found)[self._offset["search"]]
+                self._venue = (self._venue + (1 if key == "right" else -1)) % len(group)
+                return None
             if view == "account" and key in ("left", "right"):
                 verb, value = "account", PAGES[(PAGES.index(self._account_page) + (1 if key == "right" else -1)) % len(PAGES)]
             elif view == "allocation" and key in ("left", "right"):
@@ -220,8 +240,8 @@ class LiveSession:
             if key in ("up", "down"):
                 self._Move("stops" if self._stops and view == "orders" else view, 1 if key == "down" else -1)
             elif key == "enter" and view == "search" and self._found:
-                self._Favorite(self._found[self._offset["search"]])
-                return "monitor"
+                group = Groups(self._found)[self._offset["search"]]
+                return "monitor" if self._Favorite(group[self._venue]) else None
             elif key == "enter" and view in ("overview", "monitor"):
                 return "depth"
             elif verb == "lang" and value in ("en", "ru"):
@@ -247,6 +267,7 @@ class LiveSession:
                 return "depth"
             elif verb in ("find", "search", "fav", "depth") and 0 < len(value) <= 80:
                 self._found = []
+                self._venue = 0
                 self._offset["search"] = 0
                 self._query = verb, value
                 self._notice = self._Say("Searching…", "Поиск…")
@@ -275,6 +296,12 @@ class LiveSession:
                 self._refresh = True
             elif verb in ("buy", "sell", "grid", "split", "cancel", "replace", "confirm", "clear", "status",
                           "review", "send", "revoke", "amend", "abort", "reconcile"):
+                if verb in ("buy", "sell", "grid", "split"):
+                    if view == "overview" and self._symbol not in _Symbols(self._portfolio):
+                        self._notice = self._Say("Select a holding first (↑↓)", "Сначала выберите позицию (↑↓)")
+                        return None
+                    if verb in ("buy", "sell") and re.fullmatch(r"[1-9][0-9]*", value):
+                        key = f"{verb} {value} market"
                 self._Ticket(key)
                 return "trade"
             else:
@@ -356,13 +383,15 @@ class LiveSession:
                 continue
             uid = row.get("instrumentUid", "")
             symbol = _Text(row.get("ticker"))
-            for entry in self._coupons.get(uid, []):
-                events.append({"uid": uid, "date": entry.get("couponDate", ""), "symbol": symbol, "amount": entry.get("payOneBond")})
             info = self._instruments.get(uid, {})
+            name = _Text(info.get("name") or row.get("name") or info.get("issuerName") or info.get("borrowName"))
+            issue = {"uid": uid, "symbol": symbol, "name": name}
+            for entry in self._coupons.get(uid, []):
+                events.append({**issue, "date": entry.get("couponDate", ""), "amount": entry.get("payOneBond")})
             if stamp := info.get("maturityDate"):
                 with suppress(ValueError, TypeError):
                     if now <= datetime.fromisoformat(stamp) <= now + timedelta(days=365):
-                        events.append({"uid": uid, "date": stamp, "symbol": symbol, "maturity": True,
+                        events.append({**issue, "date": stamp, "maturity": True,
                                        "amount": None if info.get("amortizationFlag") else info.get("nominal")})
         return sorted(events, key=lambda x: x["date"])
 
@@ -492,7 +521,7 @@ class LiveSession:
                 self._offset["account"] = min(self._last_account_row, self._offset["account"])
                 return info, lines
             if view == "search":
-                return info, Search(self._found, self._offset[view], width, height, ru)
+                return info, Search(self._found, self._offset[view], width, height, ru, self._venue)
             if view == "calendar":
                 if self._WaitingCoupons():
                     info += self._Say("  │  Loading coupons", "  │  Загрузка купонов")
@@ -552,11 +581,12 @@ class LiveSession:
                     self._query = None
                     self._found = exact + [row for row in found if row not in exact]
                     self._offset["search"] = 0
+                    self._venue = 0
                     self._notice = "" if found else self._Say("No matches", "Нет совпадений")
-                    if verb in ("fav", "depth") and len(exact) == 1:
+                    if verb in ("fav", "depth") and len(exact) == 1 and self._view != "trade" and self.CanSwitch():
                         self._Favorite(exact[0])
                     elif verb in ("fav", "depth") and found:
-                        self._notice = self._Say("Select venue: 8 → ↑ ↓ → Enter", "Выберите площадку: 8 → ↑ ↓ → Enter")
+                        self._notice = self._Say("Select board: 8 → ↑↓ ←→ → Enter", "Выберите режим: 8 → ↑↓ ←→ → Enter")
             elif account_key:
                 try:
                     details_response = self.market.AccountDetails(account_key)

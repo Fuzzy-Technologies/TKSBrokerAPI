@@ -18,13 +18,14 @@ from tksbrokerapi.terminal_positions import MISSING as _MISSING
 from tksbrokerapi.terminal_positions import Rows as _Rows
 from tksbrokerapi.terminal_positions import Text as _Text
 from tksbrokerapi.terminal_positions import Unit as _Unit
+from tksbrokerapi.terminal_venues import VenueLabel
 
 type Level = tuple[int, int]
 _RU = {
     "Ticker": "Тикер", "Qty": "Кол-во", "Price": "Цена", "Unit": "Вал.", "Type": "Тип",
     "P/L": "Рез-т", "P/L%": "Дох.%", "Value": "Сумма", "Name": "Имя", "Last": "Сделка",
     "Lots": "Лоты", "Local": "Местн.", "Time": "Время", "Total": "Итого", "Cash": "Валюты",
-    "Day": "День", "Cash delta": "Разница валют",
+    "Day": "День", "Comment": "Комментарий", "Cash delta": "Разница валют",
     "share": "Акции", "bond": "Облигации", "etf": "Фонды", "currency": "Валюта",
     "option": "Опционы", "futures": "Фьючерсы", "sp": "Структ. продукты", "points": "пункты",
     "positions": "Позиции", "position": "Позиции", "type": "Категории", "quote": "котир.",
@@ -68,10 +69,10 @@ def _Percent(value: Fraction | None, signed: bool = True) -> str:
     return f"{sign}{units}.{part:02}%"
 
 
-def _Money(money: object) -> str:
-    """Present the broker-reported total in its own currency."""
+def _Money(money: object, signed: bool = False) -> str:
+    """Present reported money in its own currency, optionally marking positive flows."""
 
-    return f"{_Number(_CashNanos(money))} {_Unit(money) or _MISSING}"
+    return f"{_Number(_CashNanos(money), signed)} {_Unit(money) or _MISSING}"
 
 
 def _Time(value: object, local: bool, width: int) -> str:
@@ -204,6 +205,7 @@ def OrderedRows(
 
 def _Cells(
     row: Position, monitor: bool, prices: dict[str, Row], daily: dict[str, Row], ru: bool, local: bool, width: int,
+    comments: dict[str, str],
 ) -> dict[str, str]:
     """Compare native quotes to native prior closes, distinguishing zero volume from missing data."""
 
@@ -221,6 +223,7 @@ def _Cells(
             change = Fraction((row.price - close) * 100, close)
         cells.update({
             "Last": _Number(row.price), "Δ%": _Percent(change), "Lots": str(volume) if volume is not None else _MISSING,
+            "Comment": comments[row.uid],
             "Time": _Time(quote.get("time"), local, width),
             "Day": _Time(day.get("time"), False, 76).split(" ")[0],
         })
@@ -235,6 +238,7 @@ def _Cells(
 def _Table(
     rows: list[Position], monitor: bool, symbol: str, width: int, height: int, offset: int,
     prices: dict[str, Row], daily: dict[str, Row], grouped: bool, figi: bool, ru: bool, local: bool,
+    comments: dict[str, str],
 ) -> list[str]:
     """Keep the selected row visible and drop optional columns before clipping numbers."""
 
@@ -254,27 +258,48 @@ def _Table(
         offset = max(0, index - count + 1)
     start = min(offset, max(0, len(lines) - count))
     visible = lines[start:start + count]
-    data = [_Cells(row, monitor, prices, daily, ru, local, width) if isinstance(row, Position) else row for row in visible]
+    data = [_Cells(row, monitor, prices, daily, ru, local, width, comments) if isinstance(row, Position) else row
+            for row in visible]
     fields = ["Ticker", *(["FIGI"] if figi else [])]
-    fields += ["Last", "Unit", "Δ%", "Lots", "Day", "Time"] if monitor else ["Qty", "Price", "Unit", "P/L", "P/L%", "Value"]
-    if not grouped and not monitor:
-        fields.append("Type")
-    fields.append("Name")
+    if monitor:
+        fields += ["Last", "Unit", "Δ%", "Lots", "Name", "Comment", "Day", "Time"]
+    else:
+        fields += ["Qty", "Price", "Unit", "P/L", "P/L%", "Value"]
+        if not grouped:
+            fields.append("Type")
+        fields.append("Name")
     labels = {key: _Label(key, ru) for key in fields}
     if monitor:
         labels["Time"] += " " + _Label("Local" if local else "UTC", ru)
     sizes = {key: max([len(labels[key]), *(len(c[key]) for c in data if isinstance(c, dict))]) for key in fields}
     sizes["Ticker"] = min(sizes["Ticker"], max(10, width // 4))
+    name_width = sizes["Name"]
+    comment_width = sizes.get("Comment", 0)
     sizes["Name"] = 6
-    for key in ("Name", "Type", "Value", "Day", "Lots", "Qty", "P/L%", "FIGI", "Δ%", "Time", "P/L", "Unit", "Price", "Last"):
+    if monitor:
+        sizes["Comment"] = 6
+    for key in ("Name", "Comment", "Type", "Value", "Day", "Lots", "Qty", "P/L%", "FIGI",
+                "Δ%", "Time", "P/L", "Unit", "Price", "Last"):
         if sum(sizes[k] + 1 for k in fields) + 1 <= width:
             break
         if key in fields:
             fields.remove(key)
     extra = max(0, width - sum(sizes[k] + 1 for k in fields) - 1)
     gap = "  " if extra >= len(fields) - 1 else " "
-    if "Name" in fields:
-        sizes["Name"] += extra - (len(gap) - 1) * (len(fields) - 1)
+    extra -= (len(gap) - 1) * (len(fields) - 1)
+    if monitor:
+        # Keep the timestamps flush right and share spare space between the two text columns.
+        if "Name" in fields:
+            allowance = max(extra // 2, extra + sizes["Comment"] - comment_width)
+            growth = min(max(0, name_width - sizes["Name"]), allowance)
+            sizes["Name"] += growth
+            extra -= growth
+        for key in ("Comment", "Day", "Time"):
+            if key in fields:
+                sizes[key] += extra
+                break
+    elif "Name" in fields:
+        sizes["Name"] += extra
 
     def Line(values: dict[str, str], marker: str) -> str:
         """Right-align quantities and preserve optional ticker and company labels."""
@@ -284,7 +309,7 @@ def _Table(
             size, value = sizes[field], values[field]
             if field == "Ticker" and monitor and value.endswith("*"):
                 cells.append((_Fit(value[:-1], size - 1) + "*").ljust(size))
-            elif field in ("Ticker", "Type", "Unit", "Name", "FIGI"):
+            elif field in ("Ticker", "Type", "Unit", "Name", "Comment", "FIGI"):
                 cells.append(_Fit(value, size).ljust(size))
             else:
                 cells.append(value.rjust(size))
@@ -362,15 +387,12 @@ def _Chart(values: list[Fraction], nav: int, width: int) -> list[str]:
     """Use one zero baseline for shorts and longs, expanding the scale for weights above 100%."""
 
     if width < 10:
-        return [""] * (len(values) + 1)
+        return [""] * len(values)
     negative, positive = max(Fraction(), -min(values)), max(Fraction(nav), max(values))
     count = width - int(bool(negative))
     left = max(1, min(count - 1, round(count * negative / (negative + positive)))) if negative else 0
     right = count - left
-    low = _Percent(-negative * 100 / nav, False) if negative else "0%"
-    high = _Percent(positive * 100 / nav, False) if positive > nav else "100%"
-    title = low + high.rjust(width - len(low)) if len(low) + len(high) < width else ""
-    result = [title]
+    result: list[str] = []
     for amount in values:
         loss = round(-amount * left / negative) if amount < 0 else 0
         gain = round(amount * right / positive) if amount > 0 else 0
@@ -424,9 +446,9 @@ def _Weights(
     if len(title + pages) < width:
         title += pages.rjust(width - len(title))
     result = [tabs, title, "─" * width,
-              f"{name_header:<{size}}  {amount_header:>{amounts}}  {pct_header:>{pct}}  {bars[0]}"]
+              f"{name_header:<{size}}  {amount_header:>{amounts}}  {pct_header:>{pct}}"]
     for i in range(start, end):
-        result.append(f"{_Fit(names[i], size):<{size}}  {values[i]:>{amounts}}  {weights[i]:>{pct}}  {bars[i + 1]}")
+        result.append(f"{_Fit(names[i], size):<{size}}  {values[i]:>{amounts}}  {weights[i]:>{pct}}  {bars[i]}")
     return result
 
 
@@ -478,6 +500,14 @@ def RenderTable(
             lines = _Weights(portfolio, rows, breakdown, width, height, offset, ru)
         else:
             lines = []
+            comments: dict[str, str] = {}
+            if view == "monitor":
+                holdings = {item["instrumentUid"]: item for item in _Rows(portfolio.get("positions"))
+                            if isinstance(item.get("instrumentUid"), str)}
+                for row in rows:
+                    info = Scoped(instruments, row.uid)
+                    held = Scoped(holdings, row.uid)
+                    comments[row.uid] = VenueLabel({**held, **info}, ru)
             if view == "overview":
                 total = _Label("Total", ru) + "  " + _Money(portfolio.get("totalAmountPortfolio"))
                 cash = _Label("Cash", ru) + "  " + _Money(portfolio.get("totalAmountCurrencies"))
@@ -485,7 +515,7 @@ def RenderTable(
                 if height >= 8:
                     lines.append("")
             lines.extend(_Table(rows, view == "monitor", label, width, height - len(lines), offset,
-                                prices, daily or {}, grouped, figi, ru, local))
+                                prices, daily or {}, grouped, figi, ru, local, comments))
     if framed:
         return _Frame(lines[:height], width, view, ru)
     return tuple(line[:width] for line in lines[:height])

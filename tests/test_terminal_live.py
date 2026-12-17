@@ -164,3 +164,46 @@ def test_cycle_and_holdings() -> None:
         assert session._breakdown == category
     session.Handle("allocation", "left")
     assert session._breakdown == "country"
+
+
+def test_search_boards() -> None:
+    """Different boards keep separate identities. A matching ticker alone never joins issues."""
+
+    live = LiveSession(ReadOnlyMarket("synthetic", "1001"))
+    common = {"isin": "XX0000000001", "ticker": "AAA", "name": "First", "instrumentType": "share"}
+    live._found = [
+        {**common, "uid": "a", "classCode": "SPEQ", "figi": "AAA1"},
+        {**common, "uid": "b", "classCode": "TQBR", "figi": "AAA2"},
+        {**common, "uid": "c", "isin": "XX0000000002", "name": "Second"},
+    ]
+    screen = "\n".join(live.Frame("search", 100, 19)[1])
+    assert "1/2" in screen and "[TQBR], SPEQ" in screen and "AAA2" in screen
+    live.Handle("search", "right")
+    assert "AAA1" in "\n".join(live.Frame("search", 72, 14)[1])
+    assert live.Handle("search", "enter") == "monitor"
+    assert live._favorites == {"AAA": "a"}
+    live.Handle("search", "down")
+    assert live.Handle("search", "enter") is None
+    assert live._favorites == {"AAA": "a"}
+
+
+def test_trade_selection() -> None:
+    """A short order creates a draft only for the selected symbol. Arrows discard it."""
+
+    live = LiveSession(ReadOnlyMarket("synthetic", "1001"))
+    live._symbols = {"AAA": "a", "BBB": "b"}
+    live._symbol = "AAA"
+    live._portfolio = {"positions": [{"instrumentUid": "a", "ticker": "AAA", "instrumentType": "share"}]}
+    received: list[str] = []
+
+    class Preview:
+        def Handle(self, key: str, **kwargs: Any) -> None:
+            received.append(key)
+
+    live._trade = Preview()
+    assert live.Handle("overview", "buy 2") == "trade"
+    assert received == ["buy 2 market"] and live._dispatch is None
+    live.Handle("trade", "down")
+    assert live._symbol == "BBB" and live._trade is None and received[-1] == "clear"
+    live.Handle("trade", "up")
+    assert live._symbol == "AAA" and live._trade is None
