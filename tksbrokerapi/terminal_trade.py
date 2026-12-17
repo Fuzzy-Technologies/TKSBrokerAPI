@@ -218,6 +218,46 @@ _MESSAGES = {
 }
 
 
+def _Guide(ru: bool, width: int, room: int) -> list[str]:
+    """Keep the first usable command and its effect visible on small screens."""
+
+    heading = "Примеры команд" if ru else "Command examples"
+    if room < 2:
+        return [f"{heading}  ·  buy 1 market"]
+    lines = []
+    if room >= 4:
+        lines.append("↑↓ Инструмент   Tab Дополнить   Enter Предпросмотр" if ru else
+                     "↑↓ Instrument   Tab Complete   Enter Preview")
+    if room >= 5:
+        lines.append("buy / sell   лоты   тип заявки   [цена]" if ru else
+                     "buy / sell   lots   order type   [price]")
+    if room >= 7:
+        lines.append("")
+    lines.append(heading)
+    if room >= 10:
+        lines.append("")
+    examples = (
+        ("buy 1 market", "Купить 1 лот по рынку", "Buy 1 lot at market"),
+        ("sell 2 limit 100", "Продать 2 лота от 100", "Sell 2 lots, minimum 100"),
+        ("grid buy 2 100 0.5 4", "Сетка · 4 уровня по 2", "Grid · 4 levels of 2 lots"),
+        ("split buy 11 4 limit 100", "Разбить 11 → 4 + 4 + 3", "Split 11 → 4 + 4 + 3"),
+        ("sell 2 stop-limit 97 96", "Стоп 97, лимит 96", "Trigger 97, limit 96"),
+        ("status", "Мои учебные заявки", "My paper orders"),
+        ("cancel 1", "Снять учебную заявку №1", "Cancel paper order #1"),
+        ("replace 1 2 limit 101", "Заменить №1 · 2 по 101", "Replace #1 · 2 at 101"),
+        ("grid sell 2 levels 101 102 105", "Сетка с заданными ценами", "Grid with explicit prices"),
+        ("sell 2 stop 97", "Стоп по цене 97", "Trigger at 97"),
+        ("sell 2 take-profit 105", "Тейк-профит по 105", "Take profit at 105"),
+        ("sell 2 stop-loss 95", "Стоп-лосс по 95", "Stop loss at 95"),
+    )
+    visible = examples[:room - len(lines)]
+    column = max(len(command) for command, _, _ in visible)
+    for command, russian, english in visible:
+        hint = russian if ru else english
+        lines.append(f"{command:<{column}}  │  {hint}" if column + 5 + len(hint) <= width else command)
+    return lines
+
+
 class TradePanel:
     """Hold only simulated orders for one terminal lifetime. No account is consulted."""
 
@@ -312,21 +352,20 @@ class TradePanel:
         if width <= 0 or height <= 0:
             return ()
         ru = lang.lower().startswith("ru")
-        lines = ["ТРЕНАЖЁР  ·  confirm только для симуляции" if ru else "PAPER ONLY  ·  confirm simulates locally"]
         try:
             asset = _Selected(symbol, instrument)
         except (TypeError, ValueError):
             self._pending = None
-            lines.append(_MESSAGES["terms"][int(ru)])
-            return tuple(line[:width] for line in lines[:height])
+            return (_MESSAGES["terms"][int(ru)][:width],)
 
         lot = "лот" if ru else "lot"
         units = "шт." if ru else "units"
         step = "шаг" if ru else "tick"
-        lines.append(f"{asset.ticker}  │  1 {lot} = {asset.lot} {units}  │  {step} {_Show(asset.tick)} {asset.unit}")
+        lines = [f"{asset.ticker}  │  1 {lot} = {asset.lot} {units}  │  {step} {_Show(asset.tick)} {asset.unit}"]
         bid, ask = _Inside(book, asset.uid, "bids"), _Inside(book, asset.uid, "asks")
         lines.append(f"Bid {bid}   │   Ask {ask}   {asset.unit}")
-        lines.append("─" * width)
+        if height >= 8:
+            lines.append("")
         ticket = self._pending
         if ticket and (ticket.asset != asset or self._clock() >= ticket.expires):
             ticket = self._pending = None
@@ -340,9 +379,11 @@ class TradePanel:
                 title += f"  {'replace' if ticket.orders else 'cancel'} #{ticket.target}"
             lots = sum(row.lots for row in ticket.orders)
             if lots:
-                title += f"  ×{len(ticket.orders)}  │  {lots} {lot}  ·  {lots * asset.lot} {units}"
+                quantity = f"Лоты {lots}" if ru else f"{lots} {'lot' if lots == 1 else 'lots'}"
+                title += f"  ×{len(ticket.orders)}  │  {quantity}  ·  {lots * asset.lot} {units}"
             seconds = max(0, int(ticket.expires - self._clock()))
-            lines.extend((title, f"confirm  ·  clear  │  {seconds} s"))
+            action = "confirm  Только симуляция   clear  Сброс" if ru else "confirm  PAPER ONLY   clear  Discard"
+            lines.extend((title, f"{action}  │  {seconds} {'с' if ru else 's'}"))
             if ticket.target is not None:
                 lines.append("− " + self._Find(ticket.target, asset).Describe())
             room = max(1, height - len(lines))
@@ -364,19 +405,5 @@ class TradePanel:
                 lines.append("Нет учебных заявок." if ru else "No paper orders.")
             lines.append("status ID  ·  cancel ID  ·  replace ID 2 limit 100  ·  help")
         else:
-            guide = "Числа — лоты, цены в единицах инструмента" if ru else "Whole lots · prices in instrument units"
-            grid = "лоты / старт / шаг / уровни" if ru else "lots / start / step / levels"
-            split = "всего / максимум" if ru else "total / cap"
-            lines.extend((
-                guide, "buy 3 market     ·  sell 2 limit 100",
-                "sell 2 stop 97   ·  sell 2 stop-limit 97 96",
-                "sell 2 take-profit 105   ·  buy 1 stop-loss 101",
-                f"grid buy 2 100 0.5 4      {grid}",
-                "grid sell 2 levels 101 102 105",
-                f"split buy 11 4 limit 100  {split}  →  4 + 4 + 3",
-                "status  ·  cancel 1  ·  replace 1 2 limit 101",
-                "confirm  ·  clear  ·  help",
-                "Разовая симуляция по стакану. Стопы не срабатывают." if ru else
-                "One book snapshot per confirmation. Stops stay staged.",
-            ))
+            lines.extend(_Guide(ru, width, height - len(lines)))
         return tuple(line[:width].rstrip() for line in lines[:height])

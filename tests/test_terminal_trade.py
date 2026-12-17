@@ -24,6 +24,22 @@ def _Input(panel: TradePanel, command: str, *, lang: str = "en") -> str:
     return "\n".join(lines)
 
 
+def test_TradeGuideAndInstrumentSwitch() -> None:
+    """Keep the first example visible and discard a preview when the selected market changes."""
+
+    panel = TradePanel()
+    for lang, heading in (("ru", "Примеры команд"), ("en", "Command examples")):
+        rows = panel.Render(68, 12, lang=lang, symbol="AAA", instrument=_TERMS, book=_BOOK)
+        assert heading in rows and "buy 1 market" in rows[rows.index(heading) + 1]
+        assert len(rows) <= 12 and all(len(row) <= 68 for row in rows)
+
+    _Input(panel, "buy 1 market")
+    rows = panel.Render(68, 12, lang="en", symbol="AAA", instrument=dict(_TERMS, uid="other"), book=_BOOK)
+    assert "Bid —" in rows[1] and "Ask —" in rows[1]
+    assert "No current" in "\n".join(rows)
+    assert not panel.Preview(symbol="AAA", instrument=_TERMS)
+
+
 def test_TradePanel() -> None:
     """Keep lots distinct from units and consume each book level once per split."""
 
