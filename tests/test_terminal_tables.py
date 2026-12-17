@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from tksbrokerapi.terminal_catalogue import Activity
 from tksbrokerapi.terminal_positions import BREAKDOWNS, Allocation, Positions
 from tksbrokerapi.terminal_tables import OrderedRows, RenderTable
 
@@ -111,9 +112,10 @@ def test_QuotesAndDepth() -> None:
     monitor = "\n".join(RenderTable("monitor", 100, 12, local=False, lang="ru", **source))
     assert "BOND*" in monitor and "-2.00%" in monitor and "31.12.25 22:00:00" in monitor
     assert "Лоты" in monitor and " 0 " in monitor
-    assert "11700 RUB" in "\n".join(RenderTable("depth", 80, 12, **source))
+    book = "\n".join(RenderTable("depth", 80, 12, **source))
+    assert "11700" in book and "Clean value · RUB" in book and book.count("RUB") == 1
     instrument["instrumentType"] = "futures"  # Points are not a cash price.
-    assert "11700 RUB" not in "\n".join(RenderTable("depth", 80, 12, **source))
+    assert "11700" not in "\n".join(RenderTable("depth", 80, 12, **source))
 
 
 def test_AllocationDimensions() -> None:
@@ -173,3 +175,25 @@ def test_AllocationScroll() -> None:
     screen = "\n".join(RenderTable("allocation", 80, 10, offset=100, breakdown="positions", **source))
     assert "T9" in screen and "-12.50%" in screen and "7–10 / 10" in screen
     assert "…*" in "\n".join(RenderTable("monitor", 60, 10, **source))
+
+
+def test_depth_and_history_alignment() -> None:
+    """Anchor amounts at one column and keep the spread adjacent to the inside quotes."""
+
+    for language in ("ru", "en"):
+        book = RenderTable(
+            "depth", 104, 20, lang=language, portfolio={}, symbols={"AAA": "a"}, symbol="AAA", prices={},
+            instruments={"a": {"instrumentType": "share", "lot": 10, "currency": "eur"}},
+            book={"asks": [{"price": _Wire(101), "quantity": "750"}],
+                  "bids": [{"price": _Wire(100), "quantity": "1"}]},
+        )
+        ask = next(i for i, line in enumerate(book) if "757500" in line)
+        assert book[ask].index("757500") == book[ask + 2].index("1000")
+        assert "─" in book[ask + 1] and sum(line.count("EUR") for line in book) == 1
+        assert not book[2].strip(" │")
+        history = Activity("history", [{"ticker": "AAA", "type": "BUY", "date": "2026-12-01T10:00:00Z",
+                                       "payment": _Wire(15)}], 0, 100, 14, language == "ru", False)
+        assert history[1].index("Тикер" if language == "ru" else "Ticker") == history[3].index("AAA")
+        assert history[1].index("Операция" if language == "ru" else "Operation") == history[3].index("BUY")
+        assert history[1].index("Сумма" if language == "ru" else "Payment") == history[3].index("15 RUB")
+        assert not history[2].strip(" │")

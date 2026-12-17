@@ -36,34 +36,43 @@ def Box(lines: list[str], width: int, height: int) -> tuple[str, ...]:
 def Activity(view: str, rows: list[Row], offset: int, width: int, height: int, ru: bool, local: bool) -> tuple[str, ...]:
     """Display stop and exchange orders in separate, one-based lists."""
 
+    gap = [""] if height >= 7 else []
+    visible = rows[offset:offset + max(1, height - 4 - len(gap))]
     if view == "history":
         zone = ("мест." if ru else "local") if local else "UTC"
-        lines = [("Дата" if ru else "Date") + f" {zone:<12}" +
-                 ("Тикер        Операция                       Сумма" if ru else
-                  "Ticker       Operation                     Payment")]
-    elif view == "orders":
-        lines = ["  #  Тикер         Сторона     Исполнено / лоты    · stops" if ru else
-                 "  #  Ticker        Side         Filled / requested lots    · stops"]
+        headings = (("Дата" if ru else "Date") + f" {zone}", "Тикер" if ru else "Ticker",
+                    "Операция" if ru else "Operation", "Сумма" if ru else "Payment")
+        data = [(_Stamp(row.get("date", ""), local), _Text(row.get("ticker")),
+                 _Text(row.get("type")).removeprefix("OPERATION_TYPE_"), _Money(row.get("payment"))) for row in visible]
+        # Reserve the frame, date, three gaps and the complete cash amount first.
+        money = max(len(headings[3]), max((len(item[3]) for item in data), default=0))
+        room = width - 4 - 17 - 6 - money
+        ticker = max(6, min(14, room - len(headings[2])))
+        operation = max(1, min(40, room - ticker))
+
+        def Format(stamp: str, symbol: str, kind: str, payment: str) -> str:
+            symbol = symbol if len(symbol) <= ticker else symbol[:ticker - 1] + "…"
+            prefix = f"{stamp:<17}  {symbol:<{ticker}}  "
+            label = kind if len(kind) <= operation else kind[:operation - 1] + "…"
+            return prefix + f"{label:<{operation}}  {payment}"
+
+        lines = [Format(*headings), *gap, *(Format(*item) for item in data)]
     else:
-        lines = ["  #  Стоп-заявки    Сторона    Лоты    Цена    · orders" if ru else
-                 "  #  Stop orders    Side         Lots    Trigger    · orders"]
-    for i, row in enumerate(rows[offset:offset + max(1, height - 4)], offset + 1):
-        ticker = _Text(row.get("ticker"))[:12]
-        if view == "history":
-            stamp = _Stamp(row.get("date", ""), local)
-            kind = _Text(row.get("type")).removeprefix("OPERATION_TYPE_")
-            money = _Money(row.get("payment"))
-            prefix = f"{stamp:<18} {ticker:<12} "
-            field = max(1, width - len(prefix) - len(money) - 5)
-            lines.append(prefix + kind[:field].ljust(field) + " " + money)
-        else:
+        orders = view == "orders"
+        symbol_label = ("Тикер" if ru else "Ticker") if orders else ("Стоп-заявки" if ru else "Stop orders")
+        direction = "Сторона" if ru else "Side"
+        lots_label = ("Исполнено / лоты  · stops" if ru else "Filled / requested lots  · stops") if orders else (
+            "Лоты    Цена  · orders" if ru else "Lots    Trigger  · orders")
+        lines = [f"  #  {symbol_label:<13} {direction:<12} {lots_label}", *gap]
+        for i, row in enumerate(visible, offset + 1):
+            ticker_text = _Text(row.get("ticker"))[:13]
             side = _Text(row.get("direction")).split("_")[-1]
             lots = str(row.get("lotsRequested", "—"))
-            if view == "orders":
+            if orders:
                 value = str(row.get("lotsExecuted", "—")) + " / " + lots
             else:
-                value = lots + "   " + _Money(row.get("stopPrice"))
-            lines.append(f"{i:>3}  {ticker:<13} {side:<12} {value}")
+                value = f"{lots:<7} " + _Money(row.get("stopPrice"))
+            lines.append(f"{i:>3}  {ticker_text:<13} {side:<12} {value}")
     if not rows:
         lines.append("Нет записей" if ru else "No entries")
     lines.append(f"↑ ↓   {offset + 1 if rows else 0} / {len(rows)}")
@@ -75,17 +84,19 @@ def Search(rows: list[Row], selected: int, width: int, height: int, ru: bool) ->
 
     lines = ["find <текст>  ·  ↑ ↓ выбор   Enter в избранное   unfav ТИКЕР" if ru else
              "find <text>  ·  ↑ ↓ select   Enter add favorite   unfav TICKER"]
+    if height >= 8:
+        lines.append("")
     if rows:
         chosen = rows[selected]
         lines.extend([f"{selected + 1}/{len(rows)}   " + _Text(chosen.get("name")),
                       "FIGI  " + _Text(chosen.get("figi")) + "    ISIN  " + _Text(chosen.get("isin"))])
-        count = max(1, height - 5)
+        count = max(1, height - 2 - len(lines))
         first = max(0, selected - count + 1)
         for i, item in enumerate(rows[first:first + count], first):
             lines.append(f"{'>' if i == selected else ' '} {_Text(item.get('ticker')):<14} "
                          f"{_Text(item.get('classCode')):<9} {_Text(item.get('name'))}")
     else:
-        lines.append("find SBER    find Газпром    fav SBER:TQBR")
+        lines.append("find TMON@    find Газпром    fav TMON@")
     return Box(lines, width, height)
 
 
@@ -96,7 +107,9 @@ def Calendar(events: list[Row], start: int, width: int, height: int, ru: bool, l
              "Holdings  ·  365 days  ·  per bond   ↑ ↓",
              "Дата         Тикер            Выплата    Сумма" if ru else
              "Date         Ticker           Event      Amount"]
-    for event in events[start:start + max(1, height - 4)]:
+    if height >= 7:
+        lines.append("")
+    for event in events[start:start + max(1, height - 2 - len(lines))]:
         day = _Stamp(event.get("date", ""), local, day=True)
         kind = ("Погашение" if ru else "Maturity") if event.get("maturity") else ("Купон" if ru else "Coupon")
         amount = event.get("amount")

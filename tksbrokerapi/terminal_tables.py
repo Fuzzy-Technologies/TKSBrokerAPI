@@ -123,7 +123,7 @@ def _Notional(kind: str, info: Row, unit: str, level: Level) -> str:
         amount *= Fraction(face, 100 * N)
     elif kind not in ("share", "etf") or unit != currency:
         return _MISSING
-    return f"{_Number(amount)} {currency}"
+    return _Number(amount)
 
 
 def _Depth(
@@ -140,21 +140,23 @@ def _Depth(
     kind = Instrument(held.get("instrumentType") or info.get("instrumentType") or info.get("instrumentKind"))
     unit = "points" if kind in ("bond", "futures") else _Unit(held.get("currentPrice")) or _Unit(info) or "quote"
     stamp = _Time(book.get("time") or book.get("orderbookTs"), local, width)
-    slots = max(0, height - 4)
+    gap = [""] if height >= 8 else []
+    slots = max(0, height - 4 - 2 * len(gap))
     start = min(offset, max(len(asks), len(bids)) - 1)
     above = min(len(asks[start:]), slots // 2)
     below = min(len(bids[start:]), slots - above)
     sell = asks[start:start + slots - below]
     buy = bids[start:start + below]
     levels = sell + buy
-    price_width = max([8, *(len(_Number(p)) for p, _ in levels)])
-    lot_width = max([5, *(len(str(q)) for _, q in levels)])
+    price_width = max([12 if width >= 52 else 8, *(len(_Number(p)) for p, _ in levels)])
+    lot_width = max([9 if width >= 52 else 5, *(len(str(q)) for _, q in levels)])
     peak = max((q for _, q in levels), default=1)
     values = {level: _Notional(kind, info, unit, level) for level in levels}
     room = width - price_width - lot_width - 10
     if room < 1:
         return [_Label("Enlarge terminal", ru)]
-    bar = max(0, room - max(map(len, values.values()), default=1) - 1)
+    amount_width = max((len(text) for text in values.values() if len(text) <= room), default=1)
+    bar = max(0, room - amount_width - 1)
 
     def Line(side: str, level: Level) -> str:
         """Fit each bar and its complete monetary label in the same fixed-width cell."""
@@ -162,19 +164,23 @@ def _Depth(
         price, lots = level
         amount = values[level] if len(values[level]) <= room else _MISSING
         cells = "█" * ((lots * bar + peak - 1) // peak)
-        return f"{_Label(side, ru):<4} {_Number(price):>{price_width}} │ {lots:>{lot_width}}  " + (cells + " " + amount).strip()
+        prefix = f"{_Label(side, ru):<4} {_Number(price):>{price_width}} │ {lots:>{lot_width}}  "
+        return prefix + f"{amount:<{amount_width}} {cells}".rstrip()
 
     difference = _Number(asks[0][0] - bids[0][0]) if asks and bids else _MISSING
     title = f"> {label}   {_Label('Order book', ru)}  ·  {_Label(unit, ru)}"
     if stamp != _MISSING:
         title += (" " + stamp + " " + _Label("Local" if local else "UTC", ru)).rjust(max(0, width - len(title)))
     amount_title = _Label("Clean value" if kind == "bond" else "Size", ru)
+    if kind == "bond" and _Unit(info):
+        amount_title += " · " + _Unit(info)
+    spread_unit = " " + _Label(unit, ru) if unit == "points" else ""
     return [
-        title,
+        title, *gap,
         f"{_Label('Side', ru):<4} {_Label('Price', ru):>{price_width}} │ {_Label('Lots', ru):>{lot_width}}  {amount_title}",
-        "─" * width,
+        "─" * width, *gap,
         *(Line("Ask", level) for level in reversed(sell)),
-        f"{_Label('Spread', ru)}   {difference} {_Label(unit, ru)}  ".ljust(width, "─"),
+        f"{_Label('Spread', ru)}   {difference}{spread_unit}  ".ljust(width, "─"),
         *(Line("Bid", level) for level in buy),
     ]
 
@@ -241,7 +247,8 @@ def _Table(
             previous = item.kind
             lines.append(_Label(item.kind, ru))
         lines.append(item)
-    count = max(1, height - 2)
+    spacer = [""] if height >= 7 else []
+    count = max(1, height - 2 - len(spacer))
     if not offset:
         index = next((i for i, row in enumerate(lines) if isinstance(row, Position) and row.ticker == symbol), 0)
         offset = max(0, index - count + 1)
@@ -283,7 +290,7 @@ def _Table(
                 cells.append(value.rjust(size))
         return marker + " " + gap.join(cells).rstrip()
 
-    result = [Line(labels, " "), "─" * width]
+    result = [Line(labels, " "), "─" * width, *spacer]
     for entry, record in zip(visible, data, strict=True):
         if isinstance(record, str):
             result.append(f"  {record} ".ljust(width, "─"))
@@ -475,6 +482,8 @@ def RenderTable(
                 total = _Label("Total", ru) + "  " + _Money(portfolio.get("totalAmountPortfolio"))
                 cash = _Label("Cash", ru) + "  " + _Money(portfolio.get("totalAmountCurrencies"))
                 lines.extend([f"{total}   │   {cash}"] if len(total) + len(cash) + 7 <= width else [total, cash])
+                if height >= 8:
+                    lines.append("")
             lines.extend(_Table(rows, view == "monitor", label, width, height - len(lines), offset,
                                 prices, daily or {}, grouped, figi, ru, local))
     if framed:
