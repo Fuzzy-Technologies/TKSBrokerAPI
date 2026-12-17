@@ -477,11 +477,15 @@ def _Async(post: Post, submit: str, lookup: str, account_id: str, body: Payload,
     except (TransportError, ValueError):
         return OrderResult(acknowledged, (None,))
 
+    # A limit state must prove the original price even if the request UUID matches.
+    initial_price = (
+        EncodeQuotation(Quotation(state.initial_price.amount, "native")) if state.initial_price is not None else None
+    )
+
     if (
-        state.exchange_id == intent or state.figi != share.figi or state.instrument_uid != share.uid
+        (acknowledged and state.exchange_id == intent) or state.figi != share.figi or state.instrument_uid != share.uid
         or state.currency not in (None, share.currency)
-        or (state.initial_price is not None and "price" in body
-            and EncodeQuotation(Quotation(state.initial_price.amount, "native")) != body["price"])
+        or ("price" in body and initial_price != body["price"])
         or state.direction != body["direction"] or state.order_type != body["orderType"]
         or str(state.requested) != body["quantity"] or body["instrumentId"] not in (state.instrument_uid, state.figi)
     ):

@@ -267,6 +267,37 @@ def test_AckCannotEstablishFill(monkeypatch: pytest.MonkeyPatch, reply: object) 
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
+def test_RequireLimitPriceForAsyncReadback(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> None:
+    """Leave a limit fill unconfirmed when the state omits the original price."""
+
+    state = _Row(0, "FILL", 3, orderRequestId=KEY, currency="rub")
+    _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, ASYNC_ACK, state)
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(
+            request_id=KEY, instrument_id=UID, direction="Buy", lots=3, limit_price=Decimal(10),
+        )
+
+    assert result.acknowledged and result.states == (None,), "A limit fill needs the original price in its state"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_UnverifiedAsyncReceiptCannotVetoState(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> None:
+    """Keep the verified readback even when a foreign receipt claims its exchange ID as an intent."""
+
+    receipt = {**ASYNC_ACK, "orderRequestId": str(UUID(int=999)), "tradeIntentId": "ex-0"}
+    state = _Row(0, "PARTIALLYFILL", 2, orderRequestId=KEY, orderType="ORDER_TYPE_MARKET")
+    _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, receipt, state)
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3)
+
+    observed = result.states[0]
+    assert not result.acknowledged, "The acknowledgement key belongs to a different request"
+    assert observed is not None and observed.executed == 2, "Only verified evidence may constrain the state"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
 @pytest.mark.parametrize("limit", [None, Decimal(10)])
 @pytest.mark.parametrize(("currency", "resolved"), [("RUB", True), ("usd", False), (None, False)])
 def test_BindAsyncFillCurrency(
