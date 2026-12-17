@@ -119,7 +119,7 @@ def _CopyGuides(reference: Path) -> None:
 
     files = (
         "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/1.x/README.md", "docs/1.x/README_RU.md",
-        "docs/compatibility-policy.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
+        "docs/compatibility-policy.md", "docs/order-prices.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
         "tests/test_connector_contract.py",
     )
 

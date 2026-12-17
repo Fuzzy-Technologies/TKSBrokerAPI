@@ -748,6 +748,36 @@ def test_RejectContradictoryRowScope(key):
         _Read(portfolio, limits, orders, include_orders=True)
 
 
+@pytest.mark.parametrize(("index", "path", "marker"), [
+    pytest.param(0, (), {"isPartial": True}, id="partial-portfolio"),
+    pytest.param(0, ("totalAmountPortfolio",), {"environment": "live"}, id="live-nav-in-sandbox"),
+    pytest.param(0, ("positions", 1, "currentPrice"), {"provider": "foreign"}, id="foreign-mark"),
+    pytest.param(1, ("money", 0), {"isConsistent": False}, id="inconsistent-cash"),
+    pytest.param(2, ("orders", 0), {"partial": True}, id="partial-order"),
+])
+def test_RejectContradictoryObservationBeforeEnrichment(
+    index: int, path: tuple[str | int, ...], marker: dict[str, object],
+) -> None:
+    """Matching NAV and account ID cannot certify partial or foreign evidence."""
+
+    portfolio, limits, _ = _Fixture()
+    responses = [portfolio, limits, Payload("GetOrders")]
+    target = responses[index]
+
+    for key in path:
+        target = target[key]
+
+    target.update(marker)
+    transport = Mock(spec_set=["Post", "Close"])
+    transport.Post.side_effect = responses
+
+    with pytest.raises(ValueError, match="incomplete|provider or environment"):
+        ReadTInvestOverviewSnapshot(_CONFIG, lambda _: transport, include_orders=True)
+
+    assert transport.Post.call_count == index + 1, "an invalid observation allowed another read"
+    transport.Close.assert_called_once_with()
+
+
 @pytest.mark.parametrize("account", ["$fixture", "fixture "])
 def test_RejectInvalidAccountBeforeFactory(account):
     """Check that the requested account will fit the overview schema before authentication."""
