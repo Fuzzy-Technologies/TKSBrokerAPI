@@ -36,8 +36,16 @@ def CloseCli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         """Capture the write sent by the real close implementation."""
 
         assert url.startswith(broker.TKS_SANDBOX_REST_URL + "/")
-        calls.append((url.rsplit("/", 1)[-1], json.loads(client.body)))
         assert kwargs["reqType"] == "POST"
+        body = kwargs.get("_internalBody")
+        payload = client.body if body is None else body
+
+        if isinstance(payload, dict):
+            payload = json.dumps(payload)
+
+        data = json.loads(payload)
+        assert data["accountId"] == "fixture-account", "A close command targeted another account"
+        calls.append((url.rsplit("/", 1)[-1], data))
 
         return replies.pop(0)
 
@@ -93,8 +101,17 @@ def test_CancelOrdersDispatchesUniqueIdsInInputOrder(
     """Only a confirmed regular cancellation permits the next stop cancellation."""
 
     run, calls, replies, _ = CloseCli
-    pending = Mock(return_value=[{"orderId": "ORDER-Z"}])
-    stops = Mock(return_value=[{"stopOrderId": "ORDER-A"}])
+    writes_before_lookup = []
+
+    def Lookup(order: dict) -> list[dict]:
+        """Record how many cancellations preceded each lookup."""
+
+        writes_before_lookup.append(len(calls))
+
+        return [order]
+
+    pending = Mock(side_effect=lambda: Lookup({"orderId": "ORDER-Z"}))
+    stops = Mock(side_effect=lambda: Lookup({"stopOrderId": "ORDER-A"}))
     monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", pending)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", stops)
     replies.extend([firstReply, {"time": "2026-01-01T10:00:01Z"}])
@@ -109,6 +126,7 @@ def test_CancelOrdersDispatchesUniqueIdsInInputOrder(
     assert len(replies) == 2 - dispatched
     pending.assert_called_once_with()
     stops.assert_called_once_with()
+    assert writes_before_lookup == [0, 0], "Both active-order lists must be read before the first cancellation"
     stderr = capsys.readouterr().err
 
     if expected == ExitCode.CONNECTOR_WRITE_UNRESOLVED:

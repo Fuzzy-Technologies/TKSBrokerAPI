@@ -170,7 +170,9 @@ def test_MissingExecutionsAllowOnlyPolicyBoundProtection(side, filled, options, 
     assert batch.FillProtectionPolicy is policy and batch.Paused and gate.Halted
     assert gate.Generation == 1 and not gate.Current and not gate.Refresh()
     assert result.entry == entry and result.fill is (FillStatus.FILLED if filled == order.lots else FillStatus.PARTIAL)
-    assert (result.FilledLots, result.ProtectedLots, result.ExposedLots) == (filled, covered, filled - covered)
+    assert (result.FilledLots, result.ProtectedLots, result.ExposedLots) == (filled, covered, filled - covered), (
+        "Strict halt or aggregate-only coverage changed"
+    )
     assert result.protection is (ProtectionStatus.ACCEPTED if covered else ProtectionStatus.NOT_SENT)
 
     for next_order in (order, replace(order, request_id="next", instrument_id="B")):

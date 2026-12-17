@@ -72,7 +72,12 @@ Start with the incorrect outcome a user could observe. Use the closest existing 
 
 Keep release tooling (`tools/test_*.py`), research (`research/`), explicit example and connector checks (`tests/example_workflows.py`, `tests/contract_tinvest_2x.py`) and installed-package provenance separate from the default collection. Run the relevant layer when changing its contract.
 
-Run `python -I tools/check_qa_mutations.py` separately to replay selected faults in isolated copies. Each group needs a clean baseline with identical case IDs. Inspect each detected failure and report surviving faults separately from skipped or invalid runs.
+Run `python -I tools/check_qa_mutations.py` separately to replay selected faults in isolated copies.
+This includes cursor boundaries, conflicting execution evidence, ambiguous writes, cancellation and protective stops.
+The runner starts up to four independent pytest processes. Use `--workers 1` for a serial comparison
+or supply a single name, for example `cursor-extra-nanosecond`. The output follows declaration order.
+Each group needs a passing baseline with the same unique case IDs. Every failure must match the diagnostic
+declared for that mutation. An unrelated assertion invalidates the probe. Report surviving faults separately from skips, timeouts and invalid runs.
 
 ### Writing and reviewing cases
 
