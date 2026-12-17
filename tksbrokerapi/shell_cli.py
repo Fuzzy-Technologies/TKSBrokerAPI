@@ -10,7 +10,7 @@ _HELP = (
     "Usage: tksbrokerapi shell  (interactive profile picker)\n"
     "       tksbrokerapi shell --demo [--line]\n"
     "       tksbrokerapi shell --live-read-only\n"
-    "Choose Demo, Read only, Sandbox or Live. Use mode to change profile.\n"
+    "Choose 1 Demo, 2 Sandbox, 3 Read only or 4 Live. Use mode to change profile.\n"
     "Use token to select a profile and enter a replacement token privately.\n"
     "The direct read-only entry requires TKS_READONLY_TOKEN and TKS_ACCOUNT_ID.\n"
     "Install tksbrokerapi[terminal] for streaming. Press F1 for help."

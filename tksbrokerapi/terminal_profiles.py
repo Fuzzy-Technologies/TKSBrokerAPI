@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _TOKENS = {"readonly": "TKS_READONLY_TOKEN", "sandbox": "TKS_SANDBOX_TOKEN", "live": "TKS_TRADING_TOKEN"}
-_MODES = {"1": "demo", "2": "readonly", "3": "sandbox", "4": "live"}
+_MODES = {"1": "demo", "2": "sandbox", "3": "readonly", "4": "live"}
 _LABELS = {"demo": "DEMO", "readonly": "READ ONLY", "sandbox": "SANDBOX", "live": "LIVE"}
 _POWERSHELL = Path("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
 _SAVE_USER = (
@@ -101,6 +101,52 @@ def _Read(prompt: str) -> str:
         return getpass.getpass(prompt + " ")
 
 
+def _Choice(prompt: str, options: tuple[str, ...]) -> str:
+    """Echo only allowed menu prefixes. Never echo arbitrary pasted text or use terminal history."""
+
+    if not _Foreground():
+        raise EOFError
+    with _PrivateInput():
+        if sys.platform == "win32":
+            import msvcrt
+        else:
+            import tty
+
+            tty.setcbreak(0)
+        print(prompt, end=" ", flush=True)
+        value = ""
+        invalid = False
+        while True:
+            if sys.platform == "win32":
+                key = msvcrt.getwch()
+                if key in ("\x00", "\xe0"):
+                    msvcrt.getwch()
+                    continue
+            else:
+                key = os.read(0, 1).decode("latin1")
+            if key in ("", "\x03", "\x04", "\x1b", "\x1a"):
+                print()
+                raise EOFError
+            if key in ("\r", "\n"):
+                print()
+                return value if not invalid and (not value or value in options) else "?"
+            if key in ("\b", "\x7f"):
+                if invalid:
+                    invalid = False
+                elif value:
+                    value = value[:-1]
+                    print("\b \b", end="", flush=True)
+                continue
+            if invalid:
+                continue
+            candidate = value + key.lower()
+            if any(option.startswith(candidate) for option in options):
+                value = candidate
+                print(value[-1], end="", flush=True)
+            else:
+                invalid = True
+
+
 def _Storage() -> str:
     """Offer Windows user persistence only on Windows and interoperable WSL."""
 
@@ -132,33 +178,46 @@ def _Select(ru: bool, replace_token: bool = False) -> Profile | None:
         title = "Замена токена · выберите контур" if ru else "Replace token · select a profile"
     else:
         title = "Выбор профиля" if ru else "Select a profile"
-    print(f"\nTKSBrokerAPI  │  {title}")
+    print(f"\nTKSBrokerAPI  │  {title}\n")
     descriptions = {
         "demo": "Без сети, ключ не нужен" if ru else "Offline · no token",
         "readonly": "Реальный счёт, только чтение" if ru else "Real account, read only",
         "sandbox": "Учебный счёт" if ru else "Practice account",
         "live": "Реальные деньги и заявки!" if ru else "Real money and orders!",
     }
+    width = os.get_terminal_size(1).columns if os.isatty(1) else 80
+    hints = {name: _Availability(variable, ru) for name, variable in _TOKENS.items()}
+    description_width = max(map(len, descriptions.values()))
+    inline = 19 + description_width + 2 + max(map(len, hints.values())) < width
     for number, name in _MODES.items():
         if name == "demo" and replace_token:
             continue
-        print(f"  [{number}]  {_LABELS[name]:<10}  {descriptions[name]}")
-        if name in _TOKENS:
-            print(f"                    {_Availability(_TOKENS[name], ru)}")
+        prefix = f"  [{number}]  {_LABELS[name]:<10}  "
+        hint = hints.get(name, "")
+        if inline or not hint:
+            print(f"{prefix}{descriptions[name]:<{description_width}}  {hint}".rstrip())
+        else:
+            print(prefix + descriptions[name])
+            print(" " * len(prefix) + hint)
+    print()
     if replace_token:
         print("Потребуется новый токен, даже если переменная уже задана." if ru else
               "A new token is required even if a variable is set.")
     else:
         print("2n / 3n / 4n — сразу ввести новый токен." if ru else "2n / 3n / 4n — enter a new token directly.")
-    print("Номер появится после Enter. Пустая строка — выход." if ru else
-          "Your choice appears after Enter. Leave blank to exit.")
-    choice = _Read("Номер >" if ru else "Number >").lower()
-    shortcut = choice in ("2n", "3n", "4n")
-    mode = _MODES.get(choice[0] if shortcut else choice, choice)
-    if mode not in _LABELS or (replace_token and mode == "demo"):
-        if choice:
-            print("Нет такого профиля." if ru else "Invalid profile.")
-        return None
+    print("Введите номер и нажмите Enter. Пустая строка — выход." if ru else
+          "Type a number and press Enter. Leave blank to exit.")
+    options = tuple(key for key in _MODES if key != "1" or not replace_token)
+    options += ("2n", "3n", "4n", *(_MODES[key] for key in options))
+    while True:
+        choice = _Choice("Номер >" if ru else "Number >", options)
+        if not choice:
+            return None
+        shortcut = choice in ("2n", "3n", "4n")
+        mode = _MODES.get(choice[0] if shortcut else choice, choice)
+        if mode in _LABELS and not (replace_token and mode == "demo"):
+            break
+        print("Нет такого профиля." if ru else "Invalid profile.")
     number = next(key for key, name in _MODES.items() if name == mode)
     print(f"  → [{number}]  {_LABELS[mode]}")
     if mode == "demo":
@@ -172,8 +231,10 @@ def _Select(ru: bool, replace_token: bool = False) -> Profile | None:
     if not manual:
         print(f"  [1]  {token_name}")
         print("  [2]  Ввести другой токен" if ru else "  [2]  Enter a different token")
-        source = _Read("Источник ключа 1/2 >" if ru else "Token source 1/2 >")
-        if source not in ("1", "2"):
+        source = _Choice("Источник ключа 1/2 >" if ru else "Token source 1/2 >", ("1", "2"))
+        while source and source not in ("1", "2"):
+            source = _Choice("Введите 1 или 2 >" if ru else "Enter 1 or 2 >", ("1", "2"))
+        if not source:
             return None
         manual = source == "2"
         print("  → [2]" if manual else f"  → [1]  {token_name}")
