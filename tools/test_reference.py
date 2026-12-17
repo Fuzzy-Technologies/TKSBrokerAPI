@@ -20,6 +20,22 @@ def test_ImportBuilderAsModule() -> None:
     assert PDocBuilder.ROOT == builder.ROOT, "The module import changed the source directory"
 
 
+def test_FillProtectionGuideInPreview(tmp_path: Path) -> None:
+    """Follow the release and migration links to the staged fill policy without a network connection."""
+
+    builder._CopyGuides(tmp_path)
+    guide = tmp_path / "docs" / "order-prices.md"
+    assert guide.is_file(), "The offline preview omitted the order pricing guide"
+    headings: set[str] = set()
+    builder.ParseMarkdownNavigation(guide.read_text(encoding="utf-8"), headings=headings)
+
+    for page in (tmp_path / "CHANGELOG.md", tmp_path / "docs" / "migration.md"):
+        links, _ = builder.ParseMarkdownNavigation(page.read_text(encoding="utf-8"))
+        target = guide.relative_to(page.parent).as_posix()
+        anchor = "choose-how-to-handle-missing-fill-details"
+        assert f"{target}#{anchor}" in links and anchor in headings, f"Broken fill policy link from {page.name}"
+
+
 def test_LegacyGuideTopics() -> None:
     """Keep every 1.x heading in the review inventory reached from both migration guides."""
 
