@@ -198,14 +198,19 @@ def test_gear_and_allocation_spacing() -> None:
     for language in ("en", "ru"):
         ui.language = language
         ui.view = "help"
-        for width, height, gear in ((64, 18, False), (80, 48, False), (144, 38, False), (97, 40, True), (144, 52, True)):
+        for width, height, gear in (
+            (64, 18, False), (80, 24, False), (80, 48, False), (144, 38, False), (97, 40, True), (144, 52, True),
+        ):
             ui.selected = HelpLimit(ui, width, height)
             plain = Layout(ui, width, height, "", 0, color=False)[0]
             styled = Layout(ui, width, height, "", 0, color=True)[0]
             assert tuple(re.sub(r"\x1b\[[0-9;]+m", "", line) for line in styled) == plain
             assert len(plain) == height and all(len(line) == width - 1 for line in plain)
             assert "exit" in "".join(plain)
-            assert ("●   ●" in "".join(plain)) == gear
+            assert "●   ●" in "".join(plain)
+            if width == 80:
+                assert "╭─────╮" in "".join(plain) and "╰─┤ □ ≡≡≡ ├─╯" in "".join(plain)
+                assert all(ink in "".join(styled) for ink in ("38;5;84;", "38;5;147;", "38;5;207;"))
             assert ("38;2;" in "".join(styled)) == gear
             if gear:
                 assert sum("█" in row for row in plain) == 16

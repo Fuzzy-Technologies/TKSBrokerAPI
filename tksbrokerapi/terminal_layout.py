@@ -94,7 +94,7 @@ _DECORATE = re.compile(
     r"|(?<=  )\d+(?:[.,]\d+)? +(?=█))"
 )
 
-_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓←→−—–▄▀╭╮╰╯○●□≡", "+++++++++-|.#^v<>---##++++oO#=")
+_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓←→−—–▄▀╭╮╰╯○●□≡╱╲", "+++++++++-|.#^v<>---##++++oO#=/\\")
 _GEAR = (
     "             ▄█████▄",
     "      ▄▄▄    ███████    ▄▄▄",
@@ -116,12 +116,24 @@ _GEAR = (
 _GEAR_WIDTH = max(map(len, _GEAR))
 _GRADIENT = ((0, 246, 255), (33, 157, 255), (118, 99, 255), (188, 80, 255), (255, 77, 217))
 _ROBOT = (
-    r"     _/^^\_     ",
-    r" __./ o  o \.__ ",
-    "/  .__|__|__.  " + "\\",
-    r"]  [| o  o |]  [",
-    r"\__ |__==__| __/",
-    r"   '--\__/--'   ",
+    "     ╭─────╮",
+    "  ╭╮╭╯     ╰╮╭╮",
+    " ╱ ╰╯ ○   ○ ╰╯ ╲",
+    "╭╯  ╭─┴───┴─╮  ╰╮",
+    "│  ╭┤ ●   ● ├╮  │",
+    "│  ╰┤  ╰─╯  ├╯  │",
+    "╰╮  ╰──┬─┬──╯  ╭╯",
+    " ╲  ╭──┴─┴──╮  ╱",
+    "  ╰─┤ □ ≡≡≡ ├─╯",
+    "    ╰───────╯",
+)
+_FACE = (
+    "   ╭──○───○──╮",
+    "  ╭┤  ●   ●  ├╮",
+    "  ╰┤   ╰─╯   ├╯",
+    "   ╰───┬─┬───╯",
+    "    ╭──┴─┴──╮",
+    "    ╰─□─≡≡≡─╯",
 )
 _TKS = (
     r" _____ _  __ ___ ",
@@ -171,17 +183,25 @@ def _GearRuns(row: int) -> tuple[tuple[str, str], ...]:
     return tuple(parts)
 
 
+def _RobotInk(row: int, column: int, glyph: str) -> str:
+    """Keep the compact robot's face readable against the two-tone outline."""
+
+    if glyph in "●□":
+        return _GREEN
+    if glyph == "≡":
+        return "1;38;5;207;48;5;234"
+    if glyph in "○┴┬" or (row == 5 and 7 <= column <= 9):
+        return _ACCENT
+    if row < 3 or column < 3 or column > 13:
+        return _ACCENT if column < 8 else _VIOLET
+    return _INK
+
+
 def _Banner(width: int, height: int) -> tuple[tuple[str, str, str], ...]:
     """Align the slogan to the wordmark independently of the robot."""
 
     if height < 9:
         return ()
-    if width < 74 or height < 16:
-        return (
-            ("   o  o   ", "        TKS", "BrokerAPI"),
-            (" [|o  o|] ", _SLOGAN, ""),
-            (r"  \_==_/  ", "", ""),
-        )
     span = len(_TKS[0]) + len(_BROKER[0])
     # Keep at least twelve command rows under the full-size artwork.
     if width >= _GEAR_WIDTH + 3 + span and height >= len(_GEAR) + 16:
@@ -191,11 +211,19 @@ def _Banner(width: int, height: int) -> tuple[tuple[str, str, str], ...]:
             (icon.ljust(_GEAR_WIDTH + 3), *(wordmark[i - start] if start <= i < start + len(wordmark) else ("", "")))
             for i, icon in enumerate(_GEAR)
         )
-    return (
-        *((_ROBOT[i] + "  ", _TKS[i], _BROKER[i]) for i in range(4)),
-        (_ROBOT[4], "", ""),
-        (_ROBOT[5] + "  ", _SLOGAN.center(span), ""),
-    )
+    # Reserve room for two columns of commands in short landscape windows.
+    icon: tuple[str, ...]
+    if height < 12:
+        icon = ("    ○   ○", "  [│●   ●│]", "   ╰─╰─╯─╯")
+    else:
+        icon = _FACE if height < 16 or width >= 123 else _ROBOT
+    if width >= 19 + span and len(icon) >= 6:
+        label = [*zip(_TKS, _BROKER, strict=True), ("", ""), (_SLOGAN.center(span), "")]
+    else:
+        label = [("TKS".rjust(12), "BrokerAPI"), (_SLOGAN, "")]
+    start = (len(icon) - len(label)) // 2
+    return tuple((line.ljust(19), *(label[i - start] if start <= i < start + len(label) else ("", "")))
+                 for i, line in enumerate(icon))
 
 
 def _Clean(text: str) -> str:
@@ -516,8 +544,10 @@ def Layout(
             if len(banner) == len(_GEAR) and color:
                 art = Paint("  ", _INK) + "".join(Paint(part, ink) for part, ink in _GearRuns(i))
                 art += Paint(icon[len(_GEAR[i]):], _INK)
+            elif color:
+                art = Paint("  ", _INK) + "".join(Paint(c, _RobotInk(i, j, c)) for j, c in enumerate(icon))
             else:
-                art = Paint("  " + icon, _GREEN)
+                art = "  " + Paint(icon, _INK)
             frame.append(art + Paint(left, _ACCENT)
                          + Paint(right, _VIOLET) + Paint(" " * (limit - size - 2), _INK))
         Line()
