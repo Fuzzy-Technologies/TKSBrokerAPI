@@ -5,6 +5,7 @@ Every request is bound to the immutable account and environment in
 lifecycle operation.
 """
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,7 +14,7 @@ from types import MappingProxyType
 from tksbrokerapi.connectors.contract import Environment, SessionConfig
 from tksbrokerapi.connectors.tinvest.mapping import _Count, _Text
 from tksbrokerapi.connectors.tinvest.quotations import (
-    DecodeMoney,
+    DecodeMoneyRows,
     DecodeQuotation,
     EncodeQuotation,
 )
@@ -23,7 +24,7 @@ from tksbrokerapi.cost_evidence import (
     EvidenceStatus,
 )
 from tksbrokerapi.domain.money import Money, Quotation, _CurrencyCode
-from tksbrokerapi.TKSEnums import TKS_OPERATION_STATES
+from tksbrokerapi.TKSEnums import TKS_LEGACY_OPERATION_LIMIT, TKS_OPERATION_STATES
 
 type JSONValue = (
     None
@@ -60,6 +61,9 @@ _ROUTES = {
     },
 }
 _OPERATION_STATES = frozenset(TKS_OPERATION_STATES)
+_OPERATION_TIME = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,9}))?(?:Z|[+-][0-9]{2}:[0-9]{2})"
+)
 
 
 def _Freeze(value: object) -> JSONValue:
@@ -153,18 +157,7 @@ def _MoneyRows(
 
     if not isinstance(value, list):
         raise TypeError("T-Invest money collection must be a list")
-    result: list[Money] = []
-    seen: set[str] = set()
-    for raw in value:
-        row = _Record(config, raw)
-        money = DecodeMoney(row)
-        if nonnegative and money.amount < 0:
-            raise ValueError("T-Invest reserved or withdrawal money must be nonnegative")
-        if money.currency in seen:
-            raise ValueError("duplicate T-Invest currency")
-        seen.add(money.currency)
-        result.append(money)
-    return tuple(result)
+    return DecodeMoneyRows((_Record(config, raw) for raw in value), nonnegative=nonnegative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,9 +364,10 @@ def _Interval(request: OperationsRequest, *, cursor: bool) -> dict[str, object]:
 
 
 def _OperationItem(
-    config: SessionConfig, value: object, *, cursor: bool
+    config: SessionConfig, value: object, *, cursor: bool,
+    bounds: tuple[datetime, datetime] | None = None, figi: str | None = None,
 ) -> tuple[str, Mapping[str, JSONValue]]:
-    """Validate and freeze one account-scoped operation with an identity."""
+    """Check the supplied operation fields against the requested scope and interval."""
 
     # The v1 range Operation has no account field. Its request binds the
     # account, while cursor OperationItem must echo broker_account_id.
@@ -382,6 +376,25 @@ def _OperationItem(
 
     if identity is None:
         raise ValueError("T-Invest operation requires an ID")
+
+    if figi is not None and row.get("figi") not in (None, "", figi):
+        raise ValueError("T-Invest operation belongs to another FIGI")
+
+    date = row.get("date")
+
+    if bounds is not None and date is not None:
+        stamp = _OPERATION_TIME.fullmatch(date) if isinstance(date, str) else None
+
+        if stamp is None:
+            raise ValueError("invalid T-Invest operation timestamp")
+
+        instant = datetime.fromisoformat(stamp[0])
+        # Protobuf timestamps have nanosecond precision; datetime retains only microseconds.
+        submicroseconds = (stamp[1] or "")[6:].rstrip("0")
+
+        if not bounds[0] <= instant <= bounds[1] or (instant == bounds[1] and submicroseconds):
+            raise ValueError("T-Invest operation lies outside the requested interval")
+
     frozen = _Freeze(row)
     assert isinstance(frozen, Mapping)
 
@@ -391,7 +404,7 @@ def _OperationItem(
 def ReadOperations(
     config: SessionConfig, request: OperationsRequest, post: Post
 ) -> OperationHistory:
-    """Read one complete legacy range response without duplicate identities."""
+    """Read one legacy range and reject responses that hit the provider's 1000-row ceiling."""
 
     route = _ROUTES["operations"][config.account.environment]
     body = {"accountId": config.account.account_id, **_Interval(request, cursor=False)}
@@ -399,10 +412,13 @@ def ReadOperations(
     values = payload.get("operations")
     if not isinstance(values, list):
         raise TypeError("T-Invest operations must be a list")
+    if len(values) >= TKS_LEGACY_OPERATION_LIMIT:
+        raise ValueError("T-Invest operations reached the legacy limit; use ReadOperationsByCursor")
+    bounds = request.from_time.astimezone(UTC), request.to_time.astimezone(UTC)
     items: list[Mapping[str, JSONValue]] = []
     seen: set[str] = set()
     for value in values:
-        identity, item = _OperationItem(config, value, cursor=False)
+        identity, item = _OperationItem(config, value, cursor=False, bounds=bounds, figi=request.instrument_id)
         if identity in seen:
             raise ValueError("duplicate T-Invest operation")
         seen.add(identity)

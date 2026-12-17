@@ -495,6 +495,78 @@ def test_RangeRejectsContradictoryAccountExtensions(
     assert len(calls) == 2, "A foreign result triggered another request"
 
 
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("count", [999, 1000])
+def test_RangeRejectsProviderCeiling(monkeypatch: pytest.MonkeyPatch, sandbox: bool, count: int) -> None:
+    """A saturated legacy response cannot establish completeness."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Reply(adapter: object, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Return a valid response at or below the documented provider limit."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith("Operations"):
+            response._content = json.dumps({"operations": [{"id": str(n)} for n in range(count)]}).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Reply)
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        if count == 999:
+            assert len(client.ReadOperations(INTERVAL).items) == count
+        else:
+            with pytest.raises(ValueError, match="ReadOperationsByCursor"):
+                client.ReadOperations(INTERVAL)
+
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("extra", "error"), [
+    pytest.param({"figi": ""}, "", id="empty-figi"),
+    pytest.param({"figi": "other-instrument"}, "another FIGI", id="foreign-figi"),
+    pytest.param({"date": "2026-12-01T00:00:00Z"}, "", id="first-instant"),
+    pytest.param({"date": "2026-12-02T03:00:00.000000000+03:00"}, "", id="last-instant"),
+    pytest.param({"date": "2026-11-30T23:59:59.999999999Z"}, "outside", id="before-window"),
+    pytest.param({"date": "2026-12-02T00:00:00.000000001Z"}, "outside", id="after-window"),
+    pytest.param({"date": "2026-12-01T12:00:00"}, "timestamp", id="timezone-missing"),
+])
+def test_RangeChecksSuppliedFigiAndDate(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, extra: dict[str, str], error: str,
+) -> None:
+    """Check operation evidence without requiring fields that may be absent from the reply."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Reply(adapter: object, request: requests.PreparedRequest, **options: Any) -> requests.Response:
+        """Supply fields from the range Operation contract."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith("Operations"):
+            payload = json.loads(response.content)
+            payload["operations"][0].update(extra)
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Reply)
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        if error:
+            with pytest.raises(ValueError, match=error):
+                client.ReadOperations(INTERVAL)
+        else:
+            assert len(client.ReadOperations(INTERVAL).items) == 1
+
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize("missing", ["positions", "operation", "operation-later"])
 def test_MissingAccountScopeFailsClosed(
     monkeypatch: pytest.MonkeyPatch, missing: str

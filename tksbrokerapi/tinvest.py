@@ -576,7 +576,7 @@ class TInvest:
         )
 
     def ReadOperations(self, request: OperationsRequest) -> OperationHistory:
-        """Read the deprecated single-page range contract with explicit filters."""
+        """Read the deprecated range contract. Use ReadOperationsByCursor at the 1000-row ceiling."""
 
         return cast(OperationHistory, self._client.Invoke(_READ_OPERATIONS, request))
 

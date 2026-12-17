@@ -134,7 +134,9 @@ from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
 from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken, _TInvestTokenError
 from tksbrokerapi.connectors.contract import Environment
 from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
+from tksbrokerapi.connectors.tinvest.quotations import (
+    DecodeMoney, DecodeMoneyRows, DecodeQuotation, EncodeOrderPrice, EncodeQuotation,
+)
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
@@ -3303,6 +3305,8 @@ class TinkoffBrokerServer:
         Returns history operations between two given dates for current `accountId`.
         An explicit empty list is a valid result. Missing or failed operation lists raise
         IncompleteQuery. InvalidDateRange is raised before a broker request.
+        The provider returns at most its latest 1000 operations. A response at that
+        ceiling raises IncompleteQuery because it may omit earlier operations.
         If `reportFile` string is not empty then also save human-readable report.
         Shows some statistical data of closed positions.
 
@@ -3343,6 +3347,9 @@ class TinkoffBrokerServer:
 
         _CheckAccountReportRecord(payload, account_id)
         ops = _QueryRows(payload, "operations")
+
+        if len(ops) >= TKS_LEGACY_OPERATION_LIMIT:
+            raise IncompleteQuery("The broker reached the operations limit; use a shorter date range")
 
         for item in ops:
             _CheckAccountReportRecord(item, account_id)
@@ -5142,8 +5149,16 @@ class TinkoffBrokerServer:
         _CheckAccountReportRecord(rawLimits, account_id)
 
         for field in ("money", "blocked", "blockedGuarantee"):
-            for item in _QueryRows(rawLimits, field):
+            rows = _QueryRows(rawLimits, field)
+
+            for item in rows:
                 _CheckAccountReportRecord(item, account_id)
+
+            try:
+                DecodeMoneyRows(rows, nonnegative=True)
+
+            except (TypeError, ValueError):
+                raise IncompleteQuery(f"The broker returned invalid amounts in {field}") from None
 
         if self.moreDebug:
             uLogger.debug("Records about available funds for withdrawal successfully received")
