@@ -143,31 +143,32 @@ def _Validate(options: Mapping[str, Any]) -> Decimal | None:
     return raw
 
 
-def _Execute(client: TInvest, options: Mapping[str, Any], amount: Decimal | None) -> str:
-    """Use the explicit target for each mutation. Return only the requested user-facing result."""
+def _Execute(client: TInvest, options: Mapping[str, Any], amount: Decimal | None) -> tuple[str, str | None]:
+    """Return a confirmed result and any balance warning without writing to either stream."""
 
     if amount is not None:
         receipt = client.SandboxPayIn(accountId=options["account_id"], amount=amount)
+        warning = None
 
         if receipt.delta_matches is False:
-            print("Balance discrepancy. Check recent activity before another deposit.", file=sys.stderr)
+            warning = "Balance discrepancy. Check recent activity before another deposit."
 
         elif receipt.delta_matches is None:
-            print("Balance change unverified. Check the account before another deposit.", file=sys.stderr)
+            warning = "Balance change unverified. Check the account before another deposit."
 
         value = format(receipt.balance.amount, "f")
 
         if "." in value:
             value = value.rstrip("0").rstrip(".")
 
-        return f"{value} {receipt.balance.currency}"
+        return f"{value} {receipt.balance.currency}", warning
 
     if options.get("open_account"):
-        return client.OpenSandboxAccount(name=options.get("account_name")).account_id
+        return client.OpenSandboxAccount(name=options.get("account_name")).account_id, None
 
     client.CloseSandboxAccount(accountId=options["account_id"])
 
-    return f"Closed sandbox account {options['account_id']}"
+    return f"Closed sandbox account {options['account_id']}", None
 
 
 def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int:
@@ -190,13 +191,13 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
         return _cli_status.Report(ExitCode.PLATFORM_IO_ERROR, "Check the requested log.")
 
     status = ExitCode.OK
-    reported = False
+    confirmed = False
+    notices: list[str] = []
 
     try:
-        # Keep confirmed outcomes even if the client or logger fails during cleanup.
         with client_type(sandbox=True, token=token, environ={}) as client:
             try:
-                result = _Execute(client, options, amount)
+                result, warning = _Execute(client, options, amount)
 
             except SandboxRejected as error:
                 status = _cli_status.Failure(error.failure) if error.failure else ExitCode.BROKER_REJECTED
@@ -211,12 +212,21 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
                 status = _cli_status.Failure(error.failure) if error.failure else ExitCode.PLATFORM_CONTEXT_INVALID
 
             else:
-                print(result)
-                reported = True
+                confirmed = True
+
+                if warning:
+                    notices.append(warning)
+
+                try:
+                    print(result, flush=True)
+
+                except (OSError, ValueError, TypeError):
+                    status = ExitCode.PLATFORM_IO_ERROR
+                    notices.append("Could not write the sandbox result.")
 
     except Exception as error:  # noqa: BLE001 - Keep raw provider and setup diagnostics private.
-        if reported:
-            print("Sandbox action confirmed. Local client cleanup failed.", file=sys.stderr)
+        if confirmed:
+            notices.append("Local client cleanup failed.")
 
         elif status == ExitCode.OK:
             status = _cli_status.Failure(error)
@@ -225,7 +235,21 @@ def RunManagement(options: Mapping[str, Any], client_type: type[TInvest]) -> int
         try:
             uLog._EndCommand(logging)
 
-        except OSError:
-            print("Sandbox command log cleanup failed.", file=sys.stderr)
+        except (OSError, ValueError):
+            if status == ExitCode.OK:
+                status = ExitCode.PLATFORM_IO_ERROR
 
-    return _cli_status.Report(status)
+            notices.append("Sandbox command log cleanup failed.")
+
+    if status == ExitCode.OK and notices:
+        try:
+            print("\n".join(notices), file=sys.stderr, flush=True)
+
+        except (OSError, ValueError):
+            status = ExitCode.PLATFORM_IO_ERROR
+            notices.append("Could not write the sandbox diagnostic.")
+
+    if confirmed and status == ExitCode.PLATFORM_IO_ERROR:
+        notices.insert(0, "Sandbox action confirmed.")
+
+    return _cli_status.Report(status, " ".join(notices))

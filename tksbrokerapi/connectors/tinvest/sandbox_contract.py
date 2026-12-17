@@ -33,11 +33,8 @@ class SandboxRejected(RuntimeError):
     def FromError(message: str, error: Exception) -> "SandboxRejected | None":
         """Distinguish a definite client refusal from a lost or interrupted write."""
 
-        if type(error) is TransportError:
-            status = error.status_code
-
-            if type(status) is int and 400 <= status < 500 and status not in (408, 499):
-                return SandboxRejected(message, error)
+        if type(error) is TransportError and error._complete_http_denial:
+            return SandboxRejected(message, error)
 
         return None
 
