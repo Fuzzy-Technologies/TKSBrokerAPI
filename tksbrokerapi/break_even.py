@@ -83,6 +83,12 @@ class BreakEvenPoint:
     forecast_income: Money | None = None
     forecast_principal: Money | None = None
 
+    @property
+    def allocation(self) -> ExitBasis | None:
+        """Identify the allocation used for a sale or a model-specific terminal payment."""
+
+        return self.exit_result.basis if self.exit_result is not None else None
+
     def __post_init__(self) -> None:
         """Reject ambiguous dates, cash signs and mutable evidence."""
 
@@ -135,6 +141,11 @@ class BreakEvenPoint:
         ):
             raise ValueError("separate forecast cash requires an allocated exit or an unavailable point")
 
+        if self.allocation is not None and self.net_result is not None and (
+            _Missing(self) or self.net_result != _CashResult(self)
+        ):
+            raise ValueError("net result must reconcile to the complete allocated cash components")
+
 
 def _CashResult(point: BreakEvenPoint) -> Money:
     """Combine known components once, independently of ambient decimal precision."""
@@ -183,9 +194,6 @@ def _CheckExit(point: BreakEvenPoint, result: ExitResult) -> None:
 
     if point.income is not None and point.income != income:
         raise ValueError("income must reconcile to receipts and explicit forecast cash")
-
-    if point.net_result is not None and (_Missing(point) or point.net_result != _CashResult(point)):
-        raise ValueError("net result must reconcile to the complete allocated cash components")
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,9 +301,9 @@ class BreakEvenScenario:
             previous_point = point.exit_date
             previous_settlement = point.settlement_date
 
-            if point.exit_result is not None:
-                basis = point.exit_result.basis
+            basis = point.allocation
 
+            if basis is not None:
                 if (
                     basis.instrument_id != self.instrument_id or basis.kind is not self.kind
                     or basis.clean_cost.currency != currency
@@ -473,13 +481,13 @@ def _AtDate(
     reasons, net = _Evaluate(point)
     status = DatedExitStatus.INSUFFICIENT_DATA if reasons else DatedExitStatus.AVAILABLE
     result = point.exit_result
-    basis = result.basis if result is not None else scenario.basis
+    basis = point.allocation or scenario.basis
 
     return DatedExit(
         scenario, day, status, reasons, exit_date=day, settlement_date=point.settlement_date,
         point=point, net_result=net, units=basis.units if basis else None,
         gross_proceeds=_Gross(result) if result else None, net_proceeds=result.net_proceeds if result else None,
-        acquisition_outlay=result.acquisition_outlay if result else None,
+        acquisition_outlay=point.costs if point.allocation is not None else None,
     )
 
 
