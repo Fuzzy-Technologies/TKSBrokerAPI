@@ -1,0 +1,12 @@
+{
+  "provider": "sample-ledger",
+  "environment": "sandbox",
+  "ledger": "fixture-ledger-01",
+  "complete": true,
+  "as_of": "2026-12-01T12:30:00Z",
+  "holdings": [
+    {"code": "001", "category": "equity", "units": "-10.000000001", "lots": "-1.0000000001"},
+    {"code": "002", "category": "pool", "units": "0", "lots": "0"},
+    {"code": "A-3", "category": "certificate", "units": "0.75"}
+  ]
+}

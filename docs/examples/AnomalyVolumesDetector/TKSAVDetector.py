@@ -132,7 +132,7 @@ class TradeScenario(TinkoffBrokerServer):
         Initialize the anomaly detector and notification settings.
 
         **kwargs** parameters can be:
-        * **userToken:** str, Tinkoff Invest API token. Or just use `TKS_API_TOKEN` environment variable.
+        * **userToken:** explicit token or `None` to read `TKS_SANDBOX_TOKEN` in the sandbox or `TKS_API_TOKEN` in live mode.
         * **userAccount:** str, user account ID. Or just use `TKS_ACCOUNT_ID` environment variable.
         * **userName:** str, user label retained for compatibility.
         * **comment:** str, optional user comment.
@@ -442,20 +442,33 @@ class TradeScenario(TinkoffBrokerServer):
 
             self._curTicker = ticker
             self._curFIGI = ""
+            self._rawIData = {}
 
             try:
                 self.ticker = ticker
-                self._rawIData = self.SearchByTicker(requestPrice=False, show=False)
-                self._curFIGI = self._rawIData["figi"]
+                instrument = self.SearchByTicker(requestPrice=False, show=False)
+                instrument = dict(instrument) if isinstance(instrument, dict) else {}
+                figi = instrument.get("figi")
 
-                if self._UpdateOrderBook():
-                    results.append(self.Steps())
-
-                else:
+                if not isinstance(figi, str) or not figi.strip():
                     results.append({
-                        "result": "failure", "message": "Order book unavailable for anomaly detection",
+                        "result": "failure", "message": f"Instrument [{ticker}] is absent from the broker catalogue",
                         "anomalies": None, "notification": "not_attempted",
                     })
+                    uLogger.warning("{}[{}] instrument lookup returned no FIGI".format(tag, ticker))
+
+                else:
+                    self._rawIData = instrument
+                    self._curFIGI = figi
+
+                    if self._UpdateOrderBook():
+                        results.append(self.Steps())
+
+                    else:
+                        results.append({
+                            "result": "failure", "message": "Order book unavailable for anomaly detection",
+                            "anomalies": None, "notification": "not_attempted",
+                        })
 
                 uLogger.info("{}[{}] [{}] {}".format(tag, self._curTicker, results[-1]["result"], results[-1]["message"]))
 
@@ -624,7 +637,7 @@ def TradeManager(**kwargs) -> None:
     - **kwargs:** dict with all parameters and secrets from YAML-files:
       - **userName:** str, user label retained for compatibility;
       - **userAccount:** str, `accountId`, also it can set up from `TKS_ACCOUNT_ID` environment variable;
-      - **userToken:** str, api-token, also it can set up from `TKS_API_TOKEN` environment variable;
+      - **userToken:** explicit token or `None` (YAML `null`) to select the token by environment.
       - **comment:** str, some comment for the user account, can be empty;
       - all other variables from `config.yaml` configure the notifier.
     """

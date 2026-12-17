@@ -112,12 +112,17 @@ def Check() -> None:
 
         shutil.copytree(ROOT / "docs" / "adr", work / "tests" / "_adr")
 
+        for guide in ("docs/exit-codes.md", "docs/ru/exit-codes.md"):
+            (work / "tests" / guide).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / guide, work / "tests" / guide)
+
+        # Combine coverage from every worker before applying the existing branch floors.
+        (work / ".coveragerc").write_text(f"[run]\ninclude = {CORE}\n", encoding="utf-8")
         subprocess.run(
-            [*python, "coverage", "run", "--branch", "--include", CORE,
-             "-m", "pytest", "-q", "--disable-socket", "-k", "not Performance", "tests"],
+            [*python, "pytest", "-q", "--disable-socket", "-n", "auto", "--cov", "--cov-branch",
+             "--cov-report=json:coverage.json", "-k", "not Performance", "tests"],
             cwd=work, check=True,
         )
-        subprocess.run([*python, "coverage", "json", "-o", "coverage.json"], cwd=work, check=True)
         CheckBranches(work / "coverage.json")
 
 

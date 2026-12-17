@@ -19,6 +19,7 @@ class _Client:
 
     failures: set[str] = set()
     _order_submission_failed = False
+    token = "synthetic"
     ticker: str
     historyFile: str
 
@@ -54,7 +55,7 @@ def _Run(
     monkeypatch.setattr(broker, "sleep", wait)
     monkeypatch.setattr(UniLogger.streamHandler, "stream", console)
     monkeypatch.setattr(sys, "argv", [
-        "tksbrokerapi", "--sandbox", "--history-auto-updater", *tickers, "--output", str(tmp_path),
+        "tksbrokerapi", "--sandbox", "--token", _Client.token, "--history-auto-updater", *tickers, "--output", str(tmp_path),
         "--log-file", str(path), "--verbosity", "10", "--more", "--wait-after-iteration", "7", "--tag", "BATCH",
     ])
 
@@ -158,7 +159,7 @@ def test_ConcurrentSchedulerLogs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         """Run one Python command with a separate log and a normal manual stop."""
 
         path = tmp_path / f"{ticker}.log"
-        result = broker.Main(history_auto_updater=ticker, output=tmp_path, log_file=path, tag=f"job-{ticker}")
+        result = broker.Main(history_auto_updater=ticker, output=tmp_path, log_file=path, tag=f"job-{ticker}", token=Client.token)
         assert result == 0, "Manual stop lost its status"
 
         return path.read_text(encoding="utf-8")

@@ -47,6 +47,8 @@ Compute in whole lots after taking the minimum of independently compatible const
 - `MAX` chooses the largest feasible child first. The same target becomes 3,000 + 1.
 - `FIXED` requests `min(remaining target, lots_per_order)`. Only the natural final remainder may be smaller. It never silently shrinks or switches modes. A requested 500 with only 420 currently feasible pauses before dispatch and exposes requested size, available size and reason.
 
+`BALANCED` recomputes the cap after each child. It cannot guarantee the fewest children across changing prices. For example, buy six lots of ten shares with four lots offered at 1,000 RUB per share and two at 1,800 RUB. With a 40,000 RUB ceiling per child and a two-child limit, `BALANCED` takes 3 then 2 and pauses with one lot remaining. `MAX` takes 4 then 2 and completes the target.
+
 Slicing may be enabled below broker limits. With `split=False`, one child is permitted only when every required constraint proves the whole target feasible. An unavailable or stale constraint is not infinity.
 
 `max_order_amount` caps the estimated settlement amount of one child in settlement currency, including accrued interest when applicable. Show commissions separately. Reserve estimated commission exactly once in the total purchase budget, not in the per-child amount and not again after a fill. Strict enforcement rejects before sending unless the connector proves the bound. Never infer the broker's threshold calculation from a local estimate.

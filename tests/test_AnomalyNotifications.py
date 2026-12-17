@@ -35,6 +35,7 @@ def detector(monkeypatch, tmp_path):
             """Keep the replacement broker bound to the fixture sandbox."""
 
             assert sandbox is True
+            self.depth_calls = []
 
         def SearchByTicker(self, *, requestPrice, show):
             """Resolve two fixture tickers and simulate a missing catalogue row."""
@@ -44,12 +45,45 @@ def detector(monkeypatch, tmp_path):
             if self.ticker == "MISSING":
                 return {}
 
+            if self.ticker == "NONE-LOOKUP":
+                return None
+
+            if self.ticker in {"EMPTY-FIGI", "NONE-FIGI", "BLANK-FIGI"}:
+                figi = {"EMPTY-FIGI": "", "NONE-FIGI": None, "BLANK-FIGI": "  "}[self.ticker]
+
+                return {"figi": figi, "type": "Shares", "name": "Fixture", "currency": "rub"}
+
+            if self.ticker in {"VALID-A", "VALID-B"}:
+                return {
+                    "figi": self.ticker.lower().replace("valid-", "figi-"),
+                    "type": "Shares", "name": "Fixture", "currency": "rub",
+                }
+
+            if self.ticker == "DRIFTING-FIGI":
+                class DriftingInstrument(dict):
+                    """Present a different FIGI after the validated read."""
+
+                    def get(self, key, default=None):
+                        """Return a forged validation value for the FIGI field."""
+
+                        return "validated-figi" if key == "figi" else super().get(key, default)
+
+                    def __getitem__(self, key):
+                        """Return a different value when the caller uses the row."""
+
+                        return "drifted-figi" if key == "figi" else super().__getitem__(key)
+
+                return DriftingInstrument(
+                    figi="snapshot-figi", type="Shares", name="Fixture", currency="rub",
+                )
+
             return {"figi": "fixture-instrument", "type": "Shares", "name": "Fixture", "currency": "rub"}
 
         def GetCurrentPrices(self, *, show):
             """Use one volume outlier on the sellers' side of the book."""
 
             assert show is False
+            self.depth_calls.append((self.ticker, self.figi))
             sell_volume = [4, 4, 50, 4, 4] if self.ticker == "ANOMALY" else [4] * 5
 
             return {
@@ -101,13 +135,70 @@ def test_DetectionSurvivesNotificationOutcome(detector, monkeypatch, delivery, s
     send.assert_called_once()
 
 
-def test_UnavailableAndClearBooksDoNotSendAlerts(detector, monkeypatch):
-    """Distinguish unavailable data from an observed empty anomaly result."""
+@pytest.mark.parametrize("unknown", ["MISSING", "NONE-LOOKUP", "EMPTY-FIGI", "NONE-FIGI", "BLANK-FIGI"])
+def test_UnknownInstrumentDoesNotAbortBatch(detector, monkeypatch, caplog, unknown):
+    """Report an invalid lookup per ticker and continue with unrelated instruments."""
+
+    send = Mock(return_value=True)
+    monkeypatch.setattr(detector, "_TGSender", send)
+    unavailable, valid = detector.Run([unknown, "ANOMALY"], portfolio={"positions": []})
+
+    assert unavailable == {
+        "result": "failure", "message": f"Instrument [{unknown}] is absent from the broker catalogue",
+        "anomalies": None, "notification": "not_attempted",
+    }
+    assert valid == {
+        "result": "success", "message": "Volume anomalies detected and alert sent",
+        "anomalies": {
+            "buyers": [], "sellers": [{"id": 2, "price": 12, "volume": 50, "value": 600}],
+        },
+        "notification": "sent",
+    }
+    assert detector.depth_calls == [("ANOMALY", "fixture-instrument")], "An invalid lookup reached the order-book transport"
+    assert unknown in caplog.text and "KeyError" not in caplog.text
+    send.assert_called_once()
+
+
+def test_InvalidLookupCannotReusePreviousInstrument(detector, monkeypatch):
+    """Clear per-item identity even when a failed lookup is surrounded by valid instruments."""
 
     send = Mock()
     monkeypatch.setattr(detector, "_TGSender", send)
-    unavailable, clear = detector.Run(["MISSING", "CLEAR"], portfolio={"positions": []})
+    first, invalid, second = detector.Run(["VALID-A", "BLANK-FIGI", "VALID-B"], portfolio={"positions": []})
 
-    assert unavailable["anomalies"] is None and unavailable["notification"] == "not_attempted"
-    assert clear["anomalies"] == {"buyers": [], "sellers": []} and clear["notification"] == "not_attempted"
+    assert [first["result"], invalid["result"], second["result"]] == ["cancel", "failure", "cancel"]
+    assert invalid["message"] == "Instrument [BLANK-FIGI] is absent from the broker catalogue"
+    assert detector.depth_calls == [
+        ("VALID-A", "figi-a"),
+        ("VALID-B", "figi-b"),
+    ], "A failed lookup reused the preceding FIGI or changed result order"
+    assert detector.figi == "figi-b"
+    send.assert_not_called()
+
+
+def test_InstrumentIdentityUsesOneOwnedSnapshot(detector, monkeypatch):
+    """Validate and consume the same plain-dictionary FIGI snapshot."""
+
+    send = Mock()
+    monkeypatch.setattr(detector, "_TGSender", send)
+    result, = detector.Run(["DRIFTING-FIGI"], portfolio={"positions": []})
+
+    assert result["result"] == "cancel"
+    assert detector.depth_calls == [("DRIFTING-FIGI", "snapshot-figi")]
+    assert detector.figi == "snapshot-figi"
+    assert type(detector._rawIData) is dict
+    send.assert_not_called()
+
+
+def test_ClearBookDoesNotSendAlerts(detector, monkeypatch):
+    """Distinguish a valid observation without anomalies from unavailable instrument data."""
+
+    send = Mock()
+    monkeypatch.setattr(detector, "_TGSender", send)
+    result, = detector.Run(["CLEAR"], portfolio={"positions": []})
+
+    assert result == {
+        "result": "cancel", "message": "No volume anomalies detected",
+        "anomalies": {"buyers": [], "sellers": []}, "notification": "not_attempted",
+    }
     send.assert_not_called()
