@@ -15,6 +15,11 @@
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
+### TKSBrokerAPI 2.3 terminal preview (unreleased)
+
+* **Compatible** · The [offline terminal](docs/terminal.md) opens a full-screen demo with synthetic data. Use `--line` for plain text. Batch commands need no UI extras. macOS qualification and provider integration are pending. Live orders are disabled.
+
+
 ### TKSBrokerAPI 2.0 development preview
 
 #### Digest
