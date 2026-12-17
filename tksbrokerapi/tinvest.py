@@ -2,10 +2,12 @@
 
 from collections.abc import Mapping
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from decimal import Decimal
 from tempfile import TemporaryDirectory
 from types import TracebackType
-from typing import Final, Self, cast
+from typing import Any, Final, Self, cast
+from zoneinfo import ZoneInfo
 
 from requests import Response
 
@@ -31,6 +33,23 @@ from tksbrokerapi.connectors.contract import (
 )
 from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
+from tksbrokerapi.connectors.tinvest.preview import PreparePreviewRequest
+from tksbrokerapi.connectors.tinvest.preview import ReadOrderPrice as _ReadOrderPrice
+from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
+from tksbrokerapi.connectors.tinvest.reads import (
+    CursorRequest,
+    MaxLots,
+    MaxLotsRequest,
+    OperationHistory,
+    OperationsRequest,
+    PositionsSnapshot,
+    ReadMaxLots,
+    ReadOperations,
+    ReadOperationsByCursor,
+    ReadPositions,
+    ReadWithdrawLimits,
+    WithdrawalLimits,
+)
 from tksbrokerapi.connectors.tinvest.sandbox_accounts import (
     OPEN_ACCOUNT_ROUTE,
     OpenAccount,
@@ -47,6 +66,12 @@ from tksbrokerapi.connectors.tinvest.sandbox_pay_in import (
     PayInRequest,
     SandboxPayInReceipt,
 )
+from tksbrokerapi.cost_evidence import (
+    Evidence,
+    OrderPricePreview,
+    PreviewRequest,
+)
+from tksbrokerapi.domain.money import Quotation
 from tksbrokerapi.http_transport import HTTPTransport
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import (
@@ -60,6 +85,109 @@ _GET_ACCOUNTS: Final[Operation[None, AccountDirectory]] = Operation("get_account
 _OPEN_ACCOUNT: Final[Operation[str | None, AccountRef]] = Operation("open_sandbox_account", Capability.SANDBOX)
 _PAY_IN: Final[Operation[PayInRequest, SandboxPayInReceipt]] = Operation("sandbox_pay_in", Capability.SANDBOX)
 _CLOSE_ACCOUNT: Final[Operation[str, None]] = Operation("close_sandbox_account", Capability.SANDBOX)
+_READ_POSITIONS: Final[Operation[None, Evidence[PositionsSnapshot]]] = Operation(
+    "read_positions", Capability.PORTFOLIO
+)
+_READ_OPERATIONS: Final[Operation[OperationsRequest, OperationHistory]] = Operation(
+    "read_operations", Capability.ORDERS
+)
+_READ_CURSOR: Final[Operation[CursorRequest, OperationHistory]] = Operation(
+    "read_operations_by_cursor", Capability.ORDERS
+)
+_READ_WITHDRAW: Final[Operation[None, WithdrawalLimits]] = Operation(
+    "read_withdraw_limits", Capability.PORTFOLIO
+)
+_READ_ORDER_PRICE: Final[Operation[PreviewRequest, OrderPricePreview]] = Operation(
+    "read_order_price", Capability.COSTS
+)
+_READ_MAX_LOTS: Final[Operation[MaxLotsRequest, MaxLots]] = Operation(
+    "read_max_lots", Capability.COSTS
+)
+
+
+def _ReadTime(value: object) -> datetime:
+    """Detach one aware request timestamp without retaining custom timezone callbacks."""
+
+    if type(value) is not datetime or type(value.tzinfo) not in (timezone, ZoneInfo):
+        raise TypeError("T-Invest read time requires an exact immutable timezone")
+    return datetime(
+        value.year,
+        value.month,
+        value.day,
+        value.hour,
+        value.minute,
+        value.second,
+        value.microsecond,
+        tzinfo=value.tzinfo,
+        fold=value.fold,
+    )
+
+
+def _ReadQuotation(value: object) -> Quotation:
+    """Detach one exact quotation used by a read-only request."""
+
+    if (
+        type(value) is not Quotation
+        or type(value.value) is not Decimal
+        or type(value.unit) is not str
+    ):
+        raise TypeError("T-Invest read quotation must contain exact scalar values")
+
+    quotation = Quotation(value.value, value.unit)
+    EncodeQuotation(quotation)
+
+    return quotation
+
+
+def _ReadRequest(operation: Operation[Any, Any], request: object) -> object:
+    """Revalidate and detach a read request before transport creation or discovery."""
+
+    if operation in {_READ_POSITIONS, _READ_WITHDRAW}:
+        if request is not None:
+            raise TypeError("Invalid T-Invest read request")
+        return None
+
+    if operation is _READ_OPERATIONS:
+        if type(request) is not OperationsRequest:
+            raise TypeError("Invalid T-Invest read request")
+        if type(request.state) is not str or (
+            request.instrument_id is not None
+            and type(request.instrument_id) is not str
+        ):
+            raise TypeError("Invalid T-Invest read request")
+        return OperationsRequest(
+            _ReadTime(request.from_time),
+            _ReadTime(request.to_time),
+            state=request.state,
+            instrument_id=request.instrument_id,
+        )
+
+    if operation is _READ_CURSOR:
+        if (
+            type(request) is not CursorRequest
+            or type(request.interval) is not OperationsRequest
+            or type(request.limit) is not int
+            or type(request.max_pages) is not int
+        ):
+            raise TypeError("Invalid T-Invest read request")
+        interval = cast(
+            OperationsRequest, _ReadRequest(_READ_OPERATIONS, request.interval)
+        )
+        return CursorRequest(interval, limit=request.limit, max_pages=request.max_pages)
+
+    if operation is _READ_ORDER_PRICE:
+        if type(request) is not PreviewRequest:
+            raise TypeError("Invalid T-Invest read request")
+
+        return PreparePreviewRequest(request)
+
+    if operation is _READ_MAX_LOTS:
+        if type(request) is not MaxLotsRequest or type(request.instrument_id) is not str:
+            raise TypeError("Invalid T-Invest read request")
+        price = None if request.price is None else _ReadQuotation(request.price)
+        return MaxLotsRequest(request.instrument_id, price)
+
+    raise TypeError("Invalid T-Invest read request")
 
 
 def _DecodePortfolio(response: Response) -> Mapping[str, object]:
@@ -209,14 +337,18 @@ class _PortfolioAccess:
             except Exception:  # noqa: BLE001 - Report local cleanup at exit without obscuring the broker outcome.
                 self._retirement_failed = True
 
-    def Invoke(
-        self,
-        operation: (
-            Operation[None, PortfolioSnapshot] | Operation[None, AccountDirectory]
-            | Operation[str | None, AccountRef] | Operation[str, None] | Operation[PayInRequest, SandboxPayInReceipt]
-        ),
-        request: str | PayInRequest | None,
-    ) -> PortfolioSnapshot | AccountDirectory | AccountRef | SandboxPayInReceipt | None:
+    def _Bound(self) -> tuple[SessionConfig, _PortfolioTransport]:
+        """Select one account and return its immutable scope and shared transport."""
+
+        if self.selection is None:
+            self.selection = self._Discover(self._Transport())
+
+        if self.selection.account is None:
+            raise AccountSelectionError(self.selection)
+
+        return SessionConfig(self.selection.account, self._endpoint), self._Transport()
+
+    def Invoke(self, operation: Operation[Any, Any], request: object) -> object:
         """Serialize account management and reads without switching portfolio bindings."""
 
         if operation is _GET_ACCOUNTS and request is None:
@@ -237,7 +369,7 @@ class _PortfolioAccess:
 
             return PayIn(self._Transport, self._environment, request, seen_ids=self._seen_ids)
 
-        if operation is _OPEN_ACCOUNT and not isinstance(request, PayInRequest):
+        if operation is _OPEN_ACCOUNT and (request is None or isinstance(request, str)):
             return OpenAccount(self._Transport, self._environment, request, seen_ids=self._seen_ids)
 
         if operation is _CLOSE_ACCOUNT:
@@ -255,18 +387,46 @@ class _PortfolioAccess:
 
             return None
 
+        if operation in {
+            _READ_POSITIONS,
+            _READ_OPERATIONS,
+            _READ_CURSOR,
+            _READ_WITHDRAW,
+            _READ_ORDER_PRICE,
+            _READ_MAX_LOTS,
+        }:
+            prepared = _ReadRequest(operation, request)
+            config, transport = self._Bound()
+            if operation is _READ_POSITIONS:
+                return ReadPositions(config, transport.Post)
+            if operation is _READ_OPERATIONS:
+                return ReadOperations(
+                    config, cast(OperationsRequest, prepared), transport.Post
+                )
+            if operation is _READ_CURSOR:
+                return ReadOperationsByCursor(
+                    config, cast(CursorRequest, prepared), transport.Post
+                )
+            if operation is _READ_WITHDRAW:
+                return ReadWithdrawLimits(config, transport.Post)
+            if operation is _READ_ORDER_PRICE:
+                return _ReadOrderPrice(
+                    config, cast(PreviewRequest, prepared), transport.Post
+                )
+            if operation is _READ_MAX_LOTS:
+                return ReadMaxLots(
+                    config, cast(MaxLotsRequest, prepared), transport.Post
+                )
+
+            raise AssertionError("Validated T-Invest read request was not dispatched")
+
         if operation is not READ_PORTFOLIO or request is not None:
             raise ValueError("Unsupported T-Invest operation or request")
 
-        if self.selection is None:
-            self.selection = self._Discover(self._Transport())
-
-        if self.selection.account is None:
-            raise AccountSelectionError(self.selection)
+        config, transport = self._Bound()
 
         if self._session is None:
-            config = SessionConfig(self.selection.account, self._endpoint)
-            self._session = OpenTInvestPortfolio(config, lambda _: self._Transport())
+            self._session = OpenTInvestPortfolio(config, lambda _: transport)
 
         return self._session.Invoke(operation, request)
 
@@ -294,7 +454,7 @@ class TInvest:
 
     Use as a context manager. Select the sandbox with ``sandbox=True`` or the
     official live endpoint with ``sandbox=False``. Construction and context
-    entry do no I/O. Only the first portfolio read attempts to bind an account.
+    entry do no I/O. The first account-scoped read binds the selected account.
     Inspect Selection for the chosen account or a safe automatic notice.
     """
 
@@ -330,7 +490,7 @@ class TInvest:
 
     @property
     def Selection(self) -> AccountSelection | None:
-        """Return the portfolio selection or None before a portfolio read, without I/O."""
+        """Return the selection or None before an account-scoped read, without I/O."""
 
         return self._access.selection
 
@@ -407,3 +567,35 @@ class TInvest:
         """
 
         return cast(PortfolioSnapshot, self._client.Invoke(READ_PORTFOLIO, None))
+
+    def ReadPositions(self) -> Evidence[PositionsSnapshot]:
+        """Read exact cash and instrument balances without changing the account."""
+
+        return cast(
+            Evidence[PositionsSnapshot], self._client.Invoke(_READ_POSITIONS, None)
+        )
+
+    def ReadOperations(self, request: OperationsRequest) -> OperationHistory:
+        """Read the deprecated range contract. Use ReadOperationsByCursor at the 1000-row ceiling."""
+
+        return cast(OperationHistory, self._client.Invoke(_READ_OPERATIONS, request))
+
+    def ReadOperationsByCursor(self, request: CursorRequest) -> OperationHistory:
+        """Read a bounded complete cursor window, deduplicating identical overlaps."""
+
+        return cast(OperationHistory, self._client.Invoke(_READ_CURSOR, request))
+
+    def ReadWithdrawLimits(self) -> WithdrawalLimits:
+        """Read exact available, blocked and guarantee-blocked currency values."""
+
+        return cast(WithdrawalLimits, self._client.Invoke(_READ_WITHDRAW, None))
+
+    def ReadOrderPrice(self, request: PreviewRequest) -> OrderPricePreview:
+        """Estimate one explicit limit order without submitting it."""
+
+        return cast(OrderPricePreview, self._client.Invoke(_READ_ORDER_PRICE, request))
+
+    def ReadMaxLots(self, request: MaxLotsRequest) -> MaxLots:
+        """Read provider buy and sell lot ceilings independently of order preview."""
+
+        return cast(MaxLots, self._client.Invoke(_READ_MAX_LOTS, request))

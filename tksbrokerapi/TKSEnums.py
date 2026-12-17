@@ -277,6 +277,9 @@ TKS_OPERATION_STATES = {
 }
 """Operation state, enums: https://tinkoff.github.io/investAPI/operations/#operationstate"""
 
+TKS_LEGACY_OPERATION_LIMIT = 1000
+"""Maximum rows returned by GetOperations. https://developer.tbank.ru/invest/services/operations/head-operations"""
+
 TKS_ORDER_DIRECTIONS = {
     "ORDER_DIRECTION_UNSPECIFIED": "Undefined",
     "ORDER_DIRECTION_BUY": "↑ Buy",

@@ -8,7 +8,7 @@ See https://developer.tbank.ru/invest/intro/intro/faq_custom_types
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from decimal import Context, Decimal, Inexact, InvalidOperation
 
 from tksbrokerapi.domain.money import Money, Quotation, TickRounding
@@ -114,6 +114,24 @@ def DecodeMoney(payload: Mapping[str, object]) -> Money:
         raise TypeError("T-Invest MoneyValue requires a currency code")
 
     return Money(amount, currency)
+
+
+def DecodeMoneyRows(rows: Iterable[Mapping[str, object]], *, nonnegative: bool = False) -> tuple[Money, ...]:
+    """Decode a collection with one exact amount per currency."""
+
+    amounts: dict[str, Money] = {}
+
+    for row in rows:
+        money = DecodeMoney(row)
+
+        if nonnegative and money.amount < 0:
+            raise ValueError("T-Invest reserved or withdrawal money must be nonnegative")
+        if money.currency in amounts:
+            raise ValueError("duplicate T-Invest currency")
+
+        amounts[money.currency] = money
+
+    return tuple(amounts.values())
 
 
 def EncodeMoney(money: Money) -> dict[str, str | int]:
