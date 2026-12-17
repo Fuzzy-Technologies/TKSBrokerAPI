@@ -14,6 +14,7 @@ from tksbrokerapi import TKSBrokerAPI as broker
 
 PREFIX = "/tinkoff.public.invest.api.contract.v1."
 MATRIX = Path(__file__).with_name("tinvest-compatibility.md")
+SANDBOX_MATRIX = Path(__file__).with_name("tinvest-sandbox-contract.md")
 
 
 def Matrix() -> dict[str, str]:
@@ -96,6 +97,34 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/bonds.py").is_file():
         expected.update({"InstrumentsService/BondBy", "InstrumentsService/GetAssetBy"})
 
+    option_route = "InstrumentsService/OptionBy"
+    assert rows.get(option_route) == "Adapter", f"Keep the optional {option_route} contract in {MATRIX.name}"
+
+    if (package / "connectors/tinvest/options.py").is_file():
+        expected.add(option_route)
+
+    if (package / "connectors/tinvest/sandbox_accounts.py").is_file():
+        expected.add("SandboxService/OpenSandboxAccount")
+
+    if (package / "connectors/tinvest/reads.py").is_file():
+        expected.update({
+            "OperationsService/GetOperationsByCursor",
+            "OrdersService/GetMaxLots",
+            "OrdersService/GetOrderPrice",
+            "SandboxService/GetSandboxMaxLots",
+            "SandboxService/GetSandboxOperations",
+            "SandboxService/GetSandboxOperationsByCursor",
+            "SandboxService/GetSandboxOrderPrice",
+            "SandboxService/GetSandboxPositions",
+            "SandboxService/GetSandboxWithdrawLimits",
+        })
+
+    if (package / "connectors/tinvest/sandbox_pay_in.py").is_file():
+        expected.update({"SandboxService/SandboxPayIn", "SandboxService/GetSandboxPositions"})
+
+    if (package / "connectors/tinvest/sandbox_close.py").is_file():
+        expected.add("SandboxService/CloseSandboxAccount")
+
     if (package / "connectors/tinvest/order_replacement.py").is_file():
         expected.update({
             "SandboxService/CancelSandboxOrder",
@@ -104,6 +133,11 @@ def test_CompatibilityInventory():
         })
 
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
+    summary = re.findall(
+        r"for a total of (\d+) package RPCs\.",
+        MATRIX.read_text(encoding="utf-8"),
+    )
+    assert summary == [str(len(runtime))], f"Update the package RPC total in {MATRIX.name}"
 
 
 def test_SandboxHelperInventory():
@@ -126,7 +160,21 @@ def test_SandboxHelperInventory():
 
     rows = Matrix()
     required = {route for route, status in rows.items() if status in {"Smoke", "Recovery"}}
+    required.update({
+        "SandboxService/OpenSandboxAccount", "SandboxService/SandboxPayIn", "SandboxService/CloseSandboxAccount",
+    })
     assert required <= smoke <= rows.keys(), f"Review sandbox RPCs in {MATRIX.name}"
+
+
+def test_SandboxContractIndex() -> None:
+    """Keep the complete sandbox review linked from the established compatibility matrix."""
+
+    overview = MATRIX.read_text(encoding="utf-8")
+    contract = SANDBOX_MATRIX.read_text(encoding="utf-8")
+    assert f"[21-row SandboxService contract]({SANDBOX_MATRIX.name})" in overview
+    assert "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55" in overview
+    assert contract.count("\n| `") == 21
+    assert "CancelSandboxOrders` | `CancelOrdersRequest` → `CancelOrdersResponse` | Shared `TInvest.CancelOrders`" in contract
 
 
 def test_BondWireUnits(tmp_path, monkeypatch):

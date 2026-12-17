@@ -50,10 +50,21 @@ before transport.
 
 The account is bound by the request because `OrderState` has no `accountId`
 response field. The returned exchange `orderId` and original `orderRequestId`
-must still match exactly. A successful `PostOrderResponse` must echo the new
+must still match exactly. Both state reads and the repost acknowledgement
+reject conflicting account, provider, environment or price-type metadata
+when supplied. An explicitly incomplete or inconsistent response is unresolved.
+A successful `PostOrderResponse` must echo the new
 `orderRequestId`, the instrument, direction, requested lots and exact
-`initialSecurityPrice` units, nanos and nonempty currency; missing or
+`initialSecurityPrice` units, nanos and settlement currency. Missing or
 contradictory evidence remains `unresolved`.
+
+`initialSecurityPrice` supplies the exact per-security limit. The currency of
+`executedOrderPrice`, when supplied, must agree with the limit currency. The
+execution field describes an amount across executed lots in `OrderState` and
+an average per security in `PostOrderResponse`. The repost uses the original
+limit and the confirmed remaining lots. Totals, commissions and stage prices
+can have different meanings and units.
+[T-Invest price fields](https://developer.tbank.ru/invest/intro/developer/table_order_currency)
 
 The [order response contract](https://developer.tbank.ru/invest/services/orders/methods)
 distinguishes the exchange ID (`orderId`) from the client idempotency

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from io import StringIO
 from pathlib import Path
 from threading import Event
@@ -18,20 +19,24 @@ import requests
 
 from tksbrokerapi import configuration
 from tksbrokerapi.configuration import Authentication, Settings
+from tksbrokerapi.connectors.contract import Environment
 from tksbrokerapi.diagnostics import Diagnostics, RequestFailure
 
 
-def _Session(provider="t-invest"):
+def _Session(provider="t-invest", environment=Environment.LIVE):
     """Build a minimal connector context without an account or token."""
 
-    return SimpleNamespace(account=SimpleNamespace(provider=provider))
+    return SimpleNamespace(account=SimpleNamespace(provider=provider, environment=environment))
 
 
 def test_ConfigurationPrecedenceAndIsolation():
     """Only explicit environment input can override application configuration."""
 
     base = {"account_id": "file-account", "timeout": 12}
-    env = {"TKS_ACCOUNT_ID": "env-account", "TKS_LOG_LEVEL": "debug", "TKS_API_TOKEN": "synthetic-secret"}
+    env = {
+        "TKS_ACCOUNT_ID": "env-account", "TKS_LOG_LEVEL": "debug",
+        "TKS_API_TOKEN": "synthetic-secret-live", "TKS_SANDBOX_TOKEN": "synthetic-secret-sandbox",
+    }
     assert Settings.Resolve() == Settings(), "Ambient process settings changed the defaults."
     assert Settings.Resolve(base).account_id == "file-account", "The application settings were ignored."
     settings = Settings.Resolve(base, environ=env)
@@ -42,6 +47,7 @@ def test_ConfigurationPrecedenceAndIsolation():
     assert explicit.account_id == "caller-account" and explicit.log_level == "quiet", "Explicit options lost precedence."
     assert explicit.Update({"timeout": 5}).timeout == 5 and explicit.timeout == 12, "An update mutated the source settings."
     assert "account" not in repr(explicit) and "synthetic-secret" not in repr(explicit), "The settings repr exposed credentials."
+    assert "synthetic-secret" not in repr(asdict(explicit)), "A private token was stored in the settings."
 
 
 @pytest.mark.parametrize("changes", [
@@ -111,6 +117,20 @@ def test_CredentialProviderErrorIsPrivate():
         credentials.Headers(config)
 
     assert failure.value.__context__ is None and "private-token" not in str(failure.value), "Credential details escaped."
+
+
+def test_TInvestMappingErrorIsPrivate():
+    """Fail closed without leaking a mapping exception or consulting the other mode."""
+
+    config = _Session(environment=Environment.SANDBOX)
+    source = Mock()
+    source.get.side_effect = RuntimeError("private-token")
+
+    with pytest.raises(RuntimeError, match="TKS_SANDBOX_TOKEN") as failure:
+        Authentication.TInvest(config, environ=source).Headers(config)
+
+    source.get.assert_called_once_with("TKS_SANDBOX_TOKEN")
+    assert "private-token" not in "".join(traceback.format_exception(failure.value)), "Mapping error text escaped."
 
 
 def test_ImportIsInert(tmp_path):

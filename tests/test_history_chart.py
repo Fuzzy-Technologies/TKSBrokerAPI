@@ -9,7 +9,11 @@ import pytest
 
 from tksbrokerapi import TKSBrokerAPI as broker
 
-pytestmark = pytest.mark.filterwarnings("error::FutureWarning")
+pytestmark = [
+    pytest.mark.filterwarnings("error::DeprecationWarning"),
+    pytest.mark.filterwarnings("error::FutureWarning"),
+    pytest.mark.filterwarnings("error::RuntimeWarning"),
+]
 
 
 @pytest.fixture

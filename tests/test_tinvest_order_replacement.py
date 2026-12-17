@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from tksbrokerapi import TKSBrokerAPI as broker
+from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
 from tksbrokerapi.connectors.tinvest.order_replacement import (
     TInvestOrderReplacement,
     UnsupportedTInvestReplacement,
@@ -393,11 +394,12 @@ def test_PriceUnitsMustFitSignedInt64InStateAndAcknowledgement() -> None:
 
     request = ReplaceRequest(OLD_ORDER, OLD_KEY, NEW_KEY, 5)
     template = _OrderTemplate("instrument-uid", "ORDER_DIRECTION_BUY", overflow, 0, "rub", 5)
+    config = SessionConfig(AccountRef("t-invest", Environment.LIVE, ACCOUNT), broker.TKS_PRODUCTION_REST_URL)
     receipt = Receipt(5)
     receipt["initialSecurityPrice"] = {"units": overflow, "nano": 0, "currency": "rub"}
 
     with pytest.raises(ValueError, match="signed 64-bit"):
-        _Receipt(receipt, request, template, 5, account_id=ACCOUNT)
+        _Receipt(config, receipt, request, template, 5)
 
 
 @pytest.mark.parametrize("account", ["foreign", _ForgedAccount(ACCOUNT)])
@@ -440,6 +442,70 @@ def test_ContradictoryReplacementCannotBeConfirmed(override: dict[str, object], 
     assert result.request.replacement_request_id == NEW_KEY
     assert len(calls) == 4 and [name for name, _ in calls].count(post) == 1
     assert calls[-1][1]["orderId"] == NEW_KEY
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("stage", "change"), [
+    pytest.param("preflight", {"provider": "foreign"}, id="foreign-preflight-provider"),
+    pytest.param("preflight", {"environment": "foreign"}, id="foreign-preflight-environment"),
+    pytest.param("preflight", {"isPartial": True}, id="incomplete-preflight"),
+    pytest.param("preflight", {"stages": [{"tradeId": "1", "quantity": "1", "accountId": "other"}]},
+                 id="foreign-execution-account"),
+    pytest.param("terminal", {"isConsistent": False}, id="inconsistent-terminal-state"),
+    pytest.param("terminal", {"stages": [{"tradeId": "1", "quantity": "1", "isPartial": True}]},
+                 id="incomplete-execution"),
+    pytest.param("terminal", {"executedOrderPrice": {"units": "246", "nano": 0, "currency": "usd"}},
+                 id="foreign-execution-currency"),
+    pytest.param("terminal", {"priceType": "PRICE_TYPE_POINT"}, id="terminal-point-quote"),
+    pytest.param("receipt", {"provider": "foreign"}, id="foreign-receipt-provider"),
+    pytest.param("receipt", {"isPartial": True}, id="incomplete-receipt"),
+])
+def test_ContradictoryReplacementEnvelopeFailsClosed(stage: str, change: dict[str, object], sandbox: bool) -> None:
+    """Stop at the first untrusted response and retain fills only from confirmed terminal state."""
+
+    replies = [State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 1), {"time": TIME},
+               State("EXECUTION_REPORT_STATUS_CANCELLED", 2), Receipt(3)]
+    index = ("preflight", "cancel", "terminal", "receipt").index(stage)
+    replies[index].update(change)
+
+    if "environment" in change:
+        replies[index]["environment"] = "live" if sandbox else "sandbox"
+
+    client, calls = Client(*replies, sandbox=sandbox)
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+    routes = (
+        ["GetSandboxOrderState", "CancelSandboxOrder", "GetSandboxOrderState", "PostSandboxOrder"] if sandbox
+        else ["GetOrderState", "CancelOrder", "GetOrderState", "PostOrder"]
+    )
+
+    assert [route for route, _ in calls] == routes[:index + 1], "Dispatch must stop at the contradictory response"
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement is None, "Do not trust the replacement"
+    assert (result.filled_lots, result.replacement_lots) == ((2, 3) if stage == "receipt" else (0, 0)), (
+        "Only a confirmed terminal state may establish fills and their remainder"
+    )
+    assert (result.request.original_request_id, result.request.replacement_request_id) == (OLD_KEY, NEW_KEY), (
+        "The caller needs both request keys for reconciliation"
+    )
+
+
+def test_ExecutionAmountsPreservePerSecurityReplacementPrice() -> None:
+    """Keep the currency limit while valid execution amounts and order totals differ."""
+
+    preflight = State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 1)
+    preflight["executedOrderPrice"] = {"units": "120", "nano": 0, "currency": "rub"}
+    terminal = State("EXECUTION_REPORT_STATUS_CANCELLED", 2)
+    terminal["executedOrderPrice"] = {"units": "241", "nano": 0, "currency": "RUB"}
+    terminal["totalOrderAmount"] = {"units": "244", "nano": 0, "currency": "rub"}
+    receipt = Receipt(3, status="EXECUTION_REPORT_STATUS_PARTIALLYFILL")
+    receipt.update(lotsExecuted="1", executedOrderPrice={"units": "121", "nano": 0, "currency": "rub"})
+    client, calls = Client(preflight, {"time": TIME}, terminal, receipt)
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.PARTIAL and result.replacement is not None, "Accept the matching reply"
+    assert (result.filled_lots, result.replacement_lots) == (2, 3), "Only the terminal lot count determines the remainder"
+    assert calls[-1][0] == "PostOrder" and len(calls) == 4, "Send only one cancellation and one replacement"
+    assert calls[-1][1]["price"] == {"units": "123", "nano": 450_000_000}, "Repost the per-security limit"
+    assert calls[-1][1]["priceType"] == "PRICE_TYPE_CURRENCY", "Keep the original limit in settlement currency"
 
 
 @pytest.mark.parametrize("scope", [{}, {"accountId": ACCOUNT}, {"brokerAccountId": ACCOUNT}])
@@ -497,12 +563,13 @@ def test_DirectAdapterRequiresPersistableKeys(old: str, new: str) -> None:
     post.assert_not_called()
 
 
-def test_LostCancellationReplyCanBeResolvedOnlyByExactTerminalState() -> None:
+@pytest.mark.parametrize("reply", [OSError("reply lost"), {"time": TIME, "provider": "foreign"}])
+def test_UntrustedCancellationReplyCanBeResolvedByExactTerminalState(reply: object) -> None:
     """Do not repeat cancellation; an exact cancelled state is sufficient to continue."""
 
     client, calls = Client(
         State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 2),
-        OSError("reply lost"),
+        reply,
         State("EXECUTION_REPORT_STATUS_CANCELLED", 3),
         Receipt(2),
     )

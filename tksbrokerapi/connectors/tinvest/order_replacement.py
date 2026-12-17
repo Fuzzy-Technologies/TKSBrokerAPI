@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
+from tksbrokerapi.connectors.tinvest.reads import _Record
+from tksbrokerapi.domain.money import _CurrencyCode
 from tksbrokerapi.order_replacement import (
     CancellationOutcome,
     CancellationReceipt,
@@ -24,6 +28,7 @@ from tksbrokerapi.order_replacement import (
     ReplacementSupport,
     ReplaceRequest,
 )
+from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 
 _UINT64 = re.compile(r"(?:0|[1-9][0-9]{0,18})")
 _PRICE_UNITS = re.compile(r"(?:0|[1-9][0-9]{0,18})")
@@ -123,7 +128,22 @@ def _Status(value: object) -> OrderStateStatus:
     return _STATUS.get(value, OrderStateStatus.UNKNOWN) if type(value) is str else OrderStateStatus.UNKNOWN
 
 
-def _Template(payload: Mapping[str, object], requested_lots: int) -> _OrderTemplate:
+def _ReplacementRecord(config: SessionConfig, value: object) -> Mapping[str, object]:
+    """Reject contradictory scope, completeness and price-unit metadata."""
+
+    record = _Record(config, value)
+    scope_fields = ("accountId", "brokerAccountId", "provider", "environment", "priceType")
+
+    if any(type(record[key]) is not str for key in scope_fields if key in record):
+        raise ValueError("T-Invest replacement metadata requires plain strings")
+
+    if record.get("priceType", _PRICE_TYPE) != _PRICE_TYPE:
+        raise ValueError("T-Invest replacement requires a settlement-currency price")
+
+    return record
+
+
+def _Template(config: SessionConfig, payload: Mapping[str, object], requested_lots: int) -> _OrderTemplate:
     """Extract only order fields that can be reposted without inference."""
 
     order_type = payload.get("orderType")
@@ -133,7 +153,6 @@ def _Template(payload: Mapping[str, object], requested_lots: int) -> _OrderTempl
 
     direction = payload.get("direction")
     instrument_id = payload.get("instrumentUid") if "instrumentUid" in payload else payload.get("figi")
-    price = payload.get("initialSecurityPrice")
 
     if (
         type(direction) is not str
@@ -144,9 +163,7 @@ def _Template(payload: Mapping[str, object], requested_lots: int) -> _OrderTempl
     ):
         raise ValueError("T-Invest order identity or direction is incomplete")
 
-    if not isinstance(price, Mapping):
-        raise TypeError("T-Invest limit order has no exact security price")
-
+    price = _ReplacementRecord(config, payload.get("initialSecurityPrice"))
     units = _PriceUnits(price.get("units"))
     nano = price.get("nano")
     currency = price.get("currency")
@@ -169,21 +186,28 @@ def _Template(payload: Mapping[str, object], requested_lots: int) -> _OrderTempl
     if figi is not None and (type(figi) is not str or figi.strip() != figi):
         raise ValueError("T-Invest FIGI must be a canonical string")
 
-    _CheckCurrency(payload, currency)
+    _CheckCurrency(config, payload, currency)
 
     return _OrderTemplate(instrument_id, direction, units, nano, currency, requested_lots, figi)
 
 
-def _CheckCurrency(payload: Mapping[str, object], currency: str) -> None:
-    """Reject explicit order currency conflicts with the per-security price."""
+def _CheckCurrency(config: SessionConfig, payload: Mapping[str, object], currency: str) -> None:
+    """Require one settlement currency across the order and its confirmed execution."""
 
-    value = payload.get("currency", currency)
+    settlement = _CurrencyCode(currency)
+    value = payload.get("currency", settlement)
 
-    if type(value) is not str or value.upper() != currency.upper():
+    if type(value) is not str or value.upper() != settlement:
         raise ValueError("T-Invest order and price currencies differ")
 
+    if "executedOrderPrice" in payload:
+        executed = DecodeMoney(_ReplacementRecord(config, payload["executedOrderPrice"]))
 
-def _CheckStages(payload: Mapping[str, object], filled: int) -> None:
+        if executed.currency != settlement:
+            raise ValueError("T-Invest execution and price currencies differ")
+
+
+def _CheckStages(config: SessionConfig, payload: Mapping[str, object], filled: int) -> None:
     """Reported trade lots are a lower bound on cumulative fills, never an additional fill."""
 
     stages = payload.get("stages", [])
@@ -194,10 +218,8 @@ def _CheckStages(payload: Mapping[str, object], filled: int) -> None:
     seen = set()
     total = 0
 
-    for stage in stages:
-        if not isinstance(stage, Mapping):
-            raise TypeError("invalid T-Invest execution stage")
-
+    for raw_stage in stages:
+        stage = _ReplacementRecord(config, raw_stage)
         trade = stage.get("tradeId")
         lots = _Integer(stage.get("quantity"), "stage lots")
 
@@ -211,28 +233,12 @@ def _CheckStages(payload: Mapping[str, object], filled: int) -> None:
         raise ValueError("T-Invest executions exceed reported cumulative fills")
 
 
-def _CheckAccount(payload: Mapping[str, object], account_id: str) -> None:
-    """The request binds the account. Any extra account field must agree."""
-
-    for record in (payload, payload.get("initialSecurityPrice")):
-        if isinstance(record, Mapping):
-            for name in ("accountId", "brokerAccountId"):
-                value = record.get(name, account_id)
-
-                if type(value) is not str or value != account_id:
-                    raise ValueError("T-Invest response contradicts the request account")
-
-
 def _State(
-    payload: object, request: ReplaceRequest, account_id: str,
+    config: SessionConfig, value: object, request: ReplaceRequest,
 ) -> tuple[OrderState, _OrderTemplate]:
     """Normalize an exact state while retaining the repost template."""
 
-    if not isinstance(payload, Mapping) or "code" in payload or "error" in payload:
-        raise ValueError("T-Invest returned no usable order state")
-
-    _CheckAccount(payload, account_id)
-
+    payload = _ReplacementRecord(config, value)
     order_id = payload.get("orderId")
     request_id = payload.get("orderRequestId")
 
@@ -248,7 +254,7 @@ def _State(
     filled = _Integer(payload.get("lotsExecuted"), "executed lots")
     status = _Status(payload.get("executionReportStatus"))
 
-    _CheckStages(payload, filled)
+    _CheckStages(config, payload, filled)
 
     if not requested or filled > requested:
         raise ValueError("T-Invest order quantities are inconsistent")
@@ -266,38 +272,31 @@ def _State(
         request.original_request_id,
         status,
         filled,
-    ), _Template(payload, requested)
+    ), _Template(config, payload, requested)
 
 
-def _Cancellation(payload: object, order_id: str) -> CancellationReceipt:
-    """Treat only an aware timestamp without an error as an acknowledgement."""
+def _Cancellation(config: SessionConfig, value: object, order_id: str) -> CancellationReceipt:
+    """Require a scoped, complete reply and an aware cancellation timestamp."""
 
-    outcome = CancellationOutcome.UNKNOWN
+    try:
+        timestamp = _ReplacementRecord(config, value).get("time")
 
-    if isinstance(payload, Mapping) and "code" not in payload and "error" not in payload:
-        timestamp = payload.get("time")
+        if type(timestamp) is str and datetime.fromisoformat(timestamp).utcoffset() is not None:
+            return CancellationReceipt(order_id, CancellationOutcome.ACKNOWLEDGED)
 
-        if type(timestamp) is str:
-            try:
-                if datetime.fromisoformat(timestamp).utcoffset() is not None:
-                    outcome = CancellationOutcome.ACKNOWLEDGED
+    except ValueError:
+        pass
 
-            except ValueError:
-                pass
-
-    return CancellationReceipt(order_id, outcome)
+    return CancellationReceipt(order_id, CancellationOutcome.UNKNOWN)
 
 
 def _Receipt(
-    payload: object, request: ReplaceRequest, template: _OrderTemplate, lots: int, *, account_id: str,
+    config: SessionConfig, value: object, request: ReplaceRequest, template: _OrderTemplate, lots: int,
 ) -> ReplacementReceipt:
     """Require an acknowledgement for the exact replacement request and size."""
 
-    if not isinstance(payload, Mapping) or "code" in payload or "error" in payload:
-        raise ValueError("T-Invest returned no usable replacement acknowledgement")
-
-    _CheckAccount(payload, account_id)
-    _CheckCurrency(payload, template.price_currency)
+    payload = _ReplacementRecord(config, value)
+    _CheckCurrency(config, payload, template.price_currency)
 
     figi = payload.get("figi")
 
@@ -324,11 +323,7 @@ def _Receipt(
         raise ValueError("T-Invest acknowledged another replacement quantity")
 
     instrument_id = payload.get("instrumentUid") if "instrumentUid" in payload else payload.get("figi")
-    price = payload.get("initialSecurityPrice")
-
-    if not isinstance(price, Mapping):
-        raise TypeError("T-Invest acknowledgement has no exact security price")
-
+    price = _ReplacementRecord(config, payload.get("initialSecurityPrice"))
     units = _PriceUnits(price.get("units"))
     nano = price.get("nano")
     currency = price.get("currency")
@@ -397,7 +392,9 @@ class TInvestOrderReplacement:
         if type(sandbox) is not bool:
             raise TypeError("sandbox must be a boolean")
 
-        self._account_id = account_id
+        environment = Environment.SANDBOX if sandbox else Environment.LIVE
+        endpoint = TKS_SANDBOX_REST_URL if sandbox else TKS_PRODUCTION_REST_URL
+        self._config = SessionConfig(AccountRef("t-invest", environment, account_id), endpoint)
         self._post = post
         self._routes = _ROUTES[sandbox]
 
@@ -432,19 +429,21 @@ class TInvestOrderReplacement:
         if not canonical:
             raise ValueError("A canonical order request UUID is required")
 
+        config = self._config
+        account_id = config.account.account_id
         reconciled_template: _OrderTemplate | None = None
 
         def ReadState() -> tuple[OrderState, _OrderTemplate]:
             """Read and normalize the exact original order under the bound account."""
 
             payload = self._post(self._routes["state"], {
-                "accountId": self._account_id,
+                "accountId": account_id,
                 "orderId": request.original_order_id,
                 "orderIdType": _ORDER_ID_TYPE,
                 "priceType": _PRICE_TYPE,
             })
 
-            return _State(payload, request, self._account_id)
+            return _State(config, payload, request)
 
         try:
             preflight_state, preflight_template = ReadState()
@@ -479,7 +478,7 @@ class TInvestOrderReplacement:
 
             try:
                 payload = self._post(self._routes["cancel"], {
-                    "accountId": self._account_id,
+                    "accountId": account_id,
                     "orderId": order_id,
                     "orderIdType": _ORDER_ID_TYPE,
                 })
@@ -487,7 +486,7 @@ class TInvestOrderReplacement:
             except Exception:  # noqa: BLE001 - a terminal state can resolve a lost cancellation reply.
                 return CancellationReceipt(order_id, CancellationOutcome.UNKNOWN)
 
-            return _Cancellation(payload, order_id)
+            return _Cancellation(config, payload, order_id)
 
         def Reconcile(_order_id: str) -> OrderState:
             """Require terminal state evidence with the unchanged original definition."""
@@ -511,10 +510,10 @@ class TInvestOrderReplacement:
 
             payload = self._post(
                 self._routes["post"],
-                reconciled_template.Payload(self._account_id, replacement.replacement_request_id, lots),
+                reconciled_template.Payload(account_id, replacement.replacement_request_id, lots),
             )
 
-            return _Receipt(payload, replacement, reconciled_template, lots, account_id=self._account_id)
+            return _Receipt(config, payload, replacement, reconciled_template, lots)
 
         return ReplacementService(
             self.Support,
