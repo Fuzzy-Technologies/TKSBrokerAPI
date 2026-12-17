@@ -87,12 +87,34 @@ def _URL(config: SessionConfig, route: str) -> str:
 
 
 def _Record(
-    config: SessionConfig, payload: object, *, required_scope: str | None = None
+    config: SessionConfig, payload: object, *, required_scope: str | None = None,
+    cursor_page: bool = False, instrument_id: str | None = None,
 ) -> Mapping[str, object]:
     """Reject explicit errors, foreign scopes and incomplete envelopes."""
 
     if not isinstance(payload, Mapping) or "error" in payload or "code" in payload:
         raise ValueError("invalid T-Invest read response")
+    if (
+        payload.get("isPartial", False) is not False
+        or payload.get("partial", False) is not False
+        or payload.get("isConsistent", True) is not True
+        or payload.get("nextPageToken", "") not in ("", None)
+        or not cursor_page and (
+            payload.get("hasNext", False) is not False
+            or payload.get("nextCursor", "") not in ("", None)
+        )
+    ):
+        raise ValueError("T-Invest read response is incomplete")
+
+    if (
+        payload.get("provider", config.account.provider) != config.account.provider
+        or payload.get("environment", config.account.environment) != config.account.environment
+    ):
+        raise ValueError("T-Invest response belongs to another provider or environment")
+
+    if instrument_id is not None and payload.get("instrumentId", instrument_id) != instrument_id:
+        raise ValueError("T-Invest response belongs to another instrument")
+
     account = config.account.account_id
     if any(
         payload.get(field, account) != account
@@ -261,6 +283,9 @@ class MaxLotsRequest:
         ):
             raise ValueError("max-lots price must be positive")
 
+        if self.price is not None and self.price.unit not in ("percent", "points"):
+            _CurrencyCode(self.price.unit)
+
 
 @dataclass(frozen=True, slots=True)
 class MaxLots:
@@ -363,22 +388,6 @@ def _OperationItem(
     return identity, frozen
 
 
-def _CheckHistoryEnvelope(payload: Mapping[str, object], *, cursor: bool) -> None:
-    """Reject continuation or completeness markers outside the chosen history contract."""
-
-    if (
-        payload.get("isPartial", False) is not False
-        or payload.get("partial", False) is not False
-        or payload.get("isConsistent", True) is not True
-        or payload.get("nextPageToken", "") not in ("", None)
-        or not cursor and (
-            payload.get("hasNext", False) is not False
-            or payload.get("nextCursor", "") not in ("", None)
-        )
-    ):
-        raise ValueError("T-Invest operations response is incomplete")
-
-
 def ReadOperations(
     config: SessionConfig, request: OperationsRequest, post: Post
 ) -> OperationHistory:
@@ -387,7 +396,6 @@ def ReadOperations(
     route = _ROUTES["operations"][config.account.environment]
     body = {"accountId": config.account.account_id, **_Interval(request, cursor=False)}
     payload = _Record(config, post(_URL(config, route), body))
-    _CheckHistoryEnvelope(payload, cursor=False)
     values = payload.get("operations")
     if not isinstance(values, list):
         raise TypeError("T-Invest operations must be a list")
@@ -426,8 +434,7 @@ def ReadOperationsByCursor(
         if pages >= request.max_pages:
             raise ValueError("T-Invest operations exceeded the page bound")
         body = {**base, "cursor": cursor}
-        payload = _Record(config, post(_URL(config, route), body))
-        _CheckHistoryEnvelope(payload, cursor=True)
+        payload = _Record(config, post(_URL(config, route), body), cursor_page=True)
         pages += 1
         values, has_next = payload.get("items"), payload.get("hasNext")
 
@@ -488,17 +495,33 @@ def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> M
     }
     if request.price is not None:
         body["price"] = EncodeQuotation(request.price)
-    payload = _Record(config, post(_URL(config, route), body))
+
+    def Record(value: object) -> Mapping[str, object]:
+        """Bind every reported limit and amount to the requested instrument."""
+
+        return _Record(config, value, instrument_id=request.instrument_id)
+
+    payload = Record(post(_URL(config, route), body))
     raw_currency = payload.get("currency")
 
     if not isinstance(raw_currency, str):
         raise TypeError("T-Invest maximum lots require a currency")
 
     currency = _CurrencyCode(raw_currency)
-    buy = _Record(config, payload.get("buyLimits", {}))
-    buy_margin = _Record(config, payload.get("buyMarginLimits", {}))
-    sell = _Record(config, payload.get("sellLimits", {}))
-    sell_margin = _Record(config, payload.get("sellMarginLimits", {}))
+
+    if request.price is not None:
+        price = request.price
+
+        if price.unit not in ("percent", "points") and _CurrencyCode(price.unit) != currency:
+            raise ValueError("T-Invest maximum-lots currency differs from the limit")
+
+        if "price" in payload and DecodeQuotation(Record(payload["price"]), unit=price.unit) != price:
+            raise ValueError("T-Invest maximum-lots response changed the requested price")
+
+    buy = Record(payload.get("buyLimits", {}))
+    buy_margin = Record(payload.get("buyMarginLimits", {}))
+    sell = Record(payload.get("sellLimits", {}))
+    sell_margin = Record(payload.get("sellMarginLimits", {}))
 
     def BuyingPower(row: Mapping[str, object]) -> Money | None:
         """Apply the response currency to the quotation-valued buying power."""
@@ -508,7 +531,7 @@ def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> M
         if raw is None:
             return None
 
-        quotation = DecodeQuotation(_Record(config, raw), unit=currency)
+        quotation = DecodeQuotation(Record(raw), unit=currency)
 
         if quotation.value < 0:
             raise ValueError("T-Invest maximum-lots buying power must be nonnegative")
