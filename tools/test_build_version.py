@@ -115,6 +115,63 @@ def test_DevelopmentProjectLinks() -> None:
     )
 
 
+@pytest.mark.parametrize(("path", "target"), [
+    ("CHANGELOG.md", "docs/compatibility-policy.md"),
+    ("docs/ru/CHANGELOG.md", "../compatibility-policy.md"),
+])
+def test_ReleaseNotesShareTheCompatibilityPolicy(path: str, target: str) -> None:
+    """Direct both editions to the same definitions of Compatible, Deprecated and Breaking."""
+
+    notes = docs.ROOT / path
+    links, _ = docs.ParseMarkdownNavigation(notes.read_text(encoding="utf-8"))
+    assert target in links, f"Missing compatibility policy in {path}"
+    assert (notes.parent / target).is_file(), f"Missing policy at {target}"
+
+
+@pytest.mark.parametrize(("english", "russian"), [
+    ("CHANGELOG.md", "docs/ru/CHANGELOG.md"),
+    ("docs/migration.md", "docs/ru/migration.md"),
+    ("README.md", "docs/1.x/README_RU.md"),
+])
+def test_PackageLinksStayWithTheirEdition(english: str, russian: str) -> None:
+    """Swapping two active destinations preserves the link set but sends readers to the wrong edition."""
+
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    prefix = f"{docs.BLOB}/{REVISION}/"
+    first, second = prefix + english, prefix + russian
+    swapped = card.replace(first, "@FIRST@").replace(second, first).replace("@FIRST@", second)
+    assert docs.ParseMarkdownNavigation(swapped) == docs.ParseMarkdownNavigation(card), "A target was lost"
+
+    with pytest.raises(ValueError, match="package navigation"):
+        docs.CheckLinks(prefix + "README.md", swapped, lambda _, path: (docs.ROOT / path).read_bytes())
+
+
+@pytest.mark.parametrize(("path", "target"), [
+    ("CHANGELOG.md", "docs/ru/CHANGELOG.md"),
+    ("docs/ru/CHANGELOG.md", "../../CHANGELOG.md"),
+    ("README.md", "CHANGELOG.md"),
+    ("README.md", "docs/ru/CHANGELOG.md"),
+])
+def test_PinnedReleaseNotesRequireDirectNavigation(path: str, target: str) -> None:
+    """An existing file at the pinned revision cannot substitute for an active release-note link."""
+
+    def Read(revision: str, name: str) -> bytes:
+        """Redirect a single route back to the current document at the package revision."""
+
+        assert revision == REVISION, "The release notes came from a different revision"
+        content = (docs.ROOT / name).read_bytes()
+
+        if name == path:
+            return content.replace(f"]({target})".encode(), b"](#)")
+
+        return content
+
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+
+    with pytest.raises(ValueError, match=re.escape(f"{path} -> {target}")):
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+
+
 @pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
 def test_PinnedReleaseNotesRejectRenamedSection(path: str) -> None:
     """The package must follow the release-note fragment at the advertised commit in both languages."""

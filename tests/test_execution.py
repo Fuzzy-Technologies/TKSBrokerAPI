@@ -810,6 +810,23 @@ def test_RateLimitStopsAtDeadlineAcrossAttempts():
     assert read.call_count == 1 and clock.seconds == 0
 
 
+def test_StalePositionsIntervalMustFitTheNextReadBudget():
+    """Keep rapid refreshes within the account interval even when the caller has one attempt."""
+
+    clock = Clock()
+    read = Mock(side_effect=[Snapshot(0), Snapshot(1)])
+    gate = BuyingPowerGate("sandbox/account", read, attempts=1, timeout=.125, clock=clock.Read, wait=clock.Wait)
+    gate.Invalidate()
+    assert not gate.Refresh() and not gate.Refresh(), "A new budget immediately repeated a stale positions read"
+    clock.Wait(.125)
+    assert not gate.Refresh(), "The wait would consume the entire remaining budget"
+    assert clock.seconds == .125 and read.call_count == 1, "The gate waited or read past its deadline"
+    clock.Wait(.0625)
+    assert gate.Refresh() and clock.seconds == .25, "Recovery did not honor the remaining interval"
+    expected = [call("sandbox/account", 1, remaining) for remaining in (.125, .0625)]
+    assert read.call_args_list == expected, "The remaining wait was not deducted from the next read budget"
+
+
 @pytest.mark.parametrize("expires", ["terms", "stop"])
 def test_RevalidateAfterPositionWait(expires):
     """An expiring instrument or protective stop blocks the primary write after refresh."""
@@ -978,7 +995,7 @@ def test_StopAcceptanceRetiresEarlierReservations(change):
     reader = Mock(side_effect=[
         earlier, replace(earlier, **change), replace(earlier, available=Decimal(495), blocked=Decimal(35), revision=2),
     ])
-    gate = BuyingPowerGate("sandbox/account", reader, attempts=1, clock=clock.Read)
+    gate = BuyingPowerGate("sandbox/account", reader, attempts=1, clock=clock.Read, wait=clock.Wait)
 
     def Submit(order):
         """Read the pre-acknowledgement balance before the stop changes reservations."""

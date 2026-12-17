@@ -169,6 +169,7 @@ _FILLED = {
     ({}, {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
      ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
     ({}, {key: value for key, value in _FILLED.items() if key != "stages"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
+    ({}, {key: value for key, value in _FILLED.items() if key != "lotsExecuted"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
     ({}, {}, ExitCode.CONNECTOR_WRITE_UNRESOLVED, ""),
 ])
 def test_ExplicitCloseKeepsMixedOutcomes(

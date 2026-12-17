@@ -87,6 +87,76 @@ def _CashAmounts(rows: object, *, reserved: bool = False) -> tuple[dict[str, int
     return amounts, complete
 
 
+def _PositionLotLimit(
+    row: dict, lot: int, balance: int | None, blocked: int, pending: int, *, single_position: bool,
+) -> int:
+    """Reconcile signed position units, custody limits and open lots before any display rounding."""
+
+    quantity = _CashNanos(row.get("quantity"))
+
+    if not quantity or type(lot) is not int or lot <= 0:
+        return 0
+
+    # Legacy portfolio rows can omit a zero fractional part on optional lot counts.
+    locked = 0
+
+    for field in ("quantityLots", "blockedLots"):
+        if field not in row:
+            continue
+
+        value = row[field]
+
+        if not isinstance(value, dict):
+            return 0
+
+        nanos = _CashNanos({"nano": 0, **value})
+
+        if nanos is None:
+            return 0
+
+        if field == "quantityLots":
+            if nanos * lot != quantity:
+                return 0
+
+        else:
+            locked = abs(nanos)
+
+    scale = lot * NANOS_PER_UNIT
+    custody = blocked * NANOS_PER_UNIT
+    confirmed = None
+    total = abs(balance) + blocked if balance is not None else None
+
+    if lot > 1:
+        if total is not None and total * NANOS_PER_UNIT == abs(quantity):
+            if single_position and balance is not None and balance * quantity >= 0:
+                confirmed = custody
+
+        else:
+            # A matching total alone cannot promote a stale balance from securities to lots.
+            custody *= lot
+
+            if (
+                single_position and balance is not None and balance * quantity > 0
+                and total is not None and total * scale == abs(quantity)
+                and locked in (0, blocked * NANOS_PER_UNIT, custody) and pending in (0, blocked)
+            ):
+                balance *= lot
+                confirmed = custody
+
+    # Interpret legacy blockedLots as units only if lots cannot fit and another source agrees.
+    portfolio = locked * lot
+
+    if portfolio > abs(quantity) and locked in (confirmed, pending * scale):
+        portfolio = locked
+
+    free = abs(quantity) - max(custody, portfolio, pending * scale)
+
+    if balance is not None:
+        free = min(free, (balance if quantity > 0 else -balance) * NANOS_PER_UNIT)
+
+    return max(0, free) // scale
+
+
 def _CashLotLimit(row: dict, units: int, blocked: int, lot: int, pending: int) -> int:
     """Cap a cash close in whole lots before a float can round away a reservation."""
 
