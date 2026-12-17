@@ -1150,7 +1150,7 @@ class TinkoffBrokerServer:
         self.calendarFile = "calendar.md"
         """Filename where bonds payment calendar will be saved. Default: `calendar.md`.
         
-        Pandas dataframe with only bonds payment calendar also will be stored to default file `calendar.xlsx`.
+        Pass `xlsx=True` to `CreateBondsCalendar()` to export a nonempty calendar to Excel (`calendar.xlsx` by default).
 
         See also: `CreateBondsCalendar()`, `ShowBondsCalendar()`, `ShowInstrumentInfo()`, `RequestBondCoupons()` and `ExtendBondsData()`.
         """
@@ -6349,7 +6349,7 @@ class TinkoffBrokerServer:
 
     def CreateBondsCalendar(self, extBonds: pd.DataFrame, xlsx: bool = False) -> pd.DataFrame:
         """
-        Creates bond payments calendar as Pandas DataFrame, and also save it to the XLSX-file, `calendar.xlsx` by default.
+        Build the bond payment calendar as a Pandas DataFrame. Excel export is optional.
 
         WARNING! This is too long operation if a lot of bonds requested from broker server.
 
@@ -6359,8 +6359,8 @@ class TinkoffBrokerServer:
                         extended information about bonds: main info, current prices, bond payment calendar,
                         coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param xlsx: if True then also exports Pandas DataFrame to file `calendarFile` + `".xlsx"`, `calendar.xlsx` by default,
-                     for further used by data scientists or stock analytics.
+        :param xlsx: if True, export a nonempty calendar to Excel. A trailing `.md` in `calendarFile` becomes `.xlsx`.
+                     Otherwise the workbook name appends `.xlsx`. The default is False.
         :return: Pandas DataFrame with only bond payments calendar data. Fields mean: https://tinkoff.github.io/investAPI/instruments/#coupon
         """
         if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
@@ -6446,9 +6446,9 @@ class TinkoffBrokerServer:
                         extended information about bonds: main info, current prices, bond payment calendar,
                         coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param show: if `True` then also printing bonds payment calendar to the console,
-                     otherwise save to file `calendarFile` only. `False` by default.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
+        :param show: if True (the default), display a nonempty calendar and save the Markdown report when configured.
+        :param onlyFiles: if True, suppress console output and write a nonempty calendar as Markdown and Excel.
+                          With both options False, return the text without writing calendar files.
         :return: multilines text in Markdown format with bonds payment calendar as a table.
         """
         if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
@@ -7463,7 +7463,12 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--search", "-s", type=str, nargs=1, help="Search ticker, FIGI or name with a case-insensitive regular expression. Use --search-literal for literal text. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--search-literal", metavar="TEXT", help="Search ticker, FIGI or name for a case-insensitive literal substring. Choose one search option per command. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. `--ticker` key or `--figi` key must be defined!")
-    parser.add_argument("--calendar", "-c", type=str, nargs="*", help="Action: show bonds payment calendar as a table. Calendar build for one or more tickers or FIGIs, or for all bonds if only key present. If the `--output` key present then calendar saves to file, default: `calendar.md`. Also, created XLSX-file with bond payments calendar for further used by data scientists or stock analytics, `calendar.xlsx` by default. WARNING! This is too long operation if a lot of bonds requested from broker server.")
+    parser.add_argument(
+        "--calendar", "-c", type=str, nargs="*",
+        help="Show scheduled payments for bond tickers or FIGIs. Without a list, request all bonds, which may take a long time. "
+             "Save a nonempty calendar as Markdown in calendar.md or the file selected with --output. "
+             "For Excel, use CreateBondsCalendar(..., xlsx=True) in Python.",
+    )
     parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. `--ticker` key or `--figi` key must be defined!")
     parser.add_argument("--prices", "-p", type=str, nargs="+", help="Action: get and print current prices for list of given instruments (by it's tickers or by FIGIs). WARNING! This is too long operation if you request a lot of instruments! Also, you can define `--output` key to save list of prices to file, default: `prices.md`.")
 

@@ -80,7 +80,9 @@ def test_ModuleHelpWorksWithoutCredentials(monkeypatch, capsys):
         runpy.run_module("tksbrokerapi", run_name="__main__")
 
     assert result.value.code == 0, "CLI help must exit successfully"
-    options = set(re.findall(r"--?[A-Za-z][A-Za-z0-9-]*", capsys.readouterr().out))
+    helpText = capsys.readouterr().out
+    options = set(re.findall(r"--?[A-Za-z][A-Za-z0-9-]*", helpText))
+    assert "calendar.md" in helpText and "calendar.xlsx" not in helpText, "The CLI exports the calendar as Markdown"
     supported = {option for group, _ in BASELINE["cli"]["argument_groups"] for option in group}
     assert supported <= options, f"Help lost supported 1.x spellings: {supported - options}"
     unsupported = options.intersection(UNSUPPORTED_OPTIONS)
