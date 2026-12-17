@@ -527,24 +527,39 @@ def test_MutationsRemainSingleShot(sandbox: bool) -> None:
 
 
 @pytest.mark.parametrize("sandbox", [False, True])
-@pytest.mark.parametrize(("arguments", "operation"), [
-    (["--trade", "Buy", "1"], "PostOrder"),
-    (["--order", "Sell", "Limit", "1", "10"], "PostOrder"),
-    (["--buy-stop", "1", "10"], "PostStopOrder"),
-    (["--sell-stop", "1", "10"], "PostStopOrder"),
-    (["--cancel-order", "regular"], "CancelOrder"),
-    (["--cancel-order", "stop"], "CancelStopOrder"),
+@pytest.mark.parametrize(("arguments", "route", "fields"), [
+    pytest.param(["--trade", "Buy", "2"], "OrdersService/PostOrder", {
+        "quantity": "2", "direction": "ORDER_DIRECTION_BUY", "orderType": "ORDER_TYPE_MARKET",
+    }, id="market-buy"),
+    pytest.param(["--order", "Sell", "Limit", "3", "10.25"], "OrdersService/PostOrder", {
+        "quantity": "3", "direction": "ORDER_DIRECTION_SELL", "orderType": "ORDER_TYPE_LIMIT",
+        "price": {"units": "10", "nano": 250_000_000},
+    }, id="limit-sell"),
+    pytest.param(["--buy-stop", "1", "10"], "StopOrdersService/PostStopOrder", {
+        "quantity": "1", "direction": "STOP_ORDER_DIRECTION_BUY", "stopOrderType": "STOP_ORDER_TYPE_STOP_LIMIT",
+        "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",
+        "stopPrice": {"units": "10", "nano": 0}, "price": {"units": "10", "nano": 0},
+    }, id="stop-buy-default-limit"),
+    pytest.param(["--sell-stop", "5", "10.75", "10.50"], "StopOrdersService/PostStopOrder", {
+        "quantity": "5", "direction": "STOP_ORDER_DIRECTION_SELL", "stopOrderType": "STOP_ORDER_TYPE_STOP_LIMIT",
+        "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",
+        "stopPrice": {"units": "10", "nano": 750_000_000}, "price": {"units": "10", "nano": 500_000_000},
+    }, id="stop-sell-explicit-limit"),
+    pytest.param(["--cancel-order", "regular"], "OrdersService/CancelOrder", {"orderId": "regular"}, id="cancel-limit"),
+    pytest.param(["--cancel-order", "stop"], "StopOrdersService/CancelStopOrder", {"stopOrderId": "stop"}, id="cancel-stop"),
 ])
 def test_LegacyOrderCommands(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool, arguments: list[str], operation: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool, arguments: list[str], route: str,
+    fields: dict[str, object],
 ) -> None:
-    """Verify legacy argument parsing, body construction and exact host through HTTP."""
+    """Compare the complete prepared request sequence with literal CLI order contracts."""
 
     monkeypatch.chdir(tmp_path)
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub", "step": 0.01}
     cache = tmp_path / ("dump.sandbox.json" if sandbox else "dump.json")
     cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
     monkeypatch.setattr(broker.TinkoffBrokerServer, "_TradeInstrument", lambda self: instrument)
+    monkeypatch.setattr(broker, "uuid4", lambda: UUID(KEY))
     monkeypatch.setattr(sys, "argv", [
         "tksbrokerapi", *(["--sandbox"] if sandbox else []), "--account-id", ACCOUNT,
         "--token", "fixture", "--ticker", "DEMO", *arguments,
@@ -552,18 +567,23 @@ def test_LegacyOrderCommands(
     regular = {"orderId": "regular", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}
     stop = {"stopOrderId": "stop"}
 
-    if operation.startswith("Cancel"):
+    if arguments[0] == "--cancel-order":
         calls = _Record(monkeypatch, sandbox, {"orders": [regular]}, {"stopOrders": [stop]}, TIME)
+        expected = [
+            ("OrdersService/GetOrders", {"accountId": ACCOUNT}),
+            ("StopOrdersService/GetStopOrders", {"accountId": ACCOUNT}),
+            (route, {"accountId": ACCOUNT, **fields}),
+        ]
 
     else:
-        calls = _Record(monkeypatch, sandbox, stop if operation == "PostStopOrder" else regular)
+        calls = _Record(monkeypatch, sandbox, stop if "stopOrderType" in fields else regular)
+        expected = [(route, {"accountId": ACCOUNT, "instrumentId": "SYNTHETIC", "orderId": KEY, **fields})]
 
     with pytest.raises(SystemExit) as exit_info:
         broker.Main()
 
-    assert exit_info.value.code == 0
-    assert calls[-1][0].endswith("/" + operation) and all(body["accountId"] == ACCOUNT for _, body in calls)
-    assert len(calls) == (3 if operation.startswith("Cancel") else 1)
+    assert exit_info.value.code == 0, "A valid legacy command failed"
+    assert calls == expected, "The CLI changed the order payload, cancellation target or RPC sequence"
 
 
 @pytest.mark.parametrize("ids", [["regular", "ambiguous"], ["regular", "regular"]])

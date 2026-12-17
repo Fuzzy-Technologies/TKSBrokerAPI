@@ -12,6 +12,8 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
+
 HERE = Path(__file__).parent
 
 if not (HERE / "sandbox_trade_smoke.py").exists() and (HERE / "test_installed_origin.py").is_file():
@@ -521,18 +523,34 @@ def test_CleanupRequiresFreshOwnership(sandbox, index, change):
     assert names.count("CancelOrder") == index - 2
 
 
-@pytest.mark.parametrize(("status", "partial", "raw"), [
-    (200, False, b"{}"), (200, False, b""), (200, True, b"{}"),
-    (201, False, b"{}"), (204, False, b"{}"), (206, False, b"{}"),
+@pytest.mark.parametrize(("route", "status", "partial", "raw"), [
+    ("SandboxService/CloseSandboxAccount", 200, False, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 200, False, b""),
+    ("SandboxService/CloseSandboxAccount", 200, True, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 201, False, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 204, False, b"{}"),
+    ("SandboxService/CloseSandboxAccount", 206, False, b"{}"),
+    ("SandboxService/OpenSandboxAccount", 206, False, b'{"accountId":"temporary"}'),
+    ("SandboxService/SandboxPayIn", 200, True, b'{"balance":{"units":"100000","nano":0,"currency":"rub"}}'),
+    ("OperationsService/GetPortfolio", 206, False, b'{"positions":[]}'),
+    ("OperationsService/GetPositions", 200, True, b'{"securities":[]}'),
+    ("OrdersService/GetOrders", 206, False, b'{"orders":[]}'),
+    ("StopOrdersService/GetStopOrders", 200, True, b'{"stopOrders":[]}'),
+    ("OrdersService/CancelOrder", 202, False, b'{"time":"2026-01-02T03:04:05Z"}'),
+    ("StopOrdersService/CancelStopOrder", 200, True, b'{"time":"2026-01-02T03:04:05Z"}'),
+    ("OrdersService/PostOrder", 206, False, b'{"orderId":"regular","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}'),
+    ("StopOrdersService/PostStopOrder", 200, True, b'{"stopOrderId":"stop"}'),
 ])
-def test_CloseRequiresCompleteHttp200(monkeypatch, tmp_path, status, partial, raw):
-    """Exercise the strict package transport without contacting a broker."""
+def test_SandboxRequiresCompleteHttp200(monkeypatch, tmp_path, route, status, partial, raw):
+    """Partial but valid JSON must not certify funding, an idle account or a successful cleanup."""
 
     cache = tmp_path / "catalog.json"
     cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
     sent = []
 
     def Send(adapter, request, **kwargs):
+        """Supply a complete JSON document with potentially incomplete HTTP evidence."""
+
         sent.append((request.url, json.loads(request.body)))
         response = requests.Response()
         response.request = request
@@ -548,16 +566,33 @@ def test_CloseRequiresCompleteHttp200(monkeypatch, tmp_path, status, partial, ra
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
     client = smoke.TinkoffBrokerServer(token="synthetic", accountId="temporary", defaultCache=str(cache), sandbox=True)
-    route = "SandboxService/CloseSandboxAccount"
+    body = {"name": "temporary"} if route.endswith("OpenSandboxAccount") else {"accountId": "temporary"}
 
-    if status == 200 and not partial and raw == b"{}":
-        assert smoke.rpc(client, route, accountId="temporary") == {}
+    if route.endswith("SandboxPayIn"):
+        body["amount"] = {"units": "100000", "nano": 0, "currency": "rub"}
+
+    elif route.endswith("CancelOrder"):
+        body["orderId"] = "regular"
+
+    elif route.endswith("CancelStopOrder"):
+        body["stopOrderId"] = "stop"
+
+    if route.endswith(("PostOrder", "PostStopOrder")):
+        body.update(orderId="request", instrumentId="DEMO", quantity="1")
+
+        with pytest.raises(TransportError) as failure:
+            client.SendAPIRequest(smoke.PREFIX + route, reqType="POST", _internalBody=body)
+
+        assert failure.value.kind is TransportErrorKind.INVALID_PAYLOAD, "Partial submission must remain unresolved"
+
+    elif status == 200 and not partial and raw == b"{}":
+        assert smoke.rpc(client, route, **body) == {}, "A complete close acknowledgement must be accepted"
 
     else:
         with pytest.raises(RuntimeError):
-            smoke.rpc(client, route, accountId="temporary")
+            smoke.rpc(client, route, **body)
 
-    assert sent == [(smoke.PREFIX + route, {"accountId": "temporary"})]
+    assert sent == [(smoke.PREFIX + route, body)], "The original RPC was skipped, changed or replayed"
 
 
 @pytest.mark.parametrize(("endpoint", "body"), [
@@ -752,6 +787,42 @@ def test_UnverifiedReplyBlocksSubsequentSubmission(monkeypatch, status, data):
             with pytest.raises(RuntimeError):
                 requests.post(smoke.PREFIX + "OrdersService/PostOrder",
                               json={"accountId": "temporary", "orderId": key, "quantity": "1"})
+
+    transport.assert_called_once()
+
+
+@pytest.mark.parametrize(("route", "status", "raw"), [
+    ("OrdersService/PostOrder", 206, b'{"orderId":"one","executionReportStatus":"EXECUTION_REPORT_STATUS_NEW"}'),
+    ("StopOrdersService/PostStopOrder", 200, b'{"stopOrderId":"stop"}'),
+    ("StopOrdersService/PostStopOrder", 400, b'{"code":3}'),
+    ("OrdersService/GetOrders", 200, b'{"orders":[]}'),
+])
+def test_PartialResponseStopsTradeScope(monkeypatch, route, status, raw):
+    """Hold the trading latch even when the CLI catches a partial reply and tries another write."""
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = raw
+
+    if status != 206:
+        response.headers["Content-Range"] = f"bytes 0-{len(raw) - 1}/{len(raw) + 1}"
+
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+    body = {"accountId": "temporary"}
+
+    if route in smoke.WRITES:
+        body.update(orderId="first", quantity="1")
+
+    if status == 400:
+        body.update(direction="STOP_ORDER_DIRECTION_BUY", stopOrderType="STOP_ORDER_TYPE_STOP_LOSS")
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", set()) as allow:
+        with allow(), pytest.raises(RuntimeError, match="Incomplete sandbox response"):
+            requests.post(smoke.PREFIX + route, json=body)
+
+        with pytest.raises(RuntimeError, match="scope violation"):
+            requests.post(smoke.PREFIX + "OrdersService/PostOrder", json={"accountId": "temporary"})
 
     transport.assert_called_once()
 

@@ -141,7 +141,7 @@ from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
 from tksbrokerapi.connectors.tinvest.quotations import (
     DecodeMoney, DecodeMoneyRows, DecodeQuotation, EncodeOrderPrice, EncodeQuotation,
 )
-from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
+from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding, _CurrencyCode as _OrderCurrencyCode
 from tksbrokerapi.execution import FillProtectionPolicy, _FillProtectionPolicy, _FillProtectionPolicyType
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
@@ -464,6 +464,24 @@ def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: 
     if any(field in receipt for field in ("executions", "trades", "orderTrades")):
         return _FillBreakdown.INVALID
 
+    currency = instrument.get("currency")
+
+    try:
+        if "currency" in receipt and _OrderCurrencyCode(receipt["currency"]) != _OrderCurrencyCode(currency):
+            return _FillBreakdown.INVALID
+
+        for field in ("executedOrderPrice", "totalOrderAmount", "initialOrderPrice", "initialSecurityPrice"):
+            if field not in receipt:
+                continue
+
+            price = receipt[field]
+
+            if not _OrderRecordMatches(price, request["accountId"]) or DecodeMoney(price).currency != _OrderCurrencyCode(currency):
+                return _FillBreakdown.INVALID
+
+    except (TypeError, ValueError):
+        return _FillBreakdown.INVALID
+
     if "stages" not in receipt:
         return _FillBreakdown.MISSING
 
@@ -494,8 +512,14 @@ def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: 
 
         if "price" in stage:
             try:
-                # OrderStage uses the provider's MoneyValue, even where price is quoted in points.
-                DecodeMoney(stage["price"])
+                if not _OrderRecordMatches(stage["price"], request["accountId"]):
+                    return _FillBreakdown.INVALID
+
+                price_value = DecodeMoney(stage["price"])
+
+                # Only a bond stage uses points rather than the settlement currency.
+                if not _IsBond(instrument) and price_value.currency != _OrderCurrencyCode(currency):
+                    return _FillBreakdown.INVALID
 
             except (TypeError, ValueError):
                 return _FillBreakdown.INVALID
@@ -1271,7 +1295,8 @@ class TinkoffBrokerServer:
         :param strict: require a 2xx JSON object and raise TransportError on failure. Reservation and order
                        state reads always apply this contract. Other legacy calls preserve their original
                        failure payloads unless strict is set. Successful order submissions require a
-                       complete JSON object. Redirects always raise TransportError.
+                       complete JSON object. Strict account and order RPCs and successful submissions
+                       require a complete HTTP 200 reply. Redirects always raise TransportError.
         :return: response JSON (dictionary) from broker.
         """
 
@@ -1353,12 +1378,16 @@ class TinkoffBrokerServer:
         if self.moreDebug:
             uLogger.debug("Broker response: HTTP %s", status)
 
+        order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
+
         if 200 <= status < 300:
-            if (
-                strict_transport and rpc_method in ("GetAccounts", "GetOperations", "GetWithdrawLimits", "CloseSandboxAccount")
-                and (status != 200 or "Content-Range" in response.headers)
-            ):
-                # Account discovery, reports and closure require a complete HTTP 200 response.
+            # Partial JSON can resemble an empty inventory or a confirmed write.
+            account_reply = strict_transport and rpc_method in (
+                *mandatory, "GetAccounts", "GetOperations", "GetWithdrawLimits",
+                "OpenSandboxAccount", "SandboxPayIn", "CloseSandboxAccount", "CancelOrder", "CancelStopOrder",
+            )
+
+            if (order_reply or account_reply) and (status != 200 or "Content-Range" in response.headers):
                 raise TransportError(
                     TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
                 )
@@ -1373,8 +1402,6 @@ class TinkoffBrokerServer:
 
             if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= MAX_RETRY_DELAY:
                 self.rateLimiter.HandleServerRateLimit(throttle_method, rate_limit.reset_after)
-
-        order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
 
         # A disabled margin account is a documented empty answer for --user-info.
         if self._cli_writes is not None and rpc_method == "GetMarginAttributes" and status == 400 and not interrupted:

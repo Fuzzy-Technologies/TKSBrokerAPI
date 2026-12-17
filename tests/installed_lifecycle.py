@@ -228,13 +228,22 @@ class Scope:
 
             if route == LIST and body == ALL:
                 self.latest = None
-                Require(response.status_code == 200 and "Content-Range" not in response.headers)
+
+            Require(response.status_code == 200 and "Content-Range" not in response.headers)
+
+            if route == LIST and body == ALL:
                 self.latest = Index(response.json())
+
+            if route in ("OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"):
+                # Both public reports run on the idle fixture after the two confirmed deposits.
+                payload = response.json()
+                Require(payload.get("totalAmountPortfolio") == Rub(TOTAL))
+                Require(payload.get("accountId", self.target) == self.target)
+                Require(payload.get("brokerAccountId", self.target) == self.target)
 
             if route in ("OrdersService/GetOrders", "StopOrdersService/GetStopOrders"):
                 key = "stopOrders" if route.endswith("StopOrders") else "orders"
                 payload = response.json()
-                Require(response.status_code == 200 and "Content-Range" not in response.headers)
                 Require(set(payload) <= {key, "accountId"} and payload.get(key) == [])
                 Require(payload.get("accountId", self.target) == self.target)
 
@@ -406,7 +415,8 @@ class Installed:
 
         Require(snapshot.account.account_id == key and snapshot.account.environment.value == "sandbox")
         report = self.CLI("--account-id", key, "--overview")
-        Require(key in report and f"{TOTAL} RUB" in report)
+        Require(re.findall(r"\*\*Account ID:\*\* ([^\r\n]*)", report) == [f"[{key}]"])
+        Require(re.findall(r"\*\*Portfolio cost:\*\* ([^\r\n]*)", report) == [f"{TOTAL} RUB"])
 
     def Close(self, cli: bool) -> None:
         """Authorize one explicit close after an independent ownership check."""

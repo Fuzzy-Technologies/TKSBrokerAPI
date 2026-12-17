@@ -331,11 +331,15 @@ def test_CustomAdapterFailureIsUnresolvedAndNeverRetried(stage: str) -> None:
         ReplacementSupport.CANCEL_REPOST, cancel=cancel, reconcile=reconcile, submit=submit,
     ).Replace(REQUEST)
 
+    expected = [call.cancel("order-old"), call.reconcile("order-old")]
+
+    if stage == "submit":
+        expected.append(call.submit(REQUEST, 2))
+
+    assert calls.mock_calls == expected, f"Failure at {stage} must be reached once without replay"
     assert result.outcome is ReplacementOutcome.UNRESOLVED
-    assert calls.mock_calls.count(call.cancel("order-old")) <= 1
-    assert calls.mock_calls.count(call.reconcile("order-old")) <= 1
-    assert calls.mock_calls.count(call.submit(REQUEST, 2)) <= 1
-    assert submit.call_count == (1 if stage == "submit" else 0)
+    assert result.cancellation == (None if stage == "cancel" else CANCELLED)
+    assert result.original_state == (None if stage == "reconcile" else TERMINAL)
 
 
 @pytest.mark.parametrize("change", [

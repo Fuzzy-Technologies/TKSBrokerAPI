@@ -932,21 +932,26 @@ def test_OtherQuoteConventionsRejectBondEvidence(monkeypatch: pytest.MonkeyPatch
         _ReadPreview(monkeypatch, False, {"extraBond": {"aciValue": _Money("0")}}, unit=unit)
 
 
-@pytest.mark.parametrize("next_cursor", ["", "same"])
+@pytest.mark.parametrize(("continuation", "expected"), [
+    pytest.param("", [""], id="missing"),
+    pytest.param("repeat", ["", "repeat"], id="same"),
+])
 def test_CursorLoopOrMissingContinuationFailsClosed(
-    monkeypatch: pytest.MonkeyPatch, next_cursor: str
+    monkeypatch: pytest.MonkeyPatch, continuation: str, expected: list[str],
 ) -> None:
+    """A missing continuation fails on page one. A loop requires actually following the first cursor."""
+
     calls = _Responses(monkeypatch)
     original = requests.adapters.HTTPAdapter.send
 
     def Loop(
         adapter: object, request: requests.PreparedRequest, **options: Any
     ) -> requests.Response:
+        """Serve a missing cursor or the same nonempty continuation on both pages."""
+
         response = original(adapter, request, **options)
+
         if (request.url or "").endswith("GetSandboxOperationsByCursor"):
-            body = json.loads(request.body or b"{}")
-            cursor = body["cursor"]
-            continuation = next_cursor if next_cursor != "same" else cursor or "repeat"
             response._content = json.dumps(
                 {
                     "accountId": ACCOUNT,
@@ -955,15 +960,21 @@ def test_CursorLoopOrMissingContinuationFailsClosed(
                     "nextCursor": continuation,
                 }
             ).encode()
+
         return response
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Loop)
+
     with (
         TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client,
         pytest.raises(ValueError, match="cursor"),
     ):
         client.ReadOperationsByCursor(CursorRequest(INTERVAL, max_pages=3))
-    assert len(calls) <= 3
+
+    assert [(call.url or "").split(".")[-1] for call in calls] == [
+        "UsersService/GetAccounts", *(["SandboxService/GetSandboxOperationsByCursor"] * len(expected)),
+    ], "Pagination stopped on the wrong page or sent an unrelated request"
+    assert [json.loads(call.body or b"{}")["cursor"] for call in calls[1:]] == expected, "Wrong continuation sent"
 
 
 def test_RequestValidationPerformsNoIO(monkeypatch: pytest.MonkeyPatch) -> None:

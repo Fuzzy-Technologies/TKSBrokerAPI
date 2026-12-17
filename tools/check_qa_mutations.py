@@ -1,6 +1,6 @@
 """Reproduce the offline QA mutation checks in temporary copies of this checkout.
 
-Usage: python tools/check_qa_mutations.py [mutation]
+Usage: python tools/check_qa_mutations.py [mutation] [--workers 1..4]
 Use --help to list cases. The project's existing test environment is required.
 Exit 0 means every selected mutation was detected after a clean baseline run.
 """
@@ -10,7 +10,9 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
@@ -24,14 +26,22 @@ class Mutation:
     tests: tuple[str, ...]
     original: str
     replacement: str
-    functional_error: str = "AssertionError:"
+    functional_error: str
 
 
 FINANCE = "tksbrokerapi/cost_basis.py"
 FINANCE_TESTS = ("tests/test_cost_basis.py", "tests/test_execution_cost_basis_integration.py")
+FILL_TESTS = ("tests/test_cost_basis.py::test_MultiFillFeeAcrossCurrencyPrecisions",)
+FILL_ERROR = "AssertionError: incorrect fill fees for charge="
+FEE_EVIDENCE_ERROR = "AssertionError: one posted charge or its evidence was dropped during the order-local split"
 OVERVIEW = "tksbrokerapi/overview.py"
 OVERVIEW_TESTS = ("tests/test_overview.py",)
 BROKER = "tksbrokerapi/TKSBrokerAPI.py"
+READS = "tksbrokerapi/connectors/tinvest/reads.py"
+CURSOR_TESTS = ("tests/test_sandbox_reads.py::test_CursorChecksEachPageBeforeContinuing",)
+NO_REJECTION = "Failed: DID NOT RAISE ValueError"
+EXECUTION = "tksbrokerapi/execution.py"
+ACKNOWLEDGEMENTS = "tests/test_order_acknowledgements.py::"
 ORDER_PRICE_TESTS = ("tests/test_order_prices.py",)
 QUANTUM_ERROR = "tksbrokerapi.cost_basis.UnresolvedBasis: a cash component is not representable"
 POLICY = "tksbrokerapi/TradeRoutines.py"
@@ -40,21 +50,62 @@ POLICY_TESTS = (
     "tests/test_TradeRoutines.py::TestTradeRoutinesMethods::test_CanClosePositive",
 )
 MUTATIONS = {
+    "cursor-foreign-uid": Mutation(READS, CURSOR_TESTS, "uid.lower() != instrument.lower()", "False", NO_REJECTION),
+    "cursor-first-instant": Mutation(
+        READS, CURSOR_TESTS, "not start <= instant <= end", "not instant <= end", NO_REJECTION,
+    ),
+    "cursor-extra-nanosecond": Mutation(READS, CURSOR_TESTS, "or (instant == end and submicroseconds)", "", NO_REJECTION),
+    "stage-foreign-currency": Mutation(
+        BROKER, (ACKNOWLEDGEMENTS + "test_MarketCurrencyConflictStopsProtectionWithoutLosingFill",),
+        "price_value.currency != _OrderCurrencyCode(currency)", "False",
+        "AssertionError: Conflicting price evidence triggered a protective order",
+    ),
+    "stage-foreign-account": Mutation(
+        BROKER, (ACKNOWLEDGEMENTS + "test_MarketCurrencyConflictStopsProtectionWithoutLosingFill",),
+        'if not _OrderRecordMatches(stage["price"], request["accountId"]):', "if False:",
+        "AssertionError: Conflicting price evidence triggered a protective order",
+    ),
+    "cancel-without-receipt": Mutation(
+        BROKER, (ACKNOWLEDGEMENTS + "test_CancelEachOrderOnceAndStopOnAmbiguity",),
+        "and _CancellationConfirmed(receipt)", "and True",
+        "AssertionError: A cancellation was replayed or followed after an error",
+    ),
+    "retry-unknown-write": Mutation(
+        "tksbrokerapi/retry.py", ("tests/test_retry.py::test_WritesAndUnknownRoutesStaySingleAttempt",),
+        "in READ_URLS else 0", "in READ_URLS else 1",
+        "AssertionError: An ambiguous trading or unknown request was scheduled or sent again",
+    ),
+    "protection-filled-stop": Mutation(
+        EXECUTION, ("tests/test_execution.py::test_ImmediateStopFillInvalidatesPowerAndHaltsAccount",),
+        "if stop_receipt is None or stop_receipt.filled_lots:", "if stop_receipt is None:",
+        "AssertionError: A filled stop counted as open",
+    ),
+    "protection-ignore-strict": Mutation(
+        EXECUTION, ("tests/test_execution.py::test_MissingExecutionsAllowOnlyPolicyBoundProtection",),
+        "and self._fill_protection_policy is FillProtectionPolicy.PROTECT_THEN_PAUSE", "and True",
+        "AssertionError: Strict halt or aggregate-only coverage changed",
+    ),
     "open-high-risk": Mutation(
         POLICY, POLICY_TESTS,
         "[False, False, False, False, False],  # High",
         "[False, False, False, False, True],   # High",
+        "AssertionError: Opening policy changed for risk='High', reach='Max'",
     ),
     "close-neutral": Mutation(
         POLICY, POLICY_TESTS,
         "[True, True, False, False, False],    # Med",
         "[True, True, True, False, False],     # Med",
+        "AssertionError: Closing policy changed for risk='Med', reach='Med'",
     ),
-    "fee-one-remainder": Mutation(FINANCE, FINANCE_TESTS, "order[:remainder]", "order[:min(1, remainder)]"),
+    "fee-one-remainder": Mutation(
+        FINANCE, FINANCE_TESTS, "order[:remainder]", "order[:min(1, remainder)]",
+        FILL_ERROR,
+    ),
     "fee-float-floor": Mutation(
         FINANCE, FINANCE_TESTS,
         "minor * weight // total for weight in weights",
         "int(minor * weight / total) for weight in weights",
+        FILL_ERROR,
     ),
     "fee-fill-cent": Mutation(
         FINANCE, FINANCE_TESTS,
@@ -72,66 +123,79 @@ MUTATIONS = {
         FINANCE, FINANCE_TESTS,
         "fees.get(movement.posting.order_key, Decimal(0)), movement.amount.copy_abs(),",
         "Decimal(0), movement.amount.copy_abs(),",
+        FEE_EVIDENCE_ERROR,
     ),
     "fee-last-source": Mutation(
         FINANCE, FINANCE_TESTS,
         "fee_sources.setdefault(movement.posting.order_key, set()).update(movement.source_ids)",
         "fee_sources[movement.posting.order_key] = set(movement.source_ids)",
+        FEE_EVIDENCE_ERROR,
     ),
     "fee-reverse-ties": Mutation(
-        FINANCE, FINANCE_TESTS,
+        FINANCE, FILL_TESTS,
         "minor * weights[index] % total), index)",
         "minor * weights[index] % total), -index)",
+        FILL_ERROR,
     ),
     "fee-heaviest-first": Mutation(
-        FINANCE, FINANCE_TESTS,
+        FINANCE, FILL_TESTS,
         "minor * weights[index] % total), index)",
         "weights[index]), index)",
+        FILL_ERROR,
     ),
     "overview-unsigned-total": Mutation(
         OVERVIEW, OVERVIEW_TESTS,
         "known = _Sum(row.value for row in positions",
         "known = _Sum(row.value.copy_abs() for row in positions",
+        "AssertionError: The short must reduce net account value",
     ),
     "overview-unsigned-bucket": Mutation(
         OVERVIEW, OVERVIEW_TESTS,
         "total = _Sum(values)",
         "total = _Sum(value.copy_abs() for value in values)",
+        "AssertionError: The short became a positive currency exposure",
     ),
     "overview-nav-only": Mutation(
         OVERVIEW, OVERVIEW_TESTS,
         "known == nav and all(row.value is not None for row in positions)",
         "known == nav",
+        "AssertionError: Matching NAV concealed a missing mark",
     ),
     "overview-partial-bucket": Mutation(
         OVERVIEW, OVERVIEW_TESTS,
         "_Sum(values) if len(values) == len(members) else None",
         "_Sum(values) if values else None",
+        "AssertionError: The priced cash balance became a valuation of the entire RUB bucket",
     ),
     "fx-first-receipt": Mutation(
         "tksbrokerapi/exit_profit.py", ("tests/test_exit_profit.py",),
         "rate = receipt.fx or identity",
         "rate = basis.receipts[0].fx or identity",
+        "AssertionError: The later payment must add exactly USD 0.05",
     ),
     "futures-absolute-move": Mutation(
         "tksbrokerapi/futures_settlement.py", ("tests/test_futures_settlement.py",),
         "(period.price.value - price.value) / period.tick.value",
         "abs(period.price.value - price.value) / period.tick.value",
+        "AssertionError: The move from 102 to 99 must reverse the short's initial loss",
     ),
     "cli-depth-cap": Mutation(
         BROKER, ("tests/test_cli_patch.py",),
         'parser.add_argument("--depth", type=int, default=1,',
         'parser.add_argument("--depth", type=lambda raw: min(int(raw), 2), default=1,',
+        "AssertionError: The CLI changed the requested depth or dispatched an unexpected request",
     ),
     "buy-limit-two-lots": Mutation(
-        BROKER, ORDER_PRICE_TESTS,
+        BROKER, ("tests/test_order_prices.py::test_CliOrderPayload",),
         'return self.Order(operation="Buy", orderType="Limit", lots=lots, targetPrice=targetPrice)',
         'return self.Order(operation="Buy", orderType="Limit", lots=1 if lots == 2 else lots, targetPrice=targetPrice)',
+        "AssertionError: The CLI changed the requested number of lots",
     ),
     "cli-sell-limit-side": Mutation(
         BROKER, ORDER_PRICE_TESTS,
         "trader.SellLimit(lots=command_lots, targetPrice=Decimal(args.sell_limit[1]))",
         "trader.BuyLimit(lots=command_lots, targetPrice=Decimal(args.sell_limit[1]))",
+        "AssertionError: Limit order reversed side",
     ),
     "sell-limit-float-price": Mutation(
         BROKER, ORDER_PRICE_TESTS,
@@ -194,6 +258,9 @@ def _RunTests(root: Path, tests: tuple[str, ...], functional_error: str) -> Resu
 
         return Result("error", f"pytest exit {process.returncode}: {', '.join(details) or process.stdout.strip()}")
 
+    if len(cases) != len(set(cases)) or any(not cls.strip() or not name.strip() for cls, name in cases):
+        return Result("error", "pytest returned a duplicate or missing test identity")
+
     skipped = report.findall(".//skipped")
 
     if skipped:
@@ -211,7 +278,7 @@ def _RunTests(root: Path, tests: tuple[str, ...], functional_error: str) -> Resu
     if process.returncode == 1 and failures:
         unexpected = next((
             (name, message) for name, message in failures
-            if not message.startswith(("AssertionError:", functional_error))
+            if not functional_error or not message.startswith(functional_error)
         ), None)
 
         if unexpected is not None:
@@ -232,7 +299,7 @@ def _Probe(snapshot: Path, tests: tuple[str, ...], mutation: Mutation | None = N
     with TemporaryDirectory(prefix="tks-qa-run-") as directory:
         root = Path(directory)
         _Snapshot(snapshot, root, tests)
-        functional_error = "AssertionError:"
+        functional_error = ""
 
         if mutation is not None:
             target = root / mutation.source
@@ -253,20 +320,25 @@ def Main() -> int:
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mutation", nargs="?", choices=tuple(MUTATIONS), help="restrict the run to one mutation")
-    selected = parser.parse_args().mutation
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=4, help="cap isolated pytest subprocesses")
+    options = parser.parse_args()
+    selected = options.mutation
     mutations = {selected: MUTATIONS[selected]} if selected else MUTATIONS
     suites = tuple(dict.fromkeys(mutation.tests for mutation in mutations.values()))
     source = Path(__file__).resolve().parents[1]
+    workers = min(options.workers, os.process_cpu_count() or 1, len(mutations))
 
     try:
-        with TemporaryDirectory(prefix="tks-qa-input-") as directory:
+        with TemporaryDirectory(prefix="tks-qa-input-") as directory, ThreadPoolExecutor(max_workers=workers) as pool:
             snapshot = Path(directory)
             _Snapshot(source, snapshot, tuple(dict.fromkeys(test for suite in suites for test in suite)))
             baselines = {}
 
-            for suite in suites:
-                baseline = _Probe(snapshot, suite)
-                status = "failed" if baseline.status == "killed" else baseline.status
+            # Each probe has a private checkout and process. Read results in declaration order for reproducible logs.
+            probe = partial(_Probe, snapshot)
+
+            for suite, baseline in zip(suites, pool.map(probe, suites), strict=True):
+                status = baseline.status
                 print(f"baseline {', '.join(suite)}: {status} ({baseline.detail})")
 
                 if baseline.status != "passed":
@@ -276,8 +348,9 @@ def Main() -> int:
 
             exit_code = 0
 
-            for name, mutation in mutations.items():
-                result = _Probe(snapshot, mutation.tests, mutation)
+            results = pool.map(probe, (item.tests for item in mutations.values()), mutations.values())
+
+            for (name, mutation), result in zip(mutations.items(), results, strict=True):
                 status, detail = result.status, result.detail
 
                 if status in ("passed", "killed") and result.cases != baselines[mutation.tests]:
