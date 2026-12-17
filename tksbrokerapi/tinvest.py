@@ -765,6 +765,12 @@ class TInvest:
                 except UnsupportedOperation:
                     outcome = PreviewIssue.UNSUPPORTED
 
+                except TransportError as error:
+                    outcome = (
+                        PreviewIssue.INVALID if error.kind is TransportErrorKind.INVALID_PAYLOAD
+                        else PreviewIssue.UNAVAILABLE
+                    )
+
                 except RuntimeError:
                     outcome = PreviewIssue.UNAVAILABLE
 

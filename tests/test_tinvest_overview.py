@@ -213,6 +213,7 @@ def test_SuppliedSnapshotRejectsForeignOrInapplicableEvidence(change):
     {"positionUid": "pool", "instrumentUid": False},
     {"instrumentUid": "uid", "figi": " padded "},
     {"figi": None, "ticker": "RUB"},
+    {"figi": None, "positionUid": "pool"},
     {"positionUid": "BBG0013HGFT4"},
 ])
 def test_InvalidPortfolioIdentityStopsBeforeCustody(identity):
@@ -875,8 +876,8 @@ def test_BondCalendarUsesInstrumentIdentity(figi):
     )
 
     if figi is None:
-        with pytest.raises(ValueError, match="calendar requires"):
-            _Read(portfolio, limits, coupon_period=period)
+        with pytest.raises(ValueError, match="requires an instrument UID or FIGI"):
+            _Read(portfolio, coupon_period=period)
 
         return
 
@@ -969,6 +970,42 @@ def test_CalendarAndOrderConflicts(change):
 
     with pytest.raises(ValueError):
         _Read(portfolio, limits, orders, {"events": events}, include_orders=True, coupon_period=period)
+
+
+@pytest.mark.parametrize("field", ["orderId", "instrumentUid"])
+def test_UnprojectableOrderIdentityStopsBeforeCalendar(field):
+    """Reject reserved identifiers before collecting more evidence for an unusable snapshot."""
+
+    portfolio, limits, _ = _Fixture()
+    portfolio["positions"].append({"figi": "B", "instrumentType": "bond", "quantity": _Amount(2)})
+    orders = Payload("GetOrders")
+    orders["orders"][0][field] = "$reserved"
+    period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
+    transport = Mock(spec_set=["Post", "Close"])
+    transport.Post.side_effect = [portfolio, limits, orders, {"events": []}]
+
+    with pytest.raises(ValueError, match="identifier"):
+        ReadTInvestOverviewSnapshot(_CONFIG, lambda _: transport, include_orders=True, coupon_period=period)
+
+    assert transport.Post.call_count == 3, "An invalid order allowed a calendar request"
+    transport.Close.assert_called_once_with()
+
+
+def test_CouponTimestampRetainsTheExactWindowBoundary():
+    """A provider nanosecond past the window cannot become an in-range payment."""
+
+    portfolio, limits, _ = _Fixture()
+    portfolio["positions"].append({"figi": "B", "instrumentType": "bond", "quantity": _Amount(2)})
+    period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
+    event = {"figi": "B", "couponNumber": "1", "payOneBond": _Amount(3)}
+    in_range = event | {"couponDate": "2026-01-05T00:00:00.000000000Z"}
+    snapshot, _ = _Read(portfolio, limits, {"events": [in_range]}, coupon_period=period)
+    assert snapshot.data["calendar"][0]["coupon_date"] == period[1], "An exact endpoint was lost"
+
+    out_of_range = event | {"couponDate": "2026-01-05T00:00:00.000000001Z"}
+
+    with pytest.raises(ValueError, match="couponDate"):
+        _Read(portfolio, limits, {"events": [out_of_range]}, coupon_period=period)
 
 
 @pytest.mark.parametrize("input_kind", ["missing", "uid", "rate", "nominal", "money", "custody", "rub"])

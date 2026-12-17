@@ -6,13 +6,16 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from tksbrokerapi.connectors.contract import (
+    READ_PORTFOLIO,
     AccountRef,
     ConnectorSession,
     Environment,
+    PortfolioSnapshot,
     SessionConfig,
     UnsupportedOperation,
 )
@@ -510,36 +513,51 @@ def test_HistoricalControlRatesAreObservations() -> None:
 def test_UnsupportedCostCapabilityMakesZeroRequests() -> None:
     """Reject absent cost evidence through local discovery before connector I/O."""
 
-    calls = 0
+    snapshot = PortfolioSnapshot(_OTHER, _TIME, ())
+    read = Mock(return_value=snapshot)
+    config = SessionConfig(_OTHER, "memory://portfolio")
 
-    def Close() -> None:
-        """A no-op resource owner cannot disguise a network call."""
+    with ConnectorSession(config, (READ_PORTFOLIO.Bind(read),)) as connector:
+        assert not connector.Supports(READ_COST_EVIDENCE)
+        assert not connector.Supports(PREVIEW_ORDER_COST)
 
-    connector = ConnectorSession(SessionConfig(_OTHER, "memory://portfolio"), (), close=Close)
-    assert not connector.Supports(READ_COST_EVIDENCE)
-    assert not connector.Supports(PREVIEW_ORDER_COST)
+        with pytest.raises(UnsupportedOperation) as missing:
+            connector.Invoke(READ_COST_EVIDENCE, None)
 
-    with pytest.raises(UnsupportedOperation) as caught:
-        connector.Invoke(READ_COST_EVIDENCE, None)
+        with pytest.raises(UnsupportedOperation) as preview:
+            connector.Invoke(PREVIEW_ORDER_COST, _REQUEST)
 
-    assert caught.value.operation == "read_cost_evidence"
-    assert caught.value.capability.value == "costs"
-    assert calls == 0
+        assert missing.value.operation == "read_cost_evidence"
+        assert preview.value.operation == "preview_order_cost"
+        assert missing.value.capability.value == preview.value.capability.value == "costs"
+        read.assert_not_called()
+        assert connector.Invoke(READ_PORTFOLIO, None) == snapshot, "The registered reader must remain usable"
+        read.assert_called_once_with(None)
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("event", "amount", "finality", "expected"),
     [
-        CommissionEvidence(_ACCOUNT, "order", "missing", 0, None, FeeFinality.PROVISIONAL, _TIME),
-        CommissionEvidence(_ACCOUNT, "order", "zero", 1, Money(0, "RUB"), FeeFinality.PROVISIONAL, _TIME),
-        CommissionEvidence(_ACCOUNT, "order", "confirmed-zero", 2, Money(0, "RUB"), FeeFinality.POSTED, _TIME),
-        CommissionEvidence(_ACCOUNT, "order", "changed", 3, Money("0.31", "RUB"), FeeFinality.POSTED, _TIME),
+        ("missing", None, FeeFinality.PROVISIONAL, None),
+        ("zero", "0", FeeFinality.PROVISIONAL, Money(0, "RUB")),
+        ("confirmed-zero", "0", FeeFinality.POSTED, Money(0, "RUB")),
+        ("changed", "0.31", FeeFinality.POSTED, Money("0.31", "RUB")),
     ],
 )
-def test_MissingProvisionalAndConfirmedZeroRemainDistinct(value: CommissionEvidence) -> None:
-    """Retain each fee state without using truthiness as finality."""
+def test_MissingProvisionalAndConfirmedZeroRemainDistinct(
+    event: str, amount: str | None, finality: FeeFinality, expected: Money | None,
+) -> None:
+    """Keep missing and provisional observations distinct and let only posted fees override estimates."""
 
-    assert value.event_key in {"missing", "zero", "confirmed-zero", "changed"}
+    observation = _Fee(event, 0, amount, finality)
+    history = ReplayCommissionHistory(_ACCOUNT, (CommissionPage(None, None, False, (observation,)),))
+    resolved = ResolveCommission(history, "order")
+    assert isinstance(resolved, CommissionEvidence), "Replay lost the fee observation"
+    assert resolved.event_key == event and resolved.finality is finality, "Fee identity or finality changed"
+    assert resolved.amount == expected, "Replay changed the observed fee amount"
+    estimate = Money("4", "RUB")
+    preferred = ResolveCommission(history, "order", estimate=estimate)
+    assert preferred == (observation if finality is FeeFinality.POSTED else estimate), "Wrong fee precedence"
 
 
 @pytest.mark.parametrize(

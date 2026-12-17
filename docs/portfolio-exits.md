@@ -1,5 +1,7 @@
 # Estimate a sale from one portfolio read
 
+[Пример на русском](#пример-на-русском)
+
 [Run the offline example](examples/portfolio_exits.py) from a checkout with the package installed.
 
 ```bash
@@ -18,6 +20,18 @@ For fixed-income holdings, see [Bond reports](bond-reports.md) for the offline c
 - `exits.Project()` returns standalone analytics. To add an optional `exit_estimates` block, call `exits.Project(overview)` with a [valued Overview](overview.md) from the same observation. The account and timestamp must match. Each holding needs a unique primary ID value, the same asset class and quantity, the same source ID when supplied and compatible known denominations. Repeated source IDs or overlapping instrument identities make the position ambiguous. Reservations never establish the quantity available to trade. Existing positions, totals and default serialization stay unchanged.
 
 A scenario timestamp is an explicit assumption, with no promise of price freshness. It may precede the portfolio read or lie in the future. Tariff windows include their start date and exclude their end date, using the sale timestamp's offset. Two timestamps for the same instant can therefore describe different scenarios if their calendar dates differ. An observed broker mark must use the basis currency and fall between acquisition and the earlier of the scenario and snapshot times. A rejected mark is never displayed.
+
+## Use the same observation for Overview and exit estimates
+
+```bash
+python docs/examples/portfolio_exits.py --overview --en
+```
+
+The example reads the synthetic portfolio and custody once each. It prints a NAV of 8,800 RUB and the same pre-tax estimate of 495 RUB.
+
+Pass `include_exit_holdings=True` to `ReadTInvestOverviewSnapshot` to retain observed lot counts and listing aliases. Serialize the snapshot with `SerializeProjection`. To reload it, use `DeserializeProjection` and construct `Projection(saved["name"], saved["data"])`. Pass the restored snapshot and the same flag to `ReadTInvestOverviewSnapshot` to validate the replay without opening a transport. The example performs this round trip in memory.
+
+Recover the normalized holdings with `PortfolioFromTInvestOverview(snapshot)` and pass them to `plan.Estimate(holdings)`. Build the valued report from the same observation with `QueryOverview(snapshot.data, Projection)` and attach the estimates with `exits.Project(overview)`. The calculation uses fee evidence supplied in the plan. A missing lot count yields `missing_lots`.
 
 ## Optional limit preview
 
@@ -59,11 +73,22 @@ with the runner. Only request counts, selection and financial results are assert
 
 ```bash
 python docs/examples/portfolio_exits.py --ru
+python docs/examples/portfolio_exits.py --overview --ru
 ```
 
 В портфеле 80 акций. Для расчёта выбраны 5 лотов по 10 акций с условной ценой 110 ₽ за штуку. Без языкового флага строка `scenario 50 500 495` показывает объём в штуках, переданный результат брокера 500 ₽ и отдельную оценку до налогов 495 ₽. В ней учтены обе комиссии, 2 ₽ за покупку и 3 ₽ за продажу.
 
 Метод `trader.EstimateExits(plan)` читает портфель один раз. Чтобы проверить другую цену, передай новый план в `new_plan.Estimate(exits.snapshot)`. Сеть для повторного расчёта не нужна. Поле `row.reasons` объясняет, почему результат или отдельный показатель недоступен. Цена сценария не гарантирует исполнение.
+
+### Тот же снимок для обзора и оценки продажи
+
+С флагом `--overview` пример получает портфель и остатки по одному разу. В выводе появится СЧА портфеля 8 800 ₽. Оценка до налога составит те же 495 ₽.
+
+Флаг `include_exit_holdings=True` сохраняет в снимке количество лотов и идентификаторы инструмента. Сериализуйте снимок через `SerializeProjection`. При загрузке вызовите `DeserializeProjection` и создайте `Projection(saved["name"], saved["data"])`. Передайте восстановленный снимок и тот же флаг в `ReadTInvestOverviewSnapshot` для проверки без открытия транспорта. В примере запись и чтение выполняются в памяти.
+
+Получите позиции через `PortfolioFromTInvestOverview(snapshot)` и передайте их в `plan.Estimate(holdings)`. Из того же снимка получите обзор через `QueryOverview(snapshot.data, Projection)` и добавьте оценку вызовом `exits.Project(overview)`. При отсутствии количества лотов строка получит причину `missing_lots`.
+
+### Предварительная оценка комиссии
 
 Для предварительной оценки комиссии вызывай `trader.EstimateExits(plan, preview_fees=True)`. Если комиссия уже задана, включая явный ноль, дополнительный запрос не нужен. Для покупки или продажи по лимитной цене отдельно доступен `trader.PreviewOrderCost(request)`. Оба метода оставляют заявки без изменений.
 

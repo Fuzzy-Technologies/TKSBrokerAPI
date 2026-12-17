@@ -59,7 +59,7 @@ def _Cash(units: str, currency: str = "rub") -> dict[str, object]:
 
 def _Record(
     monkeypatch: pytest.MonkeyPatch, *, patch: dict[str, object] | None = None,
-    at: datetime = _NOW, kind: str = "share",
+    at: datetime = _NOW, kind: str = "share", preview_wire: tuple[int, bytes] | None = None,
 ) -> list[requests.PreparedRequest]:
     """Return independent responses for each read. Reject every other operation."""
 
@@ -104,6 +104,9 @@ def _Record(
         response.headers["Content-Type"] = "application/json"
         response._content = json.dumps(body).encode()
         response._content_consumed = True
+
+        if preview_wire is not None and route.endswith("OrderPrice"):
+            response.status_code, response._content = preview_wire
 
         return response
 
@@ -363,6 +366,31 @@ def test_UnknownIsNotFree(
     assert row.result.sale_fee is None and row.result.net_proceeds is None
     assert "private provider message" not in str(exits.Project())
     assert sum("OrderPrice" in (call.url or "") for call in calls) == 1
+
+
+@pytest.mark.parametrize(("wire", "issue"), [
+    ((200, b"{invalid json"), PreviewIssue.INVALID),
+    ((206, b"{}"), PreviewIssue.INVALID),
+    ((403, b"{}"), PreviewIssue.UNAVAILABLE),
+])
+def test_PreviewDistinguishesInvalidPayloadFromUnavailableResponse(
+    monkeypatch: pytest.MonkeyPatch, wire: tuple[int, bytes], issue: PreviewIssue,
+) -> None:
+    """Keep the known sale proceeds and report the reason a wire reply cannot establish a fee."""
+
+    calls = _Record(monkeypatch, preview_wire=wire)
+
+    with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+        exits = client.EstimateExits(_PLAN, preview_fees=True)
+
+    row, = exits.rows
+    assert row.preview is issue and issue.value in row.reasons
+    assert row.result is not None and row.result.clean_sale == Money(2205, "RUB")
+    assert row.result.sale_fee is None and row.result.net_proceeds is None
+    assert exits.Project() == exits.Project()
+    assert [(call.url or "").rsplit("/", 1)[-1] for call in calls] == [
+        "GetAccounts", "GetSandboxPortfolio", "GetSandboxOrderPrice",
+    ]
 
 
 @pytest.mark.parametrize("error", [{"code": 13}, {"error": "private provider message"}])

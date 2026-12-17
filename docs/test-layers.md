@@ -77,7 +77,14 @@ This includes cursor boundaries, conflicting execution evidence, ambiguous write
 The runner starts up to four independent pytest processes. Use `--workers 1` for a serial comparison
 or supply a single name, for example `cursor-extra-nanosecond`. The output follows declaration order.
 Each group needs a passing baseline with the same unique case IDs. Every failure must match the diagnostic
-declared for that mutation. An unrelated assertion invalidates the probe. Report surviving faults separately from skips, timeouts and invalid runs.
+declared for that mutation. Unrelated failures are errors. The runner reports a missing, ambiguous or
+uncompilable edit as `invalid`, an unchanged source as `equivalent` and an expired run as `timeout`.
+A changed source that passes the same tests is a survivor pending review. Only `killed` counts as detection.
+
+For cursor history, `tests/test_cursor_filters.py` projects 240 legal combinations of state, instrument,
+page, UTC offset and conflicting field onto 99 feasible pairs. The 16 selected rows cover all 99.
+An absent instrument filter or wildcard state cannot contradict the corresponding field.
+Replay `cursor-forced-executed` to check that the requested state reaches the provider.
 
 ### Writing and reviewing cases
 

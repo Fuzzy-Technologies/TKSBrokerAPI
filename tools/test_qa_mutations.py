@@ -44,7 +44,33 @@ def test_MutationTimeout(tmp_path: Path) -> None:
     with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("pytest", 30)):
         result = qa._RunTests(tmp_path, SUITE, EXPECTED)
 
-    assert result.status == "error" and "timed out" in result.detail, "Timeout lost its diagnostic"
+    assert result.status == "timeout" and "timed out" in result.detail, "Timeout lost its diagnostic"
+
+
+@pytest.mark.parametrize(("target", "original", "replacement", "status"), [
+    pytest.param("missing.py", "lots", "shares", "invalid", id="missing-file"),
+    pytest.param("order.py", "shares", "lots", "invalid", id="stale-fragment"),
+    pytest.param("order.py", "1", "2", "invalid", id="ambiguous-fragment"),
+    pytest.param("order.py", "lots", ")", "invalid", id="syntax-error"),
+    pytest.param("order.py", "lots", "lots", "equivalent", id="unchanged-source"),
+])
+def test_MutationPreflight(
+    tmp_path: Path, target: str, original: str, replacement: str, status: str,
+) -> None:
+    """Keep broken and unchanged substitutions out of the functional results."""
+
+    def Snapshot(source: Path, destination: Path, tests: tuple[str, ...]) -> None:
+        """Create a minimal, compilable source with a repeated literal."""
+
+        (destination / "order.py").write_text("lots = 1\nprice = 1\n", encoding="utf-8")
+
+    probe = qa.Mutation(target, SUITE, original, replacement, EXPECTED)
+
+    with patch.object(qa, "_Snapshot", side_effect=Snapshot), patch.object(qa, "_RunTests") as run:
+        result = qa._Probe(tmp_path, SUITE, probe)
+
+    run.assert_not_called()
+    assert result.status == status and not result.cases, f"Unexpected substitution verdict: {result}"
 
 
 def test_OrderMutationRejectsUnrelatedFailure(tmp_path: Path) -> None:

@@ -260,7 +260,7 @@ class PortfolioExits:
         return verified
 
     def _CheckOverview(self, overview: Projection, rows: tuple[ExitRow, ...]) -> datetime:
-        """Require one observation and unambiguous primary IDs on both sides of the join."""
+        """Join positions by source and instrument, or by a unique instrument without a source."""
 
         scope = self.snapshot.account
         account = overview.data.get("account") if type(overview) is Projection else None
@@ -289,11 +289,18 @@ class PortfolioExits:
             raise ValueError("expected an unmodified Overview of the same observation")
 
         positions = overview.data.get("positions")
-        expected = {position.instrument.primary.value: position for position in self.snapshot.positions}
+        holdings = self.snapshot.positions
+        instruments = Counter(position.instrument.primary.value for position in holdings)
+        sources = Counter(position.source_id for position in holdings if position.source_id is not None)
+        expected = {
+            (position.source_id, position.instrument.primary.value): position for position in holdings
+            if position.source_id is not None or instruments[position.instrument.primary.value] == 1
+        }
 
         if (
             type(positions) is not tuple or len(positions) != len(expected)
-            or len(expected) != len(self.snapshot.positions)
+            or len(expected) != len(holdings) or len(sources) != sources.total()
+            or len(instruments) != len({position.instrument.primary for position in holdings})
         ):
             raise ValueError("Overview holdings are incomplete or ambiguous")
 
@@ -315,7 +322,9 @@ class PortfolioExits:
 
             instrument_id = row["instrument_id"]
             _ValidateLabel(instrument_id, "Overview instrument ID")
-            holding = expected.pop(instrument_id, None)
+            source_id = row.get("source_id")
+            source = source_id if type(source_id) is str and source_id in sources else None
+            holding = expected.pop((source, instrument_id), None)
             quantity = row.get("quantity")
             asset = row.get("asset")
 
@@ -326,10 +335,6 @@ class PortfolioExits:
                 or (
                     asset != holding.kind.value
                     and not (holding.kind is InstrumentKind.CURRENCY and asset == "cash")
-                )
-                or (
-                    holding.source_id is not None
-                    and (type(row.get("source_id")) is not str or row.get("source_id") != holding.source_id)
                 )
             ):
                 raise ValueError("Overview holding does not match the portfolio")

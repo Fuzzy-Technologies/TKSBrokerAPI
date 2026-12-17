@@ -70,7 +70,7 @@ No live or sandbox requests are required for this review.
 | [InstrumentsService/OptionBy](https://developer.tbank.ru/invest/api/instruments-service-option-by) | Adapter | `idType=INSTRUMENT_ID_TYPE_UID` and `id` → `instrument` with matching UID and any requested position UID. See [option terms](../docs/options.md#t-invest-mapping) for required fields and limits. |
 | [InstrumentsService/GetBondCoupons](https://developer.tbank.ru/invest/api/instruments-service-get-bond-coupons) | Matched | `instrumentId`, `from`, `to` → `events[]` with `couponDate`, `couponType` and `payOneBond`. |
 | [InstrumentsService/TradingSchedules](https://developer.tbank.ru/invest/api/instruments-service-trading-schedules) | Partial | Explicit `exchange`, `from` and `to` → the matching `exchanges[].days[]`. The typed adapter preserves venue dates, UTC session bounds and an unavailable missing venue. It rejects malformed, failed or incomplete responses and does not infer order eligibility [#90]. |
-| [MarketDataService/GetOrderBook](https://developer.tbank.ru/invest/api/market-data-service-get-order-book) | Partial | `instrumentId`, `depth` → `asks`, `bids`, `lastPrice`. Legacy `buy` maps to asks and `sell` to bids. Six-place rounding loses smaller ticks [#179]. |
+| [MarketDataService/GetOrderBook](https://developer.tbank.ru/invest/api/market-data-service-get-order-book) | Partial | `instrumentId`, `depth` → `asks`, `bids`, `lastPrice`. Classic `buy` maps to asks and `sell` to bids. Both ladders [decode nanounits before conversion to float](test_order_prices.py). Float precision still limits large values. Other classic price fields retain six-place rounding [#179]. |
 | [MarketDataService/GetTradingStatus](https://developer.tbank.ru/invest/api/market-data-service-get-trading-status) | Matched | `instrumentId` → `tradingStatus`, `apiTradeAvailableFlag` and market/limit flags. A trading session alone does not grant account permission. |
 | [MarketDataService/GetCandles](https://developer.tbank.ru/invest/api/market-data-service-get-candles) | Partial | `instrumentId`, `from`, `to`, `interval` → `candles[]`. Only 1/5/15 minutes, hour and day exposed. The provider also supports seconds and other intervals [#180]. |
 | [OperationsService/GetPortfolio](https://developer.tbank.ru/invest/api/operations-service-get-portfolio) | Partial | `accountId` → `positions[]`, `quantity` in units. `quantityLots` and `averagePositionPricePt` are deprecated. Reconcile lot size [#178] and missing cash metadata [#283]. |
@@ -85,7 +85,7 @@ No live or sandbox requests are required for this review.
 | [SandboxService/PostSandboxOrderAsync](https://developer.tbank.ru/invest/api/sandbox-service-post-sandbox-order-async) | Partial | Submit once with a UUID. A trade intent is not a fill. |
 | [SandboxService/CancelSandboxOrders](https://developer.tbank.ru/invest/api/sandbox-service-cancel-sandbox-orders) | Partial | One native batch, up to ten exact regular IDs. Check each resulting state. |
 | [OrdersService/PostOrder](https://developer.tbank.ru/invest/api/orders-service-post-order) | Blocked | `instrumentId`, `accountId`, lot `quantity`, BUY/SELL `direction`, MARKET/LIMIT `orderType`, UUID `orderId`, limit `price` → exchange `orderId`, `executionReportStatus`, `lotsExecuted`. Guard price units and precision [#179], ambiguous fills [#174]. |
-| [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. Legacy Overview indexes `orderType` directly and lacks `ORDER_TYPE_BESTPRICE` [#172]. Filter options omitted. |
+| [OrdersService/GetOrders](https://developer.tbank.ru/invest/api/orders-service-get-orders) | Partial | `accountId` → `orders[]`. [Overview](test_portfolio_allocations.py) displays [`ORDER_TYPE_BESTPRICE`](https://developer.tbank.ru/invest/services/orders/methods) and keeps unfamiliar enum names. Incomplete `initialSecurityPrice` gives no price or percentage. Zero stays distinct. Advanced filters are omitted. |
 | [OrdersService/CancelOrder](https://developer.tbank.ru/invest/api/orders-service-cancel-order) | Matched | `accountId`, exchange `orderId` → `time`. A missing timestamp leaves cancellation unconfirmed [#174]. |
 | [StopOrdersService/PostStopOrder](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order) | Blocked | `instrumentId`, `accountId`, UUID `orderId`, lots, direction, `price`, `stopPrice`, `stopOrderType`, `expirationType` and dated `expireDate` → `stopOrderId`. Legacy supports TP/SL/stop-limit. Bond inputs need points [#179]. |
 | [StopOrdersService/GetStopOrders](https://developer.tbank.ru/invest/api/stop-orders-service-get-stop-orders) | Partial | `accountId` → `stopOrders[]`, `stopOrderId`, optional `expirationTime`. Overview converts bond book points to the reported stop currency only with matching nominal and settlement currencies [#180]. |
@@ -179,10 +179,33 @@ when `priceType` is omitted.
 | Field | Fixture value | Unit |
 | --- | ---: | --- |
 | PostOrder limit `price` and returned `initialSecurityPrice` | 780 | Clean settlement currency |
+| GetOrderState `initialSecurityPrice` | 97.5 | Points. The currency field alone does not establish cash units. |
 | PostStopOrder `price` and `stopPrice` | 97.5 | Points |
 | GetStopOrders `price` and `stopPrice` | 780 | Settlement currency |
 | GetOrderState `stages[].price` | 97.5 | Points, even in a MoneyValue |
 | GetOrderState `executedOrderPrice` | 783 | Settlement currency including 3 of accrued interest |
+
+For active orders, Overview reads the [ask for a buy and the bid for a sell](https://developer.tbank.ru/invest/services/quotes/marketdata).
+It exposes `currentPriceUnit` and `initialPriceUnit` separately. Both bond and
+futures books quote points. [GetOrders](https://developer.tbank.ru/invest/services/orders/methods)
+and GetOrderState both return OrderState records, but the provider table only
+defines initial price units for GetOrderState. The [synthetic cases](test_portfolio_allocations.py)
+retain the reported value and currency, mark the initial unit as unverified
+and withhold the percentage for bonds and futures. For currency pairs the
+nominal scale is unverified, so the report withholds the book unit and percentage.
+
+[Active reservations](test_pending_reservations.py) use only the remaining lots
+of new and partially filled orders. Inconsistent status, counts or direction
+block closes for that FIGI. Missing FIGIs, repeated order IDs and conflicting
+catalogue identities require a new snapshot before closing. The [OrderState
+and OrderStage fields](https://developer.tbank.ru/invest/services/orders/methods)
+use lots for both `lotsExecuted` and stage `quantity`. Supplied stages must
+reconcile before a close. An empty GetPositions response can be valid but
+cannot authorize a security or futures close. Legacy blocked-only records
+can constrain a holding without an active order. With an active order, an
+explicit free balance is required. A standalone book read can match an
+explicit FIGI with a previously unknown UID. Ordering still requires the
+reported UID to agree with the local catalogue.
 
 The [wire test](test_tinvest_compatibility.py) sends method-specific **caller inputs**
 through the real order builders to a recording transport. It checks prepared JSON and

@@ -1,7 +1,7 @@
 """Project T-Invest bond observations into the public extended-bond table without network I/O."""
 
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime
 from decimal import Context, Decimal, localcontext
 from typing import Any, TypeGuard
 
@@ -150,6 +150,16 @@ def DecodeBondMoney(row: RawBond, key: str) -> Money | None:
         return None
 
 
+def DecodeBondMaturity(row: RawBond) -> datetime | None:
+    """Use a documented UTC redemption timestamp when it is valid."""
+
+    try:
+        return _Instant(row, "maturityDate")
+
+    except (ValueError, OverflowError):
+        return None
+
+
 def _Quote(row: RawBond, key: str, unit: str) -> Quotation | None:
     """Read wire precision before any display rounding."""
 
@@ -281,12 +291,7 @@ def EnrichBond(
     row["settlement_date"] = settlement.isoformat()
     row["assume_entitled"] = assume_entitled
 
-    try:
-        stamp = _Instant(instrument, "maturityDate")
-
-    except (ValueError, TypeError, OverflowError):
-        stamp = None
-
+    stamp = DecodeBondMaturity(instrument)
     maturity = stamp.date() if stamp else None
 
     if (
