@@ -2,13 +2,19 @@ name: Python quality
 
 on:
   pull_request:
+    branches: [develop, master, 'release-*']
+    types: [opened, reopened, ready_for_review]
   workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  quality:
+  # GitHub treats skipped jobs as successful and can display their raw ID.
+  # Keep both the draft name and the ID distinct from the required check name.
+  run-quality:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'quality (draft)' || 'quality' }}
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

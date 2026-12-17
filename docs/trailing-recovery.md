@@ -15,6 +15,13 @@ the original position minus all cumulative confirmed fills. The intent has a
 deterministic request ID and remains pending. A later unparented child is
 accepted only when its request ID and quantity match that intent exactly.
 
+The checkpoint records a cancellation and its pending intent together.
+Recovery rejects a missing latest observation, a pending proposal for a
+working child or a replacement that skips an intent generation. Removing
+both the pending intent and its history cannot turn a cancellation into a
+new proposal on restart. If a replacement itself arrives already cancelled,
+its acknowledgement and the next proposal share a single transition.
+
 Unknown state, another parent stop, another account or instrument, decreasing
 fills, changed quantities, conflicting revisions and a second child while the
 first still works cannot authorize another exit. They halt recovery or raise a

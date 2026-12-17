@@ -204,6 +204,9 @@ def test_UnknownAndAmbiguousLinksFailClosed() -> None:
     halted, intent = simulation.Recover(_Evidence(1, ChildState.UNKNOWN, working=0))
     assert intent is None and halted.failure == "child order state is unresolved"
 
+    with pytest.raises(ValueError, match="unknown child evidence"):
+        replace(halted, failure=None)
+
     simulation = TrailingExitSimulation("foreign", ACCOUNT, _Triggered(), 3, "stop-1")
     foreign = _Evidence(1, ChildState.PARTIAL, parent="stop-2")
     halted, intent = simulation.Recover(foreign)
@@ -353,3 +356,50 @@ def test_RestoredCheckpointCannotDropAnUnacknowledgedIntent() -> None:
 
     with pytest.raises(ValueError, match="must remain pending"):
         replace(simulation, pending=None)
+
+    with pytest.raises(ValueError, match="cancellation"):
+        replace(simulation, pending=None, intents=(), generation=0)
+
+    with pytest.raises(ValueError, match="cancellation"):
+        replace(simulation, evidence=_Evidence(11, ChildState.PARTIAL))
+
+
+def test_LostRevisionCannotAuthorizeAnOlderCancellation() -> None:
+    """Keep the last observation attached to its fills across construction and restart."""
+
+    initial = TrailingExitSimulation("revision", ACCOUNT, _Triggered(), 3, "stop-1")
+    partial, _ = initial.Recover(_Evidence(10, ChildState.PARTIAL))
+
+    with pytest.raises(ValueError, match="latest evidence"):
+        replace(partial, evidence=None)
+
+    # A deserializer can restore frozen slots without running the constructor.
+    object.__setattr__(partial, "evidence", None)
+
+    with pytest.raises(ValueError, match="latest evidence"):
+        partial.Recover(_Evidence(9, ChildState.CANCELLED, working=0))
+
+
+def test_CancellationHistorySurvivesAnImmediateReplacementCancellation() -> None:
+    """A newly acknowledged cancellation must replace its predecessor exactly once."""
+
+    initial = TrailingExitSimulation("chain", ACCOUNT, _Triggered(), 3, "stop-1")
+    first, intent = initial.Recover(_Evidence(1, ChildState.CANCELLED, working=0))
+    assert intent is not None and intent.lots == 2, "the first cancellation must preserve the two remaining lots"
+    cancelled = _Evidence(
+        2, ChildState.CANCELLED, request=intent.request_id, order="child-2", parent=None,
+        requested=2, filled=0, working=0,
+    )
+    second, next_intent = replace(first).Recover(cancelled)
+    assert next_intent is not None and next_intent.lots == 2, "the unfilled replacement must retain both lots"
+    assert second.intents == (intent, next_intent) and second.pending == next_intent, "lost the replacement sequence"
+    assert replace(second).Recover(cancelled) == (second, None), "a duplicate cancellation proposed another exit"
+
+    with pytest.raises(ValueError, match="cancellation"):
+        replace(second, pending=None, intents=(intent,), generation=1)
+
+    halted, _ = second.Recover(replace(cancelled, revision=3, order_id="other", request_id="unknown"))
+    assert halted.failure and halted.pending is None, "a foreign order must halt pending recovery"
+
+    with pytest.raises(ValueError, match="cancellation"):
+        replace(halted, failure=None, intents=(intent,), generation=1)

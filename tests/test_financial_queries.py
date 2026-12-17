@@ -114,6 +114,47 @@ def test_DealFailureIsNotAnEmptyAccount(client, reply):
         client.Deals("2024-02-29", "2024-02-29")
 
 
+@pytest.mark.parametrize("action", ["Deals", "RequestLimits"])
+@pytest.mark.parametrize(("field", "replacement"), [
+    ("accountId", "other-account"), ("server", "https://other.invalid/rest"),
+])
+def test_AccountReportRejectsScopeChangesDuringTransport(client, action, field, replacement):
+    """The request's selected account and origin must still match when accepting a response."""
+
+    def Reply(url: str, **kwargs: object) -> dict:
+        """Change the caller's scope while returning an otherwise complete response."""
+
+        setattr(client, field, replacement)
+
+        if action == "Deals":
+            return {"operations": []}
+
+        return {"money": [], "blocked": [], "blockedGuarantee": []}
+
+    client.SendAPIRequest = Mock(side_effect=Reply)
+
+    with pytest.raises(broker.IncompleteQuery, match="scope changed"):
+        getattr(client, action)()
+
+    client.SendAPIRequest.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["Deals", "RequestLimits"])
+@pytest.mark.parametrize("kind", [
+    broker.TransportErrorKind.AUTHENTICATION, broker.TransportErrorKind.AUTHORIZATION, broker.TransportErrorKind.NETWORK,
+])
+def test_AccountReportPreservesClassifiedTransportFailure(client, action, kind):
+    """Authorization, credential and network failures retain their CLI status mapping."""
+
+    original = broker.TransportError(kind)
+    client.SendAPIRequest = Mock(side_effect=original)
+
+    with pytest.raises(broker.TransportError) as failure:
+        getattr(client, action)()
+
+    assert failure.value is original, "The report replaced the transport category"
+
+
 @pytest.mark.parametrize("failure", [
     {}, {"code": 13, "candles": []}, {"candles": None}, {"candles": [{}]}, TimeoutError("offline"),
 ])

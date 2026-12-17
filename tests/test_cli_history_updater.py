@@ -72,7 +72,7 @@ def test_InvalidUpdaterKeywordCommandReturnsFailure(monkeypatch: pytest.MonkeyPa
     constructor = Mock()
     monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
     monkeypatch.setattr(broker, "HistoryAutoUpdater", Mock())
-    assert broker.Main(**options) == 255, "The keyword command reported a failed updater as successful"
+    assert broker.Main(**options) == 2, "The keyword command reported a failed updater as successful"
     assert "private-input" not in caplog.text and "Traceback" not in caplog.text, "The log disclosed raw input"
     constructor.assert_not_called()
 
@@ -83,7 +83,7 @@ def test_ValidUpdaterCanBeInterrupted(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     clock = Mock(return_value=False)
     wait = Mock(side_effect=KeyboardInterrupt)
-    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock())
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=Mock(token="synthetic")))
     monkeypatch.setattr(broker.pycron, "is_now", clock)
     monkeypatch.setattr(broker, "sleep", wait)
     monkeypatch.setattr(sys, "argv", [
@@ -103,7 +103,7 @@ def test_UpdaterKeywordDefaultsReachTheScheduler(monkeypatch: pytest.MonkeyPatch
 
     clock = Mock(return_value=False)
     wait = Mock(side_effect=KeyboardInterrupt)
-    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock())
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=Mock(token="synthetic")))
     monkeypatch.setattr(broker.pycron, "is_now", clock)
     monkeypatch.setattr(broker, "sleep", wait)
     assert broker.Main(history_auto_updater="DEMO", output=tmp_path) == 0, "A default updater failed"
@@ -152,6 +152,7 @@ def test_ValidDirectUpdaterCanBeInterrupted(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(broker, "sleep", wait)
     broker.HistoryAutoUpdater(
         tickersList=["DEMO", "OTHER"],
+        token="synthetic",
         dateStart="2024-02-29",
         outputDir=tmp_path / "history",
         crontabExpr="0,30 8-18/2 1-28 */2 mon-fri",
@@ -172,13 +173,13 @@ def test_UpdaterOutputFailureCannotSucceed(monkeypatch: pytest.MonkeyPatch, tmp_
     path = tmp_path / "private-path"
     path.touch()
     clock = Mock()
-    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock())
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", Mock(return_value=Mock(token="synthetic")))
     monkeypatch.setattr(broker.pycron, "is_now", clock)
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "-hu", "DEMO", "--output", str(path)])
 
     with pytest.raises(SystemExit) as result:
         broker.Main()
 
-    assert result.value.code == 255, "A directory setup failure returned success"
+    assert result.value.code == 9, "A directory setup failure returned success"
     assert "private-path" not in caplog.text, "Setup logged the raw filesystem error"
     clock.assert_not_called()

@@ -14,6 +14,7 @@ from tksbrokerapi import TKSBrokerAPI as broker
 
 PREFIX = "/tinkoff.public.invest.api.contract.v1."
 MATRIX = Path(__file__).with_name("tinvest-compatibility.md")
+SANDBOX_MATRIX = Path(__file__).with_name("tinvest-sandbox-contract.md")
 
 
 def Matrix() -> dict[str, str]:
@@ -41,10 +42,25 @@ def RuntimeRoutes(source: str) -> set[str]:
 
     routes = set()
     tree = ast.parse(source)
-    paths = sends = 0
+    paths = sends = dispatches = 0
+    wrappers = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_DispatchOrder"]
+    assert len(wrappers) <= 1, "Ambiguous order dispatch"
+
+    def Calls(node: ast.AST, name: str) -> bool:
+        """Identify a transport call or a call to the shared order dispatcher."""
+
+        return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == name
+
+    if wrappers:
+        forwarded = [node for node in ast.walk(wrappers[0]) if Calls(node, "SendAPIRequest")]
+        assert len(forwarded) == 1 and ast.unparse(forwarded[0].args[0]) == "url", "Review order URL forwarding"
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "SendAPIRequest":
+        if Calls(node, "_DispatchOrder"):
+            assert wrappers and len(node.args) == 4, "Review order dispatch"
+            dispatches += 1
+
+        if Calls(node, "SendAPIRequest"):
             sends += 1
             assert any(arg.arg == "reqType" and ast.literal_eval(arg.value) == "POST" for arg in node.keywords), (
                 f"Review REST verb at line {node.lineno}"
@@ -70,7 +86,11 @@ def RuntimeRoutes(source: str) -> set[str]:
             assert re.fullmatch(r"[A-Za-z]+Service/\w+", route), f"Resolve dynamic REST path {route}"
             routes.add(route)
 
-    assert sends == paths, f"Review {sends} SendAPIRequest calls and {paths} RPC paths"
+    if wrappers:
+        assert dispatches, "Unused order transport"
+        sends += dispatches - 1  # Count each caller in place of the single forwarded send.
+
+    assert sends == paths, f"Review {sends} transport calls and {paths} RPC paths"
 
     return routes
 
@@ -96,7 +116,40 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/bonds.py").is_file():
         expected.update({"InstrumentsService/BondBy", "InstrumentsService/GetAssetBy"})
 
+    option_route = "InstrumentsService/OptionBy"
+    assert rows.get(option_route) == "Adapter", f"Keep the optional {option_route} contract in {MATRIX.name}"
+
+    if (package / "connectors/tinvest/options.py").is_file():
+        expected.add(option_route)
+
+    if (package / "connectors/tinvest/sandbox_accounts.py").is_file():
+        expected.add("SandboxService/OpenSandboxAccount")
+
+    if (package / "connectors/tinvest/reads.py").is_file():
+        expected.update({
+            "OperationsService/GetOperationsByCursor",
+            "OrdersService/GetMaxLots",
+            "OrdersService/GetOrderPrice",
+            "SandboxService/GetSandboxMaxLots",
+            "SandboxService/GetSandboxOperations",
+            "SandboxService/GetSandboxOperationsByCursor",
+            "SandboxService/GetSandboxOrderPrice",
+            "SandboxService/GetSandboxPositions",
+            "SandboxService/GetSandboxWithdrawLimits",
+        })
+
+    if (package / "connectors/tinvest/sandbox_pay_in.py").is_file():
+        expected.update({"SandboxService/SandboxPayIn", "SandboxService/GetSandboxPositions"})
+
+    if (package / "connectors/tinvest/sandbox_close.py").is_file():
+        expected.add("SandboxService/CloseSandboxAccount")
+
     assert runtime == expected, f"Update {MATRIX.name} for the installed client's RPCs"
+    summary = re.findall(
+        r"for a total of (\d+) package RPCs\.",
+        MATRIX.read_text(encoding="utf-8"),
+    )
+    assert summary == [str(len(runtime))], f"Update the package RPC total in {MATRIX.name}"
 
 
 def test_SandboxHelperInventory():
@@ -119,7 +172,21 @@ def test_SandboxHelperInventory():
 
     rows = Matrix()
     required = {route for route, status in rows.items() if status in {"Smoke", "Recovery"}}
+    required.update({
+        "SandboxService/OpenSandboxAccount", "SandboxService/SandboxPayIn", "SandboxService/CloseSandboxAccount",
+    })
     assert required <= smoke <= rows.keys(), f"Review sandbox RPCs in {MATRIX.name}"
+
+
+def test_SandboxContractIndex() -> None:
+    """Keep the complete sandbox review linked from the established compatibility matrix."""
+
+    overview = MATRIX.read_text(encoding="utf-8")
+    contract = SANDBOX_MATRIX.read_text(encoding="utf-8")
+    assert f"[21-row SandboxService contract]({SANDBOX_MATRIX.name})" in overview
+    assert "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55" in overview
+    assert contract.count("\n| `") == 21
+    assert "CancelSandboxOrders` | `CancelOrdersRequest` → `CancelOrdersResponse` | Shared `TInvest.CancelOrders`" in contract
 
 
 def test_BondWireUnits(tmp_path, monkeypatch):

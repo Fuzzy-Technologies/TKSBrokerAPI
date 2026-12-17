@@ -13,23 +13,22 @@ from tksbrokerapi import TKSBrokerAPI as broker
 
 
 @pytest.fixture
-def sandbox_cli(monkeypatch, tmp_path):
+def sandbox_requests(monkeypatch, tmp_path):
     """Run the normal console entry point with a local catalog and synthetic broker receipts."""
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
     instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
     catalog["Shares"]["DEMO"] = {**instrument, "nominal": {"units": "1", "nano": 500000000}}
     Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda *args, **kwargs: instrument)
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "GetCurrentPrices", lambda *args, **kwargs: {"closePrice": 100, "lastPrice": 100})
     submitted = []
     responses = []
 
     def Send(client, url, **kwargs):
-        """Capture each synthetic order in submission order."""
+        """Capture each synthetic request in dispatch order."""
 
         assert url.startswith("https://sandbox-invest-public-api.tbank.ru/rest/")
         submitted.append((url.rsplit("/", 1)[-1], json.loads(client.body)))
@@ -51,6 +50,33 @@ def sandbox_cli(monkeypatch, tmp_path):
     return Run, submitted, responses
 
 
+@pytest.fixture
+def sandbox_cli(sandbox_requests, monkeypatch):
+    """Keep auxiliary quote reads separate from the scripted order receipts."""
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "GetCurrentPrices", lambda *args, **kwargs: {"closePrice": 100, "lastPrice": 100})
+
+    return sandbox_requests
+
+
+@pytest.mark.parametrize(("args", "depth"), [
+    pytest.param([], 1, id="default"),
+    pytest.param(["--depth", "1"], 1, id="minimum"),
+    pytest.param(["--depth", "5"], 5, id="five-levels"),
+    pytest.param(["--depth", "50"], 50, id="fifty-levels"),
+])
+def test_CliPriceDepth(sandbox_requests, args: list[str], depth: int) -> None:
+    """Preserve the requested depth through CLI parsing and order book serialization."""
+
+    run, submitted, responses = sandbox_requests
+    responses.append({"asks": [], "bids": []})
+    assert run("--price", *args) == 0, "A valid price request failed before reaching the order book"
+    assert submitted == [
+        ("GetOrderBook", {"instrumentId": "TEST-FIGI", "depth": depth}),
+    ], "The CLI changed the requested depth or dispatched an unexpected request"
+    assert type(submitted[0][1]["depth"]) is int, "The order book requires an integer depth on the wire"
+
+
 @pytest.mark.parametrize("args", [
     ["--trade"], ["--buy", "1", "2", "3", "4", "5"], ["--sell", "1", "2", "3", "4", "5"],
     ["--order"], ["--buy-stop", "1", "10", "10", "TP", "Undefined", "extra"], ["--sell-stop"],
@@ -66,7 +92,10 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
 
 @pytest.mark.parametrize(("args", "receipt", "success"), [
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
-    (["--buy", "1"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
+    (["--buy", "1"], {
+        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+        "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+    }, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
     (["--buy-limit", "1", "128"], {"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
@@ -90,9 +119,9 @@ def test_PythonMainReturnsCommandCodes(sandbox_cli):
 
     _, _, responses = sandbox_cli
     assert broker.Main(version=True) == 0, "A successful Python invocation must return zero"
-    assert broker.Main(sandbox=True, load_history="missing.csv") == 255, "A command failure must return 255"
+    assert broker.Main(sandbox=True, load_history="missing.csv") == 9, "An inaccessible file must report local I/O"
     responses.append({"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"})
-    assert broker.Main(sandbox=True, ticker="DEMO", buy=[]) == 1, "A rejected order must return one"
+    assert broker.Main(sandbox=True, ticker="DEMO", buy=[]) == 63, "An explicit rejection must be distinguished from a lost receipt"
 
 
 @pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit])
@@ -111,19 +140,52 @@ def test_MainPropagatesInterruptions(monkeypatch, error_type, options):
 
 
 def test_PartialFillAndRejectedProtection(sandbox_cli):
-    """Place protection only for the confirmed fill and still try SL if TP fails."""
+    """Report the partial fill and end the command immediately after a rejected take profit."""
 
     run, submitted, responses = sandbox_cli
     responses.extend([
-        {"orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
+        {
+            "orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1",
+            "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+        },
         {"code": 3, "message": "declined"},
-        {"stopOrderId": "accepted-sl"},
     ])
-    assert run("--buy", "3", "105", "95") != 0
-    assert [request["quantity"] for _, request in submitted] == ["3", "1", "1"]
-    assert [request["stopOrderType"] for _, request in submitted[1:]] == [
-        "STOP_ORDER_TYPE_TAKE_PROFIT", "STOP_ORDER_TYPE_STOP_LOSS",
-    ]
+    assert run("--buy", "3", "105", "95") == 64, "The CLI hid incomplete protection"
+    assert [request["quantity"] for _, request in submitted] == ["3", "1"], "The CLI continued after a refusal"
+    assert submitted[-1][1]["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT", "The CLI changed stop order"
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize(("scenario", "expected", "sent"), [
+    ("confirmed", 0, ["a", "b", "c"]), ("duplicate", 2, []), ("ambiguous", 6, []),
+    ("missing", 6, []), ("late-missing", 10, ["a"]), ("absent", 64, ["a"]), ("conflict", 64, ["a"]), ("wrong-kind", 64, ["a"]),
+    ("foreign", 64, ["a"]), ("late-conflict", 64, ["a", "b"]),
+])
+def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, capsys, stop, scenario, expected, sent):
+    """Check both cancellation routes, including an unresolved second write after a confirmed first."""
+
+    run, submitted, responses = sandbox_cli
+    field = "stopOrderId" if stop else "orderId"
+    other = "orderId" if stop else "stopOrderId"
+    targets = ["a", "b", "c"]
+    active = [{field: key} for key in targets]
+    overlap = [{other: "b"}] if scenario == "ambiguous" else []
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", Mock(return_value=overlap if stop else active))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", Mock(return_value=active if stop else overlap))
+    timestamp = {"time": "2026-01-05T12:00:00Z"}
+    first = {
+        "absent": {}, "conflict": {**timestamp, field: "b"}, "wrong-kind": {**timestamp, other: "a"},
+        "foreign": {**timestamp, "accountId": "foreign"},
+    }.get(scenario, {**timestamp, field: "a"})
+    responses.extend([first, {**timestamp, field: "c" if scenario == "late-conflict" else "b"}, timestamp])
+    arguments = {
+        "duplicate": ["a", "b", "a"], "missing": ["missing", "a"], "late-missing": ["a", "missing", "b"],
+    }.get(scenario, targets)
+    assert run("--close-orders", *arguments) == expected
+    assert [body[field] for _, body in submitted] == sent, "Unexpected cancellation after failed validation or receipt"
+
+    if expected == 64:
+        assert "64 CONNECTOR_WRITE_UNRESOLVED" in capsys.readouterr().err
 
 
 def test_ExportCatalogWorkbook(sandbox_cli):
@@ -165,12 +227,15 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
         calls.append((method, request))
 
         if method == "PostStopOrder":
-            return {"stopOrderId": "stop"}
+            return {"stopOrderId": f"stop-{request['orderId']}"}
 
         if method in ("CancelOrder", "CancelStopOrder"):
             return {"time": "2026-01-01T10:00:00Z"}
 
-        return {"orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+        return {
+            "orderId": f"market-{request['orderId']}", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
+            "stages": [{"tradeId": f"trade-{len(calls)}", "quantity": "1"}],
+        }
 
     monkeypatch.setattr(client, "SendAPIRequest", Send)
     stats = {key: [] for key in broker.TKS_INSTRUMENTS}
@@ -368,7 +433,10 @@ def test_CliMarketLots(sandbox_cli, args, size):
     """Only omitted sizes may default to one lot."""
 
     run, submitted, responses = sandbox_cli
-    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    responses.append({
+        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+        "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
+    })
     assert run(*args, *size) == 0
     assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
 
@@ -403,3 +471,167 @@ def test_CloseActionsKeepModifiers(monkeypatch, args, method, positional, keywor
 
     assert result.value.code == 0, "A supported close action failed"
     getattr(constructor.return_value, method).assert_called_once_with(*positional, **keywords)
+
+
+@pytest.mark.parametrize("scope", ["private-value", "currencies", ""])
+def test_RejectInvalidCloseScopeBeforeDispatch(monkeypatch, capsys, scope):
+    """An invalid close scope must prevent even the valid part of a mixed request."""
+
+    constructor = Mock()
+    constructor.return_value.aliasesKeys = []
+    monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--close-all", "ORDERS", scope])
+
+    with pytest.raises(SystemExit) as result:
+        broker.Main()
+
+    assert result.value.code == 2, "An unsupported scope reached the trading dispatcher"
+    constructor.assert_not_called()
+    streams = capsys.readouterr()
+    assert not streams.out and streams.err.startswith("2 PLATFORM_USAGE "), "Expected one safe usage diagnostic"
+    assert "private-value" not in streams.err, "The diagnostic echoed the invalid scope"
+
+
+@pytest.mark.parametrize(("receipt", "expected"), [
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, 63),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "accountId": "other"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": 1}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "orderRequestId": "other"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "orderType": "ORDER_TYPE_LIMIT"}, 64),
+    ({"executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 0),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, 70),
+    ({"stopOrderId": "wrong"}, 64), ({"code": 3}, 64), ({}, 64),
+])
+def test_DispatchResult(sandbox_cli, receipt, expected):
+    """Distinguish a definitive rejection from a contradictory receipt without replay."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append(receipt)
+    assert run("--buy") == expected, "The command misclassified a broker receipt"
+    assert len(submitted) == 1 and not responses, "The write was repeated or skipped"
+
+
+@pytest.mark.parametrize(("reply", "status"), [
+    (TimeoutError("private-input"), 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 9),
+])
+def test_DispatchCleanup(sandbox_cli, monkeypatch, capsys, reply, status):
+    """Preserve unknown and confirmed effects if subsequent command cleanup fails."""
+
+    run, _, _ = sandbox_cli
+    send = Mock(side_effect=[reply])
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", send)
+    original = broker.uLog._EndCommand
+
+    def End(token):
+        """Simulate an output failure after restoring the outer logging context."""
+
+        original(token)
+
+        raise OSError("private-path")
+
+    monkeypatch.setattr(broker.uLog, "_EndCommand", End)
+    assert run("--buy") == status
+    send.assert_called_once()
+    streams = capsys.readouterr()
+    assert streams.err.startswith(f"{status} ") and "private-" not in streams.err
+
+
+def test_MixedCommandDiagnostics(sandbox_cli, monkeypatch, capsys):
+    """Describe each partial outcome and keep the missing target out of command output."""
+
+    run, submitted, responses = sandbox_cli
+    console = Mock()
+    monkeypatch.setattr(broker.uLog.streamHandler, "stream", console)
+    responses.append({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"})
+    assert run("--buy") == 63
+    assert "63 BROKER_REJECTED" in capsys.readouterr().err
+    console.write.assert_not_called()
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", Mock(return_value=[{"orderId": "active"}]))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", Mock(return_value=[]))
+    responses.append({"time": "2026-01-01T10:00:00Z"})
+    assert run("--close-orders", "active", "private-target") == 10
+    streams = capsys.readouterr()
+    assert "10 PLATFORM_PARTIAL" in streams.err and "[OK, PLATFORM_CONTEXT_INVALID]" in streams.err
+    assert "private-target" not in streams.err + str(console.write.call_args_list)
+    responses.append({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"})
+    assert run("--buy", "1", "105") == 70
+    streams = capsys.readouterr()
+    assert "70 CONNECTOR_PARTIAL" in streams.err and "[OK, CONNECTOR_PARTIAL]" in streams.err
+    assert len(submitted) == 3 and not responses
+
+
+@pytest.mark.parametrize(("targets", "receipt", "expected"), [
+    (["private-missing"], None, 6),
+    (["INACTIVE"], None, 6),
+    (["DEMO", "private-missing"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 10),
+    (["DEMO", "INACTIVE"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 10),
+    (["DEMO", "private-missing"], {}, 64),
+])
+def test_CloseTradesReportsMissingTargets(sandbox_cli, monkeypatch, capsys, targets, receipt, expected):
+    """Resolve every requested target before posting and preserve missing and unresolved outcomes."""
+
+    run, submitted, responses = sandbox_cli
+    inactive = {"ticker": "INACTIVE", "figi": "TEST-INACTIVE", "lot": 1, "currency": "rub"}
+    active = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
+    instruments = {active["ticker"]: active, inactive["ticker"]: inactive}
+    stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
+    stats["Shares"] = [{
+        "ticker": "DEMO", "figi": "TEST-FIGI", "direction": "Long", "lots": 1, "volume": 1, "blocked": 0,
+        "availableLots": 1, "lotSize": 1,
+    }]
+
+    def Search(client, **kwargs):
+        """Simulate a catalogue where one instrument has no position and one does not exist."""
+
+        if client.ticker != "DEMO":
+            assert not submitted, "A close was sent before resolving all requested instruments"
+
+        return instruments.get(client.ticker, {})
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Search)
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
+
+    if receipt is not None:
+        responses.append(receipt)
+
+    assert run("--close-trades", *targets) == expected, "The command lost an incomplete close outcome"
+    writes = [(operation, body["instrumentId"]) for operation, body in submitted]
+    assert writes == ([] if receipt is None else [("PostOrder", "TEST-FIGI")]), "A close targeted the wrong instrument or was repeated"
+    streams = capsys.readouterr()
+    assert streams.err.startswith(f"{expected} ") and "private-missing" not in streams.err, "Unsafe or missing failure diagnostic"
+
+
+@pytest.mark.parametrize(("targets", "expected"), [
+    (["DEMO"], 0),
+    (["DEMO", "OTHER"], 70),
+    (["OTHER", "DEMO"], 10),
+    (["OTHER"], 6),
+])
+def test_CloseBatchCannotReportSuccessForSkippedPositions(sandbox_cli, monkeypatch, targets, expected):
+    """Distinguish a single accepted order from a batch halted before the next position."""
+
+    run, submitted, responses = sandbox_cli
+    stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
+    catalogue = {}
+
+    for name, available in (("DEMO", 1), ("OTHER", 0)):
+        figi = "TEST-FIGI" if name == "DEMO" else "OTHER-FIGI"
+        catalogue[name] = {"ticker": name, "figi": figi, "lot": 1, "currency": "rub"}
+        stats["Shares"].append({
+            "ticker": name, "figi": figi, "direction": "Long", "lots": 1, "volume": 1, "lotSize": 1,
+            "availableLots": available, "blocked": 1 - available,
+        })
+
+    def Search(client, **kwargs):
+        """Resolve the current ticker without changing the order of requested closes."""
+
+        return catalogue[client.ticker]
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Search)
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
+    responses.append({"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"})
+    assert run("--close-trades", *targets) == expected, "The CLI hid an unattempted or blocked close"
+    assert len(submitted) == int("DEMO" in targets), "A blocked position caused an extra submission"

@@ -14,7 +14,7 @@ def client(tmp_path, monkeypatch):
     """Start with an isolated instrument cache and no user credentials."""
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TKS_API_TOKEN", "fixture-token")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "fixture-token")
     monkeypatch.setenv("NETRC", str(tmp_path / "unused"))
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     cache = Path("fixture.json")

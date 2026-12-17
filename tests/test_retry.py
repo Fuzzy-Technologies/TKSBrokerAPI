@@ -162,8 +162,9 @@ def test_WritesAndUnknownRoutesStaySingleAttempt(client, monkeypatch, route, fai
 
     client.SendAPIRequest(url, reqType="POST", methodName="GetAccounts", _internalBody={"orderId": "test-order-id"})
 
-    assert send.call_count == 1, "An ambiguous trading or unknown request was sent again"
-    wait.assert_not_called()
+    assert (send.call_count, wait.call_count) == (1, 0), (
+        "An ambiguous trading or unknown request was scheduled or sent again"
+    )
 
 
 def test_VerifiedSandboxReadRetries(client, monkeypatch):

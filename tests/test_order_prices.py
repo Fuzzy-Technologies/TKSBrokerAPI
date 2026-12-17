@@ -3,7 +3,9 @@
 import json
 import sys
 from decimal import Decimal
+from itertools import combinations, product
 from pathlib import Path
+from random import Random
 from urllib.parse import urlsplit
 
 import pytest
@@ -17,7 +19,7 @@ def recorded_orders(monkeypatch, tmp_path):
     """Provide one sandbox instrument, a CLI runner and a recording HTTP adapter."""
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("TKS_API_TOKEN", "synthetic-token")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic-token")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "synthetic-account")
     instrument = {
         "ticker": "DEMO",
@@ -46,10 +48,14 @@ def recorded_orders(monkeypatch, tmp_path):
         response.request = request
         response.url = request.url
         response.status_code = 200
-        receipt = {"orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": submitted[-1][1]["quantity"]}
+        quantity = submitted[-1][1]["quantity"]
+        receipt = {
+            "orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": quantity,
+            "stages": [{"tradeId": "trade-A", "quantity": quantity}],
+        }
 
         if method == "PostStopOrder":
-            receipt = {"stopOrderId": "protection"}
+            receipt = {"stopOrderId": f"protection-{len(submitted)}"}
 
         response._content = json.dumps(receipt).encode("utf-8")
         response._content_consumed = True
@@ -84,18 +90,75 @@ def test_PythonOrderPayload(recorded_orders, price):
     assert submitted[0][1]["price"] == {"units": "0", "nano": 10_000}
 
 
-@pytest.mark.parametrize("args", [
-    ["--buy-limit", "1", "0.00001"],
-    ["--sell-limit", "1", "1e-5"],
-    ["--order", "Sell", "Limit", "1", "0.00001"],
-])
-def test_CliOrderPayload(recorded_orders, args):
-    """Inspect an actual CLI order after Requests preparation."""
+_CLI_ORDERS = (
+    ("Buy", "Limit", 1, "short", "0.00001"),
+    ("Sell", "Limit", 1, "short", "1e-5"),
+    ("Sell", "Limit", 1, "generic", "0.00001"),
+    ("Buy", "Limit", 2, "short", "0.00001"),
+    ("Buy", "Limit", 2**63 - 1, "generic", "1e-5"),
+    ("Buy", "Stop", 1, "short", "0.00001"),
+    ("Sell", "Stop", 2, "generic", "1e-5"),
+    ("Sell", "Stop", 2**63 - 1, "short", "0.00001"),
+)
+
+
+def test_CliOrderPairs() -> None:
+    """Cover every pair of valid priced-order factors and retain the two-lot buy regression."""
+
+    domains = (("Buy", "Sell"), ("Limit", "Stop"), (1, 2, 2**63 - 1), ("short", "generic"), ("0.00001", "1e-5"))
+
+    for left, right in combinations(range(len(domains)), 2):
+        observed = {(row[left], row[right]) for row in _CLI_ORDERS}
+        assert observed == set(product(domains[left], domains[right])), f"Incomplete CLI pair coverage at {left}, {right}"
+
+    assert ("Buy", "Limit", 2, "short", "0.00001") in _CLI_ORDERS, "The two-lot BuyLimit regression lost its CLI case"
+
+
+@pytest.mark.parametrize(("side", "kind", "lots", "syntax", "price"), _CLI_ORDERS)
+def test_CliOrderPayload(recorded_orders, side: str, kind: str, lots: int, syntax: str, price: str) -> None:
+    """Verify one prepared limit or stop request against the original CLI intent."""
 
     _, run, _, submitted = recorded_orders
-    assert run(*args) == 0
-    assert len(submitted) == 1
-    assert submitted[0][1]["price"] == {"units": "0", "nano": 10_000}
+    command = ["--order", side, kind] if syntax == "generic" else [f"--{side.lower()}-{kind.lower()}"]
+    assert run(*command, str(lots), price) == 0, "CLI rejected a representable priced order"
+    assert len(submitted) == 1, "A single priced order was skipped or replayed"
+    method, payload = submitted[0]
+    assert payload["quantity"] == str(lots), "The CLI changed the requested number of lots"
+    assert payload["price"] == {"units": "0", "nano": 10_000}, "The order lost its exact decimal price"
+
+    if kind == "Limit":
+        assert method == "PostOrder" and payload["orderType"] == "ORDER_TYPE_LIMIT", "Limit order changed type"
+        assert payload["direction"] == f"ORDER_DIRECTION_{side.upper()}", "Limit order reversed side"
+
+    else:
+        assert method == "PostStopOrder" and payload["stopOrderType"] == "STOP_ORDER_TYPE_STOP_LIMIT", "Stop changed type"
+        assert payload["direction"] == f"STOP_ORDER_DIRECTION_{side.upper()}", "Stop order reversed side"
+        assert payload["stopPrice"] == payload["price"], "Default stop limit differs from its trigger"
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_ExactPriceAndAdjacentNanounits(recorded_orders, seed: int) -> None:
+    """Generate an integral tick count and reject both neighbours without rounding or dispatch."""
+
+    client, _, instrument, submitted = recorded_orders
+    random = Random(seed)
+    tick = random.randrange(2, 1_000_000_000)
+    instrument["minPriceIncrement"]["nano"] = tick
+    nanounits = tick * random.randrange(1, 2**63)
+    lots = random.randrange(1, 2**63)
+    units, nano = divmod(nanounits, 1_000_000_000)
+
+    for offset in (-1, 1):
+        with pytest.raises(ValueError, match="tick grid"):
+            client.SellLimit(lots, f"{nanounits + offset}e-9")
+
+        assert not submitted, f"Off-grid order reached transport at {tick=}, {nanounits=}, {offset=}"
+
+    client.SellLimit(lots, f"{nanounits}e-9")
+    assert len(submitted) == 1, "A valid grid price did not produce exactly one order"
+    method, payload = submitted[0]
+    assert method == "PostOrder" and payload["quantity"] == str(lots), "The limit order changed size or route"
+    assert payload["price"] == {"units": str(units), "nano": nano}, f"Price lost precision at {tick=}, {nanounits=}"
 
 
 def test_CliPreservesBothPricesBeyondBinaryPrecision(recorded_orders):

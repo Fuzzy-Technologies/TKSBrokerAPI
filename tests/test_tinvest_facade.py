@@ -43,6 +43,7 @@ def test_PublicFacadeReadsPortfolio(
     """Use explicit scope and credentials, verify TLS roots and keep the result usable after close."""
 
     monkeypatch.setenv("TKS_API_TOKEN", "ambient-token")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "ambient-sandbox-token")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "ambient-account")
     monkeypatch.setenv("HTTPS_PROXY", "https://ambient.invalid")
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/unused/ambient.pem")
@@ -160,14 +161,13 @@ def test_ConstructionDoesNotOpenFilesOrTransport(monkeypatch: pytest.MonkeyPatch
     blocked.assert_not_called()
 
 
-@pytest.mark.parametrize("missing", ["token", "sandbox"])
-def test_ScopeAndCredentialAreRequired(missing: str) -> None:
-    """Omitting an argument cannot select a default credential or environment."""
+def test_ExplicitModeIsRequired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The presence of a credential must never select an environment."""
 
-    options: dict[str, Any] = {"token": TOKEN, "accountId": ACCOUNT_ID, "sandbox": True}
-    del options[missing]
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", TOKEN)
+    options: dict[str, Any] = {"token": TOKEN, "accountId": ACCOUNT_ID}
 
-    with pytest.raises(TypeError, match=missing):
+    with pytest.raises(TypeError, match="sandbox"):
         TInvest(**options)
 
 
@@ -187,11 +187,12 @@ def test_AccountRejectsMissingOrInvalidValues(account_id: Any) -> None:
         TInvest(token=TOKEN, accountId=account_id, sandbox=True)
 
 
-@pytest.mark.parametrize("token", [None, "", "invalid token", "invalid\r\nsecret", "non-ascii-ä"])
+@pytest.mark.parametrize("token", ["", "invalid token", "invalid\r\nsecret", "non-ascii-ä"])
 def test_InvalidCredentialDoesNotAcquireResources(monkeypatch: pytest.MonkeyPatch, token: Any) -> None:
     """Validate the provided token before creating trust files or opening HTTP resources."""
 
     monkeypatch.setenv("TKS_API_TOKEN", TOKEN)
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", TOKEN)
     blocked = Mock(side_effect=AssertionError("An invalid credential reached resource acquisition"))
     monkeypatch.setattr(tinvest, "TemporaryDirectory", blocked)
     monkeypatch.setattr(requests.Session, "__init__", blocked)

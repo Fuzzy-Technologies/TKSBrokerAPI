@@ -298,6 +298,9 @@ class TrailingExitSimulation:
         if self.Completed and self.pending is not None:
             raise ValueError("a completed recovery cannot retain a pending exit")
 
+        if self.fills and self.evidence is None:
+            raise ValueError("persisted child fills require their latest evidence")
+
         if self.evidence is not None:
             latest = self.fills[-1] if self.fills else None
             if latest is None or latest.order_id != self.evidence.order_id or (
@@ -308,19 +311,32 @@ class TrailingExitSimulation:
             ):
                 raise ValueError("latest evidence does not match the persisted child fill")
 
-        issued = {item.request_id: item for item in self.intents}
-        for fill in self.fills:
-            if fill.parent_stop_id is None and (
-                fill.request_id not in issued or issued[fill.request_id].lots != fill.requested_lots
+        replacements = self.fills[1:]
+
+        for index, fill in enumerate(replacements):
+            if (
+                index >= len(self.intents)
+                or fill.request_id != self.intents[index].request_id
+                or fill.requested_lots != self.intents[index].lots
             ):
                 raise ValueError("replacement child has no matching persisted exit intent")
 
-        acknowledged = {item.request_id for item in self.fills if item.parent_stop_id is None}
-        unmatched = tuple(item for item in self.intents if item.request_id not in acknowledged)
+        unmatched = self.intents[len(replacements):]
+
         if self.failure is None:
             expected = () if self.pending is None else (self.pending,)
+
             if unmatched != expected:
                 raise ValueError("unmatched exit intent must remain pending until acknowledged")
+
+            cancelled = self.evidence is not None and self.evidence.state is ChildState.CANCELLED
+
+            if cancelled != (self.pending is not None):
+                raise ValueError("only a terminal cancellation requires a pending exit")
+
+            if self.evidence is not None and self.evidence.state is ChildState.UNKNOWN:
+                raise ValueError("unknown child evidence must halt recovery")
+
         elif len(unmatched) > 1:
             raise ValueError("halted recovery retained multiple unacknowledged exit intents")
 
@@ -375,48 +391,54 @@ class TrailingExitSimulation:
             fills[found] = replace(previous, filled_lots=evidence.filled_lots)
         return tuple(fills)
 
-    def _Issue(self) -> tuple[Self, ExitIntent]:
-        """Propose the unresolved quantity once under a deterministic key."""
-
-        generation = self.generation + 1
-        intent = ExitIntent(
-            _RequestId(self.workflow_id, self.account, self.trail.instrument, self.trail.direction, generation),
-            self.account, self.trail.instrument, self.trail.direction, self.RemainingLots,
-        )
-        return replace(
-            self, intents=(*self.intents, intent), pending=intent, generation=generation,
-        ), intent
-
     def Recover(self, evidence: ChildEvidence) -> tuple[Self, ExitIntent | None]:
         """Reconcile a provider revision and propose no more than one replacement."""
 
+        if type(self) is not TrailingExitSimulation:
+            raise TypeError("expected an exact trailing recovery checkpoint")
+
         if type(evidence) is not ChildEvidence:
             raise TypeError("expected child-order evidence")
-        evidence = replace(evidence)
+
+        # Restored frozen slots can bypass __post_init__. Revalidate both inputs before comparing revisions.
+        return replace(self)._Recover(replace(evidence))
+
+    def _Recover(self, evidence: ChildEvidence) -> tuple[Self, ExitIntent | None]:
+        """Advance an owned checkpoint with one validated child observation."""
+
         self._Scope(evidence)
+
         if self.evidence is not None:
             if evidence == self.evidence:
                 return self, None
+
             if evidence.revision <= self.evidence.revision:
                 raise ValueError("conflicting or out-of-order child evidence")
+
         if self.failure is not None:
             raise RuntimeError("trailing recovery is halted")
 
         previous = self.evidence
+
         if evidence.parent_stop_id is not None and evidence.parent_stop_id != self.stop_id:
             return self._Halt("child order is linked to another stop"), None
+
         if previous is None and evidence.parent_stop_id != self.stop_id:
             return self._Halt("first child is not linked to the triggered stop"), None
+
         known_order = any(item.order_id == evidence.order_id for item in self.fills)
+
         if evidence.parent_stop_id is None and not known_order and (self.pending is None
                 or evidence.request_id != self.pending.request_id
                 or evidence.requested_lots != self.pending.lots):
             return self._Halt("replacement child does not match the pending exit"), None
+
         if (previous is not None and evidence.order_id != previous.order_id
                 and previous.state in (ChildState.WORKING, ChildState.PARTIAL, ChildState.UNKNOWN)):
             return self._Halt("a new child appeared before the previous child became terminal"), None
 
         fills = self._Record(evidence)
+
         if (
             previous is not None
             and evidence.order_id == previous.order_id
@@ -428,14 +450,23 @@ class TrailingExitSimulation:
             self.pending is not None and evidence.parent_stop_id is None
             and evidence.request_id == self.pending.request_id
         )
-        state = replace(
-            self, fills=fills, evidence=evidence,
-            pending=None if acknowledged else self.pending,
-        )
+        pending = None if acknowledged else self.pending
+
         if evidence.state is ChildState.UNKNOWN:
-            return state._Halt("child order state is unresolved"), None
-        if evidence.state in (ChildState.WORKING, ChildState.PARTIAL, ChildState.FILLED):
-            return state, None
-        if state.Completed or state.pending is not None:
-            return state, None
-        return state._Issue()
+            return replace(
+                self, fills=fills, evidence=evidence, pending=None, failure="child order state is unresolved",
+            ), None
+
+        if evidence.state is not ChildState.CANCELLED or pending is not None:
+            return replace(self, fills=fills, evidence=evidence, pending=pending), None
+
+        # Persist cancellation and its proposal together. No restart may observe only one of them.
+        generation = self.generation + 1
+        intent = ExitIntent(
+            _RequestId(self.workflow_id, self.account, self.trail.instrument, self.trail.direction, generation),
+            self.account, self.trail.instrument, self.trail.direction, evidence.requested_lots - evidence.filled_lots,
+        )
+
+        return replace(
+            self, fills=fills, evidence=evidence, intents=(*self.intents, intent), pending=intent, generation=generation,
+        ), intent

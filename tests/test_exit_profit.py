@@ -185,6 +185,12 @@ def test_FxLegsAndIncompleteCoverage() -> None:
     assert report.exit_performance.return_percent == 110, "Report denominator must use the acquisition FX rate"
     assert report.total_holding and report.total_holding.profit_loss == Decimal("1.175"), "Wrong receipt FX date"
 
+    later = ExitReceipt(ENTRY + timedelta(days=2), "payout", Cash(4), ZERO, FxRate("RUB", "USD", "0.0125"))
+    multiple = replace(basis, receipts=(receipt, later))
+    translated = EstimateExitProfit(multiple, sale, report_currency="USD").report
+    assert translated and translated.total_holding, "A second dated receipt blocked the holding return"
+    assert translated.total_holding.profit_loss == Decimal("1.225"), "The later payment must add exactly USD 0.05"
+
     incomplete = EstimateExitProfit(basis, replace(sale, fx=None), report_currency="USD")
 
     assert incomplete.report_currency == "USD", "The requested denomination should survive incomplete rates"
