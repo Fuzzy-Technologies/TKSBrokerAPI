@@ -54,25 +54,38 @@ def _AddHeading(title: str, headings: set[str]) -> None:
 
 
 def ParseMarkdownNavigation(
-    text: str, *, headings: set[str] | None = None,
+    text: str, *, headings: set[str] | None = None, link_lists: list[set[str]] | None = None,
 ) -> tuple[set[str], set[tuple[str, str]]]:
-    """Collect active links and images, optionally indexing headings in the same Markdown pass."""
+    """Collect active links and images, optionally indexing headings and top-level navigation lists."""
 
     from markdown_it import MarkdownIt
 
     links = set()
     images = set()
+    current_list: set[str] | None = None
 
     blocks = MarkdownIt().parse(text)
 
     for index, block in enumerate(blocks):
+        if link_lists is not None and block.level == 0:
+            if block.type in {"bullet_list_open", "ordered_list_open"}:
+                current_list = set()
+                link_lists.append(current_list)
+
+            else:
+                current_list = None
+
         if headings is not None and index and blocks[index - 1].type == "heading_open":
             title = "".join(token.content for token in block.children or () if token.type in {"text", "code_inline"})
             _AddHeading(title, headings)
 
         for token in block.children or ():
             if token.type == "link_open":
-                links.add(str(token.attrGet("href")))
+                destination = str(token.attrGet("href"))
+                links.add(destination)
+
+                if current_list is not None:
+                    current_list.add(destination)
 
             elif token.type == "image":
                 images.add((token.content, str(token.attrGet("src"))))
@@ -104,31 +117,45 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
     revision = pin[1]
     raw = f"https://raw.githubusercontent.com/{REPOSITORY}/{revision}/{LOGO}"
 
-    hyperlinks, images = ParseMarkdownNavigation(card)
+    navigation: list[set[str]] = []
+    _, images = ParseMarkdownNavigation(card, link_lists=navigation)
 
     if ("TKSBrokerAPI Logo", raw) not in images or not read(revision, LOGO).startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError(f"Missing pinned PNG logo at {revision}")
 
     CheckArchitecture(read(revision, ARCHITECTURE))
 
+    # A global set of destinations cannot detect a swap between the two editions.
+    prefix = f"{BLOB}/{revision}/"
+    editions = [
+        {"README.md", "docs/migration.md", "CHANGELOG.md"},
+        {"docs/1.x/README_RU.md", "docs/ru/migration.md", "docs/ru/CHANGELOG.md"},
+    ]
+    routes = set.union(*editions)
+    groups = [
+        {url.removeprefix(prefix) for url in group if url.startswith(prefix)} & routes for group in navigation
+    ]
+
+    if [group for group in groups if group] != editions:
+        actual = [sorted(group) for group in groups if group]
+        raise ValueError(f"Expected English then Russian package navigation at {revision}, got {actual}")
+
     links = {
-        "README.md": ("docs/1.x/README.md", "docs/migration.md", "docs/ru/migration.md"),
+        "README.md": (
+            "docs/1.x/README.md", "docs/migration.md", "docs/ru/migration.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md",
+        ),
         "docs/1.x/README.md": ("README_RU.md", "../migration.md", "../../CHANGELOG.md"),
         "docs/1.x/README_RU.md": ("README.md", "../ru/migration.md", "../ru/CHANGELOG.md"),
         "docs/migration.md": ("ru/migration.md", "../CHANGELOG.md", "../tksbrokerapi"),
         "docs/ru/migration.md": ("../migration.md", "CHANGELOG.md", "../../tksbrokerapi"),
-        "CHANGELOG.md": ("docs/migration.md",),
-        "docs/ru/CHANGELOG.md": ("migration.md",),
+        "CHANGELOG.md": ("docs/migration.md", "docs/ru/CHANGELOG.md"),
+        "docs/ru/CHANGELOG.md": ("migration.md", "../../CHANGELOG.md"),
     }
-    missing = []
+    missing: list[str] = []
     headings: dict[str, set[str]] = {}
     documents = {}
 
     for path, targets in links.items():
-        # The English 1.x guide is reached from the package's English README.
-        if path != "docs/1.x/README.md" and f"{BLOB}/{revision}/{path}" not in hyperlinks:
-            missing.append(f"package -> {path}")
-
         headings[path] = set()
         document, images = ParseMarkdownNavigation(read(revision, path).decode("utf-8"), headings=headings[path])
         documents[path] = document
