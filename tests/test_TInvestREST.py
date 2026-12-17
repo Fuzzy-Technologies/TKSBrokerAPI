@@ -337,7 +337,8 @@ def test_ReservedPositionClose(rest_client, monkeypatch, quantity, blocked, bala
 
     pending = [{"figi": figi, "direction": "ORDER_DIRECTION_" + side, "lotsRequested": str(requested),
                 "lotsExecuted": str(filled), "orderId": str(i), "orderType": "ORDER_TYPE_LIMIT",
-                "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderDate": "2026-01-01T10:00:00Z",
+                "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL" if filled else "EXECUTION_REPORT_STATUS_NEW",
+                "orderDate": "2026-01-01T10:00:00Z",
                 "initialSecurityPrice": money, "currency": "rub"} for i, (side, requested, filled) in enumerate(orders)]
     monkeypatch.setattr(client, "RequestPortfolio", lambda: portfolio)
     monkeypatch.setattr(client, "RequestPositions", lambda: limits)

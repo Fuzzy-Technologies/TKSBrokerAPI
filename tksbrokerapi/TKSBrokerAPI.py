@@ -164,6 +164,7 @@ from tksbrokerapi.transport_errors import (
 from tksbrokerapi._portfolio import (
     NANOS_PER_UNIT, RUBLE_FIGI, RUBLE_NAME, UNKNOWN_CURRENCY,
     _CashAmounts, _CashInstrument, _CashLotLimit, _CashNanos, _CurrencyCode, _PortfolioAllocations, _PortfolioCountry,
+    _PositionLotLimit,
 )
 
 
@@ -279,6 +280,73 @@ def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
     return NanoToFloat(value.get("units", 0), value.get("nano", 0))
 
 
+def _OrderTypeLabel(value: object) -> str:
+    """Keep unfamiliar enum names visible without inserting arbitrary wire text into reports."""
+
+    if isinstance(value, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", value):
+        return TKS_ORDER_TYPES.get(value, value)
+
+    return "Unknown"
+
+
+def _InitialOrderPrice(order: dict) -> tuple[float | None, str | None]:
+    """Project a complete MoneyValue for display, distinguishing explicit zero from unavailable data."""
+
+    price = order.get("initialSecurityPrice")
+
+    try:
+        money = DecodeMoney(price)
+
+    except (TypeError, ValueError):
+        return None, None
+
+    return float(money.amount), price["currency"]
+
+
+_ACTIVE_ORDER_KINDS = {
+    "type": {"Bonds": "bond", "Futures": "future", "Shares": "share", "Etfs": "etf", "Currencies": "currency"},
+    "instrumentType": {
+        "bond": "bond", "future": "future", "futures": "future", "share": "share", "etf": "etf", "currency": "currency",
+    },
+    "instrumentKind": {
+        "INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future", "INSTRUMENT_TYPE_SHARE": "share",
+        "INSTRUMENT_TYPE_ETF": "etf", "INSTRUMENT_TYPE_CURRENCY": "currency",
+    },
+}
+
+
+def _ActiveOrderUnits(instrument: dict, initial_currency: str | None) -> tuple[str | None, str | None]:
+    """Keep MarketData and OrderState units separate, even when both carry the same currency.
+
+    See https://developer.tbank.ru/invest/intro/developer/table_order_currency
+    """
+
+    kinds = set()
+
+    for field, aliases in _ACTIVE_ORDER_KINDS.items():
+        if field in instrument:
+            value = instrument[field]
+            kinds.add(aliases.get(value) if type(value) is str else None)
+
+    if len(kinds) != 1:
+        return None, None
+
+    kind = kinds.pop()
+
+    if kind in ("bond", "future"):
+        # The provider's unit table covers GetOrderState, but omits GetOrders.
+        return "points", None
+
+    if kind == "currency":
+        # A currency pair can be quoted per multiple of the base unit.
+        return None, initial_currency
+
+    if kind in ("share", "etf"):
+        return _CurrencyCode(instrument.get("currency")) or None, initial_currency
+
+    return None, None
+
+
 class InvalidSearchPattern(ValueError):
     """An instrument search pattern could not be compiled as a regular expression."""
 
@@ -362,6 +430,41 @@ def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = 
         or (status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and total is not None and 0 < filled < total)
         or (status == "EXECUTION_REPORT_STATUS_CANCELLED" and (total is None or filled < total))
     )
+
+
+def _PendingReservation(order: dict) -> tuple[dict, int | None]:
+    """Keep the original order intact and expose remaining lots only for consistent active evidence."""
+
+    figi = order.get("figi")
+
+    if type(figi) is not str or not figi or figi.strip() != figi:
+        raise UnresolvedOrder("Missing or invalid active order FIGI. Refresh reservations before closing.")
+
+    row = order.copy()
+    direction = row.get("direction")
+    status = row.get("executionReportStatus")
+
+    if direction not in ("ORDER_DIRECTION_BUY", "ORDER_DIRECTION_SELL"):
+        row["direction"] = "ORDER_DIRECTION_UNSPECIFIED"
+
+    if type(status) is not str or status not in TKS_ORDER_STATES:
+        row["executionReportStatus"] = "EXECUTION_REPORT_STATUS_UNSPECIFIED"
+
+    if (
+        status not in ("EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_PARTIALLYFILL")
+        or "lotsRequested" not in row or not _OrderLotsMatch(row)
+    ):
+        row["lotsRequested"] = row["lotsExecuted"] = "N/A"
+
+        return row, None
+
+    # A NEW protobuf row can omit its zero fill. A partial fill requires a positive count.
+    row.setdefault("lotsExecuted", "0")
+
+    if row["direction"] == "ORDER_DIRECTION_UNSPECIFIED":
+        return row, None
+
+    return row, int(row["lotsRequested"]) - int(row["lotsExecuted"])
 
 
 def _OrderRecordMatches(receipt: object, account_id: str) -> bool:
@@ -505,12 +608,18 @@ def _ActiveOrders(receipt: dict, field: str, identifier: str, account_id: str) -
         raise UnresolvedOrder("Incomplete active order list. Refresh reservations before closing.")
 
     orders = receipt.get(field, [])
+    seen = set()
 
     for order in orders:
         key = order.get(identifier) if isinstance(order, dict) else None
 
-        if not isinstance(key, str) or not key or key.strip() != key or not _OrderRecordMatches(order, account_id):
-            raise UnresolvedOrder("Invalid active order identity. Refresh reservations before closing.")
+        if (
+            not isinstance(key, str) or not key or key.strip() != key
+            or key in seen or not _OrderRecordMatches(order, account_id)
+        ):
+            raise UnresolvedOrder("Invalid or repeated active order identity. Refresh reservations before closing.")
+
+        seen.add(key)
 
     return orders
 
@@ -2027,8 +2136,10 @@ class TinkoffBrokerServer:
         - closePrice: previous trade session close price of the instrument.
 
         See also: `SearchByTicker()` and `SearchByFIGI()`.
-        REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetOrderBook
-        Response fields: https://tinkoff.github.io/investAPI/marketdata/#getorderbookresponse
+        REST API: https://developer.tbank.ru/invest/api/market-data-service-get-order-book
+        Bid and ask levels decode both quotation components before conversion to
+        the legacy float. Large prices may still exceed floating-point precision.
+        Missing or malformed quotation components raise TypeError or ValueError.
 
         :param show: if `True` then print DOM to log and console.
         :return: orders book dict with lists of current buy and sell prices: `{"buy": [{"price": x1, "quantity": y1, ...}], "sell": [....]}`.
@@ -2061,17 +2172,30 @@ class TinkoffBrokerServer:
             if self.moreDebug:
                 uLogger.debug("Requesting prices: ticker [{}], FIGI [{}]. Please wait...".format(self._ticker, self._figi))
 
-            # REST API for request: https://tinkoff.github.io/investAPI/swagger-ui/#/MarketDataService/MarketDataService_GetOrderBook
+            # Pin the local identity before transport can refresh or change the selection.
+            catalogue = self.iList or {}
+            expected = self._CatalogueTerms(catalogue, ticker=self._ticker, figi=self._figi)
+
+            if expected.get("figi") != self._figi:
+                expected = self._CatalogueTerms(catalogue, figi=self._figi) or {"figi": self._figi}
+
             priceURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook"
-            self.body = json.dumps({"instrumentId": self._figi, "depth": self.depth})
-            pricesResponse = self.SendAPIRequest(priceURL, reqType="POST")  # Response fields: https://tinkoff.github.io/investAPI/marketdata/#getorderbookresponse
+            self.body = json.dumps({"instrumentId": expected["figi"], "depth": self.depth})
+            pricesResponse = self.SendAPIRequest(priceURL, reqType="POST")
 
             if pricesResponse and not ("code" in pricesResponse.keys() or "message" in pricesResponse.keys() or "description" in pricesResponse.keys()):
-                # list of dicts with sellers orders:
-                prices["buy"] = [{"price": round(NanoToFloat(item["price"]["units"], item["price"]["nano"]), 6), "quantity": int(item["quantity"])} for item in pricesResponse["asks"]]
+                if not _OrderInstrumentMatches(pricesResponse, expected):
+                    raise ValueError("The order book FIGI or UID does not match the requested instrument")
 
-                # list of dicts with buyers orders:
-                prices["sell"] = [{"price": round(NanoToFloat(item["price"]["units"], item["price"]["nano"]), 6), "quantity": int(item["quantity"])} for item in pricesResponse["bids"]]
+                # Preserve native ticks until the final conversion to the classic float fields.
+                for side, field in (("buy", "asks"), ("sell", "bids")):
+                    prices[side] = [
+                        {
+                            "price": float(DecodeQuotation(item["price"], unit="native").value),
+                            "quantity": int(item["quantity"]),
+                        }
+                        for item in pricesResponse[field]
+                    ]
 
                 # max price of instrument at this time:
                 prices["limitUp"] = round(NanoToFloat(pricesResponse["limitUp"]["units"], pricesResponse["limitUp"]["nano"]), 6) if "limitUp" in pricesResponse.keys() else None
@@ -2527,20 +2651,18 @@ class TinkoffBrokerServer:
 
     def RequestPendingOrders(self) -> list:
         """
-        Requesting current actual pending limit orders for current `accountId`.
+        Request active regular orders for the current `accountId`.
 
-        REST API for pending (market) orders: https://tinkoff.github.io/investAPI/swagger-ui/#/OrdersService/OrdersService_GetOrders
+        REST API: https://developer.tbank.ru/invest/api/orders-service-get-orders
 
-        Documentation: https://tinkoff.github.io/investAPI/orders/#getordersrequest
-
-        :return: list of dictionaries with pending limit orders.
+        :return: list of dictionaries with active orders in the provider's format.
         """
         if self.accountId is None or not self.accountId:
             uLogger.error("❌ Variable `accountId` must be defined to use this method!")
             raise Exception("Account ID required")
 
         if self.moreDebug:
-            uLogger.debug("Requesting pending limit orders. Please wait...")
+            uLogger.debug("Requesting active orders. Please wait...")
 
         self.body = json.dumps({"accountId": self.accountId})
         ordersURL = self.server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrders"
@@ -2596,7 +2718,7 @@ class TinkoffBrokerServer:
         :param details: how detailed should the information be?
         - `full` — shows full available information about portfolio status (by default),
         - `positions` — shows only open positions,
-        - `orders` — shows only sections of open limits and stop orders.
+        - `orders` — shows active regular orders and stop orders.
         - `digest` — shows a short digest of the portfolio status,
         - `analytics` — shows only the analytics section and the distribution of the portfolio by various categories,
         - `calendar` — shows only the bonds calendar section (if these are present in portfolio).
@@ -2605,6 +2727,12 @@ class TinkoffBrokerServer:
         :return: raw portfolio and statistics. A position has `None` for unavailable FIFO average,
             expected profit, profit percentage, or RUB valuation when the required input is missing.
             Futures keep the broker profit but lack a capital basis for percentProfit.
+            Active orders keep the reported initial security price in targetPrice.
+            An incomplete price leaves targetPrice, baseCurrencyName and percentChanges
+            unavailable (None). Read currentPriceUnit and initialPriceUnit separately.
+            A zero initial price or a book in points has no cash percentage comparison.
+            For bonds and futures the initial unit is unverified. The reported
+            currency field alone cannot distinguish settlement money from points.
             Bond stop rows compare clean cash per bond. Missing book or nominal data and
             currency conflicts give currentPrice="N/A" and percentChanges=None.
             Each allocation lists its contributing sources. The analytics flag `allocationComplete`
@@ -2695,7 +2823,7 @@ class TinkoffBrokerServer:
         if "code" in view["raw"]["positions"]:
             raise RuntimeError("Could not retrieve position limits: {}".format(view["raw"]["positions"]["code"]))
 
-        view["raw"]["orders"] = self.RequestPendingOrders()  # current actual pending limit orders (list)
+        view["raw"]["orders"] = self.RequestPendingOrders()
         view["raw"]["stopOrders"] = self.RequestStopOrders()  # current actual stop orders (list)
 
         # save response headers without the "positions" section:
@@ -2823,9 +2951,18 @@ class TinkoffBrokerServer:
                     freeBalances[figi] += 0 if item.get("exchangeBlocked") else int(item["balance"])
 
         pendingLots = defaultdict(int)
+        uncertain_orders = set()
+        pending_orders = []
+
         for order in view["raw"]["orders"]:
-            remaining = int(order["lotsRequested"]) - int(order.get("lotsExecuted", 0))
-            pendingLots[(order["figi"], order["direction"])] += max(0, remaining)
+            row, remaining = _PendingReservation(order)
+            pending_orders.append(row)
+
+            if remaining is None:
+                uncertain_orders.add(row["figi"])
+
+            else:
+                pendingLots[(row["figi"], row["direction"])] += remaining
 
         view["stat"]["blockedRUB"] = view["stat"]["blockedCurrencies"].get("rub", 0.)
 
@@ -2866,6 +3003,9 @@ class TinkoffBrokerServer:
         # --- calculating some portfolio statistics:
         cash_costs = defaultdict(float)
         nav = view["stat"]["portfolioCostRUB"]
+        held_uids = defaultdict(set)
+        held_figis = defaultdict(set)
+        folded_figis = set()
 
         for index, item in enumerate(portfolioResponse["positions"]):
             is_cash = index in cash_instruments
@@ -2887,6 +3027,15 @@ class TinkoffBrokerServer:
 
                 instrument = self.SearchByFIGI(requestPrice=False)
 
+            # Index both sources. A foreign FIGI can still carry the UID of a holding.
+            if pending_orders and isinstance(figi, str) and figi:
+                folded_figis.add(figi.casefold())
+
+                for uid in (item.get("instrumentUid"), (instrument or {}).get("uid")):
+                    if uid:
+                        held_uids[figi].add(uid)
+                        held_figis[uid].add(figi)
+
             if instrument:
                 currency = (instrument["currency"] if kind in ("share", "etf", "futures") else instrument["nominal"]["currency"]).lower()
                 blocked = (view["stat"]["blockedCurrencies"].get(currency, 0) if is_cash
@@ -2905,67 +3054,29 @@ class TinkoffBrokerServer:
                 direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long
                 lotSize = instrument["lot"]
                 balance = freeBalances.get(figi)
-                portfolio_blocked = abs(_OptionalQuotation(item, "blockedLots") or 0)
                 exitDirection = "ORDER_DIRECTION_SELL" if lots >= 0 else "ORDER_DIRECTION_BUY"
                 pending = pendingLots[(figi, exitDirection)]
-                position_blocked = blocked if is_cash else tradable_reservations[figi]
-                reserved_units = position_blocked
-                confirmed_units = None
 
-                if kind in ("share", "bond", "etf", "futures") and lotSize > 1:
-                    # Standard balances and reservations are in securities. Some snapshots use lots.
-                    # Only increase a balance when a single matching position reconciles in lots.
-                    total = abs(balance) + position_blocked if balance is not None else None
-
-                    single_position = portfolio_rows[figi] == 1 and single_complete_limit.get(figi)
-
-                    if total == abs(volume):
-                        if single_position and balance * volume >= 0:
-                            confirmed_units = position_blocked
-
-                    else:
-                        reserved_units = position_blocked * lotSize
-
-                        if (total == abs(lots) and lots * lotSize == volume and balance * volume > 0
-                                and single_position
-                                and portfolio_blocked in (0, position_blocked, reserved_units)
-                                and pending in (0, position_blocked)):
-                            balance *= lotSize
-                            confirmed_units = reserved_units
-
-                # Keep the lot reservation whenever it fits the holding. A stale custody
-                # balance or one visible order can coincidentally match the same number in units.
-                # Only fall back to legacy units when lots cannot fit and another source agrees.
-                portfolio_units = portfolio_blocked * lotSize
-
-                # A stale quantityLots alone cannot prove that the lot reservation is impossible.
-                if (portfolio_blocked > abs(lots) and portfolio_units > abs(volume)
-                        and portfolio_blocked in (confirmed_units, pending * lotSize)):
-                    portfolio_units = portfolio_blocked
-
-                reserved_units = max(reserved_units, portfolio_units, pending * lotSize)
-
-                # A position read may lag a lot-size change. Show the new sizing
-                # but permit no close until the broker quantities reconcile.
-                inconsistent_lots = reported_lots is not None and reported_lots != lots
-                freeUnits = 0 if inconsistent_lots else max(0, abs(volume) - reserved_units)
-
-                if balance is not None:
-                    freeUnits = min(freeUnits, max(0, balance if lots >= 0 else -balance))
-
-                availableLots = max(0, int(min(abs(lots), freeUnits / lotSize)))
-
-                if item.get("blocked") or positionLimits.get("limitsLoadingInProgress"):
+                if figi in uncertain_orders or item.get("blocked") or positionLimits.get("limitsLoadingInProgress"):
                     availableLots = 0
 
-                if is_cash:
+                elif is_cash:
                     if not reservations_known or currency in disputed_cash or not figi or not instrument["lotSizeKnown"]:
                         availableLots = 0
 
                     else:
-                        limit = _CashLotLimit(item, native_nanos, blocked_nanos.get(currency, 0), lotSize, pending)
-                        availableLots = min(availableLots, limit)
+                        availableLots = _CashLotLimit(item, native_nanos, blocked_nanos.get(currency, 0), lotSize, pending)
 
+                        if balance is not None:
+                            availableLots = min(availableLots, max(0, balance if lots >= 0 else -balance) // lotSize)
+
+                else:
+                    availableLots = _PositionLotLimit(
+                        item, lotSize, balance, tradable_reservations[figi], pending,
+                        single_position=portfolio_rows[figi] == 1 and bool(single_complete_limit.get(figi)),
+                    )
+
+                if is_cash:
                     curPrice = 1. if currency == "rub" else cash_price
                     baseCurrencyName = "rub" if currency == "rub" else quote_currency
 
@@ -3077,40 +3188,52 @@ class TinkoffBrokerServer:
         change = nav - nav / factor if factor else None
         view["stat"]["totalChangesRUB"] = change
 
-        # --- pending limit orders sector data:
-        uniquePendingOrdersFIGIs = set()  # unique FIGIs of pending limit orders to avoid many times price requests
-        uniquePendingOrders = {}  # unique instruments with FIGIs as dictionary keys
+        # Request the order book only once per active instrument.
+        order_instruments = {}
 
-        for item in view["raw"]["orders"]:
+        for item in pending_orders:
             self._figi = item["figi"]
 
-            if item["figi"] not in uniquePendingOrdersFIGIs:
-                instrument = self.SearchByFIGI(requestPrice=True)  # full raw info about an instrument by FIGI, price requests only one time
+            if self._figi not in order_instruments:
+                order_instruments[item["figi"]] = self.SearchByFIGI(requestPrice=True)
 
-                uniquePendingOrdersFIGIs.add(item["figi"])
-                uniquePendingOrders[item["figi"]] = instrument
+            figi = item["figi"]
+            instrument = order_instruments[figi]
+            uid = instrument.get("uid") if instrument else None
 
-            else:
-                instrument = uniquePendingOrders[item["figi"]]
+            # Never normalize an identifier to make it match. An unlisted FIGI
+            # alone can be unrelated, but an unresolved second identity cannot.
+            if (
+                not _OrderInstrumentMatches(item, instrument or {"figi": figi})
+                or (not instrument and figi not in portfolio_rows and figi.casefold() in folded_figis)
+                or (uid and figi in held_uids and held_uids[figi] != {uid})
+                or (uid and uid in held_figis and held_figis[uid] != {figi})
+            ):
+                raise UnresolvedOrder("Conflicting active order instrument. Refresh reservations before closing.")
 
             if instrument:
                 action = TKS_ORDER_DIRECTIONS[item["direction"]]
-                orderType = TKS_ORDER_TYPES[item["orderType"]]
+                order_type = _OrderTypeLabel(item.get("orderType"))
                 orderState = TKS_ORDER_STATES[item["executionReportStatus"]]
-                orderDate = item["orderDate"].replace("T", " ").replace("Z", "").split(".")[0]  # date in UTC format, e.g. "2022-12-31T23:59:59.123456Z"
+                order_date = item.get("orderDate")
 
-                # current instrument's price (last sellers order if you buy, and last buyers order if you sell):
-                if item["direction"] == "ORDER_DIRECTION_BUY":
-                    lastPrice = instrument["currentPrice"]["sell"][0]["price"] if instrument["currentPrice"]["sell"] else "N/A"
+                if not isinstance(order_date, str) or not order_date:
+                    order_date = "N/A"
 
-                else:
-                    lastPrice = instrument["currentPrice"]["buy"][0]["price"] if instrument["currentPrice"]["buy"] else "N/A"
+                # The classic book labels executable asks as buy and bids as sell.
+                side = {"ORDER_DIRECTION_BUY": "buy", "ORDER_DIRECTION_SELL": "sell"}.get(item["direction"])
+                levels = instrument["currentPrice"].get(side) if side else None
+                last_price = levels[0]["price"] if levels else "N/A"
+                target, base_currency = _InitialOrderPrice(item)
+                current_unit, initial_unit = _ActiveOrderUnits(instrument, base_currency)
+                currency = item.get("currency") if _CurrencyCode(item.get("currency")) else None
+                changes = None
 
-                # requested price for order execution:
-                target = NanoToFloat(item["initialSecurityPrice"]["units"], item["initialSecurityPrice"]["nano"])
-
-                # necessary changes in percent to reach target from current price:
-                changes = 100 * (lastPrice - target) / target if lastPrice != "N/A" and target > 0 else 0
+                if (
+                    last_price != "N/A" and target is not None and target > 0
+                    and currency and initial_unit and current_unit == currency.lower() == initial_unit.lower()
+                ):
+                    changes = 100 * (last_price - target) / target
 
                 view["stat"]["orders"].append({
                     "orderID": item["orderId"],  # orderId number parameter of current order
@@ -3118,15 +3241,17 @@ class TinkoffBrokerServer:
                     "ticker": instrument["ticker"],  # ticker name by FIGI
                     "lotsRequested": item["lotsRequested"],  # requested lots value
                     "lotsExecuted": item["lotsExecuted"],  # how many lots are executed
-                    "currentPrice": lastPrice,  # current instrument's price for defined action
-                    "targetPrice": target,  # requested price for order execution in base currency
-                    "baseCurrencyName": item["initialSecurityPrice"]["currency"],  # name of base currency
+                    "currentPrice": last_price,
+                    "currentPriceUnit": current_unit,
+                    "initialPriceUnit": initial_unit,
+                    "targetPrice": target,  # Legacy key for the reported initial price per instrument.
+                    "baseCurrencyName": base_currency,
                     "percentChanges": changes,  # changes in percent to target from current price
-                    "currency": item["currency"],  # instrument's currency name
+                    "currency": currency,
                     "action": action,  # sell / buy / Unknown from TKS_ORDER_DIRECTIONS
-                    "type": orderType,  # type of order from TKS_ORDER_TYPES
+                    "type": order_type,
                     "status": orderState,  # order status from TKS_ORDER_STATES
-                    "date": orderDate,  # string with order date and time from UTC format (without nanoseconds part)
+                    "date": order_date.replace("T", " ").replace("Z", "").split(".")[0],
                 })
 
         # --- stop orders sector data:
@@ -3297,33 +3422,42 @@ class TinkoffBrokerServer:
                         info.append("|" + "|".join("-" * (width + 2) for width in widths) + "|\n")
 
             if details in ["full", "orders"]:
-                # --- Show pending limit orders section:
                 if view["stat"]["orders"]:
                     info.extend([
-                        "\n## ⏳ Opened pending limit-orders: [{}]\n".format(len(view["stat"]["orders"])),
-                        "\n| Ticker [FIGI]               | Order ID       | Lots (exec.) | Current price (Δ%)      | Target        | Action    | Type      | Created, UTC            |\n",
+                        "\n## ⏳ Active orders: [{}]\n".format(len(view["stat"]["orders"])),
+                        "\n| Ticker [FIGI]               | Order ID       | Lots (exec.) | Current price (Δ%)      | Initial price | Action    | Type      | Created, UTC            |\n",
                         "|-----------------------------|----------------|--------------|-------------------------|---------------|-----------|-----------|-------------------------|\n",
                     ])
 
                     for item in view["stat"]["orders"]:
+                        current = "N/A"
+                        initial = "N/A"
+
+                        if item["currentPrice"] != "N/A":
+                            unit = item["currentPriceUnit"] or "(unit unverified)"
+                            current = f"{_PriceText(item['currentPrice'])} {unit}"
+                            difference = item["percentChanges"]
+
+                            if difference is not None:
+                                current += f" ({'+' if difference > 0 else ''}{difference:.2f}%)"
+
+                        if item["targetPrice"] is not None:
+                            unit = item["initialPriceUnit"] or "(unit unverified)"
+                            initial = f"{_PriceText(item['targetPrice'])} {unit}"
+
                         info.append("| {:<27} | {:<14} | {:<12} | {:>23} | {:>13} | {:<9} | {:<9} | {:<23} |\n".format(
                             "{} [{}]".format(item["ticker"], item["figi"]),
                             item["orderID"],
                             "{} ({})".format(item["lotsRequested"], item["lotsExecuted"]),
-                            "{} {} ({}{:.2f}%)".format(
-                                "{}".format(item["currentPrice"]) if isinstance(item["currentPrice"], str) else "{:.2f}".format(float(item["currentPrice"])),
-                                item["baseCurrencyName"],
-                                "+" if item["percentChanges"] > 0 else "",
-                                float(item["percentChanges"]),
-                            ),
-                            "{:.2f} {}".format(float(item["targetPrice"]), item["baseCurrencyName"]),
+                            current,
+                            initial,
                             item["action"],
                             item["type"],
                             item["date"],
                         ))
 
                 else:
-                    info.append("\n## ⏳ Total pending limit-orders: [0]\n")
+                    info.append("\n## ⏳ Active orders: [0]\n")
 
                 # --- Show stop orders section:
                 if view["stat"]["stopOrders"]:
