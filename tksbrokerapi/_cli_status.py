@@ -171,6 +171,7 @@ def _Rejected(receipt: object, request: Mapping[str, object]) -> bool:
     if (
         not isinstance(identifier, str) or not identifier or identifier.strip() != identifier
         or "error" in receipt or "code" in receipt or "stopOrderId" in receipt
+        or receipt.get("stages", []) != []
         or str(receipt.get("lotsExecuted", "0")) != "0"
         or str(receipt.get("lotsRequested", request["quantity"])) != request["quantity"]
         or not _UnfilledOrderDetailMatches(receipt)

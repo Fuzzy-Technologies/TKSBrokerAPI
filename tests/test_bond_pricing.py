@@ -184,6 +184,48 @@ def test_PriceBasisAndInputIndependence():
         result.Status("currentYield")
 
 
+@pytest.mark.parametrize(("settlement", "first_coupon", "terms", "accrual"), [
+    pytest.param(date(2028, 2, 28), 0, (1, 121, 271), "3.27", id="before-leap-day-coupon"),
+    pytest.param(date(2028, 2, 29), 1, (120, 270), "0", id="on-leap-day-coupon"),
+    pytest.param(date(2028, 11, 24), 2, (1,), "28", id="before-redemption"),
+])
+def test_IrregularCouponYieldAtCalendarBoundaries(
+    settlement: date, first_coupon: int, terms: tuple[int, ...], accrual: str,
+) -> None:
+    """Recover a known annual yield from unequal payments and actual calendar days."""
+
+    coupons = (
+        BondCoupon(date(2028, 2, 29), Money("7.25", "RUB"), 90),
+        BondCoupon(date(2028, 6, 28), Money("19.75", "RUB"), 120),
+        BondCoupon(date(2028, 11, 25), Money("28.125", "RUB"), 150),
+    )[first_coupon:]
+    maturity = date(2028, 11, 25)
+    accrued = Money(accrual, "RUB")
+    rate = Decimal(16)
+
+    with localcontext(Context(prec=50)):
+        factor = 1 + rate / 100
+        dirty = sum(
+            coupon.amount.amount / factor ** (Decimal(days) / 360)
+            for coupon, days in zip(coupons, terms, strict=True)
+        )
+        dirty += Decimal(1000) / factor ** (Decimal(terms[-1]) / 360)
+        clean_percent = (dirty - accrued.amount) / 10
+
+    result = _Price(
+        settlement=settlement, maturity=maturity, coupons=coupons[::-1],
+        quote=Quotation(clean_percent, "percent"), accrued_interest=accrued, day_basis=360,
+    )
+    assert result.days_to_next_coupon == terms[0] and result.days_to_maturity == terms[-1], "Calendar days shifted"
+    assert result.next_coupon_date == coupons[0].payment_date, "The next eligible payment changed"
+    assert result.cash_flows == (
+        *(BondCashFlow(coupon.payment_date, coupon.amount, "coupon") for coupon in coupons),
+        BondCashFlow(maturity, _PAR, "principal"),
+    ), "An irregular coupon or the redemption principal changed"
+    assert result.yield_to_maturity_pct is not None, result.Reason("yield_to_maturity_pct")
+    assert abs(result.yield_to_maturity_pct - rate) <= _TOLERANCE, "Yield disagrees with the independent dirty price"
+
+
 @pytest.mark.parametrize(("changes", "reason"), [
     ({"maturity": None}, "unknown_maturity"),
     ({"maturity": _SETTLEMENT}, "matured"),
@@ -222,6 +264,27 @@ def test_UnavailableYieldIsNeverZero(changes, reason):
     result = _Price(**changes)
     assert result.yield_to_maturity_pct is None and result.repricing_error is None
     assert result.Reason("yield_to_maturity_pct") == reason
+
+
+@pytest.mark.parametrize(("offset", "days"), [(1, 1), (0, 0), (-1, None)])
+def test_MaturityDistanceAndYieldHorizon(offset: int, days: int | None) -> None:
+    """A documented zero-coupon bond needs a positive horizon even with a known principal."""
+
+    maturity = _SETTLEMENT + timedelta(days=offset)
+    result = _Price(
+        maturity=maturity, quote=Quotation(100, "percent"), accrued_interest=_ZERO, coupons=(), zero_coupon=True,
+    )
+    assert result.days_to_maturity == days, "Calendar distance lost its zero or extended past maturity"
+    assert result.Reason("days_to_maturity") == ("matured" if days is None else None), "Wrong calendar status"
+
+    if offset > 0:
+        assert result.yield_to_maturity_pct == 0, "A genuine par yield became unavailable"
+        assert result.cash_flows == (BondCashFlow(maturity, _PAR, "principal"),), "Future principal was lost"
+
+    else:
+        assert result.cash_flows is None, "A same-day or past principal was inferred as a future receipt"
+        assert result.yield_to_maturity_pct is None, "A nonpositive horizon supplied an annualized yield"
+        assert result.Reason("yield_to_maturity_pct") == "matured", "The unavailable yield lost its reason"
 
 
 def test_FutureUnknownDoesNotEraseKnownCoupon():

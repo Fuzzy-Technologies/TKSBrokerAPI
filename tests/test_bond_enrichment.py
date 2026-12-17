@@ -7,8 +7,8 @@ date. Coupon sequence numbers are synthetic and record dates are unavailable.
 import json
 import sys
 from copy import deepcopy
-from datetime import date
-from decimal import Decimal, ROUND_DOWN, localcontext
+from datetime import UTC, date, datetime
+from decimal import ROUND_DOWN, Decimal, localcontext
 from functools import partial
 from itertools import pairwise
 from unittest.mock import Mock, call
@@ -29,6 +29,8 @@ from tksbrokerapi.projections import Projection
 _SETTLEMENT = date(2026, 12, 15)
 _SHORT = "BBG002PD3452"
 _LONG = "BBG00R0Z4YW8"
+_MATURITY_FIGI = "TCS00A10AHJ4"
+_MATURITY_ISIN = "RU000A10AHJ4"
 
 
 def _Quote(value):
@@ -95,6 +97,148 @@ def bond_api():
     broker.SearchByFIGI = Mock(side_effect=lambda **kwargs: responses[broker.figi]["listing"])
 
     return broker, responses
+
+
+@pytest.fixture
+def maturity_bond_api(bond_api):
+    """Replay the final Positive Group 001P-02 coupon from #525 with synthetic UID evidence."""
+
+    broker, responses = bond_api
+    case = _Bond(
+        _MATURITY_FIGI, _MATURITY_ISIN, _MATURITY_ISIN, "100", "14.30", "14.79", ["2026-11-17", "2026-12-17"],
+    )
+    case["listing"].update(
+        uid="fixture-maturity", name="Positive Group 001P-02", floatingCouponFlag=True,
+        tradingStatus="SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING",
+    )
+    case["GetOrderBook"]["instrumentUid"] = "fixture-maturity"
+    case["GetBondCoupons"]["events"][0].update(
+        instrumentUid="fixture-maturity", couponNumber="24", couponPeriod=30,
+        couponType="COUPON_TYPE_FLOATING", fixDate="2026-12-16T00:00:00Z",
+    )
+    case["GetTradingStatus"] = {
+        "figi": _MATURITY_FIGI, "instrumentUid": "fixture-maturity",
+        "limitOrderAvailableFlag": False, "marketOrderAvailableFlag": False, "apiTradeAvailableFlag": False,
+    }
+    responses[_MATURITY_FIGI] = case
+
+    return broker, case["listing"]
+
+
+def _FreezeBondClock(monkeypatch: pytest.MonkeyPatch, timestamp: str) -> None:
+    """Set the facade observation time while retaining real timestamp parsing."""
+
+    observed = datetime.fromisoformat(timestamp)
+
+    class FrozenDateTime(datetime):
+        """Supply the recorded observation instant to the facade."""
+
+        @classmethod
+        def now(cls, tz=None):
+            """Return the frozen instant with the requested timezone convention."""
+
+            if tz is None:
+                return observed.astimezone(UTC).replace(tzinfo=None)
+
+            return observed.astimezone(tz)
+
+    monkeypatch.setattr(TKSBrokerAPI, "datetime", FrozenDateTime)
+
+
+@pytest.mark.parametrize(("observed", "settlement", "days", "legacy"), [
+    ("2026-12-17T02:59:59+03:00", None, 1, True),
+    ("2026-12-17T03:00:00+03:00", None, 0, False),
+    ("2026-12-17T00:00:01Z", None, 0, True),
+    ("2026-12-17T09:52:19Z", date(2026, 12, 17), 0, True),
+    ("2026-12-18T00:00:00Z", None, None, True),
+], ids=["before-utc-midnight", "at-utc-midnight", "after-utc-midnight", "explicit-maturity-at-midday", "day-after"])
+def test_MaturityDayReachesTableAndWorkbook(maturity_bond_api, monkeypatch, tmp_path, observed, settlement, days, legacy):
+    """Export calendar zero and blank yield cells while keeping accrual and the scheduled coupon."""
+
+    broker, _ = maturity_bond_api
+    _FreezeBondClock(monkeypatch, observed)
+    broker.bondsXLSXFile = str(tmp_path / "positive.xlsx")
+    options = {"xlsx": True, "settlement": settlement, "assume_entitled": True}
+
+    if legacy:
+        with pytest.warns(DeprecationWarning, match="deprecated coupon-only estimates"):
+            table = broker.ExtendBondsData([_MATURITY_FIGI, _LONG], legacy_estimates=True, **options)
+
+    else:
+        table = broker.ExtendBondsData([_MATURITY_FIGI, _LONG], **options)
+
+    row = table.loc[_MATURITY_ISIN]
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct"] > 0, "The floater affected an independent tradable bond"
+    assert row["days_to_maturity"] == row["daysToMaturity"] == days, "Calendar distance is wrong at the boundary"
+    assert row["days_to_maturity_status"] == ("unavailable" if days is None else "available"), "Calendar status drifted"
+    assert row["days_to_maturity_reason"] == ("matured" if days is None else None), "Calendar reason drifted"
+    assert row["yield_to_maturity_pct"] is None and row["yield_to_maturity_pct_status"] == "unavailable", (
+        "An annualized return was inferred for an unsupported floating coupon"
+    )
+    assert row["yield_to_maturity_pct_reason"] == "uncertain_flows", "The floater lost its yield reason"
+    schedule_reason = "unsupported_coupon_type" if days == 1 else "matured"
+    assert row["schedule_reason"] == row["current_coupon_yield_pct_reason"] == schedule_reason, "Coupon reason drifted"
+    assert row["current_coupon_yield_pct"] is None, "The unsupported final coupon became a yield"
+    assert row["clean_price"] == Decimal(1000) and row["dirty_price"] == Decimal("1014.30"), "The recorded mark changed"
+    assert row["lastPayments"] == (Decimal("0.49") if days == 1 else Decimal("-14.30")), "The accrual residual changed"
+    assert row["sumLastCoupons"] == (Decimal("14.79") if days == 1 else 0), "A due coupon became prospective"
+    assert row["calendar"][0]["payOneBond"] == Decimal("14.79"), "The historical coupon disappeared"
+    assert ("currentYield" in row) is legacy, "The default table exposed a deprecated estimate"
+
+    if legacy:
+        assert row["currentYield"] == (pytest.approx(17.885) if days == 1 else None), "The legacy ratio used an invalid horizon"
+
+    workbook = load_workbook(broker.bondsXLSXFile, data_only=True)
+
+    try:
+        sheet = workbook["Extended bonds data"]
+        columns = {cell.value: cell.column for cell in sheet[1]}
+
+        for field in ("days_to_maturity", "daysToMaturity"):
+            cell = sheet.cell(2, columns[field])
+            assert cell.value == days, f"{field} changed during export"
+
+            if days is not None:
+                assert cell.data_type == "n", f"{field} exported a textual calendar value"
+
+        for field in ("days_to_maturity_status", "days_to_maturity_reason", "yield_to_maturity_pct", "yield_to_maturity_pct_reason"):
+            assert sheet.cell(2, columns[field]).value == row[field], f"{field} changed during export"
+
+        assert ("currentYield" in columns) is legacy, "The workbook changed the legacy opt-in"
+
+        if legacy:
+            assert sheet.cell(2, columns["currentYield"]).value == row["currentYield"], "The legacy yield cell changed"
+
+    finally:
+        workbook.close()
+
+
+def test_MaturityDayCliInstrumentReport(maturity_bond_api, monkeypatch, tmp_path):
+    """Run the instrument command through the real Markdown and calendar renderers."""
+
+    broker, listing = maturity_bond_api
+    _FreezeBondClock(monkeypatch, "2026-12-17T09:52:19Z")
+    broker.calendarFile = None
+    broker.useHTMLReports = False
+    broker.iList = {kind: {} for kind in TKSBrokerAPI.TKS_INSTRUMENTS}
+    broker.iList["Bonds"][_MATURITY_ISIN] = listing
+    del broker.SearchByFIGI
+    path = tmp_path / "maturity.md"
+    monkeypatch.setattr(TKSBrokerAPI, "TinkoffBrokerServer", Mock(return_value=broker))
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "-f", _MATURITY_FIGI, "--info", "--output", str(path)])
+
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+
+    assert result.value.code == 0, "The maturity-day CLI instrument command failed"
+    report = path.read_text(encoding="utf-8")
+    fields = {
+        parts[1].strip(): parts[2].strip() for line in report.splitlines()
+        if len(parts := line.split("|")) == 4
+    }
+    assert fields["Calendar days to maturity"] == "0", "The instrument report hid a legitimate calendar zero"
+    assert fields["Effective annual yield to maturity"] == "Unavailable (uncertain_flows)", "The report supplied a yield"
+    assert "14.79 rub" in report and "Payment is unverified" in report, "The schedule lost its amount or receipt caveat"
 
 
 def test_ExtendedOfzBatchAndCalendar(bond_api):

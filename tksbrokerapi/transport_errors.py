@@ -38,6 +38,9 @@ class RateLimitHeaders:
 class TransportError(RuntimeError):
     """A failed request with an inspectable category, HTTP status, and rate-limit metadata."""
 
+    # A status can remain available when the HTTP exchange is interrupted.
+    _complete_http_denial = False
+
     def __init__(
         self,
         kind: TransportErrorKind,

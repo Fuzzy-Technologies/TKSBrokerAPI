@@ -136,6 +136,7 @@ def test_CliReadTimeout(
     ("read-timeout", 64), ("broken-connection", 64), ("unavailable", 64), ("generic-refusal", 64),
     ("interrupted-refusal", 64), ("contradictory-refusal", 64), ("malformed-refusal", 64), ("timeout-after-headers", 64),
     ("partial-denial", 64), ("duplicate-denial", 64), ("nested-receipt", 64), ("stage-denial", 64),
+    ("rejected-empty-stages", 63), ("rejected-with-fill", 64), ("rejected-invalid-stages", 64),
 ])
 def test_ClassicPostOrderFailureEvidence(
     event: str, expected: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str],
@@ -185,6 +186,17 @@ def test_ClassicPostOrderFailureEvidence(
 
         if event == "broken-connection":
             raise requests.ConnectionError("private-input")
+
+        if event.startswith("rejected-"):
+            stages = {"rejected-empty-stages": [], "rejected-with-fill": [{"tradeId": "private-fill", "quantity": "1"}],
+                      "rejected-invalid-stages": None}
+            response._content = json.dumps({
+                "orderId": "private-order", "orderRequestId": payload["orderId"],
+                "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": "0",
+                "stages": stages[event],
+            }).encode("utf-8")
+
+            return response
 
         response.status_code = {
             "authentication": 401, "permission": 403, "rate-limit": 429, "empty-denial": 401, "unavailable": 503,

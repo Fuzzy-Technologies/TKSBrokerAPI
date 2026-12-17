@@ -13,7 +13,7 @@ from tksbrokerapi import TKSBrokerAPI as broker
 
 
 @pytest.fixture
-def sandbox_cli(monkeypatch, tmp_path):
+def sandbox_requests(monkeypatch, tmp_path):
     """Run the normal console entry point with a local catalog and synthetic broker receipts."""
 
     monkeypatch.chdir(tmp_path)
@@ -24,12 +24,11 @@ def sandbox_cli(monkeypatch, tmp_path):
     catalog["Shares"]["DEMO"] = {**instrument, "nominal": {"units": "1", "nano": 500000000}}
     Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda *args, **kwargs: instrument)
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "GetCurrentPrices", lambda *args, **kwargs: {"closePrice": 100, "lastPrice": 100})
     submitted = []
     responses = []
 
     def Send(client, url, **kwargs):
-        """Capture each synthetic order in submission order."""
+        """Capture each synthetic request in dispatch order."""
 
         assert url.startswith("https://sandbox-invest-public-api.tbank.ru/rest/")
         submitted.append((url.rsplit("/", 1)[-1], json.loads(client.body)))
@@ -49,6 +48,33 @@ def sandbox_cli(monkeypatch, tmp_path):
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", Send)
 
     return Run, submitted, responses
+
+
+@pytest.fixture
+def sandbox_cli(sandbox_requests, monkeypatch):
+    """Keep auxiliary quote reads separate from the scripted order receipts."""
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "GetCurrentPrices", lambda *args, **kwargs: {"closePrice": 100, "lastPrice": 100})
+
+    return sandbox_requests
+
+
+@pytest.mark.parametrize(("args", "depth"), [
+    pytest.param([], 1, id="default"),
+    pytest.param(["--depth", "1"], 1, id="minimum"),
+    pytest.param(["--depth", "5"], 5, id="five-levels"),
+    pytest.param(["--depth", "50"], 50, id="fifty-levels"),
+])
+def test_CliPriceDepth(sandbox_requests, args: list[str], depth: int) -> None:
+    """Preserve the requested depth through CLI parsing and order book serialization."""
+
+    run, submitted, responses = sandbox_requests
+    responses.append({"asks": [], "bids": []})
+    assert run("--price", *args) == 0, "A valid price request failed before reaching the order book"
+    assert submitted == [
+        ("GetOrderBook", {"instrumentId": "TEST-FIGI", "depth": depth}),
+    ], "The CLI changed the requested depth or dispatched an unexpected request"
+    assert type(submitted[0][1]["depth"]) is int, "The order book requires an integer depth on the wire"
 
 
 @pytest.mark.parametrize("args", [

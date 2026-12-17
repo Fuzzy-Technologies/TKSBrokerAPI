@@ -138,7 +138,9 @@ from tksbrokerapi.buying_power import _ClassifyExecutions, _FillBreakdown
 from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken, _TInvestTokenError
 from tksbrokerapi.connectors.contract import Environment
 from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
+from tksbrokerapi.connectors.tinvest.quotations import (
+    DecodeMoney, DecodeMoneyRows, DecodeQuotation, EncodeOrderPrice, EncodeQuotation,
+)
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
 from tksbrokerapi.execution import FillProtectionPolicy, _FillProtectionPolicy, _FillProtectionPolicyType
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
@@ -149,7 +151,7 @@ import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 from tksbrokerapi._version import __version__
 from tksbrokerapi.projections import Projection as _Projection
 from tksbrokerapi._bank_trust import BankTrustDirectory as _BankTrustDirectory
-from tksbrokerapi.http_transport import _CaptureLegacyResponse
+from tksbrokerapi.http_transport import _CaptureLegacyResponse, _CompleteClientDenial
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
 from tksbrokerapi.tinvest import TInvest as TInvest
 
@@ -258,29 +260,6 @@ def _FlagLabel(value: object) -> str:
         return "N/A"
 
     return "Yes" if value else "No"
-
-
-def _CompleteDenial(response: requests.Response) -> bool:
-    """Accept only a complete, unambiguous broker error envelope with no execution evidence."""
-
-    if "Content-Range" in response.headers:
-        return False
-
-    if not response.content:
-        return True
-
-    try:
-        # The HTTP failure has already been classified. Reuse the strict JSON object decoder only.
-        denial = ParseSuccessPayload(response.content, status_code=200)
-
-    except TransportError:
-        return False
-
-    return (
-        denial.keys() <= {"code", "message", "description"}
-        and type(denial.get("code", 0)) in (int, str)
-        and all(isinstance(denial.get(field, ""), str) for field in ("message", "description"))
-    )
 
 
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
@@ -799,7 +778,9 @@ class TinkoffBrokerServer:
 
     About `token`: https://developer.tbank.ru/invest/intro/intro/token
     """
+
     _cli_writes: _cli_status.WriteEvidence | None = None
+    _cli_explicit_close = False
     _strict_order_receipts = False
     _instrument_cache = None
     _order_submission_failed = False
@@ -1377,7 +1358,7 @@ class TinkoffBrokerServer:
                 strict_transport and rpc_method in ("GetAccounts", "GetOperations", "GetWithdrawLimits", "CloseSandboxAccount")
                 and (status != 200 or "Content-Range" in response.headers)
             ):
-                # Account discovery, closure and reports need complete unary replies.
+                # Account discovery, reports and closure require a complete HTTP 200 response.
                 raise TransportError(
                     TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
                 )
@@ -1413,7 +1394,7 @@ class TinkoffBrokerServer:
                 if order_write is not None and not interrupted and error.kind in (
                     TransportErrorKind.AUTHENTICATION, TransportErrorKind.AUTHORIZATION, TransportErrorKind.RATE_LIMIT,
                 ):
-                    if _CompleteDenial(response):
+                    if _CompleteClientDenial(response):
                         order_write.DefiniteFailure(error)
 
                 raise
@@ -3654,6 +3635,8 @@ class TinkoffBrokerServer:
         Returns history operations between two given dates for current `accountId`.
         An explicit empty list is a valid result. Missing or failed operation lists raise
         IncompleteQuery. InvalidDateRange is raised before a broker request.
+        The provider returns at most its latest 1000 operations. A response at that
+        ceiling raises IncompleteQuery because it may omit earlier operations.
         If `reportFile` string is not empty then also save human-readable report.
         Shows some statistical data of closed positions.
 
@@ -3694,6 +3677,9 @@ class TinkoffBrokerServer:
 
         _CheckAccountReportRecord(payload, account_id)
         ops = _QueryRows(payload, "operations")
+
+        if len(ops) >= TKS_LEGACY_OPERATION_LIMIT:
+            raise IncompleteQuery("The broker reached the operations limit; use a shorter date range")
 
         for item in ops:
             _CheckAccountReportRecord(item, account_id)
@@ -4687,6 +4673,7 @@ class TinkoffBrokerServer:
             instruments = [instruments]
 
         self._RefreshInstrumentCatalogue()
+        explicitClose = self._cli_writes if self._cli_explicit_close else None
 
         if self._cli_writes is None:
             uniqueInstruments = self.GetUniqueFIGIs(instruments)
@@ -4722,7 +4709,7 @@ class TinkoffBrokerServer:
                         uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
 
                         if self._cli_writes is not None:
-                            self._cli_writes.MissingTarget()
+                            self._cli_writes.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
 
                         continue
 
@@ -4738,12 +4725,24 @@ class TinkoffBrokerServer:
                         uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
 
                         if self._cli_writes is not None:
-                            self._cli_writes.MissingTarget()
+                            self._cli_writes.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
 
                         continue
 
                     self._ticker = instrument["ticker"]
                     self._figi = instrument["figi"]
+
+                    tradeLots = instrument.get("availableLots")
+
+                    if tradeLots is None:
+                        # Historical caller-supplied snapshots use the original lot-based close contract.
+                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
+
+                    if tradeLots == 0 and explicitClose is not None:
+                        explicitClose.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
+                        uLogger.debug("No available lots for the requested close. Refresh the portfolio and check pending orders.")
+
+                        continue
 
                     uLogger.debug("📤 Closing trade of instrument: ticker [{}], FIGI[{}], lots [{}]{}. Please wait...".format(
                         self._ticker,
@@ -4751,11 +4750,6 @@ class TinkoffBrokerServer:
                         int(instrument["lots"]),
                         ", blocked [{}]".format(instrument["blocked"]) if instrument["blocked"] > 0 else "",
                     ))
-
-                    tradeLots = instrument.get("availableLots")
-                    if tradeLots is None:
-                        # Historical caller-supplied snapshots use the original lot-based close contract.
-                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
 
                     if tradeLots > 0:
                         if self._instrument_cache is not None:
@@ -4790,9 +4784,6 @@ class TinkoffBrokerServer:
                             return
 
                     else:
-                        if self._cli_writes is not None:
-                            self._cli_writes.MissingTarget()
-
                         uLogger.warning(f"⚠️ No available not blocked lots to close position for ticker [{self._ticker}]. All lots may be reserved by pending orders. Try again later or cancel some orders manually.")
 
     def CloseAllTrades(self, iType: str, portfolio: dict = None) -> None:
@@ -5697,8 +5688,16 @@ class TinkoffBrokerServer:
         _CheckAccountReportRecord(rawLimits, account_id)
 
         for field in ("money", "blocked", "blockedGuarantee"):
-            for item in _QueryRows(rawLimits, field):
+            rows = _QueryRows(rawLimits, field)
+
+            for item in rows:
                 _CheckAccountReportRecord(item, account_id)
+
+            try:
+                DecodeMoneyRows(rows, nonnegative=True)
+
+            except (TypeError, ValueError):
+                raise IncompleteQuery(f"The broker returned invalid amounts in {field}") from None
 
         if self.moreDebug:
             uLogger.debug("Records about available funds for withdrawal successfully received")
@@ -7335,15 +7334,15 @@ def Main(**kwargs):
     if kwargs:
         return DebugWrapper(Args(**kwargs))
 
-    if sys.argv[1:2] == ["bonds"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
-        from tksbrokerapi.bond_reports import Main as BondReportCommand
-
-        raise SystemExit(BondReportCommand(sys.argv[2:]))
-
     if sys.argv[1:2] == ["orders"]:
         from tksbrokerapi.order_cli import RunOrders
 
         raise SystemExit(RunOrders(sys.argv[2:]))
+
+    if sys.argv[1:2] == ["bonds"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
+        from tksbrokerapi.bond_reports import Main as BondReportCommand
+
+        raise SystemExit(BondReportCommand(sys.argv[2:]))
 
     if sys.argv[1:2] == ["overview"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
         from tksbrokerapi.overview import _RunCommand
@@ -7649,6 +7648,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 )
 
             trader._cli_writes = writes
+            trader._cli_explicit_close = bool(args.close_trade) or args.close_trades is not None
             trader._strict_order_receipts = True
 
             if args.tag is not None:

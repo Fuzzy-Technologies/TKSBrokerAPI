@@ -1,13 +1,14 @@
 """Verify that malformed management commands never dispatch and uncertain writes are never replayed."""
 
 import builtins
+import logging
 import os
 import sys
 from collections.abc import Callable, Mapping
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pytest
 import requests
@@ -28,7 +29,7 @@ from test_sandbox_accounts import (
 from tinvest_fixtures import AccountList
 
 from tksbrokerapi import TKSBrokerAPI as broker
-from tksbrokerapi import UniLogger
+from tksbrokerapi import UniLogger, _sandbox_cli
 
 type Command = list[str] | dict[str, Any]
 type RunFailure = Callable[[Command, int], str]
@@ -374,19 +375,26 @@ def test_SandboxTimeoutByDispatchPhase(
 
 
 @pytest.mark.parametrize("cleanup", ["client", "log"])
-@pytest.mark.parametrize(("reply", "status"), [({}, 0), (403, 65), (None, 64)])
+@pytest.mark.parametrize(("reply", "status", "symbol"), [
+    ({}, 0, "OK"), (400, 63, "BROKER_REJECTED"), (403, 65, "BROKER_ACCESS_DENIED"),
+    (429, 69, "BROKER_RATE_LIMITED"), (None, 64, "CONNECTOR_WRITE_UNRESOLVED"),
+])
 def test_LocalCleanupPreservesCloseOutcome(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cleanup: str, reply: object, status: int,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    cleanup: str, reply: object, status: int, symbol: str,
 ) -> None:
-    """Keep the verified outcome and report only safe diagnostics if local teardown fails."""
+    """Keep the original broker outcome and report a log flush failure after a confirmed write."""
 
+    monkeypatch.chdir(tmp_path)
     responses = [_Directory(FIRST), reply]
 
-    if status != 65:
+    if status in (0, 64):
         responses.append(_Directory())
 
     captured = _Record(monkeypatch, *responses)
-    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *_CLOSE, "--token", TOKEN])
+    monkeypatch.setattr(
+        sys, "argv", ["tksbrokerapi", "--sandbox", *_CLOSE, "--token", TOKEN, "--log-file", "command.log"],
+    )
 
     if cleanup == "client":
         release = requests.Session.close
@@ -401,24 +409,95 @@ def test_LocalCleanupPreservesCloseOutcome(
         monkeypatch.setattr(requests.Session, "close", Release)
 
     else:
-        end_command = UniLogger._EndCommand
+        disable = UniLogger.DisableLogger
 
-        def EndCommand(token: Any) -> None:
-            """Fail only after the command has restored its logging state."""
-
-            end_command(token)
+        def Flush() -> None:
+            """Simulate a file error while flushing the requested log."""
 
             raise OSError(DETAIL)
 
-        monkeypatch.setattr(UniLogger, "_EndCommand", EndCommand)
+        def Disable(handler: logging.Handler, parentHandler: logging.Logger) -> None:
+            """Exercise the real log teardown and release the file even when the flush fails."""
+
+            if not isinstance(handler, logging.FileHandler):
+                disable(handler, parentHandler)
+
+                return
+
+            try:
+                with monkeypatch.context() as patch:
+                    patch.setattr(handler, "flush", Flush)
+                    disable(handler, parentHandler)
+
+            finally:
+                disable(handler, parentHandler)
+
+        monkeypatch.setattr(UniLogger, "DisableLogger", Disable)
 
     with pytest.raises(SystemExit) as stopped:
         broker.Main()
 
     output = capsys.readouterr()
-    assert stopped.value.code == status
     assert output.out == (f"Closed sandbox account {FIRST}\n" if status == 0 else "")
-    diagnostic = {0: "cleanup failed", 65: "BROKER_ACCESS_DENIED", 64: "CONNECTOR_WRITE_UNRESOLVED"}[status]
-    assert diagnostic in output.err
-    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL))
-    assert _Calls(captured) == [LIST, _CLOSURE, *([LIST] if status != 65 else [])]
+
+    if status == 0 and cleanup == "log":
+        assert stopped.value.code == 9
+        assert output.err.startswith("9 PLATFORM_IO_ERROR Sandbox action confirmed.")
+        assert "Never repeat a write" in output.err
+
+    else:
+        assert stopped.value.code == status
+
+        if status == 0:
+            assert "Local client cleanup failed." in output.err
+
+        else:
+            assert output.err.startswith(f"{status} {symbol} ")
+
+    if cleanup == "log":
+        assert "Sandbox command log cleanup failed." in output.err
+
+    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL, "Traceback"))
+    assert _Calls(captured) == [LIST, _CLOSURE, *([LIST] if status in (0, 64) else [])]
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize(("before", "warning"), [
+    ([], "Balance change unverified."),
+    ([_ONE], "Balance discrepancy."),
+])
+def test_PayInOutputFailurePreservesConfirmation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    stream: str, before: list[dict[str, str | int]], warning: str,
+) -> None:
+    """Report a confirmed deposit if writing its result or balance warning fails."""
+
+    monkeypatch.chdir(tmp_path)
+    balance = {"currency": "rub", "units": "3", "nano": 0}
+    captured = _Record(
+        monkeypatch, _Directory(FIRST), {"accountId": FIRST, "money": before},
+        {"balance": balance}, {"accountId": FIRST, "money": [balance]},
+    )
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *_PAY, "--token", TOKEN])
+
+    def Print(message: str, *, file: TextIO | None = None, flush: bool = False) -> None:
+        """Fail only the selected sandbox output and let the shared status reporter write stderr."""
+
+        if (file is None and stream == "stdout") or (file is sys.stderr and stream == "stderr"):
+            raise OSError(DETAIL)
+
+        builtins.print(message, file=file, flush=flush)
+
+    monkeypatch.setattr(_sandbox_cli, "print", Print, raising=False)
+
+    with pytest.raises(SystemExit) as stopped:
+        broker.Main()
+
+    output = capsys.readouterr()
+    assert stopped.value.code == 9
+    assert output.out == ("" if stream == "stdout" else "3 RUB\n")
+    assert output.err.startswith("9 PLATFORM_IO_ERROR Sandbox action confirmed.")
+    assert "Never repeat a write" in output.err
+    assert warning in output.err
+    assert all(value not in output.err for value in (FIRST, TOKEN, DETAIL, "Traceback"))
+    assert _Calls(captured) == [LIST, _POSITIONS, _PAYMENT, _POSITIONS]

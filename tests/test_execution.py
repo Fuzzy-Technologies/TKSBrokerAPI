@@ -733,6 +733,45 @@ def test_LostProtectionHaltsAllBatchesEvenAfterRefresh(decoder_error):
     assert send.call_count == 2
 
 
+@pytest.mark.parametrize("stop_lots", [1, 2], ids=["partial", "full"])
+@pytest.mark.parametrize(("entry_detail", "stop_detail"), [
+    pytest.param(True, True, id="both-detailed"),
+    pytest.param(False, True, id="missing-entry"),
+    pytest.param(True, False, id="missing-stop"),
+    pytest.param(False, False, id="aggregate-only"),
+])
+def test_ImmediateStopFillInvalidatesPowerAndHaltsAccount(stop_lots, entry_detail, stop_detail):
+    """A stop execution changes funds again and cannot confirm standing protection."""
+
+    clock = Clock()
+    reader = Mock(return_value=Snapshot(2))
+    gate = BuyingPowerGate("sandbox/account", reader, attempts=1, clock=clock.Read)
+    entry = replace(FILL, filled_lots=2, executions=(("entry-fill", 2),) if entry_detail else None)
+    stop_fill = Receipt(
+        "guard", "A", True, "stop", filled_lots=stop_lots,
+        executions=(("stop-fill", stop_lots),) if stop_detail else None,
+    )
+    send = Mock(side_effect=[entry, stop_fill])
+    batch = ExecutionBatch(send, clock.Now, gate=gate)
+    result = batch.Execute(ORDER, TERMS, protection=STOP)
+
+    assert result.stop_receipt == stop_fill, "The stop execution was lost during reconciliation"
+    assert result.protection is ProtectionStatus.UNKNOWN and result.ProtectedLots == 0, "A filled stop counted as open"
+    assert gate.Generation == 2 and not gate.Current, "The entry and stop must each invalidate buying power"
+    reader.assert_not_called()
+    complete = entry_detail and stop_detail
+    assert gate.Refresh() is complete and gate.Current is complete, "Refresh must require both execution identities"
+    assert gate.Halted, "Fresh balances cannot resolve uncertain protection"
+    other = ExecutionBatch(send, clock.Now, gate=gate)
+
+    with pytest.raises(RuntimeError, match="account paused"):
+        other.Execute(replace(ORDER, request_id="next"), TERMS)
+
+    expected_reads = [call("sandbox/account", 2, 3)] if complete else []
+    assert reader.call_args_list == expected_reads, "Missing execution identities cannot be repaired by polling"
+    assert send.call_args_list == [call(ORDER), call(replace(STOP, lots=2))], "Wrong stop size or extra submission"
+
+
 @pytest.mark.parametrize("change", [
     {"account": "other"}, {"generation": 2}, {"generation": True}, {"reconciled": False},
     {"available": None}, {"blocked": None}, {"blocked": Decimal("NaN")}, {"collateral": None},
@@ -818,6 +857,71 @@ def test_SharedReadCannotPublishAcrossNewFill():
 
     assert reader.call_args_list == [call("sandbox/account", 1, 3), call("sandbox/account", 2, 2.75)]
     assert gate.Current and gate.Generation == 2
+
+
+@pytest.mark.parametrize("event", ["in-flight", "halted", "stop-key-used"])
+def test_CompetingSaleBlocksPurchaseDuringRefresh(event):
+    """A concurrent sale may claim the account or consume the stop key while positions are read."""
+
+    def Read(account, generation, remaining):
+        """Advance the competing sale without changing the fill generation."""
+
+        keys = {"guard"} if event == "stop-key-used" else {"sale"}
+        gate.Begin("sell", keys)
+        gate.Commit("sell", keys)
+
+        if event != "in-flight":
+            gate.Finish(halt=event == "halted")
+
+        return Snapshot(1)
+
+    gate = BuyingPowerGate("sandbox/account", Read, attempts=1, clock=Clock().Read)
+    gate.Invalidate()
+    now = Mock(name="validation_clock", return_value=NOW)
+    send = Mock()
+
+    with pytest.raises(RuntimeError, match="account paused or request already submitted"):
+        ExecutionBatch(send, now, gate=gate).Execute(ORDER, TERMS, protection=STOP)
+
+    now.assert_called_once_with()
+    send.assert_not_called()
+    assert gate.Current, "The competing sale should leave the positions snapshot valid"
+    assert gate.Halted == (event != "stop-key-used"), "The failed purchase changed the competing sale's lock or halt"
+
+
+def test_FillAfterRefreshBlocksClaimWithoutConsumingKeys():
+    """A fill between a successful refresh and the account claim requires a new snapshot."""
+
+    class FillAfterRefresh(BuyingPowerGate):
+        """Deliver a single fill immediately after the first snapshot becomes current."""
+
+        def Refresh(self) -> bool:
+            """Keep the original read result even when a later fill retires it."""
+
+            current = super().Refresh()
+
+            if current and self.Generation == 1:
+                self.Invalidate()
+
+            return current
+
+    clock = Clock()
+    reader = Mock(side_effect=[Snapshot(1), Snapshot(2)])
+    gate = FillAfterRefresh("sandbox/account", reader, attempts=1, clock=clock.Read)
+    gate.Invalidate()
+    send = Mock(return_value=Receipt("entry", "A", False))
+    now = Mock(name="validation_clock", return_value=NOW)
+    batch = ExecutionBatch(send, now, gate=gate)
+
+    with pytest.raises(RuntimeError, match="buying power changed"):
+        batch.Execute(ORDER, TERMS, protection=STOP)
+
+    now.assert_called_once_with()
+    send.assert_not_called()
+    assert not gate.Current and not gate.Halted, "A stale snapshot must block the purchase without claiming the account"
+    batch.Execute(ORDER, TERMS, protection=STOP)
+    assert reader.call_args_list == [call("sandbox/account", 1, 3), call("sandbox/account", 2, 3)], "Stale funds reused"
+    send.assert_called_once_with(ORDER)
 
 
 def test_FillDuringFinalValidationBlocksDispatch():

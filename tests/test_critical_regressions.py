@@ -1,6 +1,7 @@
 """Replay stateful portfolio and ledger transitions at the final broker request boundary."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -9,13 +10,13 @@ import pytest
 from tksbrokerapi import TKSBrokerAPI as broker
 
 
-def Amount(kopecks):
-    """Build a signed, exact RUB amount for the recorded response."""
+def Amount(minor_units: int, currency: str = "rub") -> dict[str, str | int]:
+    """Build a signed wire amount in a currency with two minor-unit digits."""
 
-    sign = -1 if kopecks < 0 else 1
-    units, fraction = divmod(abs(kopecks), 100)
+    sign = -1 if minor_units < 0 else 1
+    units, fraction = divmod(abs(minor_units), 100)
 
-    return {"currency": "rub", "units": str(sign * units), "nano": sign * fraction * 10_000_000}
+    return {"currency": currency, "units": str(sign * units), "nano": sign * fraction * 10_000_000}
 
 
 def CloseFill(order_id, lots, *, status="FILL", detailed=True):
@@ -82,6 +83,7 @@ def test_NextPositionRequiresConfirmedClose(client, strict, first, completed, pa
 
 @pytest.mark.parametrize(("first", "expected", "paused"), [
     pytest.param({}, ["Shares"], True, id="missing-receipt"),
+    pytest.param(CloseFill("first", 0, status="NEW", detailed=False), ["Shares"], False, id="working"),
     pytest.param(CloseFill("first", 2, detailed=False), ["Shares"], True, id="aggregate-full"),
     pytest.param(CloseFill("first", 2), ["Shares", "Bonds"], False, id="detailed-full"),
 ])
@@ -313,3 +315,84 @@ def test_CloseKeepsOriginalScope(client, change):
         client.CloseTrades(["FIRST", "SECOND"], portfolio)
 
     assert client.SendAPIRequest.call_count == int(change in ("account", "endpoint"))
+
+
+@pytest.mark.parametrize("show_cancelled", [True, False], ids=["include-cancelled", "hide-cancelled"])
+def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, show_cancelled: bool) -> None:
+    """Reconcile posted cash against independent statement balances in both report modes."""
+
+    posted = [
+        ("INPUT", "rub", 100_000), ("INPUT_SWIFT", "usd", 10_000),
+        ("BUY", "rub", -23_425), ("BUY", "usd", -3_005),
+        ("SELL", "rub", 19_650), ("SELL", "usd", 2_550), ("SELL", "rub", 405),
+        ("OUTPUT", "rub", -8_050), ("OUTPUT", "usd", -1_525), ("OUTPUT_SWIFT", "usd", -225),
+        ("DIVIDEND", "rub", 725), ("DIVIDEND", "usd", 310), ("DIVIDEND_TRANSFER", "usd", 72),
+        ("COUPON", "rub", 1_275), ("COUPON", "usd", 695),
+        ("BROKER_FEE", "rub", -57), ("BROKER_FEE", "usd", -43), ("BROKER_FEE", "rub", -26),
+        ("CASH_FEE", "usd", -11), ("SERVICE_FEE", "rub", -119), ("MARGIN_FEE", "rub", -231),
+        ("DIVIDEND_TAX", "rub", -131), ("TAX_CORRECTION", "rub", 27),
+    ]
+    operations = [
+        {
+            "id": f"operation-{index}", "figi": "", "quantity": "1" if kind in {"BUY", "SELL"} else "0",
+            "date": f"2026-01-05T12:{index:02d}:00Z", "state": "OPERATION_STATE_EXECUTED",
+            "operationType": f"OPERATION_TYPE_{kind}", "payment": Amount(amount, currency),
+        }
+        for index, (kind, currency, amount) in enumerate(posted)
+    ]
+    operations.extend([
+        dict(operations[4], id="cancelled-sell", date="2026-01-05T13:00:00Z",
+             state="OPERATION_STATE_CANCELED", payment=Amount(99_999)),
+        dict(operations[3], id="pending-buy", date="2026-01-05T13:01:00Z",
+             state="OPERATION_STATE_PROGRESS", payment=Amount(-88_888, "usd")),
+    ])
+    transport = Mock(return_value={"operations": deepcopy(operations)})
+    client.SendAPIRequest = transport
+    rows, stats = client.Deals("2026-01-05", "2026-01-05", onlyFiles=True, showCancelled=show_cancelled)
+
+    transport.assert_called_once_with(
+        client.server + "/tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations",
+        reqType="POST", strict=True,
+    )
+    assert rows == operations, "Deals changed the raw broker rows while preparing the report"
+    assert (stats["opsCount"], stats["buyCount"], stats["sellCount"]) == (5, 2, 3), (
+        "Trade counts included a non-executed trade or non-trade cash movement"
+    )
+    expected = {
+        "buyTotal": {"rub": -234.25, "usd": -30.05},
+        "sellTotal": {"rub": 200.55, "usd": 25.50},
+        "payIn": {"rub": 1000.00, "usd": 100.00},
+        "payOut": {"rub": -80.50, "usd": -17.50},
+        "divs": {"rub": 7.25, "usd": 3.82},
+        "coupons": {"rub": 12.75, "usd": 6.95},
+        "brokerCom": {"rub": -.83, "usd": -.54},
+        "serviceCom": {"rub": -1.19},
+        "marginCom": {"rub": -2.31},
+        "allTaxes": {"rub": -1.04},
+    }
+
+    for category, amounts in expected.items():
+        assert stats[category] == pytest.approx(amounts, rel=0, abs=1e-10), (
+            f"{category} lost a payment, changed its sign, or used the wrong currency"
+        )
+
+    for currency, opening, closing in (("rub", 200_000, 290_043), ("usd", 50_000, 58_818)):
+        cash_delta = sum(stats[category].get(currency, 0) for category in expected)
+        assert cash_delta == pytest.approx((closing - opening) / 100, rel=0, abs=1e-10), (
+            f"{currency} signed cash flows failed to reconcile to the statement balance change"
+        )
+
+    report = Path(client.reportFile).read_text(encoding="utf-8")
+    summary, _, detail = report.partition("All operations")
+    cells = [tuple(cell.strip() for cell in line.split("|")[1:-1]) for line in summary.splitlines() if line.startswith("|")]
+    assert {"rub, sell: +200.55", "usd, sell: +25.50"} <= {row[2] for row in cells}, (
+        "The report lost a sale total or rendered it with the wrong sign"
+    )
+    assert {
+        ("rub: +1000.00", "rub: -80.50", "rub: +7.25", "rub: +12.75"),
+        ("usd: +100.00", "usd: -17.50", "usd: +3.82", "usd: +6.95"),
+        ("rub: -0.83", "rub: -1.19", "rub: -2.31", "rub: -1.04"),
+        ("usd: -0.54", "—", "—", "—"),
+    } <= {row[1:] for row in cells}, "The report interchanged cash-flow columns or lost a signed currency amount"
+    assert ("+999.99 rub" in detail) == show_cancelled, "The cancellation filter did not control the detailed rows"
+    assert "-888.88 usd" in detail, "The cancellation filter removed a pending operation"
