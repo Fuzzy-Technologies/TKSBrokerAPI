@@ -10,7 +10,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from itertools import pairwise
 
 from tksbrokerapi.connectors.contract import (
     AccountRef,
@@ -26,6 +25,7 @@ from tksbrokerapi.ledger import (
     PostingKind,
     ReconcileLedger,
     UnresolvedHistory,
+    _CheckedLotPeriods,
 )
 
 
@@ -356,61 +356,18 @@ def BuildLotHistory(
             row.source_id,
         ),
     )
-    unique: dict[
-        tuple[str, str | None, tuple[tuple[str, str], ...], datetime, datetime, int],
-        LotPeriod,
-    ] = {}
-
-    for row in sources:
-        canonical_id = (
+    periods = _CheckedLotPeriods(
+        LotPeriod(
             row.instrument_id
             if row.instrument_namespace is None
-            else f"{row.instrument_namespace}:{row.instrument_id}"
-        )
-        key = (
-            canonical_id,
-            row.instrument_namespace,
-            row.instrument_aliases,
+            else f"{row.instrument_namespace}:{row.instrument_id}",
             row.start,
             row.end,
             row.lot_size,
+            row.instrument_namespace,
+            row.instrument_aliases,
         )
-        unique.setdefault(
-            key,
-            LotPeriod(
-                canonical_id,
-                row.start,
-                row.end,
-                row.lot_size,
-                row.instrument_namespace,
-                row.instrument_aliases,
-            ),
-        )
-
-    periods = tuple(
-        sorted(
-            unique.values(),
-            key=lambda row: (
-                row.instrument_namespace or "",
-                row.instrument_id,
-                row.instrument_aliases,
-                row.start,
-                row.end,
-                row.lot_size,
-            ),
-        ),
+        for row in sources
     )
-
-    identities: dict[tuple[str, str | None], list[LotPeriod]] = {}
-
-    for period in periods:
-        identities.setdefault((period.instrument_id, period.instrument_namespace), []).append(period)
-
-    for identity_periods in identities.values():
-        ordered = sorted(identity_periods, key=lambda row: (row.start, row.end, row.instrument_aliases))
-
-        for previous, current in pairwise(ordered):
-            if current.start < previous.end:
-                raise UnresolvedHistory("overlapping historical lot terms")
 
     return LotHistory(provider, environment, tuple(sources), periods)

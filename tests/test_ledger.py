@@ -108,6 +108,45 @@ def test_HistoricalLotRevisionUsesActualExecutionTime(units, expected):
     assert fractional.movements[0].Lots == Fraction(1, 1_000_000), "A sub-lot holding was truncated"
 
 
+@pytest.mark.parametrize(("start", "end", "size", "ticker"), [
+    (CHANGE - timedelta(hours=1), CHANGE, 1_000_000, "OLD"),
+    (CHANGE - timedelta(hours=2), CHANGE - timedelta(hours=1), 10, "OLD"),
+    (CHANGE - timedelta(days=1), CHANGE, 10, "OTHER"),
+], ids=["same-size-partial-overlap", "conflict-outside-fill", "conflicting-alias"])
+def test_LedgerRejectsOverlappingLotPeriodsBeforeSelectingFills(
+    start: datetime, end: datetime, size: int, ticker: str,
+) -> None:
+    """Direct lot periods must satisfy the same interval rules as sourced terms."""
+
+    fill = replace(
+        BUY, instrument_id="uid:share", instrument_namespace="uid", instrument_aliases=(("ticker", "OLD"),),
+    )
+    old = LotPeriod(
+        fill.instrument_id, CHANGE - timedelta(days=1), CHANGE, 1_000_000,
+        fill.instrument_namespace, fill.instrument_aliases,
+    )
+    other = replace(old, start=start, end=end, lot_size=size, instrument_aliases=(("ticker", ticker),))
+
+    for terms in permutations((old, other)):
+        with pytest.raises(UnresolvedHistory, match="historical lot terms"):
+            ReconcileLedger("demo", [fill], lot_history=iter(terms))
+
+
+def test_LedgerAcceptsEquivalentLotPeriodsAcrossOffsets() -> None:
+    """Duplicate evidence in another UTC offset must preserve units, cash and posted fees."""
+
+    old = LotPeriod("uid:share", CHANGE - timedelta(days=1), CHANGE, 1_000_000, "uid")
+    offset = timezone(timedelta(hours=3))
+    duplicate = replace(old, start=old.start.astimezone(offset), end=old.end.astimezone(offset))
+    legacy = replace(old, instrument_namespace=None, lot_size=10)
+    rows = tuple(replace(row, instrument_id=old.instrument_id, instrument_namespace="uid") for row in (BUY, FEE))
+    expected = ReconcileLedger("demo", rows, lot_history=(old,))
+    actual = ReconcileLedger("demo", rows, lot_history=(legacy, duplicate, old))
+
+    assert actual.movements[0].Lots == 2, "A raw identifier was mistaken for a namespaced instrument"
+    assert actual == expected, "Duplicate terms changed the ledger"
+
+
 def test_DirectedConversionAndProfitUnits():
     """Convert each currency exactly once and keep amounts distinct from percentage points."""
 
