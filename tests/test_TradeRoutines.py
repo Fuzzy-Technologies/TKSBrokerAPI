@@ -1,15 +1,37 @@
 # -*- coding: utf-8 -*-
 # Author: Timur Gilmullin
 
+"""Exercise deterministic trade routines and opt-in performance budgets."""
 
-import pytest
-from datetime import datetime, timedelta
-from dateutil.tz import tzutc
-from tksbrokerapi import TradeRoutines
-import pandas as pd
-import numpy as np
 import math
 import time
+from datetime import datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
+
+import numpy as np
+import pandas as pd
+import pytest
+from dateutil.tz import tzutc
+
+from tksbrokerapi import TradeRoutines
+
+RANDOM_SEED = 42
+
+
+class FixedDateTime(datetime):
+    """Use a fixed UTC instant for relative date-range tests."""
+
+    @classmethod
+    def now(cls, tz=None):
+        """Return the reference instant in the requested timezone."""
+
+        instant = cls(2024, 3, 1, 12, 0, tzinfo=tzutc())
+
+        if tz is None:
+            return instant.astimezone().replace(tzinfo=None)
+
+        return instant.astimezone(tz)
 
 
 class UpdateClassFieldsTestClass:
@@ -21,19 +43,25 @@ class UpdateClassFieldsTestClass:
 
 
 class TestTradeRoutinesMethods:
+    """Exercise numerical and date helpers with independent inputs per test."""
 
     @pytest.fixture(scope="function", autouse=True)
-    def init(self):
-        pass
+    def SeedGenerator(self):
+        """Start each test with a reproducible local random stream."""
 
-    @staticmethod
-    def GenerateSeries(length=100, start=100.0, mu=0.001, sigma=0.01):
-        """Generates synthetic price series based on log returns."""
-        logReturns = np.random.normal(loc=mu, scale=sigma, size=length)
+        self.rng = np.random.default_rng(RANDOM_SEED)
 
-        return pd.Series(start * np.exp(np.cumsum(logReturns)))
+    def GenerateSeries(self, length=100, start=100.0, mu=0.001, sigma=0.01):
+        """Generate synthetic prices from sampled log returns."""
 
-    def test_GetDatesAsStringCheckType(self):
+        log_returns = self.rng.normal(loc=mu, scale=sigma, size=length)
+
+        return pd.Series(start * np.exp(np.cumsum(log_returns)))
+
+    def test_GetDatesAsStringCheckType(self, monkeypatch):
+        """Check the result types when the range defaults to today."""
+
+        monkeypatch.setattr(TradeRoutines, "datetime", FixedDateTime)
         result = TradeRoutines.GetDatesAsString(None, None)
 
         assert isinstance(result, tuple), "Not tuple type returned!"
@@ -45,8 +73,11 @@ class TestTradeRoutinesMethods:
         assert isinstance(result, tuple), f"Expected tuple, got {type(result)}"
         assert all(isinstance(i, str) for i in result), f"Expected tuple of strings, got {result}"
 
-    def test_GetDatesAsStringPositive(self):
-        now = datetime.now(tzutc()).replace(hour=0, minute=0, second=0, microsecond=0)
+    def test_GetDatesAsStringPositive(self, monkeypatch):
+        """Check relative and absolute date ranges on a leap-year month boundary."""
+
+        monkeypatch.setattr(TradeRoutines, "datetime", FixedDateTime)
+        now = datetime(2024, 3, 1, tzinfo=tzutc())
         end = now.replace(hour=23, minute=59, second=59, microsecond=0)
         delta = timedelta(seconds=1)  # diff between expected and actual results must be less than this value
 
@@ -119,34 +150,28 @@ class TestTradeRoutinesMethods:
 
         test_cases = [
             ("today", None,
-             datetime.now(tzutc()).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-03-01T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("yesterday", None,
-             (datetime.now(tzutc()) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             (datetime.now(tzutc()) - timedelta(days=1)).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-02-29T00:00:00Z", "2024-02-29T23:59:59Z"),
 
             ("week", None,
-             (datetime.now(tzutc()) - timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-02-24T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("month", None,
-             (datetime.now(tzutc()) - timedelta(days=29)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-02-01T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("year", None,
-             (datetime.now(tzutc()) - timedelta(days=364)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2023-03-03T00:00:00Z", "2024-03-01T23:59:59Z"),
 
             ("2023-01-01", "2023-01-10", "2023-01-01T00:00:00Z", "2023-01-10T23:59:59Z"),
 
             ("2023-01-01", None,
              "2023-01-01T00:00:00Z",
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")),
+             "2024-03-01T23:59:59Z"),
 
             ("-5", None,
-             (datetime.now(tzutc()) - timedelta(days=4)).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             datetime.now(tzutc()).replace(hour=23, minute=59, second=59, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"))
+             "2024-02-26T00:00:00Z", "2024-03-01T23:59:59Z"),
         ]
 
         for start, end, expected_start, expected_end in test_cases:
@@ -154,7 +179,10 @@ class TestTradeRoutinesMethods:
             assert result_start == expected_start, f"For start={start}, end={end}, expected start={expected_start}, got {result_start}"
             assert result_end == expected_end, f"For start={start}, end={end}, expected end={expected_end}, got {result_end}"
 
-    def test_GetDatesAsStringNegative(self):
+    def test_GetDatesAsStringNegative(self, monkeypatch):
+        """Reject invalid ranges with a fixed reference date for implicit bounds."""
+
+        monkeypatch.setattr(TradeRoutines, "datetime", FixedDateTime)
         testData = [
             (1, 2, ("", "")), ("1", "2", ("", "")),
             ("", "yesterday", ("", "")), ("", None, ("", "")),
@@ -174,35 +202,39 @@ class TestTradeRoutinesMethods:
         assert isinstance(TradeRoutines.NanoToFloat("-1", -1), float), "Not float type returned!"
 
     def test_NanoToFloatPositive(self):
-        testData = [
+        """Check signed fractions down to one nano and up to the last nano before a unit."""
+
+        test_data = [
             ("2", 500000000, 2.5), ("0", 50000000, 0.05), ("0", 0, 0.),
             ("0", 100000000, 0.1), ("0", 1, 0.000000001), ("0", -100000000, -0.1), ("0", -1, -0.000000001),
             ("-10", -100000000, -10.1), ("-10", -1, -10.000000001), ("1", 1, 1.000000001), ("-1", -9, -1.000000009),
             ("-100", -10000000, -100.01), ("-100", -10, -100.00000001), ("10", 2, 10.000000002), ("-10", -8, -10.000000008),
             ("-1000", -1000000, -1000.001), ("-1000", -100, -1000.0000001), ("100", 3, 100.000000003), ("-100", -7, -100.000000007),
             ("-10000", -100000, -10000.0001), ("-10000", -1000, -10000.000001), ("1000", 4, 1000.000000004), ("-1000", -6, -1000.000000006),
-            ("-100000", -10000, -100000.00001), ("-100000", -10000, -100000.00001), ("10000", 5, 10000.000000005), ("-10000", -5, -10000.000000005),
+            ("-100000", -10000, -100000.00001), ("-100000", -999999999, -100000.999999999), ("10000", 5, 10000.000000005), ("-10000", -5, -10000.000000005),
             ("-1000000", -1000, -1000000.000001), ("-1000000", -100000, -1000000.0001), ("100000", 6, 100000.000000006), ("-100000", -4, -100000.000000004),
             ("-10000000", -100, -10000000.0000001), ("-10000000", -1000000, -10000000.001), ("1000000", 7, 1000000.000000007), ("-1000000", -3, -1000000.000000003),
             ("-100000000", -10, -100000000.00000001), ("-100000000", -10000000, -100000000.01), ("10000000", 8, 10000000.000000008), ("-10000000", -2, -10000000.000000002),
             ("-1000000000", -1, -1000000000.000000001), ("-1000000000", -100000000, -1000000000.1), ("100000000", 9, 100000000.000000009), ("-100000000", -1, -100000000.000000001),
         ]
 
-        for test in testData:
-            result = TradeRoutines.NanoToFloat(units=test[0], nano=test[1])
-            assert result == test[2], 'Expected `NanoToFloat(units="{}", nano={}) == {}`, but `result == {}`'.format(test[0], test[1], test[2], result)
+        for units, nano, expected in test_data:
+            result = TradeRoutines.NanoToFloat(units=units, nano=nano)
+            assert result == expected, f"Legacy conversion changed for {units=}, {nano=}"
 
     def test_NanoToFloatNegative(self):
-        testData = [
-            (1, 0, 1.0), ("1", "0", 1.0), (0, 1, 0.000000001), ("0", 100000000, 0.1),
+        """Preserve legacy coercion of numeric strings and the zero fallback for invalid input."""
+
+        test_data = [
+            (1, 0, 1.0), ("1", "0", 1.0), (0, 1, 0.000000001), ("0", "100000000", 0.1),
             (None, 0, 0.), (1, None, 0.), (None, None, 0.),
             ([], {}, 0.), (1.2, 0.1, 1.0), (0.1, 1.2, 0.000000001),
             ("-1", -100000000, -1.1), ("-1", 100000000, -0.9),
         ]
 
-        for test in testData:
-            result = TradeRoutines.NanoToFloat(units=test[0], nano=test[1])
-            assert result == test[2], "Unexpected output!"
+        for units, nano, expected in test_data:
+            result = TradeRoutines.NanoToFloat(units=units, nano=nano)
+            assert result == expected, f"Legacy conversion changed for {units=}, {nano=}"
 
     def test_FloatToNanoCheckType(self):
         assert isinstance(TradeRoutines.FloatToNano(123.456789), dict), "Not dict type returned!"
@@ -231,17 +263,20 @@ class TestTradeRoutinesMethods:
             assert result == test[1], 'Expected `FloatToNano(number="{}") == {}`, but `result == {}`'.format(test[0], test[1], result)
 
     def test_FloatToNanoNegative(self):
-        testData = [
-            (0, {"units": "0", "nano": 0}), (0.0, {"units": "0", "nano": 0}),
+        """Keep non-finite values and invalid types out of legacy wire amounts."""
+
+        test_data = [
+            (float("inf"), {"units": "0", "nano": 0}), (0.0, {"units": "0", "nano": 0}),
             ("0", {"units": "0", "nano": 0}), ("0.1", {"units": "0", "nano": 0}),
             ("-1", {"units": "0", "nano": 0}), ("-0.1", {"units": "0", "nano": 0}),
-            (-1, {"units": "-1", "nano": 0}), (-0.1, {"units": "0", "nano": -100000000}),
+            (-1, {"units": "-1", "nano": 0}), (float("nan"), {"units": "0", "nano": 0}),
             (None, {"units": "0", "nano": 0}), ([], {"units": "0", "nano": 0}),
             ({}, {"units": "0", "nano": 0}), ([1], {"units": "0", "nano": 0}),
         ]
 
-        for test in testData:
-            assert TradeRoutines.FloatToNano(number=test[0]) == test[1], "Unexpected output!"
+        for value, expected in test_data:
+            result = TradeRoutines.FloatToNano(number=value)
+            assert result == expected, f"Legacy wire fallback changed for {value=}"
 
     def test_UpdateClassFieldsCheckType(self):
         test = UpdateClassFieldsTestClass()
@@ -294,7 +329,9 @@ class TestTradeRoutinesMethods:
             assert TradeRoutines.SeparateByEqualParts(elements=test[0], parts=test[1], union=test[2]) == test[3], "Incorrect output!"
 
     def test_SeparateByEqualPartsNegative(self):
-        testData = [
+        """A nonempty input with zero requested parts must also return an empty result."""
+
+        test_data = [
             (None, -1, True, []), (None, -1, False, []),
             ([], 1, True, []), ([], 1, False, []),
             (1, -1, True, []), (1, -1, False, []),
@@ -308,12 +345,13 @@ class TestTradeRoutinesMethods:
             (None, None, None, []),
             ([1], "", True, []), ([1], "", False, []),
             ([1, 2, 3], "2", True, []), ([1, 2, 3], "2", False, []),
-            ([1, 2, 3], 4, True, [[1], [2], [3]]), ([1, 2, 3], 4, False, [[1], [2], [3], []]),
+            ([1, 2, 3], 0, True, []), ([1, 2, 3], 0, False, []),
             ([1, 2], 4, True, [[1], [2]]), ([1, 2], 4, False, [[1], [2], [], []]),
         ]
 
-        for test in testData:
-            assert TradeRoutines.SeparateByEqualParts(elements=test[0], parts=test[1], union=test[2]) == test[3], "Incorrect output!"
+        for elements, parts, union, expected in test_data:
+            result = TradeRoutines.SeparateByEqualParts(elements=elements, parts=parts, union=union)
+            assert result == expected, f"Unexpected partition for {elements=}, {parts=}, {union=}"
 
     def test_CalculateLotsForDealCheckType(self):
         assert isinstance(TradeRoutines.CalculateLotsForDeal(currentPrice=0, maxCost=0, volumeInLot=0), int), "Not int type returned!"
@@ -681,7 +719,10 @@ class TestTradeRoutinesMethods:
         for test in testData:
             assert list(TradeRoutines.HampelFilter(**test[0])) == test[1], "Incorrect output!"
 
+    @pytest.mark.performance
     def test_HampelFilterPerformance(self):
+        """Check Hampel filter throughput across input sizes."""
+
         testCases = [
             (1_00, 0.1),
             (1_000, 0.3),
@@ -697,7 +738,7 @@ class TestTradeRoutinesMethods:
         ]
 
         for size, maxSeconds in testCases:
-            series = pd.Series(np.random.normal(loc=100, scale=5, size=size))
+            series = pd.Series(self.rng.normal(loc=100, scale=5, size=size))
 
             start = time.perf_counter()
             result = TradeRoutines.HampelFilter(series, window=5)
@@ -856,10 +897,15 @@ class TestTradeRoutinesMethods:
         assert isinstance(TradeRoutines.CanOpen("Min", "Min"), bool), "Not bool type returned!"
 
     def test_CanOpenPositive(self):
-        testData = [(TradeRoutines.FUZZY_LEVELS[i], TradeRoutines.FUZZY_LEVELS[j]) for i in range(len(TradeRoutines.FUZZY_LEVELS)) for j in range(len(TradeRoutines.FUZZY_LEVELS))]
+        """Check the documented default policy across all five risk and reach levels."""
 
-        for test in testData:
-            assert TradeRoutines.CanOpen(test[0], test[1]) == TradeRoutines.OPENING_RULES.loc[test[0], test[1]], "Incorrect output! {} {}".format(test[0], test[1])
+        levels = ("Min", "Low", "Med", "High", "Max")
+
+        for risk in levels:
+            for reach in levels:
+                # The default opening policy caps risk at Med and requires at least Med reach.
+                expected = risk in ("Min", "Low", "Med") and reach in ("Med", "High", "Max")
+                assert TradeRoutines.CanOpen(risk, reach) is expected, f"Opening policy changed for {risk=}, {reach=}"
 
     def test_CanOpenNegative(self):
         testData = [
@@ -881,10 +927,17 @@ class TestTradeRoutinesMethods:
         assert isinstance(TradeRoutines.CanClose("Min", "Min"), bool), "Not bool type returned!"
 
     def test_CanClosePositive(self):
-        testData = [(TradeRoutines.FUZZY_LEVELS[i], TradeRoutines.FUZZY_LEVELS[j]) for i in range(len(TradeRoutines.FUZZY_LEVELS)) for j in range(len(TradeRoutines.FUZZY_LEVELS))]
+        """Check the closing grid independently, including its neutral Med/Med boundary."""
 
-        for test in testData:
-            assert TradeRoutines.CanClose(test[0], test[1]) == TradeRoutines.CLOSING_RULES.loc[test[0], test[1]], "Incorrect output! {} {}".format(test[0], test[1])
+        levels = ("Min", "Low", "Med", "High", "Max")
+
+        for risk in levels:
+            for reach in levels:
+                expected = (
+                    risk == "Med" and reach in ("Min", "Low")
+                    or risk in ("High", "Max") and reach in ("Min", "Low", "Med")
+                )
+                assert TradeRoutines.CanClose(risk, reach) is expected, f"Closing policy changed for {risk=}, {reach=}"
 
     def test_CanCloseNegative(self):
         testData = [
@@ -1187,12 +1240,15 @@ class TestTradeRoutinesMethods:
 
             assert test["expectedMessage"] in str(err.value), f"Unexpected exception: {str(err.value)}"
 
+    @pytest.mark.performance
     def test_HampelCleanerPerformance(self):
+        """Check Hampel cleaning throughput across input sizes."""
+
         sizes = [10, 100, 500, 1000, 5000, 10000, 50000, 100000, 300000, 500000, 1000000]
         strategy = "medianWindow"
 
         for size in sizes:
-            series = self.GenerateSeries(size)
+            series = self.GenerateSeries(size, mu=0.0)
 
             startTime = time.perf_counter()
 
@@ -1288,7 +1344,10 @@ class TestTradeRoutinesMethods:
                 f"Expected fallback (0.0, 'Min'), got: {pIntegral}, {fIntegral}"
             )
 
+    @pytest.mark.performance
     def test_EstimateTargetReachabilityPerformance(self):
+        """Check reachability throughput with chaos and phase modifiers enabled."""
+
         # Warm-up JIT compilation for FastHurst:
         _ = TradeRoutines.FastHurst(np.ones(100))
 
@@ -1305,7 +1364,7 @@ class TestTradeRoutinesMethods:
 
             startTime = time.perf_counter()
 
-            pIntegral, fIntegral = TradeRoutines.EstimateTargetReachability(
+            TradeRoutines.EstimateTargetReachability(
                 seriesLowTF=seriesLowTF,
                 seriesHighTF=seriesHighTF,
                 currentPrice=currentPrice,
@@ -1317,13 +1376,6 @@ class TestTradeRoutinesMethods:
             )
 
             elapsed = time.perf_counter() - startTime
-
-            # print(
-            #     f"Size: {size:>6}, "
-            #     f"Time: {elapsed:.5f}s, "
-            #     f"Prob: {pIntegral:.4f}, "
-            #     f"Fuzzy: {fIntegral}"
-            # )
 
             assert elapsed < 1.0, f"Performance issue for size {size}: took {elapsed:.2f}s"
 
@@ -1381,16 +1433,15 @@ class TestTradeRoutinesMethods:
         pd.testing.assert_series_equal(result, expected, check_names=False)
 
     def test_LogReturnsNegative(self):
-        badInputs = [[], pd.Series([]), None, [1], pd.Series([1]), "not a series"]
+        """One price cannot form a return. Inputs outside the Series contract must fail."""
 
-        for testCase in badInputs:
-            try:
-                result = TradeRoutines.LogReturns(testCase)
+        for prices in (pd.Series([]), pd.Series([1])):
+            result = TradeRoutines.LogReturns(prices)
+            assert isinstance(result, pd.Series) and result.empty, "An incomplete pair produced a return"
 
-                assert result.empty or isinstance(result, pd.Series), f"Should return empty Series for input: {testCase}"
-
-            except Exception:
-                pass  # Acceptable if exception raised on invalid input.
+        for invalid in ([], None, [1], "not a series"):
+            with pytest.raises((AttributeError, TypeError)):
+                TradeRoutines.LogReturns(invalid)
 
     def test_MeanReturnCheckType(self):
         logReturns = pd.Series([0.01, 0.02, 0.03])
@@ -1408,16 +1459,13 @@ class TestTradeRoutinesMethods:
         assert abs(result - expected) < 1e-10, f"Incorrect mean return: {result}, expected: {expected}"
 
     def test_MeanReturnNegative(self):
-        badInputs = [[], pd.Series([]), None, "not a series"]
+        """An empty sample has no mean and must not imply a flat return."""
 
-        for testCase in badInputs:
-            try:
-                result = TradeRoutines.MeanReturn(testCase)
+        assert math.isnan(TradeRoutines.MeanReturn(pd.Series([]))), "Empty returns became an observed mean"
 
-                assert result == 0.0 or np.isnan(result), f"Expected 0.0 or NaN for input: {testCase}"
-
-            except Exception:
-                pass  # Also acceptable.
+        for invalid in ([], None, "not a series"):
+            with pytest.raises((AttributeError, TypeError)):
+                TradeRoutines.MeanReturn(invalid)
 
     def test_VolatilityCheckType(self):
         logReturns = pd.Series([0.01, 0.02, 0.03])
@@ -1427,28 +1475,27 @@ class TestTradeRoutinesMethods:
         assert isinstance(result, float), "Volatility must return a float!"
 
     def test_VolatilityPositive(self):
-        logReturns = pd.Series([0.01, 0.02, 0.03])
+        """Compare all supported corrections with the hand-summed squared deviations."""
+
+        returns = pd.Series([0.01, 0.02, 0.03])
 
         for ddof in [0, 1, 2]:
-            expected = logReturns.std(ddof=ddof)
-
-            result = TradeRoutines.Volatility(logReturns, ddof=ddof)
+            expected = math.sqrt(0.0002 / (3 - ddof))
+            result = TradeRoutines.Volatility(returns, ddof=ddof)
 
             assert abs(result - expected) < 1e-10, (
                 f"Incorrect volatility for ddof={ddof}: {result}, expected: {expected}"
             )
 
     def test_VolatilityNegative(self):
-        badInputs = [[], pd.Series([]), None, "invalid"]
+        """An empty or singleton sample cannot support the default Bessel correction."""
 
-        for testCase in badInputs:
-            try:
-                result = TradeRoutines.Volatility(testCase)
+        for returns in (pd.Series([]), pd.Series([0.01])):
+            assert math.isnan(TradeRoutines.Volatility(returns)), "Insufficient returns became measured volatility"
 
-                assert result == 0.0 or np.isnan(result), f"Expected 0.0 or NaN for input: {testCase}"
-
-            except Exception:
-                pass  # Also acceptable.
+        for invalid in ([], None, "invalid"):
+            with pytest.raises((AttributeError, TypeError)):
+                TradeRoutines.Volatility(invalid)
 
     def test_ZScoreCheckType(self):
         result = TradeRoutines.ZScore(logTargetRatio=0.05, meanReturn=0.01, volatility=0.02, horizon=10)
@@ -1468,93 +1515,170 @@ class TestTradeRoutinesMethods:
         assert abs(result - expected) < 1e-10, f"Incorrect z-score: {result}, expected: {expected}"
 
     def test_ZScoreNegative(self):
-        testCases = [
-            (0.05, 0.01, 0.0, 10),  # Zero volatility.
-            (0.05, 0.01, 0.02, 0),  # Zero horizon.
-            ("bad", 0.01, 0.02, 10),  # Invalid logTargetRatio.
-            (0.05, None, 0.02, 10),  # None in input.
-        ]
+        """A zero denominator or nonnumeric parameter cannot yield a valid score."""
 
-        for logTarget, mu, sigma, horizon in testCases:
-            try:
-                result = TradeRoutines.ZScore(logTarget, mu, sigma, horizon)
+        for volatility, horizon in ((0.0, 10), (0.02, 0)):
+            with pytest.raises((ZeroDivisionError, ValueError)):
+                TradeRoutines.ZScore(0.05, 0.01, volatility, horizon)
 
-                assert np.isfinite(result), f"Unexpected result: {result}"
-
-            except Exception:
-                pass  # Acceptable fallback on bad input.
+        for target, mean in (("bad", 0.01), (0.05, None)):
+            with pytest.raises(TypeError):
+                TradeRoutines.ZScore(target, mean, 0.02, 10)
 
     def test_BayesianAggregationCheckType(self):
+        """Return a float for ordinary probabilities."""
+
         result = TradeRoutines.BayesianAggregation(0.6, 0.7)
 
         assert isinstance(result, float), "BayesianAggregation must return a float!"
 
     def test_BayesianAggregationPositive(self):
-        testCases = [
+        """Preserve Bayesian fusion and its fallback for conflicting certainties."""
+
+        test_cases = [
             (0.5, 0.5, 0.5),
             (0.8, 0.9, (0.8 * 0.9) / (0.8 * 0.9 + 0.2 * 0.1)),
             (0.0, 0.0, 0.0),
+            (0.0, 0.8, 0.0),
+            (0.8, 1.0, 1.0),
+            (0.0, 1.0, 0.0),
+            (1.0, 0.0, 0.0),
             (1.0, 1.0, 1.0),
         ]
 
-        for p1, p2, expected in testCases:
+        for p1, p2, expected in test_cases:
             result = TradeRoutines.BayesianAggregation(p1, p2)
 
             assert abs(result - expected) < 1e-10, f"Incorrect result for {p1}, {p2}: {result}, expected: {expected}"
 
-    def test_BayesianAggregationNegative(self):
-        testCases = [
-            (1.2, 0.5),
-            (0.5, -0.1),
-            ("bad", 0.5),
-            (None, 0.7),
-        ]
+    @pytest.mark.parametrize("p1, p2", [(1e-50, np.float32(1)), (np.float32(1), 1e-50)])
+    def test_BayesianAggregationPreservesTinyMixedProbability(self, p1, p2):
+        """Keep a positive binary64 input when the other input is a float32 certainty."""
 
-        for p1, p2 in testCases:
-            try:
-                result = TradeRoutines.BayesianAggregation(p1, p2)
+        assert TradeRoutines.BayesianAggregation(p1, p2) == 1.0, "A positive probability is compatible with certainty"
 
-                assert 0.0 <= result <= 1.0, f"Result out of bounds: {result}"
+    @pytest.mark.parametrize(
+        "invalid, error",
+        [
+            (1.2, ValueError),
+            (-0.1, ValueError),
+            (math.nan, ValueError),
+            (math.inf, ValueError),
+            (-math.inf, ValueError),
+            ("bad", TypeError),
+            (None, TypeError),
+            (True, TypeError),
+            (np.bool_(True), TypeError),
+            (np.complex128(0.5 + 0.9j), TypeError),
+            (np.array(0.5), TypeError),
+            (np.array([0.5]), TypeError),
+            (np.timedelta64(1, "s"), TypeError),
+            (Decimal("NaN"), ValueError),
+        ],
+    )
+    @pytest.mark.parametrize("first", [True, False])
+    def test_BayesianAggregationNegative(self, invalid, error, first):
+        """Reject an invalid value in either probability argument."""
 
-            except Exception:
-                pass  # Acceptable on bad input.
+        p1, p2 = (invalid, 0.5) if first else (0.5, invalid)
+
+        with pytest.raises(error) as caught:
+            TradeRoutines.BayesianAggregation(p1, p2)
+
+        assert caught.type is error, f"Incorrect exception for probabilities {p1!r}, {p2!r}"
 
     def test_VolatilityWeightCheckType(self):
+        """Return a float for ordinary volatilities."""
+
         result = TradeRoutines.VolatilityWeight(0.01, 0.02)
 
         assert isinstance(result, float), "VolatilityWeight must return a float!"
 
     def test_VolatilityWeightPositive(self):
-        testCases = [
+        """Preserve relative weights and the cases where only one volatility is zero."""
+
+        test_cases = [
             (0.01, 0.01, 0.5),
-            (0.02, 0.01, 0.3333333333),
-            (0.01, 0.02, 0.6666666667),
+            (0.02, 0.01, 1 / 3),
+            (0.01, 0.02, 2 / 3),
             (0.0, 0.01, 1.0),
             (0.01, 0.0, 0.0),
+            (np.int64(2), np.uint64(3), 0.6),
+            (np.uint64(3), np.int64(2), 0.4),
         ]
 
-        for sigmaLow, sigmaHigh, expected in testCases:
-            result = TradeRoutines.VolatilityWeight(sigmaLow, sigmaHigh)
+        for sigma_low, sigma_high, expected in test_cases:
+            result = TradeRoutines.VolatilityWeight(sigma_low, sigma_high)
 
-            assert abs(result - expected) < 1e-10, f"Incorrect result for {sigmaLow}, {sigmaHigh}: {result}, expected: {expected}"
+            assert abs(result - expected) < 1e-10, f"Incorrect weight for {sigma_low}, {sigma_high}: {result}, expected: {expected}"
 
-    def test_VolatilityWeightNegative(self):
-        testCases = [
-            (-0.01, 0.02),     # Negative sigmaLow.
-            (0.02, -0.01),     # Negative sigmaHigh.
-            (0.0, 0.0),        # Both zero.
-            (None, 0.01),      # None input.
-            ("bad", 0.01),     # Non-numeric input.
-        ]
+    @pytest.mark.parametrize(
+        "sigma_low, sigma_high, expected",
+        [
+            (1.5e308, 1e308, 0.4),
+            (1e308, 1.5e308, 0.6),
+            (np.float64(1.5e308), np.float64(1.5e308), 0.5),
+            (np.float32(3e38), np.float32(3e38), 0.5),
+            (4e38, np.float32(3e38), 3 / 7),
+            (np.float32(3e38), 4e38, 4 / 7),
+            (10**400, 3 * 10**400, 0.75),
+            (1e-50, np.float32(0), 0.0),
+            (np.float32(0), 1e-50, 1.0),
+        ],
+    )
+    def test_VolatilityWeightExtremeFinite(self, sigma_low, sigma_high, expected):
+        """Preserve the expected ratio when a sum or a narrower type exceeds its range."""
 
-        for sigmaLow, sigmaHigh in testCases:
-            try:
-                result = TradeRoutines.VolatilityWeight(sigmaLow, sigmaHigh)
+        with np.errstate(over="raise", invalid="raise"):
+            result = TradeRoutines.VolatilityWeight(sigma_low, sigma_high)
 
-                assert 0.0 <= result <= 1.0 or np.isnan(result), f"Unexpected result: {result}"
+        assert result == pytest.approx(expected), f"Incorrect extreme-volatility weight: {result}"
 
-            except Exception:
-                pass  # Acceptable if function raises.
+    @pytest.mark.parametrize(
+        "invalid, error",
+        [
+            (-0.01, ValueError),
+            (math.nan, ValueError),
+            (math.inf, ValueError),
+            (-math.inf, ValueError),
+            ("bad", TypeError),
+            (None, TypeError),
+            (True, TypeError),
+            (np.bool_(True), TypeError),
+            (np.complex128(0.5 + 0.9j), TypeError),
+            (np.array(0.5), TypeError),
+            (np.array([0.5]), TypeError),
+            (np.timedelta64(1, "s"), TypeError),
+            (Decimal("NaN"), ValueError),
+        ],
+    )
+    @pytest.mark.parametrize("first", [True, False])
+    def test_VolatilityWeightNegative(self, invalid, error, first):
+        """Reject an invalid value in either volatility argument."""
+
+        sigma_low, sigma_high = (invalid, 0.02) if first else (0.02, invalid)
+
+        with pytest.raises(error) as caught:
+            TradeRoutines.VolatilityWeight(sigma_low, sigma_high)
+
+        assert caught.type is error, f"Incorrect exception for volatilities {sigma_low!r}, {sigma_high!r}"
+
+    @pytest.mark.parametrize("zero", [0.0, np.float64(0.0)])
+    def test_VolatilityWeightZeroTotal(self, zero):
+        """Raise consistently for a zero total, including with NumPy inputs."""
+
+        with pytest.raises(ZeroDivisionError):
+            TradeRoutines.VolatilityWeight(zero, zero)
+
+    @pytest.mark.parametrize("first, second", [(Decimal("0.25"), Decimal("0.5")), (Fraction(1, 4), Fraction(1, 2))])
+    def test_AggregationsPreserveExactScalarTypes(self, first, second):
+        """Keep the precision of Decimal and Fraction inputs through arithmetic."""
+
+        probability = TradeRoutines.BayesianAggregation(first, second)
+        weight = TradeRoutines.VolatilityWeight(first, second)
+
+        assert type(probability) is type(first) and probability == first, "A neutral input must preserve exact odds"
+        assert type(weight) is type(first) and weight == type(first)(2) / 3, "The weight must retain exact-type arithmetic"
 
     def test_RollingMeanCheckType(self):
         series = self.GenerateSeries(length=100).values
@@ -1579,8 +1703,12 @@ class TestTradeRoutinesMethods:
 
         assert np.isnan(result).all(), "Expected all NaNs for insufficient data!"
 
+    @pytest.mark.performance
     def test_RollingMeanPerformance(self):
-        series = self.GenerateSeries(length=1_000_000).values
+        """Bound the time to calculate a rolling mean over one million values."""
+
+        series = self.GenerateSeries(length=1_000_000, mu=0.0).values
+        TradeRoutines.RollingMean(series[:100], window=5)
 
         start = time.perf_counter()
 
@@ -1613,8 +1741,12 @@ class TestTradeRoutinesMethods:
 
         assert np.isnan(result).all(), "Expected all NaNs for insufficient data!"
 
+    @pytest.mark.performance
     def test_RollingStdPerformance(self):
-        series = self.GenerateSeries(length=1_000_000).values
+        """Bound the time to calculate a rolling deviation over one million values."""
+
+        series = self.GenerateSeries(length=1_000_000, mu=0.0).values
+        TradeRoutines.RollingStd(series[:100], window=5)
 
         start = time.perf_counter()
 
@@ -1646,8 +1778,12 @@ class TestTradeRoutinesMethods:
 
             assert result is None, f"Expected None for invalid input, got {result}"
 
+    @pytest.mark.performance
     def test_FastBBandsPerformance(self):
-        series = self.GenerateSeries(length=1_000_000)
+        """Bound Bollinger Band calculation time over one million values."""
+
+        series = self.GenerateSeries(length=1_000_000, mu=0.0)
+        TradeRoutines.FastBBands(series.iloc[:100], length=20)
 
         start = time.perf_counter()
 
@@ -1689,9 +1825,13 @@ class TestTradeRoutinesMethods:
 
             assert result is None, f"Expected None for invalid input: {badHigh}, {badLow}"
 
+    @pytest.mark.performance
     def test_FastPSARPerformance(self):
-        high = self.GenerateSeries(length=1_000_000)
-        low = self.GenerateSeries(length=1_000_000, start=high.min() - 1.0)
+        """Bound Parabolic SAR calculation time over one million values."""
+
+        high = self.GenerateSeries(length=1_000_000, mu=0.0)
+        low = high * 0.99
+        TradeRoutines.FastPSAR(high.iloc[:100], low.iloc[:100])
 
         start = time.perf_counter()
 
@@ -1836,14 +1976,17 @@ class TestTradeRoutinesMethods:
 
         assert result == 0.5, f"Expected 0.5 for short input, got {result}"
 
+    @pytest.mark.performance
     def test_FastHurstPerformance(self):
-        # Warm-up to trigger Numba JIT compilation:
-        _ = TradeRoutines.FastHurst(np.ones(100))
+        """Check Hurst exponent throughput after JIT warm-up."""
+
+        # Match the dtype and array flags of the timed Pandas inputs for JIT compilation.
+        TradeRoutines.FastHurst(self.GenerateSeries(length=100, mu=0.0).values)
 
         sizes = [10, 100, 500, 1000, 5000, 10000, 50000, 100000, 300000, 500000, 1000000]
 
         for size in sizes:
-            series = self.GenerateSeries(length=size, mu=0.001, sigma=0.01).values
+            series = self.GenerateSeries(length=size, mu=0.0, sigma=0.01).values
 
             startTime = time.perf_counter()
 
@@ -1885,9 +2028,11 @@ class TestTradeRoutinesMethods:
 
         assert result == 0.0 or np.isnan(result), f"Expected 0.0 or NaN for constant input, got {result}"
 
+    @pytest.mark.performance
     def test_FastSampEnPerformance(self):
-        # Warm-up call to avoid import-related overhead:
-        _ = TradeRoutines.FastSampEn(np.ones(100))
+        """Check sample entropy throughput across input sizes."""
+
+        TradeRoutines.FastSampEn(self.GenerateSeries(length=100).values)
 
         sizes = [10, 100, 300, 500, 750, 1000, 1500]
 
@@ -1935,7 +2080,11 @@ class TestTradeRoutinesMethods:
 
         assert isinstance(result, float), "Expected float even for constant input"
 
+    @pytest.mark.performance
     def test_FastDfaPerformance(self):
+        """Check detrended fluctuation analysis throughput across input sizes."""
+
+        TradeRoutines.FastDfa(self.GenerateSeries(length=120).values)
         sizes = [120, 300, 600, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
 
         for size in sizes:
@@ -2191,8 +2340,11 @@ class TestTradeRoutinesMethods:
 
             assert result == 0, f"Expected 0 for empty or invalid input: {series}, Got: {result}"
 
+    @pytest.mark.performance
     def test_DetermineDecimalPrecisionPerformance(self):
-        data = np.random.uniform(0.000001, 1.0, size=1_000_000)
+        """Bound decimal precision detection time over one million values."""
+
+        data = self.rng.uniform(0.000001, 1.0, size=1_000_000)
 
         start = time.perf_counter()
         result = TradeRoutines.DetermineDecimalPrecision(data)

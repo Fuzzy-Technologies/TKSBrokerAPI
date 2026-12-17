@@ -1,0 +1,177 @@
+# Migrate from TKSBrokerAPI 1.6 to 2.0
+
+[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
+
+![Target 2.x architecture. Strategies request data through connectors and reports use a snapshot.](media/TKSBrokerAPI-architecture.svg)
+
+The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
+
+Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build the reference locally, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
+
+Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
+
+## What changes
+
+The [2.x compatibility policy](compatibility-policy.md) defines the labels used here and in the release notes.
+The [legacy guide inventory](compatibility-policy.md#legacy-guide-inventory) maps the original English and Russian sections to proposed 2.0 topics for review.
+
+| Status | Impact and action |
+| --- | --- |
+| Breaking | Update scripts for the [CLI exit codes](exit-codes.md). Reconcile unresolved writes (`64`) before any further action. |
+| Breaking | The 2.0 build requires Python 3.14 or later. Use 3.14 or 3.15 for this checkout. Keep 1.6 on 3.12 or 3.13. |
+| Breaking | [Configure the sandbox token](#sandbox-credentials) as `TKS_SANDBOX_TOKEN` in 2.0. Keep `TKS_API_TOKEN` for live access. Replace `token=""` with `token=None` or omit the argument. |
+| Breaking | Only an omitted market order size defaults to one lot. For market, limit and stop orders, pass a built-in Python `int` from 1 through `2**63 - 1`. Explicit `None`, booleans and floats fail. Invalid sizes trigger a warning and prevent submission. Python raises `ValueError` and the CLI exits with a nonzero status. |
+| Breaking | In classic `Overview()`, bond stop `currentPrice` is clean cash per bond. A quote of 97.5 on nominal 800 gives 780. Check `percentChanges is not None` before using the difference. Futures retain cash `profit` with `percentProfit=None` because the portfolio lacks an invested capital amount. |
+| Breaking | File logging is opt-in. Use `--log-file PATH` for one command. In Python, save `handler = UniLogger.EnableLogger(path)` and call `UniLogger.DisableLogger(handler)` when finished. |
+| Changed | The history updater logs one outcome per ticker and totals for each cycle to the console and optional `--log-file`. Only a cycle that updates every CSV is `completed`. Empty responses leave files untouched. A partial or failed cycle keeps the schedule running. Ctrl+C stops it normally, so check the cycle log for the result. |
+| Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
+| Breaking | Check the [fill and protection policy](order-prices.md#choose-how-to-handle-missing-fill-details) before continuing after incomplete or contradictory fill evidence. |
+| Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
+| Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
+| Compatible | Import `TInvest` alongside `TinkoffBrokerServer` and use `ReadPortfolio()` to retrieve a normalized portfolio in one call. |
+| Compatible | Run `tksbrokerapi overview snapshot.json` offline on a [saved overview snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot). The classic `--overview` still requests account data. |
+| Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
+
+### Sandbox credentials
+
+In 1.6 a sandbox launcher used `TKS_API_TOKEN`. In your **2.0** shell, IDE, CI job or scheduled history update, supply the sandbox credential as `TKS_SANDBOX_TOKEN`. Remove any assignment that copies it into `TKS_API_TOKEN`. Leave the live token unchanged. For the YAML examples, update existing `secrets.yaml` files from `userToken: ""` to `userToken: null`.
+
+The read-only check is the same in both versions. Run it in the appropriate environment only if you intend to contact the sandbox.
+
+```sh
+tksbrokerapi --sandbox --accounts
+```
+
+Expect a list of virtual accounts, which may be empty. In 2.0, a missing or blank sandbox variable produces a nonzero exit naming `TKS_SANDBOX_TOKEN` before any request, even with a live token present. Use `--help` and `--version` offline without credentials.
+
+The CLI and `TinkoffBrokerServer` default to live. Choose the sandbox explicitly with `--sandbox` or `TinkoffBrokerServer(sandbox=True)`, including for the initial catalogue download. `TInvest` always requires an explicit mode. Neither token variable changes the mode.
+
+A valid `--token` or `token=` overrides the selected variable for that call only. Remove `--token ""` from wrappers. An empty or malformed override stops the call before any request. Python checks only the supplied `environ` mapping, even `{}`, or the process environment if no mapping is supplied.
+
+See [Sandbox accounts](sandbox-lifecycle.md) for verified account selection, funding and closure in Python and the CLI.
+
+### Check a CLI wrapper offline
+
+Run this parser check in each environment. It never submits an order. Expect `[1.0, 12.5]` on 1.6 and `['1', '12.50']` on 2.0. Use the latter input strings directly in a wrapper to preserve decimal precision.
+
+```python
+from unittest.mock import patch
+
+from tksbrokerapi.TKSBrokerAPI import ParseArgs
+
+with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
+    print(ParseArgs().buy_limit)
+```
+
+In 1.6.287, `TinkoffBrokerServer.ParseOrderParameters()` appeared in the generated reference but always returned `None`. The 2.x API omits this stub. Neither version supports `--buy-limit-order-grid` or `--sell-limit-order-grid`. For a single limit order, use `--buy-limit` or `--sell-limit` as in the parser check above.
+
+In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `2` for an invalid expression.
+
+## Before · Read the 1.6 response
+
+Run this block separately. The mock supplies the broker response without constructing a client or refreshing the instrument catalogue. The legacy import can create a log in the working directory.
+
+```python
+from unittest.mock import Mock
+
+from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+from tksbrokerapi.TradeRoutines import NanoToFloat
+
+client = Mock(spec=TinkoffBrokerServer)
+client.RequestPortfolio.return_value = {"positions": [{
+    "instrumentUid": "demo-share", "instrumentType": "share",
+    "quantity": {"units": "12", "nano": 500_000_000},
+}]}
+row, = client.RequestPortfolio()["positions"]
+assert NanoToFloat(**row["quantity"]) == 12.5
+```
+
+## After · Read a 2.0 snapshot
+
+For a strategy that only needs holdings, use the public `TInvest` client. Set `TKS_SANDBOX_TOKEN` and assign an accessible virtual account ID to `account`. This example contacts the sandbox. For an offline rehearsal, skip to the next section.
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TInvest
+
+with TInvest(sandbox=True, accountId=account) as trader:
+    portfolio = trader.ReadPortfolio()
+```
+
+Construction and context entry perform no I/O. The first read verifies the account through `GetAccounts` and binds it for this context. Exit closes the connection even on failure. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows.
+
+An explicit `accountId` wins over `TKS_ACCOUNT_ID` in a supplied `environ=env` mapping. The facade does not read the account ID from the process automatically. A stale ID fails without substitution. For token-only discovery use `TInvest(sandbox=True)`. After the first read, inspect `trader.Selection.status` and the masked `trader.Selection.notice`. On failure, catch `AccountSelectionError` from `tksbrokerapi.account_discovery` and inspect `error.selection`. An unverified directory blocks the portfolio request. Start a new context to retry.
+
+The classic CLI checks `--account-id`, then the process variable `TKS_ACCOUNT_ID`, then the accounts visible to the token. Full and read-only access count equally. With neither selector, a synthetic `tksbrokerapi --sandbox --overview` behaves as follows.
+
+| Open and accessible | stderr | stdout |
+| --- | --- | --- |
+| Zero | `No accessible open account matches the request.` | No report |
+| One | `Auto-selected account ***101. Only one open account is accessible with this token.` | Normal report output |
+| Several | `Multiple accounts are accessible. Run --accounts and specify --account-id or TKS_ACCOUNT_ID.` | No report |
+
+Selection errors exit with `6` for an invalid local choice or a [connector code](exit-codes.md) for a failed read. No prompt reads stdin. The same selection applies to all classic Overview variants, `--deals`, `--limits` and `--user-info`. The latter reads margin data only for the selected account. `--accounts` remains list-only. Automatic selection never authorizes a trade. Offline snapshot rendering needs no discovery.
+
+### Try the connector offline
+
+Run the next two blocks in order. Both use a synthetic account and require no network or credentials. The connector binds the provider, environment and native account ID. The application supplies the transport factory.
+
+```python
+from decimal import Decimal
+from unittest.mock import Mock
+
+from tksbrokerapi.configuration import Settings
+from tksbrokerapi.connectors.contract import READ_PORTFOLIO, AccountRef, Environment, SessionConfig
+from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
+
+settings = Settings.Resolve(environ={"TKS_ACCOUNT_ID": "demo"})
+assert settings.account_id is not None
+account = AccountRef("t-invest", Environment.SANDBOX, settings.account_id)
+config = SessionConfig(account, "https://fixture.invalid")
+transport = Mock(spec_set=["Post", "Close"])
+transport.Post.return_value = {"accountId": "demo", "positions": [{
+    "instrumentUid": "demo-share", "instrumentType": "share",
+    "quantity": {"units": "12", "nano": 500_000_000},
+}]}
+with OpenTInvestPortfolio(config, lambda _: transport) as session:
+    assert session.Supports(READ_PORTFOLIO)
+    snapshot = session.Invoke(READ_PORTFOLIO, None)
+
+position, = snapshot.positions
+assert position.quantity == Decimal("12.5") and position.lots is None
+transport.Post.assert_called_once()
+transport.Close.assert_called_once()
+```
+
+The connector returns a `PortfolioSnapshot` with a UTC observation time and an immutable tuple of positions. Quantities are exact instrument units. Missing lots remain unknown. A portfolio alone cannot establish how much is available to sell.
+
+## Export the same observation
+
+Replace code that parses a formatted report with a selection of named fields. Render the result twice after closing the session.
+
+```python
+from tksbrokerapi.presentation.renderers import Renderers
+from tksbrokerapi.presentation.serialization import DeserializeProjection, SerializeProjection
+from tksbrokerapi.projections import QueryRows, View
+
+view = QueryRows(
+    View.PORTFOLIO, snapshot.positions,
+    lambda p: {"namespace": p.instrument.primary.namespace, "id": p.instrument.primary.value,
+               "units": p.quantity, "lots": p.lots},
+    context={"provider": account.provider, "environment": account.environment,
+             "observed_at": snapshot.observed_at},
+)
+reports = Renderers(SerializeProjection)
+wire = reports.Render(view, "json")
+assert DeserializeProjection(wire)["data"]["rows"][0]["units"] == Decimal("12.5")
+assert "demo-share" in reports.Render(view, "console")
+transport.Post.assert_called_once()
+```
+
+The JSON envelope has its own schema version. Use the decoder for exact decimals. Keep consumers of raw 1.x dictionaries separate until they understand the new fields.
+
+This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
+
+## Application setup and planned work
+
+- For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.
+- For another provider, bind the same operation on its session and check `Supports` first. The T-Invest portfolio adapter currently binds only `READ_PORTFOLIO`. Account discovery and order submission are separate capabilities in the [connector plan](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169).

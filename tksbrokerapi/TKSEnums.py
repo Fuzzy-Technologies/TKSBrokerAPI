@@ -2,7 +2,7 @@
 # Author: Timur Gilmullin
 
 """
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -10,8 +10,8 @@
 
 Module **TKSEnums** contains a lot of constants from enums sections of Tinkoff Open API documentation used by TKSBrokerAPI module.
 
-- **TKSBrokerAPI module documentation:** https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
-- **TKSBrokerAPI CLI examples:** https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md
+- **TKSBrokerAPI module documentation:** https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
+- **TKSBrokerAPI CLI examples:** https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
 - [T-Invest API](https://developer.tbank.ru/invest/intro/intro/)
 - [T-Invest REST API documentation](https://developer.tbank.ru/invest/intro/developer/protocols/restapi)
 - [Open a brokerage account](https://www.tbank.ru/invest/account/)
@@ -277,6 +277,9 @@ TKS_OPERATION_STATES = {
 }
 """Operation state, enums: https://tinkoff.github.io/investAPI/operations/#operationstate"""
 
+TKS_LEGACY_OPERATION_LIMIT = 1000
+"""Maximum rows returned by GetOperations. https://developer.tbank.ru/invest/services/operations/head-operations"""
+
 TKS_ORDER_DIRECTIONS = {
     "ORDER_DIRECTION_UNSPECIFIED": "Undefined",
     "ORDER_DIRECTION_BUY": "↑ Buy",
@@ -295,8 +298,9 @@ TKS_ORDER_TYPES = {
     "ORDER_TYPE_UNSPECIFIED": "Undefined",
     "ORDER_TYPE_LIMIT": "Limit",
     "ORDER_TYPE_MARKET": "Market",
+    "ORDER_TYPE_BESTPRICE": "Best price",
 }
-"""Order type, enums: https://tinkoff.github.io/investAPI/orders/#ordertype"""
+"""Order type for display. See https://developer.tbank.ru/invest/services/orders/methods#ordertype"""
 
 TKS_STOP_ORDER_TYPES = {
     "STOP_ORDER_TYPE_UNSPECIFIED": "Undefined",

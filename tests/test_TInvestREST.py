@@ -4,7 +4,7 @@ import hashlib
 import json
 import ssl
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -20,6 +20,7 @@ def rest_client(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_API_TOKEN", "test-token")
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", "test-sandbox-token")
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
     monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
@@ -39,13 +40,13 @@ def Reply(request, status, payload):
 
 
 @pytest.mark.parametrize(
-    ("options", "host", "cache"),
+    ("options", "host", "cache", "token"),
     [
-        ({}, "invest-public-api.tbank.ru", "dump.json"),
-        ({"sandbox": True}, "sandbox-invest-public-api.tbank.ru", "dump.sandbox.json"),
+        ({}, "invest-public-api.tbank.ru", "dump.json", "test-token"),
+        ({"sandbox": True}, "sandbox-invest-public-api.tbank.ru", "dump.sandbox.json", "test-sandbox-token"),
     ],
 )
-def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache):
+def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache, token):
     """Start with an empty cache and read accounts using the selected host."""
 
     methods = []
@@ -63,7 +64,7 @@ def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache):
         payload = json.loads(request.body)
         assert request.method == "POST", "T-Invest unary REST methods use POST"
         assert (url.scheme, url.netloc) == ("https", host), "A request escaped the selected environment"
-        assert request.headers["Authorization"] == "Bearer test-token", "Missing sandbox fixture credentials"
+        assert request.headers["Authorization"] == f"Bearer {token}", "Wrong credential on cold start"
         methods.append(method)
 
         if method == "GetAccounts":
@@ -77,10 +78,13 @@ def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache):
 
         return Reply(request, 200, {"instruments": [{"ticker": "DEMO"}]})
 
+    lookup = Mock(return_value=("ambient", "private"))
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lookup)
     monkeypatch.setattr(requests.Session, "send", Send)
     client = broker.TinkoffBrokerServer(token=None, **options)
     result = client.OverviewAccounts()
 
+    lookup.assert_not_called()
     assert client.accountId is None, "A new client should allow account discovery"
     assert result["stat"]["test-id"]["closed"] == "—", "An open account can omit closedDate"
     assert sorted(methods) == sorted([*broker.TKS_INSTRUMENTS, "GetAccounts"]), "Unexpected cold-start traffic"
@@ -121,35 +125,44 @@ def test_SandboxFlagReachesCLIAndHistoryWorker(rest_client, monkeypatch):
         server.return_value.History.assert_called_once_with(interval="day")
 
 
-def test_OrderRequestsReuseTheirIdOnRetry(rest_client, monkeypatch):
-    """Exercise all three order builders without sending an order to any server."""
+def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
+    """An order ID identifies the submission while the transport sends it only once."""
 
     cache = Path("cached.json")
     cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
-    client = broker.TinkoffBrokerServer(token=None, accountId="test-id", defaultCache=str(cache), sandbox=True)
-    client.ticker = "DEMO"
-    client.pause = 0
-    client.retry = 1
     instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "currency": "rub", "currentPrice": {}}
-    monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
     attempts = []
 
+    def Client(account):
+        client = broker.TinkoffBrokerServer(token=None, accountId=account, defaultCache=str(cache), sandbox=True)
+        client.ticker = "DEMO"
+        client.pause = 0
+        client.retry = 1
+        monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
+
+        return client
+
     def Send(session, request, **kwargs):
-        """Fail once per logical order and stop before order response processing."""
+        """Simulate ambiguous server failure for each submitted order."""
 
         attempts.append((request.url, json.loads(request.body)))
-        status = 503 if len(attempts) % 2 else 400
 
-        return Reply(request, status, {"code": 3, "message": "simulated refusal"})
+        return Reply(request, 503, {"code": 13, "message": "simulated server failure"})
 
     monkeypatch.setattr(requests.Session, "send", Send)
-    client.Trade("Buy")
-    client.Order("Buy", "Limit", 1, 100.0)
-    client.Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
+    market_client = Client("test-market")
+    market_client.Trade("Buy")
+    assert market_client.Paused
 
-    assert len(attempts) == 6, "Each of the three orders must have two simulated attempts"
-    assert attempts[::2] == attempts[1::2], "A retry changed the request or the idempotency key"
-    assert [url.rsplit("/", 1)[1] for url, _ in attempts[::2]] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        market_client.Order("Buy", "Limit", 1, 100.0)
+
+    assert len(attempts) == 1, "A paused account submitted a follow-up order"
+    Client("test-limit").Order("Buy", "Limit", 1, 100.0)
+    Client("test-stop").Order("Sell", "Stop", 1, 100.0, 100.0, "SL")
+
+    assert len(attempts) == 3, "A trading request was replayed after an ambiguous failure"
+    assert [url.rsplit("/", 1)[1] for url, _ in attempts] == ["PostOrder", "PostOrder", "PostStopOrder"], "Wrong order method"
 
     for url, body in attempts:
         assert urlsplit(url).netloc == "sandbox-invest-public-api.tbank.ru", "An order escaped the chosen sandbox"
@@ -204,7 +217,7 @@ def test_TLSRootsAreScopedAndUserOverridesWin(rest_client, monkeypatch):
 
     client.server = "https://sandbox-invest-public-api.tbank.ru.example.org/rest"
     client.RequestAccounts()
-    assert observed.pop() == (True, True), "Custom hosts must use standard Requests trust and redirect behavior"
+    assert observed.pop() == (True, False), "Custom hosts must use standard Requests trust with redirects disabled"
 
 
 @pytest.mark.parametrize(
@@ -274,6 +287,20 @@ def test_OverviewOptionalPositionData(rest_client, monkeypatch, fields, expected
     (20, 10, 10, {"blockedLots": {"units": "1"}}, [("SELL", 1, 0)], 1),
     (10, 0, 10, {"blockedLots": {"units": "0"}}, [("SELL", 1, 0)], 0),
     (50, 0, 50, {"blockedLots": {"units": "3"}}, [], 2),
+    # Keep the stricter interpretation when the reported blocked lots fit the holding.
+    (200, 10, 190, {"blockedLots": {"units": "10"}}, [], 10),
+    (200, 0, 200, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 10),
+    (100, 10, 90, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (-200, 10, -190, {"blockedLots": {"units": "10"}}, [("BUY", 1, 0)], 10),
+    (50, 20, 30, {"blockedLots": {"units": "2"}}, [("SELL", 2, 0)], 3),
+    (50, 0, 50, {}, [("SELL", 2, 0)], 3),
+    (20, 0, 20, {}, [("SELL", 2, 0)], 0),
+    # Both quantityLots and the unit holding must rule out a reservation in lots.
+    (100, 10, 90, {"quantityLots": {"units": "9"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (-100, 10, -90, {"quantityLots": {"units": "-9"}, "blockedLots": {"units": "10"}}, [("BUY", 1, 0)], 0),
+    (100, 0, 100, {"quantityLots": {"units": "9"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (50, 10, 40, {"quantityLots": {"units": "10"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 0),
+    (50, 10, 40, {"quantityLots": {"units": "5"}, "blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 4),
     # Legacy unit-form needs an independent matching reservation.
     (20, 10, 10, {"blockedLots": {"units": "10"}}, [], 1),
     (20, 0, 20, {"blockedLots": {"units": "10"}}, [("SELL", 1, 0)], 1),
@@ -310,7 +337,8 @@ def test_ReservedPositionClose(rest_client, monkeypatch, quantity, blocked, bala
 
     pending = [{"figi": figi, "direction": "ORDER_DIRECTION_" + side, "lotsRequested": str(requested),
                 "lotsExecuted": str(filled), "orderId": str(i), "orderType": "ORDER_TYPE_LIMIT",
-                "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderDate": "2026-01-01T10:00:00Z",
+                "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL" if filled else "EXECUTION_REPORT_STATUS_NEW",
+                "orderDate": "2026-01-01T10:00:00Z",
                 "initialSecurityPrice": money, "currency": "rub"} for i, (side, requested, filled) in enumerate(orders)]
     monkeypatch.setattr(client, "RequestPortfolio", lambda: portfolio)
     monkeypatch.setattr(client, "RequestPositions", lambda: limits)
@@ -335,6 +363,8 @@ def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy_blocked, expected):
     """Pick the tradable custody row and keep the units of older Overview snapshots."""
 
     client = object.__new__(broker.TinkoffBrokerServer)
+    client.accountId = "paper"
+    client.server = broker.TKS_SANDBOX_REST_URL
     client.moreDebug = False
     share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 10}
     portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}
@@ -348,6 +378,26 @@ def test_CloseWithTwoCustodyRowsOrLegacySnapshot(legacy_blocked, expected):
 
         else:
             trade.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [
+    {"direction": "Short"}, {"direction": "Unknown"}, {"lots": -2}, {"volume": -20}, {"lots": 0},
+    {"availableLots": 0.5}, {"availableLots": True}, {"availableLots": 3}, {"availableLots": None},
+])
+def test_RejectInconsistentCloseSnapshot(change):
+    """Do not reverse a holding or promote an invalid quantity to a one-lot order."""
+
+    client = object.__new__(broker.TinkoffBrokerServer)
+    client.accountId = "paper"
+    client.server = broker.TKS_SANDBOX_REST_URL
+    client.moreDebug = False
+    share = {"figi": "FIGI", "ticker": "DEMO", "direction": "Long", "volume": 20, "lots": 2, "blocked": 0, "availableLots": 1}
+    portfolio = {"stat": {key: [] for key in broker.TKS_INSTRUMENTS}}
+    portfolio["stat"]["Shares"] = [dict(share, **change)]
+
+    with patch.object(client, "GetUniqueFIGIs", return_value=["FIGI"]), patch.object(client, "Trade") as trade:
+        client.CloseTrades(["DEMO"], portfolio)
+        trade.assert_not_called()
 
 
 def test_CloseAfterCancellationAndSeparateCustody(rest_client, monkeypatch):

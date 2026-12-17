@@ -14,15 +14,14 @@ timeToWorkWeekdays: "*/2 10-21 * * 1-5"  # From 10:00AM to 22:00PM (including) a
 # If `infiniteWorkMode = False`, then script runs once for all listed tickers.
 # Working hours are not checked, only a warning is shown if it's not working time.
 # If `infiniteWorkMode = True`, then script runs in infinite mode (until cancelled).
-# In this case operations are performed only at the allowed time, defined by the `timeToWorkWeekdays` parameter.
+# In this case order books are scanned only during the `timeToWorkWeekdays` period.
 infiniteWorkMode: False
 
 waitAfterCrash: 180  # How many seconds to wait after crashes (no network or errors on the broker's server).
 waitNext: 1  # Technical pause in seconds between crontab condition checks while waiting for the next working period.
-waitAfterIteration: 55  # Technical pause in seconds after each iteration. Also, it is time-to-live for signals.
+waitAfterIteration: 55  # Pause in seconds after each scan.
 
-# Parameters for `TradeScenario()` class, which are parameters of the trading scenario.
-# When define trade parameters, it is important to know commissions of the broker's tariffs: https://www.tinkoff.ru/invest/account/tariffs/
+# Detector settings for the `TradeScenario()` class.
 fields:
   timeout: 15  # Network operations timeout, by default, at least 15 seconds is recommended.
   depth: 20  # How deep to request the Depth of Market to analyze current trading volumes, recommended: `1 <= depth <= 50`.
@@ -31,7 +30,7 @@ fields:
   anomaliesMaxCount: 2  # Maximum anomalies that bot sending in one message, recommended: `1 <= anomaliesMaxCount <= 3`.
   volumeIgnored: 0  # Volume less than this number will be ignored (0 mean that all values will use).
 
-# List of instrument tickers to analyze and trade:
+# Instrument tickers to monitor.
 tickers:
 
 # --- Russian shares:

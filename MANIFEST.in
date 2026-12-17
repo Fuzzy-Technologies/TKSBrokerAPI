@@ -1,7 +1,9 @@
 include CHANGELOG.md
-include CHANGELOG_EN.md
+include docs/ru/CHANGELOG.md
 include README.md
-include README_EN.md
+include PACKAGE_README.md
+include docs/1.x/README.md
+include docs/1.x/README_RU.md
 include LICENSE
 include requirements.txt
 include tksbrokerapi/certs/russian-trusted-root-ca.pem

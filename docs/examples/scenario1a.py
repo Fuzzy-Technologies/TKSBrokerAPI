@@ -12,7 +12,7 @@ methods for each step and logical checks, and then combine the call of all condi
 an instance of the class and initialize it with constants from the first example, and then just call the `run()` method.
 
 This is simple trade scenario using TKSBrokerAPI module, without using additional technical analysis.
-See: https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md#Abstract-scenario-implementation-example
+See: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#abstract-scenario-implementation-example
 
 The actions will be the following:
 
@@ -30,8 +30,8 @@ The actions will be the following:
      probability during the current session.
 - request the current user's portfolio after all trades and show changes.
 
-To understand the example, just save and run this script. Before doing this, don't forget to get a token and find out
-your accountId and set up their as environment variables (see the section "Auth" in `README_EN.md`).
+This example can submit sandbox orders. Set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` in your 2.0 environment.
+Use `tksbrokerapi --sandbox --accounts` to find the virtual account ID.
 
 # In russian (на русском)
 Пример 1a: используем ООП парадигму, вместо императивного программирования торгового сценария, как в 1-м примере:
@@ -45,7 +45,7 @@ https://github.com/Tim55667757/TKSBrokerAPI/blob/master/docs/examples/scenario1.
 
 Давайте рассмотрим один простой сценарий, основанный на сравнении объёмов текущих покупок и продаж, и реализуем его
 при помощи модуля TKSBrokerAPI, без использования дополнительных методов технического анализа. Смотрите также:
-https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md#Пример-реализации-абстрактного-сценария
+https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md#пример-реализации-абстрактного-сценария
 
 Действия будут следующие:
 
@@ -61,9 +61,6 @@ https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md#Пример-�
      на весь объём, но ещё чуть-чуть выше (на 0.1%) от текущей цены, чтобы позиция закрылась с профитом
      с большой вероятностью в течении текущей сессии.
 - после всех торговых операций напечатать в консоль текущее состояние портфеля пользователя.
-
-Для понимания примера сохраните и запустите этот скрипт. Не забудьте перед этим подставить свой token и accountId
-в разделе инициализации в коде (см. раздел "Аутентификация" в `README.md`).
 
 Комментарии к коду на русском можно найти в документации под спойлерами:
 https://github.com/Tim55667757/TKSBrokerAPI#Пример-реализации-абстрактного-сценария
@@ -88,7 +85,7 @@ https://github.com/Tim55667757/TKSBrokerAPI#Пример-реализации-а
 
 from datetime import datetime, timedelta
 from dateutil.tz import tzlocal, tzutc
-from math import ceil
+from math import ceil, isfinite
 
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer, uLogger  # Main module for trading operations: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 from tksbrokerapi.TKSEnums import TKS_PRINT_DATE_TIME_FORMAT
@@ -97,11 +94,11 @@ from tksbrokerapi.TKSEnums import TKS_PRINT_DATE_TIME_FORMAT
 class TradeScenario(TinkoffBrokerServer):
     """This class describe methods with trading logic."""
 
-    def __init__(self, userToken: str, userAccount: str = None, *, sandbox: bool = True) -> None:
+    def __init__(self, userToken: str | None = None, userAccount: str | None = None, *, sandbox: bool = True) -> None:
         """
         Trade scenario init and parametrize.
 
-        :param userToken: Bearer token for Tinkoff Invest API. Or use environment variable `TKS_API_TOKEN`.
+        :param userToken: Explicit token or `None` to read `TKS_SANDBOX_TOKEN` in the sandbox or `TKS_API_TOKEN` in live mode.
         :param userAccount: string with numeric user account ID in Tinkoff Broker. Or use environment variable `TKS_ACCOUNT_ID`.
 
         See TKSBrokerAPI api-doc: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__
@@ -143,6 +140,21 @@ class TradeScenario(TinkoffBrokerServer):
         """
         self._portfolio = self.Overview(show=False)  # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview
 
+    def _CalculateFreeFunds(self) -> bool:
+        """Require confirmed native cash and RUB valuations before either trading decision."""
+
+        self._funds = self._portfolio["stat"].get("funds") or {}
+        loading = self._portfolio.get("raw", {}).get("positions", {}).get("limitsLoadingInProgress")
+        unknown = any(
+            type(value) not in (int, float) or not isfinite(value)
+            for row in self._funds.values() for value in (row.get("free"), row.get("freeCostRUB"))
+        )
+
+        if loading or not self._funds or unknown or self._portfolio["analytics"].get("allocationComplete") is False:
+            uLogger.warning("Skipping this ticker until the portfolio and available cash are confirmed.")
+
+            return False
+
         uLogger.info("Total portfolio cost: {:.2f} rub; blocked: {:.2f} rub; changes: {}{:.2f} rub ({}{:.2f}%)".format(
             self._portfolio["stat"]["portfolioCostRUB"],
             self._portfolio["stat"]["blockedRUB"],
@@ -150,16 +162,9 @@ class TradeScenario(TinkoffBrokerServer):
             "+" if self._portfolio["stat"]["totalChangesPercentRUB"] > 0 else "", self._portfolio["stat"]["totalChangesPercentRUB"],
         ))
 
-    def _CalculateFreeFunds(self) -> None:
-        """
-        How much money in different currencies do we have (total - blocked)?
-
-        Example: `self._funds = {"rub": {"total": 10000.99, "totalCostRUB": 10000.99, "free": 1234.56, "freeCostRUB": 1234.56},
-                                 "usd": {"total": 250.55, "totalCostRUB": 15375.80, "free": 125.05, "freeCostRUB": 7687.50}, ...}`
-        """
-        self._funds = self._portfolio["stat"]["funds"]
-
         uLogger.info("Available funds free for trading: {}".format("; ".join(["{:.2f} {}".format(self._funds[currency]["free"], currency) for currency in self._funds.keys()])))
+
+        return True
 
     def _GetOrderBook(self, currentTicker: str) -> bool:
         """
@@ -182,7 +187,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         return emptyBook
 
-    def _CalculateDataForOpenRules(self):
+    def _CalculateDataForOpenRules(self) -> bool:
         """
         Gets instrument's data and its currency. And then gets distribution by currencies, cost of previously
         purchased assets and free money in that currency.
@@ -192,8 +197,16 @@ class TradeScenario(TinkoffBrokerServer):
         self._rawIData = self.SearchByTicker(requestPrice=False, show=False)  # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchByTicker
         self._iCurr = self._rawIData["currency"]  # currency of current instrument
         self._distrByCurr = self._portfolio["analytics"]["distrByCurrencies"]  # asset distribution by currencies, cost in rub
-        self._assetsCostInRuble = self._distrByCurr[self._iCurr]["cost"]  # cost of all assets in that currency recalc in rub
+        self._assetsCostInRuble = self._distrByCurr.get(self._iCurr, {}).get("cost")
+
+        if self._iCurr not in self._funds or not self._assetsCostInRuble or self._assetsCostInRuble < 0:
+            uLogger.warning("Skipping entry because the instrument currency lacks a positive valuation.")
+
+            return False
+
         self._currencyFreeCostInRuble = self._funds[self._iCurr]["freeCostRUB"]  # free money in that currency recalc in rub
+
+        return True
 
     def _CalculateDOMSums(self):
         """Calculates current sellers and buyers volumes in the DOM"""
@@ -254,7 +267,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         self._lotsToSell = self._iData["availableLots"]
 
-        if self._iData["direction"] != "Long" or self._lotsToSell < 1:
+        if self._iData["currency"] not in self._funds or self._iData["direction"] != "Long" or self._lotsToSell < 1:
             return False
 
         self._averagePrice = self._iData["average"]  # average price by all lots
@@ -312,7 +325,9 @@ class TradeScenario(TinkoffBrokerServer):
 
         # - Step 1: request the client's current portfolio and determining funds available for trading
         self._GetPortfolio()
-        self._CalculateFreeFunds()
+
+        if not self._CalculateFreeFunds():
+            return
 
         # - Step 2: request a Depth of Market for the selected instruments
         emptyBook = self._GetOrderBook(currentTicker=kwargs["ticker"])
@@ -329,8 +344,8 @@ class TradeScenario(TinkoffBrokerServer):
                 #     - if the buyers volumes in the DOM are at least 10% higher than the sellers volumes, then buy 1 share on the market
                 #       and place the take profit as a stop order 3% higher than the current buy price with expire in 1 hour;
 
-                self._CalculateDataForOpenRules()
-                self._Step3()
+                if self._CalculateDataForOpenRules():
+                    self._Step3()
 
             else:
 
@@ -360,7 +375,7 @@ def TimerDecorator(func):
     """Some technical operations before main scenario started and then after main scenario finished."""
 
     def Wrapper():
-        uLogger.level = 10  # DEBUG (10) log level recommended by default for file `TKSBrokerAPI.log`
+        uLogger.level = 10  # The console handler applies its own threshold.
         uLogger.handlers[0].level = 20  # Log level for STDOUT, INFO (20) recommended by default
 
         start = datetime.now(tzutc())
@@ -388,14 +403,14 @@ def Trade():
     - in english: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 
     TKSBrokerAPI platform documentation:
-    - in english: https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md
-    - in russian: https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README.md
+    - in english: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
+    - in russian: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md
     """
     # --- Main trader object init:
     trader = TradeScenario(
         sandbox=True,  # Use a sandbox token and a virtual account.
-        userToken="",  # Attention! Set your token here or use environment variable `TKS_API_TOKEN`
-        userAccount="",  # Attention! Set your accountId here or use environment variable `TKS_ACCOUNT_ID`
+        userToken=None,  # Read TKS_SANDBOX_TOKEN.
+        userAccount=None,  # Read TKS_ACCOUNT_ID.
     )
 
     # --- Set here any parameters you need for trading:

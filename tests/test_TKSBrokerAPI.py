@@ -1,32 +1,94 @@
 # -*- coding: utf-8 -*-
 # Author: Timur Gilmullin
 
+"""Exercise the broker client against synthetic responses and a fixed catalog."""
+
+import json
+import logging
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from shutil import copyfile
+from unittest.mock import MagicMock, patch
 
 import pytest
-from pathlib import Path
-from tksbrokerapi import TKSBrokerAPI
-from unittest.mock import patch, MagicMock
 import requests
+
+from tksbrokerapi import TKSBrokerAPI
+
+FIXTURE_DIRECTORY = Path(__file__).resolve().parent
+CATALOG_SOURCE = FIXTURE_DIRECTORY / "InstrumentsDump.json"
+CATALOG_TIME = datetime(2022, 11, 13, 15, tzinfo=UTC)
+CATALOG_SAMPLE = {
+    "Currencies": ("USD000UTSTOM", "CNYRUB_TOM"),
+    "Shares": ("IBM", "POSI", "YNDX"),
+    "Bonds": ("RU000A101YV8",),
+    "Etfs": ("TGLD",),
+    "Futures": ("PZH2",),
+}
+
+
+@pytest.fixture(scope="module")
+def CompactCatalog() -> bytes:
+    """Keep the complete records used by ticker, FIGI and instrument report checks."""
+
+    with CATALOG_SOURCE.open(encoding="utf-8") as source:
+        catalog = json.load(source)
+
+    sample = {
+        section: {ticker: catalog[section][ticker] for ticker in tickers}
+        for section, tickers in CATALOG_SAMPLE.items()
+    }
+
+    return json.dumps(sample, ensure_ascii=False).encode("utf-8")
+
+
+class CatalogDateTime(datetime):
+    """Keep cache freshness and report timestamps independent of wall-clock time."""
+
+    @classmethod
+    def now(cls, tz=None):
+        """Return the catalog timestamp with the requested timezone semantics."""
+
+        if tz is None:
+            return CATALOG_TIME.astimezone().replace(tzinfo=None)
+
+        return CATALOG_TIME.astimezone(tz)
 
 
 class TestTKSBrokerAPIMethods:
+    """Exercise legacy broker methods with an isolated cache per test."""
 
     @pytest.fixture(scope="function", autouse=True)
-    def init(self):
-        TKSBrokerAPI.uLogger.level = 50  # Disable debug logging while test, logger CRITICAL = 50
+    def BrokerServer(self, tmp_path, monkeypatch, caplog, request, CompactCatalog):
+        """Load a private copy and restore global settings after each test."""
 
-        # Disable debug logging for STDOUT and log.txt:
-        if TKSBrokerAPI.uLogger.handlers:
-            for h in TKSBrokerAPI.uLogger.handlers:
-                h.setLevel(50)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(TKSBrokerAPI, "datetime", CatalogDateTime)
+        caplog.set_level(logging.CRITICAL, logger=TKSBrokerAPI.uLogger.name)
+        cache = tmp_path / CATALOG_SOURCE.name
 
-        # set up default parameters:
-        Path("./tests/InstrumentsDump.json").touch()  # "touching" file to avoid updating by "file outdated" trigger
+        if request.node.get_closest_marker("full_catalog"):
+            copyfile(CATALOG_SOURCE, cache)
+
+        else:
+            cache.write_bytes(CompactCatalog)
+
+        timestamp = CATALOG_TIME.timestamp()
+        os.utime(cache, (timestamp, timestamp))
+
+        # The shared cache has its own wall clock. Leave lock deadlines on monotonic time.
+        cache_module = sys.modules.get("tksbrokerapi.instrument_cache")
+
+        if cache_module is not None:
+            monkeypatch.setattr(cache_module, "time", CATALOG_TIME.timestamp)
+
         self.server = TKSBrokerAPI.TinkoffBrokerServer(
             token="TKSBrokerAPI_unittest_fake_token",
             accountId="TKSBrokerAPI_unittest_fake_accountId",
             useCache=True,
-            defaultCache="./tests/InstrumentsDump.json",
+            defaultCache=str(cache),
         )
 
     def test_ConsistentOfVariablesNames(self):
@@ -172,6 +234,7 @@ class TestTKSBrokerAPIMethods:
             assert isinstance(result, dict), "Result must be a dict even when empty token!"
             assert result == {"message": "Authentication token is missing or invalid"}
 
+    @pytest.mark.full_catalog
     def test_OverviewCheckType(self):
         # Basic check that Overview returns the correct structure:
         fakePortfolio = {
@@ -200,6 +263,7 @@ class TestTKSBrokerAPIMethods:
             assert isinstance(result, dict), "Overview must return a dict"
             assert "raw" in result and "stat" in result and "analytics" in result, "Missing sections in Overview result"
 
+    @pytest.mark.full_catalog
     def test_OverviewPositive(self):
         # Test a positive, full Overview response
         fakePortfolio = {
@@ -228,6 +292,7 @@ class TestTKSBrokerAPIMethods:
             assert result["stat"]["portfolioCostRUB"] >= 0, "Portfolio cost should be non-negative"
             assert isinstance(result["analytics"], dict), "Analytics section must exist"
 
+    @pytest.mark.full_catalog
     def test_OverviewNegative(self):
         # Case 1: all four API responses are minimally valid
         fakePortfolio = {
@@ -258,6 +323,7 @@ class TestTKSBrokerAPIMethods:
             assert isinstance(result["raw"]["Currencies"], list), "Currencies must be a list"
             assert isinstance(result["raw"]["Shares"], list), "Shares must be a list"
 
+    @pytest.mark.full_catalog
     def test_OverviewNegativeWithEmptyToken(self):
         # Case 2: simulate empty auth token errors
         fakeError = {
@@ -342,9 +408,18 @@ class TestTKSBrokerAPIMethods:
                 searched["marketOrderAvailableFlag"] = False
                 searched["apiTradeAvailableFlag"] = False
 
+                if searched["type"] == "Bonds":
+                    searched = searched | {"currentPrice": {
+                        "closePrice": 99, "lastPrice": 100, "changes": 1,
+                        "limitDown": 90, "limitUp": 110, "sell": [], "buy": [],
+                    }}
+
                 result = self.server.ShowInstrumentInfo(iJSON=searched, show=False)
 
                 assert test["name"] in result, "Some data in report is incorrect!"
+
+                if searched["type"] == "Bonds":
+                    assert "99% of nominal price (" in result, "Expected the bond price from ticker-indexed data"
 
     def test_SearchByTickerCheckType(self):
         self.server.ticker = "IBM"
@@ -391,18 +466,21 @@ class TestTKSBrokerAPIMethods:
 
             assert result == test[1], 'FIGI: {}\nExpected: {}\nActual: {}'.format(test[0], test[1], result)
 
+    @pytest.mark.full_catalog
     def test_ShowInstrumentsInfoCheckType(self):
         assert isinstance(self.server.ShowInstrumentsInfo(show=False), str), "Not str type returned!"
 
+    @pytest.mark.full_catalog
     def test_ShowInstrumentsInfoPositive(self):
-        with open("./tests/InstrumentsInfoDump.md", mode="r", encoding="UTF-8") as fH:
-            iListInfo = fH.readlines()
+        """Compare the catalog report and its timestamp against the captured output."""
 
-        result = self.server.ShowInstrumentsInfo(show=False).split("\n")
-        result[2] = "* **Actual on date:** [2022-11-13 15:00 UTC]"  # replace 3 string with date similar as in InstrumentsInfoDump.md
+        expected = (FIXTURE_DIRECTORY / "InstrumentsInfoDump.md").read_text(encoding="utf-8")
+        result = self.server.ShowInstrumentsInfo(show=False)
 
-        for i, line in enumerate(result):
-            assert line + "\n" == iListInfo[i], 'Check `ShowInstrumentsInfo()` method! It returns different info than in `./tests/InstrumentsInfoDump.txt`\nLine: {}\nExpected: `{}`\nActual: `{}`'.format(i + 1, iListInfo[i], line + "\n")
+        # The captured Markdown includes one additional trailing blank line.
+        assert result.splitlines() == expected.removesuffix("\n").splitlines(), (
+            "ShowInstrumentsInfo() differs from the captured catalog report"
+        )
 
     def test_HistoryAutoUpdaterPositive(self):
         testData = [

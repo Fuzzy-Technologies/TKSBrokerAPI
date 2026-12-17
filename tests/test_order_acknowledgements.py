@@ -1,0 +1,746 @@
+"""Verify the boundary between broker replies and further order mutations."""
+
+import json
+from inspect import Parameter, signature
+from unittest.mock import Mock, call
+
+import pytest
+import requests
+
+from tksbrokerapi import TKSBrokerAPI as broker
+from tksbrokerapi.execution import FillProtectionPolicy
+from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
+
+_KEY = "00000000-0000-4000-8000-000000000001"
+_FILL = {"orderId": "exchange-id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+_DETAILED_FILL = {
+    **_FILL, "stages": [{"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": 0, "currency": "rub"}}],
+}
+_TIME = "2026-01-05T12:00:00Z"
+
+
+@pytest.fixture
+def trader(tmp_path, monkeypatch, request):
+    """Use the actual order builders, catalog and Requests session with synthetic data."""
+
+    monkeypatch.chdir(tmp_path)
+    instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub", "step": 0.00001}
+    cache = tmp_path / "catalog.json"
+    second = {**instrument, "ticker": "NEXT", "figi": "SYNTHETIC-NEXT"}
+    cache.write_text(json.dumps({"Shares": {"DEMO": instrument, "NEXT": second}}), encoding="utf-8")
+    options = getattr(request, "param", {})
+    client = broker.TinkoffBrokerServer(token="synthetic", accountId="fixture", defaultCache=str(cache), sandbox=True, **options)
+    client.ticker = "DEMO"
+    client._strict_order_receipts = True
+    client.GetCurrentPrices = Mock(return_value={"closePrice": None, "lastPrice": None})
+
+    return client
+
+
+def Record(monkeypatch, *replies):
+    """Replay status, body and optional headers below Requests' redirect handler."""
+
+    sent = []
+
+    def Send(adapter, request, **kwargs):
+        """Collect every actual submission, including accidental follow-ups."""
+
+        assert request.url.startswith(broker.TKS_SANDBOX_REST_URL + "/")
+        sent.append((request.url.rsplit("/", 1)[-1], json.loads(request.body)))
+        status, payload, *headers = replies[len(sent) - 1]
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = status
+        response.headers.update(headers[0] if headers else {})
+        response._content = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        response._content_consumed = True
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+
+    return sent
+
+
+def TraceStopFailures(trader, monkeypatch):
+    """Record the transport classification before Trade preserves the earlier fill."""
+
+    dispatch = trader._DispatchOrder
+    failures = []
+
+    def Observe(url, body, instrument, id_field):
+        """Keep the actual transport and its original exception."""
+
+        try:
+            return dispatch(url, body, instrument, id_field)
+
+        except TransportError as error:
+            if id_field == "stopOrderId":
+                failures.append(error)
+
+            raise
+
+    monkeypatch.setattr(trader, "_DispatchOrder", Observe)
+
+    return failures
+
+
+@pytest.mark.parametrize("change", [
+    {"lotsExecuted": "2"}, {"lotsExecuted": True}, {"lotsRequested": "3"}, {"orderId": "  "},
+    {"executionReportStatus": "UNKNOWN"}, {"executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
+    {"orderRequestId": "foreign"}, {"accountId": "other"}, {"figi": "different"}, {"direction": "ORDER_DIRECTION_SELL"},
+    {"accountId": "fixture", "brokerAccountId": "other"}, {"instrumentId": "other"}, {"instrumentUid": "other"},
+    {"stopOrderId": "wrong-kind"}, {"orderType": "ORDER_TYPE_LIMIT"},
+])
+def test_InconsistentFillCannotTriggerProtection(trader, monkeypatch, change):
+    """Reject ambiguous fills before the first protective write."""
+
+    sent = Record(monkeypatch, (200, {**_FILL, **change}), (200, {"stopOrderId": "unexpected"}))
+
+    with pytest.raises(broker.UnresolvedOrder):
+        trader.Trade("Buy", lots=1, tp=1, request_id=_KEY)
+
+    assert trader.Paused and [method for method, _ in sent] == ["PostOrder"]
+
+
+@pytest.mark.parametrize("trader", [{}, {"fill_protection_policy": "strict_halt"}], indirect=True)
+@pytest.mark.parametrize("operation", ["Buy", "Sell"])
+@pytest.mark.parametrize("lots", [1, 3])
+def test_AggregateOnlyTradeProtectionIsBoundedByPolicy(trader, monkeypatch, operation, lots):
+    """Use at most one validated stop at the confirmed quantity and pause the classic client."""
+
+    entry = _FILL if lots == 1 else {**_FILL, "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL"}
+    state = {**entry, "lotsRequested": str(lots), "orderRequestId": _KEY}
+    contain = trader.FillProtectionPolicy is FillProtectionPolicy.PROTECT_THEN_PAUSE
+    replies = [(200, entry), *([(200, {"stopOrderId": "first"})] if contain else []), (200, state)]
+    sent = Record(monkeypatch, *replies)
+    assert getattr(trader, operation)(lots=lots, tp=1, sl=.5) == entry and trader.Paused
+
+    for call_order in (lambda: trader.Trade(operation, request_id=_KEY), lambda: trader.BuyStop(1, .5), trader.CloseAll):
+        with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+            call_order()
+
+    assert trader.ReconcileOrder(_KEY) == state and trader.Paused, "Safe recovery read changed authorization"
+    assert [method for method, _ in sent] == ["PostOrder", *(["PostStopOrder"] if contain else []), "GetOrderState"]
+
+    if contain:
+        stop = sent[1][1]
+        assert stop["quantity"] == "1" and stop["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT"
+        assert stop["direction"] == ("STOP_ORDER_DIRECTION_SELL" if operation == "Buy" else "STOP_ORDER_DIRECTION_BUY")
+
+
+@pytest.mark.parametrize("field", ["lot", "currency", "uid", "step", "minPriceIncrement", "endpoint"])
+def test_ParentScopeSurvivesCatalogueMutation(trader, monkeypatch, field):
+    """Stop when the provider scope or the same mutable catalogue row changes during dispatch."""
+
+    sent = Record(monkeypatch, (200, _FILL), (200, {"stopOrderId": "unexpected"}))
+    send = trader.SendAPIRequest
+    row = trader.iList["Shares"]["DEMO"]
+    row["minPriceIncrement"] = {"units": "0", "nano": 10000}
+
+    def ChangeAfterSubmit(url, *args, **kwargs):
+        """Change terms to another valid grid so price validation alone cannot detect the switch."""
+
+        response = send(url, *args, **kwargs)
+
+        if field == "endpoint":
+            trader.server = "https://changed.invalid/rest"
+
+        elif field == "minPriceIncrement":
+            row[field]["nano"] *= 2
+
+        else:
+            row[field] = {"lot": 10, "currency": "eur", "uid": "changed", "step": 0.1}[field]
+
+        return response
+
+    monkeypatch.setattr(trader, "SendAPIRequest", ChangeAfterSubmit)
+    assert trader.Sell(sl=2) == _FILL and trader.Paused, "A scope change lost the confirmed fill or its pause"
+    assert [op for op, _ in sent] == ["PostOrder"], "Protection used unverified terms after the entry"
+
+
+@pytest.mark.parametrize("when", ["entry_reply", "stop_lookup"])
+def test_AccountSwitchCannotSendProtectionInAnotherAccount(trader, monkeypatch, caplog, when):
+    """Retain the original exposure when the selected account changes during a trade."""
+
+    sent = Record(monkeypatch, (200, _FILL), (200, {"stopOrderId": "foreign-stop"}))
+    send = trader.SendAPIRequest
+    prices = trader.GetCurrentPrices
+
+    def SwitchOnEntryReply(url, *args, **kwargs):
+        """Change the selected account after the original request reaches the broker."""
+
+        response = send(url, *args, **kwargs)
+
+        if when == "entry_reply" and url.endswith("/PostOrder"):
+            trader.accountId = "other"
+
+        return response
+
+    def SwitchOnStopLookup(*args, **kwargs):
+        """Change the selected account while the protective order resolves its instrument."""
+
+        if when == "stop_lookup" and sent:
+            trader.accountId = "other"
+
+        return prices(*args, **kwargs)
+
+    monkeypatch.setattr(trader, "SendAPIRequest", SwitchOnEntryReply)
+    monkeypatch.setattr(trader, "GetCurrentPrices", SwitchOnStopLookup)
+
+    assert trader.Buy(tp=1, sl=.5) == _FILL and trader.Paused
+    assert [(method, payload["accountId"]) for method, payload in sent] == [("PostOrder", "fixture")]
+    assert "[1] lots without confirmed protection" in caplog.text
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        trader.BuyStop(1, .5)
+
+
+@pytest.mark.parametrize("trader", [{}, {"fill_protection_policy": FillProtectionPolicy.STRICT_HALT}], indirect=True)
+@pytest.mark.parametrize("evidence", [
+    {"stages": []}, {"stages": None}, {"stages": {}},
+    {"stages": [{"tradeId": "fill-A", "quantity": "2"}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": True}]},
+    {"stages": [{"tradeId": "exchange-id", "quantity": "1"}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": "1", "brokerAccountId": "other"}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": "1", "lots": "2"}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": "invalid"}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": 0, "currency": "usd"}}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": -1, "currency": "rub"}}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": 0}}]},
+    {"stages": _DETAILED_FILL["stages"], "executions": [{"tradeId": "fill-B", "quantity": "1"}]},
+])
+def test_SuppliedButUnusableStagesNeverAuthorizeProtection(trader, monkeypatch, evidence):
+    """Preserve a coherent aggregate fill and halt before either stop on unusable detail."""
+
+    entry = {**_FILL, **evidence}
+    sent = Record(monkeypatch, (200, entry))
+    assert trader.Trade("Sell", tp=1, sl=.5, request_id=_KEY) == entry and trader.Paused
+    assert [method for method, _ in sent] == ["PostOrder"]
+
+
+@pytest.mark.parametrize("location", [
+    "currency", "executedOrderPrice", "totalOrderAmount", "initialOrderPrice", "initialSecurityPrice", "stage",
+    "stage-account", "price-account",
+])
+def test_MarketCurrencyConflictStopsProtectionWithoutLosingFill(trader, monkeypatch, location):
+    """A price with a conflicting currency or account cannot authorize default protection."""
+
+    usd = {"units": "1", "nano": 0, "currency": "usd"}
+    foreign = {**usd, "currency": "rub", "brokerAccountId": "other"}
+    entry = dict(_FILL)
+
+    if location in ("stage", "stage-account"):
+        first = _DETAILED_FILL["stages"][0]
+        second = {"tradeId": "fill-B", "quantity": "1", "price": usd if location == "stage" else foreign}
+        entry.update(lotsExecuted="2", stages=[first, second])
+
+    elif location == "price-account":
+        entry["executedOrderPrice"] = foreign
+
+    else:
+        entry[location] = "usd" if location == "currency" else usd
+
+    sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "unexpected"}))
+    result = trader.Trade("Buy", lots=int(entry["lotsExecuted"]), tp=1, sl=.5, request_id=_KEY)
+    assert result == entry and trader.Paused, "The original fill must remain visible on the paused client"
+    assert [method for method, _ in sent] == ["PostOrder"], "Conflicting price evidence triggered a protective order"
+
+
+def test_ConsistentMarketPricesAuthorizeProtection(trader, monkeypatch):
+    """Preserve aggregation and case-insensitive currency matching across different money fields."""
+
+    price = {"units": "1", "nano": 0, "currency": "RUB", "accountId": "fixture"}
+    entry = {**_DETAILED_FILL, "currency": "rub", "executedOrderPrice": price, "totalOrderAmount": price}
+    sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "guard"}))
+    assert trader.Trade("Buy", tp=1, request_id=_KEY) == entry and not trader.Paused
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "Valid prices blocked protection"
+
+
+@pytest.mark.parametrize("policy", [None, "C", " strict_halt", [], False])
+def test_InvalidClassicFillProtectionPolicyPrecedesStartupIO(monkeypatch, policy):
+    """Validate settings before credentials, catalogue setup or outbound requests."""
+
+    token = Mock()
+    monkeypatch.setattr(broker, "_TInvestToken", token)
+
+    with pytest.raises(ValueError):
+        broker.TinkoffBrokerServer(fill_protection_policy=policy)
+
+    token.assert_not_called()
+
+
+def test_ClassicFillProtectionPolicySupportsSignatureInspection():
+    """Publish the keyword option and its enum type through Python introspection."""
+
+    option = signature(broker.TinkoffBrokerServer).parameters["fill_protection_policy"]
+    assert option.kind is Parameter.KEYWORD_ONLY and option.annotation == (FillProtectionPolicy | str)
+    assert option.default is FillProtectionPolicy.PROTECT_THEN_PAUSE
+
+
+def test_StaleExchangeAcknowledgementCannotAuthorizeProtection(trader, monkeypatch):
+    """A reused exchange ID cannot prove a fill for a second instrument on this client."""
+
+    sent = Record(monkeypatch, (200, _DETAILED_FILL), (200, _FILL), (200, _DETAILED_FILL))
+    assert trader.Buy() == _DETAILED_FILL and not trader.Paused
+    trader.figi = ""
+    trader.ticker = "NEXT"
+
+    with pytest.raises(broker.UnresolvedOrder, match="earlier broker identifier"):
+        trader.Buy(tp=1, sl=.5)
+
+    assert trader.Paused, "A stale exchange ID failed to pause the client"
+    assert [body["instrumentId"] for _, body in sent] == ["SYNTHETIC", "SYNTHETIC-NEXT"]
+    fresh = broker.TinkoffBrokerServer(
+        token="synthetic", accountId="fixture", defaultCache=trader.iListDumpFile, sandbox=True,
+    )
+    fresh.ticker = "DEMO"
+    fresh.GetCurrentPrices = trader.GetCurrentPrices
+    assert fresh.Buy() == _DETAILED_FILL and not fresh.Paused, "Order identity tracking escaped the client"
+    assert [method for method, _ in sent] == ["PostOrder", "PostOrder", "PostOrder"]
+
+
+def test_RejectedStatusWithPositiveExecutionEvidenceIsUnresolved(trader, monkeypatch):
+    """A contradictory refusal cannot authorize a protection order or the next instrument."""
+
+    trader._cli_writes = broker._cli_status.WriteEvidence()
+    receipt = {**_DETAILED_FILL, "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": "0"}
+    sent = Record(monkeypatch, (200, receipt))
+    assert trader.Buy(tp=1) == receipt and trader.Paused
+    assert trader._cli_writes.Result() == broker._ExitCode.CONNECTOR_WRITE_UNRESOLVED
+    trader.figi = ""
+    trader.ticker = "NEXT"
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        trader.Sell(tp=1)
+
+    assert [method for method, _ in sent] == ["PostOrder"]
+
+
+def test_PreviousStopAcknowledgementCannotCoverAnotherTrade(trader, monkeypatch, caplog):
+    """An accepted stop identifier from the previous trade cannot confirm a new take profit."""
+
+    guard = {"stopOrderId": "stop-A"}
+    next_fill = {**_DETAILED_FILL, "orderId": "exchange-next", "stages": [{"tradeId": "fill-next", "quantity": "1"}]}
+    sent = Record(monkeypatch, (200, _DETAILED_FILL), (200, guard), (200, next_fill), (200, guard))
+    assert trader.Buy(tp=1) == _DETAILED_FILL and not trader.Paused
+    trader.figi = ""
+    trader.ticker = "NEXT"
+    assert trader.Buy(tp=1, sl=.5) == next_fill and trader.Paused
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder", "PostOrder", "PostStopOrder"]
+    assert "[1] lots without confirmed protection" in caplog.text, "The stale stop reduced exposure"
+
+
+def test_InvalidReceiptEncodingCannotConfirmFill(trader, monkeypatch):
+    """Do not replace an invalid byte in an exchange ID and act on the damaged receipt."""
+
+    raw = json.dumps(_FILL).encode().replace(b"exchange-id", b"exchange-\xff")
+    sent = Record(monkeypatch, (200, raw), (200, {"stopOrderId": "unexpected"}))
+
+    with pytest.raises(TransportError) as failure:
+        trader.Trade("Buy", tp=1, request_id=_KEY)
+
+    assert failure.value.kind is TransportErrorKind.INVALID_PAYLOAD
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("status", [307, 308, 403, 429, 503])
+def test_CancellationRequiresHTTPSuccess(trader, monkeypatch, status, stop):
+    """A time-shaped error body cannot turn an HTTP failure into a cancellation."""
+
+    sent = Record(monkeypatch, (status, {"time": _TIME}, {"Location": trader.server + "/other"}))
+
+    with pytest.raises(TransportError) as failure:
+        trader.CloseOrders(["id"], [] if stop else ["id"], ["id"] if stop else [])
+
+    assert failure.value.status_code == status
+    assert [method for method, _ in sent] == ["CancelStopOrder" if stop else "CancelOrder"]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("error", [False, True])
+def test_CancellationMarkerAndErrorAreDistinct(trader, monkeypatch, stop, error):
+    """A code contradicts a successful timestamp even when HTTP returned 200."""
+
+    sent = Record(monkeypatch, (200, {"time": _TIME, **({"code": 7} if error else {})}))
+    trader.CloseOrders(["id"], [] if stop else ["id"], ["id"] if stop else [])
+    assert trader._order_submission_failed is error
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("first", [{}, {"error": "declined"}, {"time": _TIME}])
+def test_CancelEachOrderOnceAndStopOnAmbiguity(trader, monkeypatch, strict, stop, first):
+    """Only a successful cancellation permits the next distinct request."""
+
+    trader._strict_order_receipts = strict
+    active = ["a", "b"]
+    sent = Record(monkeypatch, (200, first), (200, {"time": _TIME}), (200, {"time": _TIME}))
+    trader.CloseOrders(active, [] if stop else active, active if stop else [])
+    field = "stopOrderId" if stop else "orderId"
+    expected = active if "time" in first else ["a"]
+    assert [body[field] for _, body in sent] == expected, "A cancellation was replayed or followed after an error"
+    assert trader._order_submission_failed is ("time" not in first), "Cancellation failure was lost"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("scope", ["all", "orders", "instrument"])
+def test_UnconfirmedCancellationPreventsPositionClose(trader, monkeypatch, strict, scope):
+    """A failed cancellation in a nested operation also stops the enclosing close."""
+
+    trader._strict_order_receipts = strict
+    trader.RequestPendingOrders = Mock(return_value=[{"orderId": "pending"}])
+    trader.RequestStopOrders = Mock(return_value=[{"stopOrderId": "stop"}])
+    trader.Overview = Mock(return_value={"stat": {
+        "orders": [{"orderID": "pending", "figi": "SYNTHETIC"}],
+        "stopOrders": [{"orderID": "stop", "figi": "SYNTHETIC"}],
+    }})
+    trader.CloseAllTrades = Mock()
+    trader.CloseTrades = Mock()
+    trader.IsInPortfolio = Mock(return_value=True)
+    sent = Record(monkeypatch, (200, {}), (200, {"time": _TIME}))
+
+    if scope == "instrument":
+        trader.CloseAllByFIGI("SYNTHETIC")
+
+    elif scope == "orders":
+        trader.CloseAll("orders", "shares")
+
+    else:
+        trader.CloseAll()
+
+    assert [method for method, _ in sent] == ["CancelOrder"], "An ambiguous cancellation triggered another write"
+    assert trader._order_submission_failed, "The enclosing close lost a cancellation error"
+    trader.CloseAllTrades.assert_not_called()
+    trader.CloseTrades.assert_not_called()
+
+
+@pytest.mark.parametrize("pending", [[], ["ambiguous"]])
+def test_MissingOrAmbiguousOrderCannotAuthorizeCancellation(trader, monkeypatch, pending):
+    """A missing ID or one shared by a stop and pending order needs reconciliation first."""
+
+    sent = Record(monkeypatch, (200, {"time": _TIME}))
+
+    if pending:
+        with pytest.raises(ValueError, match="ambiguous"):
+            trader.CloseOrders(["other", "ambiguous"], [*pending, "other"], pending)
+
+    else:
+        trader.CloseOrders(["ambiguous", "other"], ["other"], [])
+
+    assert not sent and trader._order_submission_failed, "The client guessed which order to cancel"
+
+
+@pytest.mark.parametrize(("field", "identifier"), [("orders", "orderId"), ("stopOrders", "stopOrderId")])
+@pytest.mark.parametrize("case", [
+    "error", "incomplete", "null", "blank", "padded", "foreign", "wrong_type", "empty",
+    "foreign_envelope", "foreign_alias", "row_error", "row_code",
+    "more_pages", "cursor", "bad_cursor", "bad_token", "terminal",
+])
+def test_CloseAllValidatesBothOrderListsBeforeWriting(trader, monkeypatch, field, identifier, case):
+    """Even a valid first order cannot be cancelled if either active-order list is uncertain."""
+
+    valid = {identifier: "active", "accountId": "fixture"}
+    cases = {
+        "error": {"error": "synthetic-private"}, "incomplete": {"hasNext": True}, "null": {field: None},
+        "blank": {field: [valid, {identifier: ""}]}, "padded": {field: [valid, {identifier: " padded "}]},
+        "foreign": {field: [valid, {identifier: "other", "accountId": "synthetic-private"}]},
+        "wrong_type": {field: [valid, 42]}, "empty": {},
+        "foreign_envelope": {"accountId": "fixture", "brokerAccountId": "synthetic-private", field: [valid]},
+        "foreign_alias": {field: [valid, {identifier: "other", "brokerAccountId": "synthetic-private"}]},
+        "row_error": {field: [valid, {identifier: "other", "error": "synthetic-private"}]},
+        "row_code": {field: [valid, {identifier: "other", "code": 7}]},
+        "more_pages": {field: [valid], "nextPageToken": "more"},
+        "cursor": {field: [valid], "hasNext": False, "nextCursor": "more"},
+        "bad_cursor": {field: [valid], "nextCursor": None},
+        "bad_token": {field: [valid], "nextPageToken": False},
+        "terminal": {field: [], "hasNext": False, "nextCursor": "", "nextPageToken": ""},
+    }
+    lists = {"orders": {"orders": [{"orderId": "pending"}]}, "stopOrders": {"stopOrders": [{"stopOrderId": "stop"}]}}
+    lists[field] = cases[case]
+    sent = Record(monkeypatch, (200, lists["orders"]), (200, lists["stopOrders"]), (200, {"time": _TIME}))
+    trader.Overview = Mock()
+
+    if case in ("empty", "terminal"):
+        trader.CloseAll("orders")
+        cancellation = "CancelStopOrder" if field == "orders" else "CancelOrder"
+        assert [method for method, _ in sent] == ["GetOrders", "GetStopOrders", cancellation], "Empty list was rejected"
+
+    else:
+        with pytest.raises(broker.UnresolvedOrder) as failure:
+            trader.CloseAll()
+
+        assert "synthetic-private" not in str(failure.value), "The response body leaked"
+        assert all(method in ("GetOrders", "GetStopOrders") for method, _ in sent), "An invalid list allowed a write"
+        trader.Overview.assert_not_called()
+
+
+def test_RetryOnlyTheReadAfterRedirectedOrder(trader, monkeypatch):
+    """A redirected exact-price order stays single-shot while state reads retain their retry budget."""
+
+    wait = Mock()
+    monkeypatch.setattr(broker, "monotonic", lambda: sum(item.args[0] for item in wait.call_args_list))
+    monkeypatch.setattr(broker, "sleep", wait)
+    trader.pause = 1
+    sent = Record(
+        monkeypatch, (308, _FILL, {"Location": trader.server + "/other"}),
+        (429, _FILL, {"Retry-After": "2"}), (503, _FILL), (200, {**_FILL, "orderRequestId": _KEY}),
+    )
+
+    with pytest.raises(TransportError) as failure:
+        trader.Order("Buy", "Limit", 1, 0.00001, request_id=_KEY)
+
+    assert failure.value.status_code == 308
+    assert trader.ReconcileOrder(_KEY)["orderId"] == _FILL["orderId"]
+    assert [method for method, _ in sent] == ["PostOrder", "GetOrderState", "GetOrderState", "GetOrderState"]
+    assert sent[0][1]["price"] == {"units": "0", "nano": 10_000}
+    assert sent[0][1]["orderId"] == _KEY
+    assert all(body["orderId"] == _KEY and body["orderIdType"] == "ORDER_ID_TYPE_REQUEST" for _, body in sent[1:])
+    assert wait.call_args_list == [call(2), call(2)]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("operation", ["Buy", "Sell"])
+@pytest.mark.parametrize("reply", [
+    (200, {}), (503, {"code": 3}), (200, {"stopOrderId": "stop", "error": "declined"}),
+    (200, {"code": 3, "message": " "}), (200, {"code": 3, "message": "declined", "stopOrderId": "stop"}),
+    (200, {"code": 3.0, "message": "declined"}), (200, {"code": 3, "message": "declined", "error": "timeout"}),
+    (200, {"stopOrderId": "stop", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}),
+    (200, {"stopOrderId": "stop", "executionReportStatus": "EXECUTION_REPORT_STATUS_CANCELLED"}),
+])
+def test_UnconfirmedTakeProfitStopsFurtherWrites(trader, monkeypatch, strict, operation, reply):
+    """Keep the original fill visible and send no second stop after an ambiguous or rejected first stop."""
+
+    trader._strict_order_receipts = strict
+    sent = Record(monkeypatch, (200, _DETAILED_FILL), reply, (200, {"stopOrderId": "unexpected"}))
+    result = trader.Trade(operation, tp=1, sl=.5, request_id=_KEY)
+    assert result == _DETAILED_FILL, "The original market fill was lost"
+    assert trader._order_submission_failed, "Missing protection was lost"
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"]
+    assert sent[1][1]["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT", "The first stop changed"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_PartialFillChecksEachStopIndependently(trader, monkeypatch, strict, confirmed):
+    """An incomplete entry still permits a second stop when the first one was confirmed."""
+
+    trader._strict_order_receipts = strict
+    entry = {**_DETAILED_FILL, "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL"}
+    last = {"stopOrderId": "second"} if confirmed else {"error": "declined"}
+    sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "first"}), (200, last))
+    assert trader.Trade("Buy", lots=2, tp=1, sl=.5, request_id=_KEY) == entry, "The partial fill was lost"
+    assert trader._order_submission_failed is (strict or not confirmed), "An incomplete entry or rejected stop was forgotten"
+    assert [body["quantity"] for _, body in sent] == ["2", "1", "1"], "An unfilled lot was protected or retried"
+    assert [body["stopOrderType"] for _, body in sent[1:]] == [
+        "STOP_ORDER_TYPE_TAKE_PROFIT", "STOP_ORDER_TYPE_STOP_LOSS",
+    ], "Stops were reordered or duplicated"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("status", [200, 400])
+@pytest.mark.parametrize("operation", ["Buy", "Sell"])
+@pytest.mark.parametrize("lots", [1, 3])
+def test_ExplicitTakeProfitRefusalStopsBatch(trader, monkeypatch, strict, status, operation, lots):
+    """Stop at a definitive refusal and leave the confirmed exposure for the caller."""
+
+    trader._strict_order_receipts = strict
+    entry = _DETAILED_FILL if lots == 1 else {**_DETAILED_FILL, "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL"}
+    sent = Record(monkeypatch, (200, entry), (status, {"code": 3, "message": "declined"}), (200, {"stopOrderId": "unexpected"}))
+    result = trader.Trade(operation, lots=lots, tp=1, sl=.5, request_id=_KEY)
+    assert result == entry, "The original fill or its executed quantity was lost"
+    assert trader._order_submission_failed, "The rejected protection was reported as complete"
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "A refusal triggered another submission"
+    assert sent[1][1]["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT", "The first stop changed"
+    assert sent[1][1]["quantity"] == "1", "The stop covered unfilled lots"
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_TransportFailureCannotAuthorizeStopLoss(trader, monkeypatch, status):
+    """Never infer a definitive refusal from an error body after a transient HTTP failure."""
+
+    sent = Record(monkeypatch, (200, _DETAILED_FILL), (status, {"code": 3, "message": "declined"}))
+    failures = TraceStopFailures(trader, monkeypatch)
+
+    assert trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY) == _DETAILED_FILL and trader.Paused
+    assert len(failures) == 1 and failures[0].status_code == status, "A transient failure looked like a definitive refusal"
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "An uncertain stop triggered a write"
+
+
+@pytest.mark.parametrize(("status", "payload"), [
+    (400, b'{"code":3,"message":"synthetic-private-\xff"}'),
+    (400, b'{"code":13,"code":3,"message":"synthetic-private"}'),
+    (200, b'{"code":13,"code":3,"message":"synthetic-private"}'),
+    (200, b'{"stopOrderId":"","stopOrderId":"synthetic-private"}'),
+    (200, b'{"stopOrderId":"synthetic-private","lotsExecuted":1,"lotsExecuted":0}'),
+])
+def test_MalformedProtectionCannotAuthorizeAnotherWrite(trader, monkeypatch, caplog, status, payload):
+    """Reject duplicate fields and corrupted bytes without disclosing the response."""
+
+    sent = Record(monkeypatch, (200, _DETAILED_FILL), (status, payload), (200, {"stopOrderId": "unexpected"}))
+    failures = TraceStopFailures(trader, monkeypatch)
+
+    assert trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY) == _DETAILED_FILL and trader.Paused
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "Another stop followed a malformed reply"
+    assert len(failures) == 1 and failures[0].__context__ is None, "A decoder error exposed the original response"
+    assert "synthetic-private" not in str(failures[0]) + caplog.text, "The raw error body leaked"
+
+
+@pytest.mark.parametrize("change", [
+    {"executionReportStatus": "UNKNOWN"}, {"executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"},
+    {"lotsExecuted": "1"}, {"lotsRequested": "2"},
+    {"stopOrderId": _DETAILED_FILL["orderId"]}, {"stopOrderType": "STOP_ORDER_TYPE_STOP_LOSS"},
+])
+def test_ContradictoryStopDoesNotConfirmProtection(trader, monkeypatch, caplog, change):
+    """A stop ID cannot prove protection when the receipt contradicts the request or reports a fill."""
+
+    sent = Record(monkeypatch, (200, _DETAILED_FILL), (200, {"stopOrderId": "stop", **change}))
+
+    assert trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY) == _DETAILED_FILL and trader.Paused
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "An uncertain stop triggered a write"
+    assert "[1] lots without confirmed protection" in caplog.text, "The contradictory stop reduced exposure"
+
+
+@pytest.mark.parametrize("change", [
+    {"orderId": " padded "}, {"lotsExecuted": False}, {"lotsExecuted": "0"}, {"lotsExecuted": "2"},
+    {"lotsRequested": "3"}, {"lotsRequested": None}, {"lotsExecuted": str(2**63), "lotsRequested": str(2**63)},
+    {"executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"},
+    {"executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
+    {"executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL"},
+])
+def test_InconsistentRecoveryDoesNotConfirmFill(trader, monkeypatch, change):
+    """A matching order key is insufficient when the broker state has inconsistent lot counts."""
+
+    sent = Record(monkeypatch, (200, {**_FILL, "lotsRequested": "1", **change}))
+
+    with pytest.raises(broker.UnresolvedOrder):
+        trader.ReconcileOrder(_KEY)
+
+    assert [method for method, _ in sent] == ["GetOrderState"], "Recovery triggered another order"
+
+
+@pytest.mark.parametrize(("status", "filled"), [
+    ("NEW", 0), ("REJECTED", 0), ("CANCELLED", 0), ("PARTIALLYFILL", 1), ("CANCELLED", 1), ("FILL", 3),
+])
+def test_RecoverConsistentOrderState(trader, monkeypatch, status, filled):
+    """Keep actual executions visible even when the remaining lots have been cancelled."""
+
+    state = {
+        "orderId": "exchange-id", "lotsRequested": "3", "executionReportStatus": f"EXECUTION_REPORT_STATUS_{status}",
+    }
+
+    if filled:
+        state["lotsExecuted"] = str(filled)
+
+    sent = Record(monkeypatch, (200, state))
+    assert trader.ReconcileOrder(_KEY) == state, "The confirmed order state was lost"
+    assert [method for method, _ in sent] == ["GetOrderState"], "Recovery repeated a write"
+
+
+@pytest.mark.parametrize("issue", [{"error": "declined"}, {"time": "not-a-date"}, {"time": True}])
+def test_AmbiguousCancellation(trader, monkeypatch, issue):
+    """Malformed cancellation markers cannot authorize a success report."""
+
+    sent = Record(monkeypatch, (200, {"time": _TIME, **issue}))
+    trader.CloseOrders(["id"], ["id"], [])
+    assert trader._order_submission_failed and len(sent) == 1
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("account", [
+    {"accountId": "other"}, {"accountId": "fixture", "brokerAccountId": "other"},
+    {"accountId": "fixture", "brokerAccountId": "fixture"},
+])
+def test_CancellationMustMatchTheSelectedAccount(trader, monkeypatch, stop, account):
+    """Only a cancellation for the selected account can authorize the next request."""
+
+    sent = Record(monkeypatch, (200, {"time": _TIME, **account}), (200, {"time": _TIME}))
+    active = ["a", "b"]
+    trader.CloseOrders(active, [] if stop else active, active if stop else [])
+    accepted = "other" not in account.values()
+    expected = active if accepted else ["a"]
+    field = "stopOrderId" if stop else "orderId"
+    assert [body[field] for _, body in sent] == expected, "A foreign cancellation authorized another write"
+    assert trader._order_submission_failed is not accepted, "Cancellation scope was ignored"
+
+
+def test_ForeignAccountAliasCannotResolveAnOrderAfterRestart(trader, monkeypatch):
+    """A matching order request ID cannot override an explicit account conflict."""
+
+    sent = Record(monkeypatch, (200, {**_FILL, "orderRequestId": _KEY, "accountId": "fixture", "brokerAccountId": "other"}))
+
+    with pytest.raises(broker.UnresolvedOrder):
+        trader.ReconcileOrder(_KEY)
+
+    assert [method for method, _ in sent] == ["GetOrderState"], "A conflicting read caused another request"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_ForeignStopCannotAuthorizeAnotherProtectiveOrder(trader, monkeypatch, strict):
+    """Stop after a conflicting take-profit acknowledgement even with a nonempty stop ID."""
+
+    trader._strict_order_receipts = strict
+    stop = {"stopOrderId": "first", "accountId": "fixture", "brokerAccountId": "other"}
+    sent = Record(monkeypatch, (200, _DETAILED_FILL), (200, stop), (200, {"stopOrderId": "unexpected"}))
+
+    assert trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY) == _DETAILED_FILL and trader.Paused
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "A foreign stop triggered a write"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(("method", "field"), [("CancelOrder", "orderId"), ("CancelStopOrder", "stopOrderId")])
+@pytest.mark.parametrize("echo", ["omitted", "matching", "foreign", "null", "wrong-kind", "both"])
+def test_CancelReceiptMustIdentifyTheSubmittedOrder(trader, monkeypatch, strict, method, field, echo):
+    """Only an unambiguous cancellation may authorize the next request in either receipt mode."""
+
+    trader._strict_order_receipts = strict
+    stop = field == "stopOrderId"
+    other = "orderId" if stop else "stopOrderId"
+    replies = {
+        "omitted": {}, "matching": {field: "first"}, "foreign": {field: "second"},
+        "null": {field: None}, "wrong-kind": {other: "first"}, "both": {field: "first", other: "second"},
+    }
+    sent = Record(monkeypatch, (200, {"time": _TIME, **replies[echo]}), (200, {"time": _TIME}))
+    active = ["first", "second"]
+    trader.CloseOrders(active, [] if stop else active, active if stop else [])
+    accepted = echo in ("omitted", "matching")
+    expected = active if accepted else ["first"]
+    assert sent == [(method, {"accountId": "fixture", field: key}) for key in expected]
+    assert trader._order_submission_failed is not accepted, "An ambiguous receipt was reported as success"
+
+
+@pytest.mark.parametrize("kind", ["Limit", "Stop"])
+@pytest.mark.parametrize("status", [307, 503])
+def test_UncertainStandaloneOrderPausesClient(trader, monkeypatch, kind, status):
+    """A lost standalone receipt bars any subsequent entry on the same client."""
+
+    sent = Record(monkeypatch, (status, {"code": 13, "message": "unavailable"}), (200, _DETAILED_FILL))
+
+    if status == 307:
+        with pytest.raises(TransportError):
+            trader.Order("Buy", kind, 1, 100.0)
+
+    else:
+        trader.Order("Buy", kind, 1, 100.0)
+
+    assert trader.Paused
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        trader.Buy()
+
+    assert len(sent) == 1, "An uncertain order was followed by another write"
+
+
+def test_NewOrderWithExecutionDetailStopsBeforeProtection(trader, monkeypatch):
+    """The broker cannot claim zero fills and report a trade on the same acknowledgement."""
+
+    receipt = {**_DETAILED_FILL, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "lotsExecuted": "0"}
+    sent = Record(monkeypatch, (200, receipt), (200, {"stopOrderId": "unexpected"}))
+
+    with pytest.raises(broker.UnresolvedOrder, match="Execution detail conflicts"):
+        trader.Buy(tp=101, sl=98)
+
+    assert trader.Paused and [method for method, _ in sent] == ["PostOrder"]

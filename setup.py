@@ -1,133 +1,302 @@
-# -*- coding: utf-8 -*-
-# Author: Timur Gilmullin
+"""Supply the build version to setuptools without importing the client."""
 
-# Build with GitHub Actions.
-
-
-from setuptools import setup, find_packages
 import os
+import re
+import subprocess
+from email.parser import BytesParser
+from pathlib import Path
 
-verPath = os.path.join(os.path.dirname(__file__), "tksbrokerapi", "_version.py")
-ver = {}
-exec(open(verPath).read(), ver)
-moduleVer = ver["__version__"]
+from setuptools import setup
 
-devStatus = "4 - Beta"  # Default development status.
+ROOT = Path(__file__).resolve().parent
+VERSION_OFFSET = 200
+REVISION_VARIABLE = "TKS_SOURCE_REVISION"
+REVISION_TOKEN = "@SOURCE_REVISION@"
+REPOSITORY = "Fuzzy-Technologies/TKSBrokerAPI"
+SOURCE_URL = f"https://github.com/{REPOSITORY}"
+BUILD_CONTROL_FILES = {
+    "MANIFEST.in", "PACKAGE_README.md", "pyproject.toml", "setup.cfg", "setup.py",
+}
 
-VERSION_OFFSET = 200  # Offset for the build number.
 
-# Determine if the build is running inside a CI environment (GitHub Actions):
-if "GITHUB_RUN_NUMBER" in os.environ and "GITHUB_REF" in os.environ:
-    print("This is GitHub Actions build")
-    print("GITHUB_RUN_NUMBER = {}".format(os.environ["GITHUB_RUN_NUMBER"]))
-    print("GITHUB_REF = {}".format(os.environ["GITHUB_REF"]))
+def _ProjectUrls(revision: str) -> dict[str, str]:
+    """Bind package navigation to the exact commit used for the distribution."""
 
-    # Extract the branch/tag name from GITHUB_REF (e.g., refs/heads/branch-name):
-    branchName = os.environ["GITHUB_REF"].split("/")[-1]
+    return {
+        "Homepage": f"{SOURCE_URL}/blob/{revision}/README.md",
+        "Source": SOURCE_URL,
+        "Releases": f"{SOURCE_URL}/releases",
+    }
 
-    # Generate the version based on the branch name and build number:
-    moduleVer += ".{}{}".format(
-        "" if "release" in branchName or branchName == "master" else "dev",
-        int(os.environ["GITHUB_RUN_NUMBER"]) + VERSION_OFFSET,
+
+def _ValidateDocumentation(description: str, urls: dict[str, str]) -> str:
+    """Require one full immutable revision across every repository-owned package link."""
+
+    homepage = urls.get("Homepage", "")
+    match = re.fullmatch(re.escape(SOURCE_URL) + r"/blob/([a-f0-9]{40})/README\.md", homepage)
+
+    if not match or urls != _ProjectUrls(match.group(1)):
+        raise ValueError("Package URLs require one full documentation commit and the canonical repository links")
+
+    revision = match.group(1)
+    repository_links = re.findall(
+        r"https://(?:github\.com/Fuzzy-Technologies/TKSBrokerAPI/blob|"
+        r"raw\.githubusercontent\.com/Fuzzy-Technologies/TKSBrokerAPI)/([^/]+)/",
+        description,
     )
 
-    # Update the development status for release branches:
-    devStatus = "5 - Production/Stable" if "release" in branchName or branchName == "master" else devStatus
+    if not repository_links or set(repository_links) != {revision} or REVISION_TOKEN in description:
+        raise ValueError("Package documentation links must use exactly the selected full commit")
 
-else:
-    print("This is a local build")
+    return revision
 
-    moduleVer += ".dev0"  # For local builds, use the dev0 suffix.
 
-# Print the determined version for the build
-print("TKSBrokerAPI build version = {}".format(moduleVer))
+def _CheckoutRevision() -> str | None:
+    """Return HEAD only when ROOT itself, rather than a parent directory, is a Git checkout."""
 
-# Save current build version to file for Docker step:
-with open(".version", "w") as fH:
-    fH.write(moduleVer.strip() + "\n")
+    top = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"], cwd=ROOT, capture_output=True, text=True, check=False,
+    )
 
-# Read dependencies from `requirements.txt`:
-with open("requirements.txt", "r", encoding="utf-8") as f:
-    installRequires = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+    if top.returncode or Path(top.stdout.strip()).resolve() != ROOT:
+        return None
 
-# Configure setuptools for the TKSBrokerAPI project:
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+
+    if result.returncode or not re.fullmatch(r"[a-f0-9]{40}", result.stdout.strip()):
+        raise ValueError("Git returned an invalid source revision")
+
+    return result.stdout.strip()
+
+
+def _IgnoredPaths() -> list[str]:
+    """List ignored files without treating ordinary caches as source changes."""
+
+    result = subprocess.run(
+        ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+
+    if result.returncode:
+        raise ValueError("Git could not inspect ignored build inputs")
+
+    return [name for name in result.stdout.split("\0") if name]
+
+
+def _ValidateIgnoredInputs(revision: str, version: str) -> None:
+    """Reject ignored source or stale build metadata that can change a distribution."""
+
+    ignored = _IgnoredPaths()
+    unsafe = []
+
+    for name in ignored:
+        path = Path(name)
+        parts = path.parts
+
+        if (
+            (parts and parts[0] == "tksbrokerapi" and "__pycache__" not in parts
+             and (path.suffix in {".py", ".pyi"} or path.name == "py.typed"))
+            or (len(parts) == 3 and parts[:2] == ("docs", "adr") and path.suffix == ".md")
+            or (len(parts) == 1 and path.name in BUILD_CONTROL_FILES)
+        ):
+            unsafe.append(name)
+            continue
+
+        if len(parts) >= 3 and parts[0] == "build" and parts[1].startswith("lib"):
+            source = ROOT.joinpath(*parts[2:])
+
+            if not source.is_file() or source.read_bytes() != (ROOT / path).read_bytes():
+                unsafe.append(name)
+
+    if unsafe:
+        examples = ", ".join(unsafe[:3])
+        raise ValueError(f"Ignored files can affect package contents or documentation: {examples}")
+
+    egg_info = {Path(name).parts[0] for name in ignored if Path(name).parts[0].endswith(".egg-info")}
+
+    for directory in egg_info:
+        metadata = ROOT / directory / "PKG-INFO"
+        sources = ROOT / directory / "SOURCES.txt"
+
+        if not metadata.is_file() or not sources.is_file():
+            raise ValueError(f"Ignored build metadata is incomplete: {directory}")
+
+        raw = metadata.read_bytes()
+        parts = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
+
+        if len(parts) != 2:
+            raise ValueError(f"Ignored build metadata is malformed: {directory}")
+
+        fields = BytesParser().parsebytes(parts[0] + b"\n\n", headersonly=True)
+        urls = {}
+
+        for value in fields.get_all("Project-URL", []):
+            name, separator, url = value.partition(", ")
+
+            if not separator or name in urls:
+                raise ValueError(f"Ignored build metadata has ambiguous project URLs: {directory}")
+
+            urls[name] = url
+
+        try:
+            description = parts[1].decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"Ignored build metadata is not UTF-8: {directory}") from error
+
+        if (
+            fields.get_all("Name") != ["tksbrokerapi"]
+            or fields.get_all("Version") != [version]
+            or fields.get("Description-Content-Type") != "text/markdown"
+            or _ValidateDocumentation(description, urls) != revision
+        ):
+            raise ValueError(f"Ignored build metadata does not match the selected source: {directory}")
+
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z", "--", "tksbrokerapi"], cwd=ROOT,
+            capture_output=True, text=True, check=False,
+        )
+
+        if tracked.returncode:
+            raise ValueError("Git could not inspect tracked package sources")
+
+        expected = {name for name in tracked.stdout.split("\0") if name}
+        recorded = {line for line in sources.read_text(encoding="utf-8").splitlines() if line}
+        package_records = {name for name in recorded if name.startswith("tksbrokerapi/")}
+
+        if not expected <= recorded or not package_records <= expected:
+            raise ValueError(f"Ignored source manifest does not match the selected source: {directory}")
+
+
+def _GitRevision(version: str) -> str:
+    """Resolve and verify the source commit without accepting a moving branch or a dirty tree."""
+
+    supplied = os.getenv(REVISION_VARIABLE)
+
+    if supplied is not None and not re.fullmatch(r"[a-f0-9]{40}", supplied):
+        raise ValueError(f"{REVISION_VARIABLE} must be a full lowercase Git SHA")
+
+    current = _CheckoutRevision()
+
+    if supplied is not None and current is not None and supplied != current:
+        raise ValueError(f"{REVISION_VARIABLE} does not match the checked-out commit")
+
+    if supplied is None and os.getenv("GITHUB_ACTIONS") == "true":
+        raise ValueError(f"CI builds must set {REVISION_VARIABLE} from the verified checkout")
+
+    revision = supplied or current
+
+    if revision is None:
+        raise ValueError(f"A Git checkout or explicit {REVISION_VARIABLE} is required")
+
+    if current is not None:
+        status = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+
+        if status.returncode or status.stdout:
+            raise ValueError("Source changes must be committed before building package metadata")
+
+        _ValidateIgnoredInputs(revision, version)
+
+    return revision
+
+
+def BuildDocumentation(version: str) -> tuple[str, dict[str, str]]:
+    """Render metadata once, or preserve the exact revision recorded in a source archive."""
+
+    metadata = ROOT / "PKG-INFO"
+
+    if metadata.exists():
+        if _CheckoutRevision() is not None:
+            raise ValueError("Root PKG-INFO is accepted only from a source archive without its own Git checkout")
+
+        raw = metadata.read_bytes()
+        parts = re.split(br"\r?\n\r?\n", raw, maxsplit=1)
+
+        if len(parts) != 2:
+            raise ValueError("Source archive has no package description")
+
+        fields = BytesParser().parsebytes(parts[0] + b"\n\n", headersonly=True)
+        urls = {}
+
+        for value in fields.get_all("Project-URL", []):
+            name, separator, url = value.partition(", ")
+
+            if not separator or name in urls:
+                raise ValueError("Source archive has ambiguous project URLs")
+
+            urls[name] = url
+
+        try:
+            description = parts[1].decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError("Source archive package description is not UTF-8") from error
+
+        if fields.get("Description-Content-Type") != "text/markdown":
+            raise ValueError("Source archive must preserve the Markdown package description")
+
+        _ValidateDocumentation(description, urls)
+
+        return description, urls
+
+    revision = _GitRevision(version)
+    template = (ROOT / "PACKAGE_README.md").read_text(encoding="utf-8")
+
+    if template.count(REVISION_TOKEN) != 7:
+        raise ValueError("Package card must contain the expected immutable revision placeholders")
+
+    description = template.replace(REVISION_TOKEN, revision)
+    urls = _ProjectUrls(revision)
+    _ValidateDocumentation(description, urls)
+
+    return description, urls
+
+
+def BuildVersion() -> str:
+    """Keep the original CI build number when installing a source distribution."""
+
+    source = (ROOT / "tksbrokerapi" / "_version.py").read_text(encoding="utf-8").strip()
+    match = re.fullmatch(r"""__version__\s*=\s*(["'])([0-9]+\.[0-9]+)\1""", source)
+
+    if not match:
+        raise ValueError("Expected a single __version__ assignment with a quoted major.minor value")
+
+    series = match.group(2)
+    metadata = ROOT / "PKG-INFO"
+
+    if metadata.exists():
+        fields = BytesParser().parsebytes(metadata.read_bytes(), headersonly=True)
+        version, = fields.get_all("Version", [])
+
+        if fields.get_all("Name") != ["tksbrokerapi"] or not re.fullmatch(rf"{re.escape(series)}\.(dev)?[0-9]+", version):
+            raise ValueError("Source archive metadata does not match the package and version series")
+
+        return version
+
+    run = os.getenv("GITHUB_RUN_NUMBER")
+    ref = os.getenv("GITHUB_REF")
+
+    if run is None and ref is None:
+        return f"{series}.dev0"
+
+    if not ref or not run or not re.fullmatch(r"[1-9][0-9]*", run):
+        raise ValueError("CI builds require a Git reference and a positive GitHub run number")
+
+    stable = ref == "refs/heads/master" or ref.startswith("refs/heads/release-")
+
+    return f"{series}.{'' if stable else 'dev'}{int(run) + VERSION_OFFSET}"
+
+
+version = BuildVersion()
+description, project_urls = BuildDocumentation(version)
+# The container validation job reads the same version as the distribution metadata.
+(ROOT / ".version").write_text(f"{version}\n", encoding="ascii")
 setup(
-    python_requires=">=3.12,<3.14",  # The legacy chart stack supports these Python minors.
-
-    name="tksbrokerapi",
-
-    version=moduleVer,  # Include the dynamically generated version.
-
-    description="Python library and command-line client for the T-Invest REST API, with production and sandbox support.",
-
-    long_description=(
-        "![TKSBrokerAPI Logo]"
-        "(https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo.png)\n\n"
-        "*By [Fuzzy Technologies](https://fuzzy-technologies.com/)*\n\n"
-        "**English documentation**\n\n"
-        "- [README and examples](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README_EN.md)\n"
-        "- [API reference](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n"
-        "- [Release notes](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG_EN.md)\n\n"
-        "**Документация на русском**\n\n"
-        "- [README и примеры](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md)\n"
-        "- [Справочник API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)\n"
-        "- [История изменений](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/CHANGELOG.md)\n"
-    ),
-
+    version=version,
+    long_description=description,
     long_description_content_type="text/markdown",
-
-    license="Apache-2.0",
-
-    license_files=["LICENSE"],
-
-    author="Timur Gilmullin",
-
-    author_email="tim55667757@gmail.com",
-
-    url="https://github.com/Fuzzy-Technologies/TKSBrokerAPI",
-
-    download_url="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases",
-
-    entry_points={"console_scripts": ["tksbrokerapi=tksbrokerapi.TKSBrokerAPI:Main"]},
-
-    classifiers=[
-        "Development Status :: {}".format(devStatus),
-        "Environment :: Console",
-        "Intended Audience :: Financial and Insurance Industry",
-        "Topic :: Utilities",
-        "License :: OSI Approved :: Apache Software License",
-        "Natural Language :: English",
-        "Programming Language :: Python :: 3",
-    ],  # Classifiers are based on PyPI specifications: https://pypi.org/classifiers/
-
-    keywords=[
-        "history",
-        "csv",
-        "stock",
-        "prices",
-        "candlesticks",
-        "statistics",
-        "cli",
-        "client",
-        "rest",
-        "rest-api",
-        "api-client",
-        "trading-api",
-        "trading",
-        "trading-platform",
-        "trade",
-        "tinkoff",
-        "tinkoff-api",
-        "python-api",
-        "openapi",
-        "platform",
-    ],
-
-    install_requires=installRequires,  # Load dependencies from `requirements.txt`.
-
-    packages=find_packages(),  # Automatically find packages in the project.
-
-    include_package_data=True,  # Automatically include files from `MANIFEST.in`.
-
-    zip_safe=True,
+    project_urls=project_urls,
 )

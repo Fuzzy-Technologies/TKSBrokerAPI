@@ -2,7 +2,7 @@
 # Author: Timur Gilmullin
 
 """
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -16,7 +16,7 @@ This script can be set up a grid of orders (limit or stop, buy or sell) with def
 tickers in parallel mode conveyor.
 
 See also, how to parametrize and open a pending limit or stop order using TKSBrokerAPI platform:
-https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pending-limit-or-stop-order
+https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md#open-a-pending-limit-or-stop-order
 """
 
 # Copyright (c) 2022 Gilmillin Timur Mansurovich
@@ -38,13 +38,14 @@ https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#open-a-pen
 
 import os
 import sys
-import traceback as tb
 import yaml
 
 from multiprocessing import cpu_count
 from multiprocessing.pool import ThreadPool
 
 # Main module for trading operations: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
+import logging
+
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer, uLogger
 from tksbrokerapi.TradeRoutines import *
 
@@ -64,17 +65,17 @@ class TradeScenario(TinkoffBrokerServer):
         Initialization and parameterization of the trading scenario.
 
         **kwargs** parameters can be:
-        * **userToken:** str, Tinkoff Invest API token. Or just use `TKS_API_TOKEN` environment variable.
+        * **userToken:** explicit token or `None` to read `TKS_SANDBOX_TOKEN` in the sandbox or `TKS_API_TOKEN` in live mode.
         * **userAccount:** str, user account ID. Or just use `TKS_ACCOUNT_ID` environment variable.
-        * **userName:** str, username to identify in log.
-        * **comment:** str, some additional comment to identify in log. Can be empty.
+        * **userName:** str, user label retained for compatibility.
+        * **comment:** str, optional user comment.
         * **pipelineId:** int, number id of the pipeline.
 
         TKSBrokerAPI api-doc: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.__init__
         """
         super().__init__(token=kwargs["userToken"], accountId=kwargs["userAccount"], sandbox=kwargs.get("sandbox", True))  # Initialize main `__init__()` of `TinkoffBrokerServer()` class.
         self.userName = kwargs["userName"]  # Additional identifier for user.
-        self.comment = kwargs["comment"]  # Additional comment in log.
+        self.comment = kwargs["comment"]  # Optional user comment.
 
         # Main trade parameters loaded from configuration files and replaced here:
         self.testMode = True  # If test mode is `True` then orders will not be opened, only show grid's and orders parameters. If test mode is `False` then orders will be created.
@@ -151,7 +152,7 @@ class TradeScenario(TinkoffBrokerServer):
 
             tasks = []
             infoText = "Prepared tasks for opening orders grid:\n"
-            infoText += "| No. | Operation | orderType | lots   | targetPrice  | limitPrice | stopType | expDate             |\n".format(self._currency)
+            infoText += "| No. | Operation | orderType | lots   | targetPrice  | limitPrice | stopType | expDate             |\n"
             infoText += "|-----|-----------|-----------|--------|--------------|------------|----------|---------------------|"
 
             curPrice = self._curPriceToBuy if self.direction == "Sell" else self._curPriceToSell
@@ -206,9 +207,8 @@ class TradeScenario(TinkoffBrokerServer):
             else:
                 result = {"result": "success", "message": "All orders were placed"}
 
-        except Exception as e:
-            uLogger.debug(tb.format_exc())
-            result = {"result": "error", "message": "An error occurred during trade steps execution: {}".format(e)}
+        except Exception as error:
+            result = {"result": "error", "message": f"Trade steps failed ({type(error).__name__})"}
 
         return result
 
@@ -219,13 +219,7 @@ class TradeScenario(TinkoffBrokerServer):
         :param instruments: Tickers list for trading.
         :return: List of dictionaries with trade results for all instruments.
         """
-        tag = "{}{}{}{}{}".format(
-            "[{}] ".format(self._pipelineId) if self._pipelineId and self._pipelineId > 0 else "",
-            "[{}] ".format(self.userName) if self.userName else "",
-            "[{}] ".format(self.accountId) if self.accountId else "",
-            "[{}] ".format(self.comment) if self.comment else "",
-            "[{}] ".format(SCENARIO_ID) if SCENARIO_ID else "",
-        )
+        tag = f"[{SCENARIO_ID}] [pipeline {self._pipelineId}] "
 
         uLogger.debug("{}Processing tickers list: {}".format(tag, instruments))
 
@@ -258,9 +252,8 @@ class TradeScenario(TinkoffBrokerServer):
 
                 uLogger.info("{}[{}] [{}] {}".format(tag, self._curTicker, tradeResults[-1]["result"], tradeResults[-1]["message"]))
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.error("{}An error occurred in Trader: {}".format(tag, e))
+            except Exception as error:
+                uLogger.error(f"{tag}Trader failed ({type(error).__name__})")
                 tradeResults.append({"result": "error", "message": "An error occurred in Trader"})
 
             self.ticker = self._curTicker  # Reload current ticker in base class.
@@ -283,30 +276,42 @@ def _IWrapper(kwargs):
     return IRunner(**kwargs)
 
 
+def _ReadSettings(path: str) -> dict:
+    """Load a single YAML mapping without retaining secret-bearing constructor errors."""
+
+    try:
+        with open(path, encoding="utf-8") as stream:
+            settings = yaml.safe_load(stream)
+
+    except Exception:  # noqa: BLE001 - YAML scalar constructors can raise built-in exceptions containing credentials.
+        settings = None
+
+    # Raise outside the handler so a parser exception cannot appear in the traceback.
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid configuration or credentials file")
+
+    return settings
+
+
 def ConfigDecorator(func):
     """Some technical operations before scenario runs."""
 
     def Wrapper(**kwargs):
         if not os.path.exists(kwargs["config"]):
-            uLogger.error("Config file not found! Check the path: [{}]".format(os.path.abspath(kwargs["config"])))
-
-            raise Exception("Config file not found")
+            raise FileNotFoundError("Config file not found")
 
         if not os.path.exists(kwargs["secrets"]):
-            uLogger.error("User account file not found! Check the path: [{}]".format(os.path.abspath(kwargs["secrets"])))
+            raise FileNotFoundError("User account file not found")
 
-            raise Exception("User account file not found")
-
-        params = yaml.safe_load(open(kwargs["config"], encoding="UTF-8"))  # Loading main config file.
-        userData = yaml.safe_load(open(kwargs["secrets"], encoding="UTF-8"))  # Loading config file with user secrets.
-        params.update(userData)  # Merging main parameters and secrets.
+        params = _ReadSettings(kwargs["config"])
+        params.update(_ReadSettings(kwargs["secrets"]))
 
         if not isinstance(params.get("sandbox", True), bool):
             raise ValueError("sandbox must be a YAML boolean (true or false)")
 
         uLogger.level = 10  # Log level for TKSBrokerAPI, DEBUG (10) recommended by default.
-        uLogger.handlers[0].level = params["consoleVerbosity"]  # Console log level, INFO (20) recommended by default.
-        uLogger.handlers[1].level = params["logfileVerbosity"]  # TKSBrokerAPI.log file log level, DEBUG (10) recommended by default.
+        for handler in uLogger.handlers:
+            handler.setLevel(params["logfileVerbosity" if isinstance(handler, logging.FileHandler) else "consoleVerbosity"])
 
         uLogger.debug("Real available Host CPU count: {}".format(CPU_COUNT))
         uLogger.debug("How many CPUs will be used for parallel computing: {}".format(CPU_USAGES))
@@ -314,9 +319,8 @@ def ConfigDecorator(func):
         try:
             func(**params)  # Executing trade operations by all instruments at once only one time.
 
-        except Exception as e:
-            uLogger.debug(tb.format_exc())
-            uLogger.error("An error occurred: {}".format(e))
+        except Exception as error:
+            uLogger.error(f"Scenario failed ({type(error).__name__})")
 
     return Wrapper
 
@@ -331,8 +335,8 @@ def TradeManager(**kwargs) -> None:
     - en: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 
     The latest documentation on the TKSBrokerAPI platform:
-    - en: https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md
-    - ru: https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md
+    - en: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
+    - ru: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md
 
     The `@ConfigDecorator` received:
     - **config:** str, e.g. `config.yaml`, path to the main configuration YAML-file.
@@ -340,20 +344,15 @@ def TradeManager(**kwargs) -> None:
 
     After loading configurations the `@ConfigDecorator` push to the `TradeManager()` next parameters:
     - **kwargs:** dict with all parameters and secrets from YAML-files:
-      - **userName:** str, username for identification in log;
+      - **userName:** str, user label retained for compatibility;
       - **userAccount:** str, `accountId`, also it can set up from `TKS_ACCOUNT_ID` environment variable;
-      - **userToken:** str, api-token, also it can set up from `TKS_API_TOKEN` environment variable;
+      - **userToken:** explicit token or `None` (YAML `null`) to select the token by environment.
       - **comment:** str, some comment for the user account, can be empty;
       - all other variables from `config.yaml` to parametrize trade scenario.
     """
     # --- Section of operations performed before the main trading iteration --------------------------------------------
 
-    tag = "{}{}{}{}".format(
-        "[{}] ".format(kwargs["userName"]) if kwargs["userName"] else "",
-        "[{}] ".format(kwargs["userAccount"]) if kwargs["userAccount"] else "",
-        "[{}] ".format(kwargs["comment"]) if kwargs["comment"] else "",
-        "[{}] ".format(SCENARIO_ID) if SCENARIO_ID else "",
-    )
+    tag = f"[{SCENARIO_ID}] "
 
     uLogger.info(">>> Scenario runs: {}".format(tag))
 
@@ -404,7 +403,8 @@ def TradeManager(**kwargs) -> None:
     # Gets the user's portfolio and new orders after all operations.
     # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview
     if not kwargs["fields"]["testMode"]:
-        reporter.Overview(show=True, details="orders")
+        # Keep the requested report file, but do not log its account header.
+        reporter.Overview(show=False, details="orders", onlyFiles=True)
 
     uLogger.info(">>> Scenario operations completed for all instruments: {}".format(tag))
 
@@ -421,6 +421,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         uLogger.warning("TradeManager interrupted by user")
 
-    except BaseException as eMsg:
-        uLogger.debug(tb.format_exc())
-        uLogger.error("TradeManager error: {}".format(eMsg))
+    except Exception as error:
+        uLogger.error(f"TradeManager failed ({type(error).__name__}). Check the configuration and credentials.")

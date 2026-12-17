@@ -1,0 +1,3 @@
+pytest >= 7.1.2  # MIT License
+pytest-socket >= 0.7  # MIT License
+pytest-xdist >= 3.8, < 4  # MIT License

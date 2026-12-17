@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tksbrokerapi"
+dynamic = ["version", "readme", "urls", "dependencies", "optional-dependencies"]
+requires-python = ">=3.14"
+description = "Python trading platform and CLI with a provider-neutral portfolio interface and a T-Invest REST client."
+authors = [{name = "Timur Gilmullin", email = "tim55667757@gmail.com"}]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = [
+    "history", "csv", "stock", "prices", "candlesticks", "statistics", "cli", "client",
+    "rest", "rest-api", "api-client", "trading-api", "trading", "trading-platform",
+    "trade", "tinkoff", "tinkoff-api", "python-api", "openapi", "platform",
+]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Topic :: Utilities",
+    "Natural Language :: English",
+    "Programming Language :: Python :: 3",
+]
+
+[project.scripts]
+tksbrokerapi = "tksbrokerapi.TKSBrokerAPI:Main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["tksbrokerapi", "tksbrokerapi.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+tksbrokerapi = ["certs/russian-trusted-root-ca.pem"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.dynamic.optional-dependencies]
+test = {file = ["requirements-test.txt"]}
+dev = {file = ["requirements-test.txt", "requirements-tools.txt"]}

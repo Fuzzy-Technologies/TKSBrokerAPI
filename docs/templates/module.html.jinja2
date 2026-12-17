@@ -1,0 +1,95 @@
+{% extends "default/module.html.jinja2" %}
+{% set ru = reference_language == "ru" %}
+{% set root = "../" * module.modulename.count(".") %}
+{% set reference = root ~ ("../" if ru else "") %}
+{% set docs = reference ~ "docs/" %}
+{% set alternate = reference ~ ("" if ru else "ru/") ~ module.modulename.replace(".", "/") ~ ".html" %}
+{% set other = "en" if ru else "ru" %}
+{% set title = "Справочник Python API" if ru else "Python API reference" %}
+
+{% block title %}{{ module.modulename }} · {{ title }}{% endblock %}
+{# Give repeated Parameters, Returns and Raises headings a stable per-member target. #}
+{% macro docstring(var) %}
+    {{ default_docstring(var) | replace('<h6 id="', ('<h6 id="' | safe) ~ var.qualname ~ '-') }}
+{% endmacro %}
+
+{% block head %}
+    {{ super() }}
+    <link rel="alternate" hreflang="{{ other }}" href="{{ alternate }}">
+{% endblock %}
+
+{% block favicon %}
+    <link rel="icon" href="{{ docs }}media/favicon-128x128.png">
+{% endblock %}
+
+{% block nav_title %}
+    <img src="{{ docs }}media/TKSBrokerAPI-Logo-text-only.png" class="logo" alt="TKSBrokerAPI">
+    <p>
+        <a href="{{ root }}tksbrokerapi.html">{{ title }}</a> ·
+        <a href="{{ alternate }}" lang="{{ other }}" hreflang="{{ other }}">{{ "English" if ru else "Русский" }}</a>
+        <script id="language-anchor">
+            (() => {
+                const link = document.currentScript.previousElementSibling;
+                function SyncLanguageLink() {
+                    link.hash = window.location.hash;
+                }
+                SyncLanguageLink();
+                window.addEventListener("hashchange", SyncLanguageLink);
+                window.addEventListener("pageshow", SyncLanguageLink);
+                // pdoc clears the fragment with replaceState when a search starts.
+                document.addEventListener("input", SyncLanguageLink);
+            })();
+        </script>
+    </p>
+    <ul>
+        <li><a href="{{ docs }}{{ 'ru/' if ru else '' }}migration.md">{{ "Переход на 2.0" if ru else "Migrate to 2.0" }}</a></li>
+        <li><a href="{{ docs }}1.x/{{ 'README_RU.md' if ru else 'README.md' }}">{{ "Руководство 1.x" if ru else "1.x guide" }}</a></li>
+        <li><a href="{{ reference }}{{ 'docs/ru/' if ru else '' }}CHANGELOG.md">{{ "История изменений" if ru else "Release notes" }}</a></li>
+    </ul>
+{% endblock %}
+
+{% block search_box %}
+    {% if ru %}
+        {{ super() | replace('Search...', 'Поиск по API…') | replace('aria-label="search"', 'aria-label="Поиск по API"' | safe) }}
+    {% else %}
+        {{ super() }}
+    {% endif %}
+{% endblock %}
+
+{% block nav_submodules %}{{ super() | replace('Submodules', 'Подмодули' if ru else 'Submodules') }}{% endblock %}
+{% block nav_members %}{{ super() | replace('API Documentation', 'Состав модуля' if ru else 'API Documentation') }}{% endblock %}
+{% block nav_index %}{{ super() | replace('Contents', 'Содержание' if ru else 'Contents') }}{% endblock %}
+
+{% block module_info %}
+    {% if module.modulename == 'tksbrokerapi' %}
+        <section class="module-info">
+            <h1>TKSBrokerAPI · {{ title }}</h1>
+            <a href="{{ docs }}media/TKSBrokerAPI-architecture.svg">
+                <img src="{{ docs }}media/TKSBrokerAPI-architecture.svg" style="width: 100%; height: auto"
+                     alt="{{ 'Целевая архитектура 2.x. Стратегия запрашивает данные через коннектор. Отчёты строятся по снимку портфеля.' if ru else '2.x target architecture. A strategy reads data through a connector. Reports use a portfolio snapshot.' }}">
+            </a>
+            {% if ru %}
+                <p>На схеме показана целевая архитектура платформы 2.x. В версии 2.0 через общий интерфейс уже можно получить
+                    снимок портфеля в Т-Инвестициях. По этому снимку можно построить несколько отчётов без повторного запроса к брокеру.</p>
+                <p>Описания классов и методов приведены на английском языке из исходного кода.</p>
+            {% else %}
+                <p>The diagram shows the target architecture for the 2.x trading platform. In 2.0, you can read a T-Invest portfolio
+                    through a provider-neutral interface. Use the same snapshot for multiple reports without another broker request.</p>
+            {% endif %}
+            <h2>{{ "С чего начать" if ru else "Where to start" }}</h2>
+            {% set portfolio = 'tksbrokerapi/tinvest.html#TInvest.ReadPortfolio' if 'tksbrokerapi.tinvest' in all_modules else 'tksbrokerapi/connectors/tinvest/portfolio.html#OpenTInvestPortfolio' %}
+            <ul>
+                <li><a href="{{ portfolio }}">{{ "Получить портфель Т-Инвестиций" if ru else "Read a T-Invest portfolio" }}</a></li>
+                <li><a href="tksbrokerapi/connectors/contract.html#PortfolioSnapshot">{{ "Проверить позиции в портфеле" if ru else "Inspect portfolio positions" }}</a></li>
+                <li><a href="tksbrokerapi/presentation/renderers.html#Renderers">{{ "Выбрать формат отчёта" if ru else "Choose a report format" }}</a></li>
+                <li><a href="tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer">{{ "Продолжить работу с клиентом 1.x" if ru else "Use the existing 1.x client interface" }}</a></li>
+            </ul>
+        </section>
+        <section class="engineering-reference">
+            <h2>{{ "Инженерные материалы" if ru else "Engineering reference" }}</h2>
+            <p><a href="{{ docs }}adr/README.md" hreflang="en">{{ "Архитектурные решения" if ru else "Architecture decision records" }}</a>{{ " (на английском)" if ru else "" }}</p>
+        </section>
+    {% else %}
+        {{ super() }}
+    {% endif %}
+{% endblock %}

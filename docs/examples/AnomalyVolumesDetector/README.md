@@ -2,7 +2,7 @@
 
 [Документация на русском](#Детектор-аномальных-объёмов)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -21,17 +21,19 @@
 
 The bot monitors the volumes of Buyers and Sellers in the orders book (DOM), looks for anomalies in the number series of volumes and notifies in Telegram. The notification contains: the current price and prices with anomaly volumes.
 
+The detector uses read-only broker data. Its sole action is sending a Telegram alert when it detects an anomaly.
+
 The following screenshot illustrates the Depth of Market with the volumes of offers of buyers and sellers, which a trader can visually take as anomalies:
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#Module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Concept
 
 Main steps: 
 
-- The script enters the market on schedule, e.g. crontab format: `timeToWork: "*/2 10-21 * * 1-5"` (at every 2nd minute past every hour from 10 through 22 (including) on every day-of-week from Monday through Friday). See also [another examples](https://crontab.guru/#*/2_10-21_*_*_1-5).
+- The script scans on the schedule set by `timeToWorkWeekdays`. For example, `"*/2 10-21 * * 1-5"` runs every two minutes from 10:00 through 21:58 on weekdays. [Crontab examples](https://crontab.guru/#*/2_10-21_*_*_1-5)
 
-- In a parallel (multiprocessing) conveyor mode, it requests data on the state of the order book for the specified instruments and with the specified depth of the order book (`depth <= 50`).
+- Parallel threads read the selected instruments' order books at the configured depth (`depth <= 50`).
 
 - For each order book, it searches for all current anomalies in the volumes of Sellers and Buyers (filtering by [Hampel method](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample_EN.ipynb) along the entire length of the current DOM).
 
@@ -63,22 +65,27 @@ Main steps:
 
 - Connect to the specified TG-bot by token and send a notification through it.
 
-  <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md#Module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Bot launch
 
-All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and [`secrets.yaml`](./secrets.yaml), which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py). 
+Create the local file from [the empty credential template](./secrets.example.yaml) before the first run. The command below uses exclusive creation, so it leaves an existing local file intact. Keep the template free of credentials. The example reads `secrets.yaml` even if you supply credentials through environment variables.
 
-Use Python 3.12 or 3.13. The default `sandbox: true` in `config.yaml` selects the virtual account for all requests. Set up a sandbox token and account ID in the environment or in `secrets.yaml`. Install the package from the same checkout as the example:
+All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and `secrets.yaml`, which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py).
+
+Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` sends all requests to the sandbox.
+
+For 2.0, set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` before launch. In an existing `secrets.yaml`, change `userToken: ""` to `userToken: null`. Install the package from the same checkout as the example.
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
+git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
 git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 
@@ -86,16 +93,14 @@ If you're using default names `config.yaml` and `secrets.yaml`, then they can be
 
 ### Auth
 
-All critical secrets must store locally in [`secrets.yaml`](./secrets.yaml) file. You can define there some parameters:
+Use environment variables or the ignored local `secrets.yaml` file. The following settings are available.
 
-* `userToken` — place here the Tinkoff Investment API token (`t.*****`) or stay it empty and use `TKS_API_TOKEN` environment variable;
-* `userAccount` — place here the `accountId` of Tinkoff Investment broker account or stay it empty and use `TKS_ACCOUNT_ID` environment variable;
+* `userToken` — use unquoted `null` to read `TKS_SANDBOX_TOKEN` for `sandbox: true` or `TKS_API_TOKEN` for live access. An explicit token takes precedence. An empty string is invalid in 2.0.
+* `userAccount` — use a virtual account ID for the default sandbox mode or leave `""` to read `TKS_ACCOUNT_ID`.
 * `botToken` — place here TG bot token (`******:***`) or stay it empty and use `TKS_BOT_TOKEN` environment variable;
 * `chatId` — Telegram Chat ID with authorized user for sending messages.
 
-How to create the Tinkoff Investment API token [see here](https://tinkoff.github.io/investAPI/token/). After creating token, store it to `userToken` variable in `secrets.yaml` or in `TKS_API_TOKEN` environment variable.
-
-You can find `accountId` number using the TKSBrokerAPI platform with command: `tksbrokerapi --accounts` and then store it to `userAccount` variable in `secrets.yaml` or in `TKS_ACCOUNT_ID` environment variable.
+[Create a sandbox token](https://developer.tbank.ru/invest/intro/intro/token) and set `TKS_SANDBOX_TOKEN` in your 2.0 environment. Run `tksbrokerapi --sandbox --accounts` to find the virtual account ID. The CLI does not read `secrets.yaml`.
 
 How to create new Telegram bot and receive token [see here](https://core.telegram.org/bots/features#botfather). After creating bot, store its token to `botToken` variable in `secrets.yaml` or in `TKS_BOT_TOKEN` environment variable. See also, Telegram [auth and some examples](https://core.telegram.org/bots/api#authorizing-your-bot).
 
@@ -105,6 +110,12 @@ How you can find Chat ID for `chatId` variable:
   - send any message to bot;
   - go to url: https://api.telegram.org/bot<place_your_token_here>/getUpdates
   - find your message in response text and take `id` as `chatId` variable your need.
+
+### Telegram delivery
+
+Each alert is sent as a JSON POST. A Telegram `pre` entity keeps the original fixed-width layout and displays backticks, ampersands and Markdown symbols literally. Long alerts are sent in order in parts of at most 4,096 UTF-16 code units each. A failed or unconfirmed part stops the remaining sends and returns `partial`. Earlier parts may already be visible. The detector never automatically retries an alert.
+
+Keep HTTP request tracing disabled because Telegram embeds the bot token in the request path. To verify the example offline, install its dependencies plus `pytest` and `pytest-socket` and run `python -m pytest -q --disable-socket tests/test_TelegramNotifications.py` from the repository root. No credentials are needed.
 
 ### Methods
 
@@ -122,12 +133,9 @@ How you can find Chat ID for `chatId` variable:
       - starts iteration over all tickers, splits them into sets,
       - each set sends to its own pipeline for parallelization.
 
-* The `TradeScenario()` class contains methods for implementing the trading scenario logic. It has two important methods: `Run()` and `Steps()`.
-    - `Run()` is a runner of trade steps for all given instruments tickers.
-    - `Steps()` is a section for implementing the steps of the trading scenario for one current instrument.
-
-
-🚀 Good luck for you in trade automation! And profit!
+* The `TradeScenario()` class runs the detector. `Run()` scans the specified tickers. `Steps()` detects anomalies and attempts delivery for the current ticker.
+    - `anomalies` contains the findings grouped by `buyers` and `sellers`. Empty lists mean no anomaly was detected. `None` means detection was unavailable.
+    - `notification` records `sent`, `failed` or `not_attempted`. A delivery failure leaves the findings intact. The summary `result` is `partial` when an anomaly was detected and delivery could not be confirmed.
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
@@ -139,7 +147,7 @@ How you can find Chat ID for `chatId` variable:
 
 [See doc in English](#Anomaly-Volumes-Detector)
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README_RU.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -158,17 +166,19 @@ How you can find Chat ID for `chatId` variable:
 
 Бот следит за объёмами покупателей и продавцов в биржевом стакане, ищет аномалии в числовом ряду объёмов и оповещает о них в Телеграм. Оповещение содержит: текущую цену инструмента и цены с аномальными объёмами.
 
+Детектор только читает данные брокера. При обнаружении аномалии он отправляет оповещение в Telegram.
+
 Следующий скриншот иллюстрирует стакан цен с объёмами предложений продавцов и покупателей, которые трейдер визуально может принять за аномалии:
 
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md#Как-Python-API-через-импорт-модуля-TKSBrokerAPI" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Концепция
 
 Основные шаги: 
 
-- Скрипт выходит на рынок по расписанию, например, в формате crontab: `timeToWork: "*/2 10-21 * * 1-5"` (c 10:00 утра до 22:00 вечера (включительно) в будние дни, каждые 2 минуты). Можете посмотреть другие [примеры](https://crontab.guru/#*/2_10-21_*_*_1-5).
+- Скрипт проверяет стаканы по расписанию `timeToWorkWeekdays`. Например, `"*/2 10-21 * * 1-5"` запускает проверку каждые две минуты с 10:00 до 21:58 по будням. [Примеры crontab](https://crontab.guru/#*/2_10-21_*_*_1-5)
 
-- В параллельном (мультипроцессном) конвейерном режиме скрипт запрашивает данные по состоянию биржевого стакана по указанным инструментам и с указанной глубиной стакана (`depth <= 50`).
+- Параллельные потоки читают стаканы выбранных инструментов с заданной глубиной (`depth <= 50`).
 
 - Для каждого стакана скрипт ищет все текущие аномалии в объёмах продавцов и покупателей (фильтрация [методом Хампеля](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample.ipynb) по всей длине текущего стакана).
 
@@ -200,22 +210,27 @@ How you can find Chat ID for `chatId` variable:
 
 - Скрипт подключается к указанному ТГ-боту по токену и отправляет через него оповещение.
 
-  <a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md#Как-Python-API-через-импорт-модуля-TKSBrokerAPI" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Запуск бота
 
-Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и [`secrets.yaml`](./secrets.yaml), которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py). 
+Перед первым запуском создай локальный файл из [шаблона без ключей](./secrets.example.yaml). Команда ниже сохраняет существующий локальный файл. Оставь шаблон пустым. Пример читает `secrets.yaml`, даже если токен и идентификатор счёта заданы через переменные окружения.
 
-Используйте Python 3.12 или 3.13. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы. Укажите токен песочницы и идентификатор виртуального счёта в переменных окружения или в `secrets.yaml`. Установите пакет из той же версии репозитория, что и пример:
+Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и `secrets.yaml`, которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py).
+
+Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы.
+
+Для запуска в 2.0 задайте `TKS_SANDBOX_TOKEN` и `TKS_ACCOUNT_ID`. Если уже есть файл `secrets.yaml`, замените в нём `userToken: ""` на `userToken: null`. Установите пакет из той же версии репозитория, что и пример.
 
 ```commandline
-git clone https://github.com/Tim55667757/TKSBrokerAPI.git
+git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
 cd TKSBrokerAPI
 git branch
 git checkout develop
 git pull
 cd ./docs/examples/AnomalyVolumesDetector
 python3 -m pip install ../../.. -r requirements.txt
+python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
 
@@ -223,16 +238,14 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
 
 ### Авторизация
 
-Все критичные секреты должны храниться локально в файле [`secrets.yaml`](./secrets.yaml). Вы можете определить там некоторые параметры:
+Используйте переменные окружения или локальный файл `secrets.yaml`, который Git игнорирует. Доступны следующие параметры.
 
-* `userToken` — укажите здесь свой API-токен от Тинькофф Инвестиции (`t.*****`) или оставьте пустую строку и используйте переменную окружения `TKS_API_TOKEN`;
-* `userAccount` — укажите здесь свой `accountId`, это счёт пользователя в Тинькофф Инвестиции, или оставьте пустую строку и используйте переменную окружения `TKS_ACCOUNT_ID`;
+* `userToken` — оставьте `null` без кавычек, чтобы при `sandbox: true` клиент читал `TKS_SANDBOX_TOKEN`, а для реального счёта — `TKS_API_TOKEN`. Токен из файла имеет приоритет. Пустая строка в 2.0 вызовет ошибку.
+* `userAccount` — для песочницы укажите идентификатор виртуального счёта или оставьте `""`, чтобы клиент прочитал `TKS_ACCOUNT_ID`.
 * `botToken` — укажите здесь токен от вашего Телеграм-бота (`******:***`) или оставьте пустую строку и используйте переменную окружения `TKS_BOT_TOKEN`;
 * `chatId` — укажите здесь ID номер Телеграм-чата, где вы авторизовали бота для отправки сообщений.
 
-Как создать API-токен в Тинькофф Инвестиции, смотрите [по ссылке](https://tinkoff.github.io/investAPI/token/). После создания токена, сохраните его в переменной `userToken` (в `secrets.yaml`) или в переменной окружения `TKS_API_TOKEN`.
-
-Вы можете найти номер своего аккаунта `accountId` используя команду платформы TKSBrokerAPI: `tksbrokerapi --accounts`. После этого сохраните его в переменной `userAccount` (в `secrets.yaml`) или в переменной окружения `TKS_ACCOUNT_ID`.
+[Выпустите токен песочницы](https://developer.tbank.ru/invest/intro/intro/token) и задайте его в `TKS_SANDBOX_TOKEN` в окружении 2.0. Чтобы узнать идентификатор виртуального счёта, выполните `tksbrokerapi --sandbox --accounts`. CLI не читает `secrets.yaml`.
 
 Как создать нового Телеграм-бота и получить токен для него, смотрите [по ссылке](https://core.telegram.org/bots/features#botfather). После создания бота сохраните его токен в переменной `botToken` (в `secrets.yaml`) или в переменной окружения `TKS_BOT_TOKEN`. Смотрите также [примеры](https://core.telegram.org/bots/api#authorizing-your-bot), как авторизоваться в Телеграм для отправки сообщений.
 
@@ -242,6 +255,12 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
   - отправьте любое сообщение боту;
   - подставьте свой токен и перейдите в браузере по ссылке вида: https://api.telegram.org/bot<положите_сюда_свой_токен>/getUpdates
   - в тексте ответа от сервера Телеграм найдите ваше сообщение и рядом с ним будет параметр `id`, который является искомым значением для переменной `chatId`.
+
+### Доставка уведомлений в Telegram
+
+Бот отправляет уведомление в теле POST-запроса в формате JSON. Разметка `pre` сохраняет моноширинный вид текста. Обратные кавычки, амперсанды и символы Markdown остаются в тексте. Длинное уведомление отправляется по частям до 4096 кодовых единиц UTF-16 каждая. Если Telegram не подтвердит очередную часть, бот вернёт `partial` и прекратит отправку. Предыдущие части уже могли дойти до адресата. Автоматических повторов нет.
+
+Не включайте трассировку HTTP-запросов. Telegram передаёт токен бота в пути запроса. Для автономной проверки установите зависимости примера, `pytest` и `pytest-socket`. Выполните в корне репозитория `python -m pytest -q --disable-socket tests/test_TelegramNotifications.py`. Учётные данные не нужны.
 
 ### Основные методы
 
@@ -259,11 +278,8 @@ python3 TKSAVDetector.py config.yaml secrets.yaml
       - запускает итерацию по всем тикерам, разбивает их на наборы,
       - каждый набор отправляет на свой конвейер для параллелизации.
 
-* Класс `TradeScenario()` содержит методы для реализации логики торгового сценария. Он содержит два основных метода: `Run()` и `Steps()`.
-    - `Run()` — это метод для запуска сценария итеративно по всем указанным тикерам инструментов.
-    - `Steps()` — это раздел с описанием, реализацией и запуском отдельных шагов торгового сценария для одного указанного инструмента.
-
-
-🚀 Успехов вам в автоматизации биржевой торговли! И профита!
+* Класс `TradeScenario()` запускает детектор. Метод `Run()` проверяет указанные тикеры. Метод `Steps()` ищет аномалии и отправляет оповещение для текущего тикера.
+    - `anomalies` содержит находки по сторонам `buyers` и `sellers`. Пустые списки означают, что аномалий нет. `None` означает, что проверка была недоступна.
+    - `notification` хранит один из статусов `sent`, `failed` или `not_attempted`. При сбое доставки найденные аномалии сохраняются. Сводное поле `result` содержит `partial`, если аномалия обнаружена, а доставка оповещения осталась неподтверждённой.
 
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)

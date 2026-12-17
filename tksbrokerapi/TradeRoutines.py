@@ -2,7 +2,7 @@
 # Author: Timur Gilmullin
 
 """
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://raw.githubusercontent.com/Fuzzy-Technologies/TKSBrokerAPI/master/docs/media/TKSBrokerAPI-Logo-neon.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -10,8 +10,8 @@
 
 The **TradeRoutines** library contains some methods used by trade scenarios implemented with TKSBrokerAPI module.
 
-- **TKSBrokerAPI module documentation:** https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
-- **TKSBrokerAPI CLI examples:** https://github.com/Tim55667757/TKSBrokerAPI/blob/master/README_EN.md
+- **TKSBrokerAPI module documentation:** https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
+- **TKSBrokerAPI CLI examples:** https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
 - [T-Invest API](https://developer.tbank.ru/invest/intro/intro/)
 - [T-Invest REST API documentation](https://developer.tbank.ru/invest/intro/developer/protocols/restapi)
 - [Open a brokerage account](https://www.tbank.ru/invest/account/)
@@ -35,6 +35,8 @@ The **TradeRoutines** library contains some methods used by trade scenarios impl
 # Standard library imports:
 import math
 from datetime import datetime, timedelta
+from decimal import Decimal
+from numbers import Real
 from typing import Union, Optional, Any
 
 # Third-party library imports:
@@ -1031,6 +1033,8 @@ def HampelCleaner(
 
     # Helper to compute window boundaries for rolling strategies:
     def GetBounds(pos, w):
+        """Clip the centered window to the series and return its start and exclusive stop indices."""
+
         return max(0, pos - w), min(n, pos + w + 1)
 
     # Step 3: Process each outlier individually:
@@ -1138,15 +1142,35 @@ def ZScore(logTargetRatio: float, meanReturn: float, volatility: float, horizon:
     return (logTargetRatio - effectiveDrift * horizon) / (volatility * math.sqrt(horizon))
 
 
+def _RealScalar(value: float) -> float:
+    """Keep real scalar values out of NumPy's narrow mixed-type arithmetic."""
+
+    if isinstance(value, (bool, np.timedelta64)) or not isinstance(value, (Real, Decimal)):
+        raise TypeError("Expected a real numeric scalar")
+
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise ValueError("Expected a finite real numeric scalar")
+
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def BayesianAggregation(p1: float, p2: float) -> float:
     """
-    Combines two conditional probabilities using Bayesian aggregation.
+    Combine two conditional probabilities using Bayesian aggregation.
 
-    :param p1: First probability.
-    :param p2: Second probability.
+    :param p1: First finite probability in [0.0, 1.0].
+    :param p2: Second finite probability in [0.0, 1.0].
 
-    :return: Aggregated probability using Bayesian fusion.
+    :return: Aggregated probability, or 0.0 for opposing certainties (0 and 1).
+    :raises ValueError: A probability is outside [0.0, 1.0] or nonfinite.
+    :raises TypeError: An argument is not a real numeric scalar or is a boolean.
     """
+
+    p1, p2 = _RealScalar(p1), _RealScalar(p2)
+
+    if not (0 <= p1 <= 1 and 0 <= p2 <= 1):
+        raise ValueError("Both probabilities must be finite and in [0.0, 1.0]")
+
     numerator = p1 * p2
     denominator = numerator + (1 - p1) * (1 - p2)
 
@@ -1155,14 +1179,32 @@ def BayesianAggregation(p1: float, p2: float) -> float:
 
 def VolatilityWeight(sigmaLow: float, sigmaHigh: float) -> float:
     """
-    Computes a dynamic weight coefficient based on relative volatility of two timeframes.
+    Compute the share of total volatility from the higher timeframe.
 
-    :param sigmaLow: Volatility from the lower timeframe (faster/shorter interval).
-    :param sigmaHigh: Volatility from the higher timeframe (slower/longer interval).
+    :param sigmaLow: Finite, nonnegative volatility from the lower timeframe.
+    :param sigmaHigh: Finite, nonnegative volatility from the higher timeframe.
 
-    :return: Weight alpha in the range [0.0, 1.0], prioritizing a higher timeframe when its volatility is higher.
+    :return: Weight in [0.0, 1.0].
+    :raises ValueError: A volatility is negative or nonfinite.
+    :raises ZeroDivisionError: Both volatilities are zero.
+    :raises TypeError: An argument is not a real numeric scalar or is a boolean.
     """
-    return sigmaHigh / (sigmaHigh + sigmaLow)
+
+    sigmaLow, sigmaHigh = _RealScalar(sigmaLow), _RealScalar(sigmaHigh)
+
+    if not (0 <= sigmaLow < math.inf and 0 <= sigmaHigh < math.inf):
+        raise ValueError("Both volatilities must be finite and nonnegative")
+
+    scale = max(sigmaLow, sigmaHigh)
+
+    if scale == 0:
+        raise ZeroDivisionError("Total volatility must be greater than zero")
+
+    # Scaling by the larger input keeps the sum in [1, 2].
+    low = sigmaLow / scale
+    high = sigmaHigh / scale
+
+    return high / (low + high)
 
 
 @jit(nopython=True)
@@ -1221,6 +1263,62 @@ def RollingStd(array: np.ndarray, window: int, ddof: int = 1) -> np.ndarray:
     return result
 
 
+def _IndicatorValues(values: pd.Series | np.ndarray) -> np.ndarray | pd.api.extensions.ExtensionArray | None:
+    """Unwrap complete nullable numeric columns without coercing unsupported prices."""
+
+    if not pd.api.types.is_numeric_dtype(values.dtype):
+        return None
+
+    if isinstance(values, np.ndarray):
+        return values
+
+    if isinstance(values.dtype, (pd.Float64Dtype, pd.Int64Dtype)):
+        array = values.to_numpy(copy=False)
+
+        # Check the emitted values because the extension mask can miss a floating NaN.
+        if not pd.isna(array).any():
+            return array.astype(values.dtype.numpy_dtype, copy=False)
+
+    return values.values
+
+
+def _FillIndicator(series: pd.Series, method: str) -> None:
+    """Preserve the directional fill names accepted by pandas 2 on pandas 3."""
+
+    direction = method.lower() if isinstance(method, str) else None
+
+    if direction in ("ffill", "pad"):
+        series.ffill(inplace=True)
+
+    elif direction in ("bfill", "backfill"):
+        series.bfill(inplace=True)
+
+    else:
+        raise ValueError("fill_method must be ffill, pad, bfill or backfill")
+
+
+def _IndicatorFrame(columns: dict[str, np.ndarray], offset: int, options: dict) -> pd.DataFrame:
+    """Shift by candle position without wrapping, then apply any requested fills."""
+
+    result = {}
+
+    for name, values in columns.items():
+        series = pd.Series(values, name=name)
+
+        if offset != 0:
+            series = series.shift(offset)
+
+        if "fillna" in options:
+            series.fillna(options["fillna"], inplace=True)
+
+        if "fill_method" in options:
+            _FillIndicator(series, options["fill_method"])
+
+        result[name] = series
+
+    return pd.DataFrame(result)
+
+
 def FastBBands(
     close: Union[pd.Series, np.ndarray],
     length: int = 5,
@@ -1231,12 +1329,16 @@ def FastBBands(
 ) -> Optional[pd.DataFrame]:
     """
     Calculates Bollinger Bands (BBANDS) using a fast NumPy-based implementation.
+    The output keeps the source Series index. Arrays use a positional index.
+    Complete nullable Float64 and Int64 Series use their native NumPy dtype.
 
     :param close: Series or array of closing prices.
     :param length: Rolling window size for the moving average and standard deviation. The default is `5`.
     :param std: Number of standard deviations to determine the width of the bands. The default is `2.0`.
     :param ddof: Delta degrees of freedom for standard deviation calculation. Default is `0`.
-    :param offset: How many periods to offset the resulting bands. The default is `0`.
+    :param offset: Shift by this many candles (positive to later rows, negative to earlier rows).
+        The default is `0`. Gaps start as NaN. Apply `fillna` before `fill_method`.
+        Negative shifts and backward fills can expose future values. Use them only for retrospective analysis.
     :param kwargs: Optional keyword arguments are forwarded for filling missing values.
 
         Supported options (with default values):
@@ -1256,7 +1358,10 @@ def FastBBands(
     if close is None or not isinstance(close, (pd.Series, np.ndarray)):
         return None
 
-    closeArray = close.values if isinstance(close, pd.Series) else close
+    closeArray = _IndicatorValues(close)
+
+    if closeArray is None:
+        return None
 
     lengthParam = int(length) if length and length > 0 else 5
     stdParam = float(std) if std and std > 0 else 2.0
@@ -1277,38 +1382,16 @@ def FastBBands(
     bandwidth = 100 * ulr / mid
     percent = np.where(ulr == 0, np.nan, (closeArray - lower) / ulr)
 
-    # Offset results if needed:
-    if offsetParam != 0:
-        lower = np.roll(lower, offsetParam)
-        mid = np.roll(mid, offsetParam)
-        upper = np.roll(upper, offsetParam)
-        bandwidth = np.roll(bandwidth, offsetParam)
-        percent = np.roll(percent, offsetParam)
+    dataFrame = _IndicatorFrame({
+        f"BBL_{lengthParam}_{stdParam}": lower,
+        f"BBM_{lengthParam}_{stdParam}": mid,
+        f"BBU_{lengthParam}_{stdParam}": upper,
+        f"BBB_{lengthParam}_{stdParam}": bandwidth,
+        f"BBP_{lengthParam}_{stdParam}": percent,
+    }, offsetParam, kwargs)
 
-    # Convert results to Pandas Series:
-    lowerSeries = pd.Series(lower, name=f"BBL_{lengthParam}_{stdParam}")
-    midSeries = pd.Series(mid, name=f"BBM_{lengthParam}_{stdParam}")
-    upperSeries = pd.Series(upper, name=f"BBU_{lengthParam}_{stdParam}")
-    bandwidthSeries = pd.Series(bandwidth, name=f"BBB_{lengthParam}_{stdParam}")
-    percentSeries = pd.Series(percent, name=f"BBP_{lengthParam}_{stdParam}")
-
-    # Handle fills:
-    if "fillna" in kwargs:
-        for series in [lowerSeries, midSeries, upperSeries, bandwidthSeries, percentSeries]:
-            series.fillna(kwargs["fillna"], inplace=True)
-
-    if "fill_method" in kwargs:
-        for series in [lowerSeries, midSeries, upperSeries, bandwidthSeries, percentSeries]:
-            series.fillna(method=kwargs["fill_method"], inplace=True)
-
-    # Create a final DataFrame:
-    dataFrame = pd.DataFrame({
-        lowerSeries.name: lowerSeries,
-        midSeries.name: midSeries,
-        upperSeries.name: upperSeries,
-        bandwidthSeries.name: bandwidthSeries,
-        percentSeries.name: percentSeries,
-    })
+    if isinstance(close, pd.Series):
+        dataFrame.index = close.index
 
     dataFrame.name = f"BBANDS_{lengthParam}_{stdParam}"
     dataFrame.category = "volatility"
@@ -1319,7 +1402,8 @@ def FastBBands(
 @jit(nopython=True)
 def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf: float) -> tuple:
     """
-    Core calculation of Parabolic SAR (PSAR) using NumPy arrays.
+    Calculate unshifted PSAR from at least two high/low pairs. The first
+    update has a single prior candle. Later updates use both prior candles.
 
     :param highArray: Numpy array of `high` prices.
     :param lowArray: Numpy array of `low` prices.
@@ -1328,6 +1412,7 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
 
     :return: Tuple of arrays `(long, short, af, reversal)`.
     """
+
     size = highArray.shape[0]
 
     longSar = np.full(size, np.nan)
@@ -1356,6 +1441,8 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
         high = highArray[i]
         low = lowArray[i]
 
+        # At i=1 both clamp inputs use candle 0. Index -1 would read the final candle.
+        older_index = max(0, i - 2)
         newSar = sar + af * (ep - sar)  # Calculate the new SAR.
 
         if falling:
@@ -1365,7 +1452,7 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
                 ep = low
                 af = min(af + af0, maxAf)
 
-            newSar = max(max(float(highArray[i - 1]), float(highArray[i - 2])), newSar)
+            newSar = max(max(float(highArray[i - 1]), float(highArray[older_index])), newSar)
 
         else:
             reverse = low < newSar
@@ -1374,7 +1461,7 @@ def _FastPSARCore(highArray: np.ndarray, lowArray: np.ndarray, af0: float, maxAf
                 ep = high
                 af = min(af + af0, maxAf)
 
-            newSar = min(min(float(lowArray[i - 1]), float(lowArray[i - 2])), newSar)
+            newSar = min(min(float(lowArray[i - 1]), float(lowArray[older_index])), newSar)
 
         if reverse:
             newSar = ep
@@ -1408,13 +1495,22 @@ def FastPSAR(
 ) -> Optional[pd.DataFrame]:
     """
     Calculates the Parabolic SAR (PSAR) indicator using a fast NumPy-based implementation.
+    At least two candles are required. Before shifting or filling, the first row
+    has no SAR, the initial acceleration factor and a zero reversal flag. The
+    first two candles establish direction. The second row uses only the first
+    candle for the price clamp. Subsequent rows use the two preceding candles.
 
-    :param high: Series or array of high prices.
-    :param low: Series or array of low prices.
+    Preserve the Series index when either argument supplies one. Two Series
+    must have matching labels in the same order. Arrays use a positional index.
+
+    :param high: Series or array of high prices. Complete nullable Float64 and Int64 Series use their native NumPy dtype.
+    :param low: Series or array of low prices, with the same nullable dtype support as high prices.
     :param af0: Initial Acceleration Factor. The default is `0.02`.
     :param af: Acceleration Factor (not used separately, defaults to `af0`). Default is `None`.
     :param maxAf: Maximum Acceleration Factor. The default is `0.2`.
-    :param offset: How many periods to offset the resulting arrays. The default is `0`.
+    :param offset: Shift by this many candles (positive to later rows, negative to earlier rows).
+        The default is `0`. Gaps start as NaN. Apply `fillna` before `fill_method`.
+        Negative shifts and backward fills can expose future values. Use them only for retrospective analysis.
     :param kwargs: Optional keyword arguments are forwarded for filling missing values.
 
         Supported options (with default values):
@@ -1426,17 +1522,21 @@ def FastPSAR(
         - `long`: SAR points for long trends (upward movement).
         - `short`: SAR points for short trends (downward movement).
         - `af`: Acceleration Factor values over time.
-        - `reversal`: `1` if reversal detected on this candle, otherwise `0`.
+        - `reversal`: `1` if reversal detected on this candle, otherwise `0`. A nonzero offset uses
+          floating-point values so shifted gaps can be NaN.
         Returns `None` if input is invalid.
     """
     # Input validation:
     if high is None or low is None or not isinstance(high, (pd.Series, np.ndarray)) or not isinstance(low, (pd.Series, np.ndarray)):
         return None
 
-    highArray = high.values if isinstance(high, pd.Series) else high
-    lowArray = low.values if isinstance(low, pd.Series) else low
+    highArray = _IndicatorValues(high)
+    lowArray = _IndicatorValues(low)
 
-    if highArray.size != lowArray.size:
+    if highArray is None or lowArray is None or highArray.size != lowArray.size or highArray.size < 2:
+        return None
+
+    if isinstance(high, pd.Series) and isinstance(low, pd.Series) and not high.index.equals(low.index):
         return None
 
     afStart = af0 if af is None else af
@@ -1444,35 +1544,18 @@ def FastPSAR(
     # Core calculation:
     longSar, shortSar, afArray, reversalArray = _FastPSARCore(highArray, lowArray, afStart, maxAf)
 
-    # Offset results if needed:
-    if offset != 0:
-        longSar = np.roll(longSar, offset)
-        shortSar = np.roll(shortSar, offset)
-        afArray = np.roll(afArray, offset)
-        reversalArray = np.roll(reversalArray, offset)
+    dataFrame = _IndicatorFrame({
+        "long": longSar,
+        "short": shortSar,
+        "af": afArray,
+        "reversal": reversalArray,
+    }, offset, kwargs)
 
-    # Convert to Pandas Series:
-    longSeries = pd.Series(longSar, name="long")
-    shortSeries = pd.Series(shortSar, name="short")
-    afSeries = pd.Series(afArray, name="af")
-    reversalSeries = pd.Series(reversalArray, name="reversal")
+    if isinstance(high, pd.Series):
+        dataFrame.index = high.index
 
-    # Handle fills:
-    if "fillna" in kwargs:
-        for series in [longSeries, shortSeries, afSeries, reversalSeries]:
-            series.fillna(kwargs["fillna"], inplace=True)
-
-    if "fill_method" in kwargs:
-        for series in [longSeries, shortSeries, afSeries, reversalSeries]:
-            series.fillna(method=kwargs["fill_method"], inplace=True)
-
-    # Create the final DataFrame
-    dataFrame = pd.DataFrame({
-        "long": longSeries,
-        "short": shortSeries,
-        "af": afSeries,
-        "reversal": reversalSeries,
-    })
+    elif isinstance(low, pd.Series):
+        dataFrame.index = low.index
 
     dataFrame.name = "PSAR"
     dataFrame.category = "trend"
@@ -1537,6 +1620,8 @@ def FastSampEn(series: np.ndarray, embeddingDim: int = 2, tolerance: float = 0.2
 
     # Count the number of matches of dimension m:
     def _Phi(m: int, stdValue: float) -> int:
+        """Count pairs of length-m subsequences whose elementwise differences stay within the scaled tolerance."""
+
         count = 0
         for i in range(length - m):
             for j in range(i + 1, length - m):
@@ -1564,11 +1649,19 @@ def FastDfa(series: np.ndarray, scale: int = 12) -> float:
     :param series: NumPy array of floats.
     :param scale: Box size for detrending.
 
-    :return: Scaling exponent alpha.
+    :return: Scaling exponent alpha. A series no longer than one box returns 0.5.
+        For constant finite input or exactly zero mean fluctuation, the limit is negative
+        infinity and the corresponding DFA confidence is zero.
     """
+
     n = len(series)
+
     if n <= scale:
         return 0.5  # Not enough data to compute DFA.
+
+    # A rounded mean can introduce a tiny trend even when every input is identical.
+    if np.isfinite(series[0]) and np.all(series == series[0]):
+        return np.float64(-np.inf)
 
     cumdev = np.cumsum(series - np.mean(series))  # Integrated (profile) series with zero mean.
     num = n // scale  # Number of segments of size `scale`.
@@ -1583,12 +1676,17 @@ def FastDfa(series: np.ndarray, scale: int = 12) -> float:
 
         flucts[i] = np.sqrt(np.mean((segment - fit) ** 2))  # Root-mean-square deviation from the trend.
 
-    return np.log(np.mean(flucts)) / np.log(scale)  # Log-log slope = DFA exponent (alpha).
+    mean_fluctuation = np.mean(flucts)
+
+    if mean_fluctuation == 0:
+        return np.float64(-np.inf)
+
+    return np.log(mean_fluctuation) / np.log(scale)
 
 
 def ChaosMeasure(series: np.ndarray, model: str = "hurst") -> float:
     """
-    Dispatches to a selected chaos estimation model.
+    Evaluate only the selected chaos estimator. Unknown models return a neutral 0.5.
 
     :param series: NumPy array of floats.
     :param model: One of the values
@@ -1598,14 +1696,19 @@ def ChaosMeasure(series: np.ndarray, model: str = "hurst") -> float:
 
     :return: Chaos value.
     """
-    dispatch = {
-        "hurst": FastHurst(series),
-        "dfa": FastDfa(series),
-        "sampen": FastSampEn(series),
-    }
 
-    # Return calculations of the selected model or the neutral fallback: 0.5 is an average expected value across supported chaos metrics:
-    return dispatch.get(model.lower(), 0.5)
+    match model.lower():
+        case "hurst":
+            return FastHurst(series)
+
+        case "dfa":
+            return FastDfa(series)
+
+        case "sampen":
+            return FastSampEn(series)
+
+        case _:
+            return 0.5
 
 
 def ChaosConfidence(value: float, model: str) -> float:
@@ -1705,8 +1808,16 @@ def EstimateTargetReachability(
     **kwargs
 ) -> tuple[float, str]:
     """
-    Estimates the probability of reaching a target price using two price series from different timeframes.
-    Implements full methodology: log returns, volatility with Bessel correction, effective drift, z-score,
+    Estimates the probability that the price is at or above the target at the forecast horizon.
+    Each timeframe contributes an upper-tail estimate at its own horizon. Use bar counts that represent
+    the same elapsed time when interpreting the blend as a forecast for one horizon.
+
+    With a target of 105, the path 100 → 106 → 102 touches the target before the horizon and ends below it.
+    The path 100 → 102 → 106 both touches the target and ends above it. For one price process `S`, upper
+    target `K` and horizon `T`, `P(S_T >= K) <= P(there exists t in [0, T] with S_t >= K)`. The blended,
+    optionally confidence-adjusted estimate has no proven lower-bound guarantee for observed touch frequency.
+
+    The method uses log returns, volatility with Bessel correction, effective drift, z-score,
     cumulative probability, Bayesian aggregation, volatility-based weighting, and fuzzy classification.
 
     References:
@@ -1724,7 +1835,7 @@ def EstimateTargetReachability(
     :param seriesLowTF: A close-price series from the lower timeframe.
     :param seriesHighTF: A close-price series from the higher timeframe.
     :param currentPrice: The current price of the asset.
-    :param targetPrice: The target price to be reached or exceeded.
+    :param targetPrice: The price threshold to meet or exceed at the forecast horizon.
     :param horizonLowTF: The forecast horizon in candles for the lower timeframe.
     :param horizonHighTF: The forecast horizon in candles for the higher timeframe.
     :param ddof: Degrees of freedom for volatility estimation (use 2 as per article).
@@ -1732,7 +1843,7 @@ def EstimateTargetReachability(
                             using `HampelCleaner()` (`False` by default). Recommended for real market data where spikes,
                             anomalies, or gaps may distort volatility and probability estimates.
     :param chaosTrust: Trust coefficient based on chaos metric ∈ [0.0, 1.0]. Default is `1.0` (no modification), see also `ChaosConfidence()`.
-    :param phaseTrust: Trust coefficient based on Bollinger-band phase ∈ [0.0, 1.0]. Default is` 1.0` (no modification), see also `PhaseConfidence()`.
+    :param phaseTrust: Trust coefficient based on Bollinger-band phase ∈ [0.0, 1.0]. Default is `1.0` (no modification), see also `PhaseConfidence()`.
     :param kwargs: Optional keyword arguments are forwarded to `HampelCleaner()` if `cleanWithHampel` is `True`.
                    Supported options (with default values):
         - `window` (5): Sliding window size for `HampelCleaner()`.
@@ -1748,9 +1859,10 @@ def EstimateTargetReachability(
         - `medianWindow` (`3`): Window size for `"medianWindow"` strategy.
 
     :return: A tuple `(pFinal, fFinal)`, where:
-        - `pFinal` is a float in range `[0.0, 1.0]` — final adjusted probability of reaching the target,
-           optionally modified by chaos and phase confidence if enabled.
+        - `pFinal` is a float in `[0.0, 1.0]`, blending the two terminal estimates. Set both trust coefficients
+          to `1.0` when applying confidence separately.
         - `fFinal` is a fuzzy label: one of `["Min", "Low", "Med", "High", "Max"]`, based on `pFinal`.
+        - Invalid inputs, unusable statistics or calculation errors return `(0.0, "Min")`.
     """
     try:
         # Convert lists to Pandas Series if needed:
@@ -1831,37 +1943,30 @@ def EstimateTargetReachability(
 
 
 def DetermineDecimalPrecision(values: Union[list, np.ndarray, pd.Series], maxDigits: int = 15, sampleSize: int = 100) -> int:
-    """
-    Determines the actual number of decimal digits used in values (not minimal sufficient, but visible).
-    Fast and suitable for float formatting before saving to CSV.
+    """Return the largest visible number of fractional digits in finite float64 values.
 
-    :param values: List, array or Series of floats.
-    :param maxDigits: Max digits to detect (default `15`).
-    :param sampleSize: How many values to sample if an array is large.
-
-    :return: actual max number of digits after the decimal point.
+    Inspect every batch until the requested precision is reached. The historical
+    `sampleSize` argument sets the batch size and never excludes a rare price.
+    This display helper retains the 1.x fixed-point float convention. Invalid or
+    empty input returns zero. Do not use the result to round financial quantities.
     """
+
     try:
-        array = np.asarray(values, dtype=np.float64)  # Convert to NumPy array of float64.
-        array = array[np.isfinite(array)]  # Remove NaN and infinities.
-
-        if len(array) == 0:  # If no valid values — return 0.
-            return 0
-
-        if len(array) > sampleSize:  # If an array is large — subsample randomly.
-            array = np.random.choice(array, size=sampleSize, replace=False)
-
+        array = np.asarray(values, dtype=np.float64).ravel()
+        batch_size = max(1, int(sampleSize))
         result = 0
-        for v in array:
-            s = f"{v:.{maxDigits}f}".rstrip("0").rstrip(".")  # Format float, remove trailing zeros and dot.
 
-            if "." in s:
-                result = max(result, len(s.split(".")[1]))  # Count digits after a decimal point.
+        for start in range(0, array.size, batch_size):
+            batch = array[start:start + batch_size]
 
-            if result >= maxDigits:  # Early exit if max reached.
-                break
+            for value in np.unique(batch[np.isfinite(batch)]):
+                digits = f"{value:.{maxDigits}f}".partition(".")[2].rstrip("0")
+                result = max(result, len(digits))
+
+                if result >= maxDigits:
+                    return result
 
         return result
 
-    except Exception:
-        return 0  # Fallback: return 0 in case of error.
+    except (ValueError, TypeError, OverflowError):
+        return 0

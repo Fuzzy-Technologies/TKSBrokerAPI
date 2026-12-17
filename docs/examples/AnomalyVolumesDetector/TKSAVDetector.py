@@ -2,7 +2,7 @@
 # Author: Timur Gilmullin
 
 """
-<a href="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -14,7 +14,7 @@
 The bot monitors the volumes of Buyers and Sellers in the orders book (DOM), looks for anomalies in the number series
 of volumes and notifies in Telegram. The notification contains: the current price and prices with anomaly volumes.
 
-Bot doesn't contain the real trade operations.
+The detector uses read-only broker data and sends alerts only.
 
 **Acknowledgements**
 
@@ -40,22 +40,23 @@ Bot doesn't contain the real trade operations.
 # --- Import, constants and variables initialization section -----------------------------------------------------------
 
 import os
+import re
 import sys
-import traceback as tb
-import yaml
-import pycron
-from time import sleep
-from requests import get
-from json import loads
-
+from collections.abc import Iterator
 from multiprocessing import cpu_count
 from multiprocessing.pool import ThreadPool
+from time import sleep
 
-# Main module for trading operations: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
+import pycron
+import requests
+import yaml
+
+# Broker data access: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
+import logging
+
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer, uLogger
 from tksbrokerapi.TKSEnums import TKS_PRINT_DATE_TIME_FORMAT
 from tksbrokerapi.TradeRoutines import *
-
 
 # --- Common technical parameters:
 
@@ -102,18 +103,39 @@ RU_TEMPLATE = """Обнаружены аномальные объёмы {}:
 Сгенерировано ⚙ TKSBrokerAPI"""
 
 
+_TELEGRAM_TEXT_LIMIT = 4096
+
+
+def _TelegramParts(text: str) -> Iterator[tuple[str, int]]:
+    """Yield the original text in order with each part's UTF-16 entity length."""
+
+    start = length = 0
+
+    for index, character in enumerate(text):
+        width = 2 if ord(character) > 0xFFFF else 1
+
+        if length + width > _TELEGRAM_TEXT_LIMIT:
+            yield text[start:index], length
+            start, length = index, 0
+
+        length += width
+
+    if length:
+        yield text[start:], length
+
+
 class TradeScenario(TinkoffBrokerServer):
-    """This class contains methods for implementing the trading scenario logic."""
+    """Scan read-only order books and report detected anomalies and alert delivery."""
 
     def __init__(self, **kwargs) -> None:
         """
-        Initialization and parameterization of the trading scenario.
+        Initialize the anomaly detector and notification settings.
 
         **kwargs** parameters can be:
-        * **userToken:** str, Tinkoff Invest API token. Or just use `TKS_API_TOKEN` environment variable.
+        * **userToken:** explicit token or `None` to read `TKS_SANDBOX_TOKEN` in the sandbox or `TKS_API_TOKEN` in live mode.
         * **userAccount:** str, user account ID. Or just use `TKS_ACCOUNT_ID` environment variable.
-        * **userName:** str, user name to identify in log.
-        * **comment:** str, some additional comment to identify in log. Can be empty.
+        * **userName:** str, user label retained for compatibility.
+        * **comment:** str, optional user comment.
         * **pipelineId:** int, number id of the pipeline.
         * **botToken:** str, telegram bot token. Or just use `TKS_BOT_TOKEN` environment variable.
         * **chatId:** int, chat ID with authorized user for sending messages. How to find it, see in README.md.
@@ -122,12 +144,12 @@ class TradeScenario(TinkoffBrokerServer):
         """
         super().__init__(token=kwargs["userToken"], accountId=kwargs["userAccount"], sandbox=kwargs.get("sandbox", True))  # Initialize main `__init__()` of `TinkoffBrokerServer()` class.
         self.userName = kwargs["userName"]  # Additional identifier for user.
-        self.comment = kwargs["comment"]  # Additional comment in log.
+        self.comment = kwargs["comment"]  # Optional user comment.
 
         self.botToken = kwargs["botToken"]  # Telegram bot token. If empty string, then no messages will be sent.
         self.chatId = kwargs["chatId"]  # Telegram Chat ID with authorized user for sending messages.
 
-        # Main trade parameters loaded from configuration files and replaced here:
+        # Detector settings can be overridden in the configuration file.
         self.timeout = 30  # Server operations timeout in seconds.
         self.depth = 20  # How deep to request the Depth of Market to analyze current trading volumes, `1 <= depth <= 50`.
         self.msgLanguage = "en"  # Bot messages language: "en" / "ru" supported.
@@ -135,7 +157,7 @@ class TradeScenario(TinkoffBrokerServer):
         self.anomaliesMaxCount = 3  # Maximum anomalies that bot sending in one message.
         self.volumeIgnored = 0  # Volume less than this number will be ignored (0 mean that all values will use).
 
-        # Some parameters calculated during the execution of the trading scenario (not for manual setting):
+        # Per-instrument observations collected while scanning.
         self._pipelineId = kwargs["pipelineId"] if "pipelineId" in kwargs.keys() else "*"  # Pipeline ID number.
         self._curTicker = ""  # In `Run()` method we will save original ticker name, before run scenario steps.
         self._curFIGI = ""  # In `Run()` method we will get and save original FIGI identifier, before run scenario steps.
@@ -161,7 +183,7 @@ class TradeScenario(TinkoffBrokerServer):
         """
         Receiving actual prices for current instrument, saving to the `_ordersBook` variable and re-calculating some volume parameters.
 
-        :return: `True` if the order book has been successfully updated, and it is possible to trade (the order book is not empty).
+        :return: `True` if both sides of the order book are available for analysis.
         """
         self.ticker = self._curTicker  # Set current ticker to processing with TKSBrokerAPI.
         self.figi = self._curFIGI  # Set current FIGI ID to processing with TKSBrokerAPI.
@@ -210,7 +232,7 @@ class TradeScenario(TinkoffBrokerServer):
 
         :param aBuyers: list of dictionaries with anomalies in Buyers orders.
         :param aSellers: list of dictionaries with anomalies in Sellers orders.
-        :return: str, Markdown formatted message.
+        :return: Plain alert text. Telegram formatting is separate.
         """
         if aBuyers or aSellers:
             # Whose anomalous volumes were detected:
@@ -273,61 +295,64 @@ class TradeScenario(TinkoffBrokerServer):
             ]
             message = RU_TEMPLATE.format(*aData) if self.msgLanguage == "ru" else EN_TEMPLATE.format(*aData)  # Formatting message.
 
-            uLogger.debug("[{}] Message created:\n{}".format(self._curTicker, message))
-
         else:
             message = ""  # No Buyers nor Sellers anomalies.
 
         return message
 
     def _TGSender(self, msg: str) -> bool:
-        """
-        Telegram Bot Sender.
+        """Return True only after Telegram confirms every part of this alert."""
 
-        :param msg: str, message to send.
-        :return: bool, `True` if message success sent. If an errors occurred or not set value for `botToken`, then returns `False`.
-        """
-        success = False
+        if not isinstance(self.botToken, str) or not re.fullmatch(r"[A-Za-z0-9:_-]+", self.botToken):
+            return False
 
-        if self.botToken and msg:
-            msgText = r"https://api.telegram.org/bot{}/sendMessage?chat_id={}&parse_mode=Markdown&text=`{}`".format(self.botToken, self.chatId, msg)
+        if type(self.chatId) not in (int, str) or not self.chatId or not str(self.chatId).strip():
+            return False
 
-            try:
-                response = loads(get(msgText, timeout=self.timeout).text)
+        if not isinstance(msg, str) or not msg.strip():
+            return False
 
-                uLogger.debug("[{}] Raw response from Telegram API-server:\n{}".format(self._curTicker, response))
+        url = f"https://api.telegram.org/bot{self.botToken}/sendMessage"
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.warning("[{}] An issue occurred when sending via Telegram API-server! See full debug log. Message: {}".format(self._curTicker, e))
+        try:
+            # Reject malformed Unicode before a prefix of the alert can escape.
+            msg.encode("utf-8")
 
-                response = {}
+            for part, length in _TelegramParts(msg):
+                # Explicit entities preserve literal backticks, links and Markdown syntax.
+                payload = {
+                    "chat_id": self.chatId,
+                    "text": part,
+                    "entities": [{"type": "pre", "offset": 0, "length": length}],
+                }
+                response = requests.post(url, json=payload, timeout=self.timeout, allow_redirects=False)
+                status = response.status_code
+                result = response.json() if status == 200 else None
 
-            if "ok" in response.keys() and response["ok"]:
-                success = True
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    status_detail = f" (HTTP {status})" if type(status) is int and 100 <= status <= 599 else ""
+                    uLogger.warning("Telegram did not confirm the alert%s. Further parts were cancelled.", status_detail)
 
-            else:
-                uLogger.warning("[{}] Telegram API-server returned an error! Message not sent. See full debug log.".format(self._curTicker))
+                    return False
 
-        return success
+        except Exception:  # noqa: BLE001 - HTTP exceptions may include the bot token and response content.
+            uLogger.warning("Telegram delivery is uncertain. Further parts were cancelled.")
+
+            return False
+
+        return True
 
     def Steps(self) -> dict:
-        """
-        Section for implementing the steps of the trading scenario for one current instrument.
+        """Report detected anomalies independently of whether Telegram confirmed delivery.
 
-        :return: Dictionary with trade results, e.g. `{"result": "success", "message": "All trade steps were finished success"}`.
+        Anomalies are grouped by side, or None if detection failed.
+        Notification status is sent, failed or not_attempted.
         """
+
         self.ticker = self._curTicker  # Set current ticker to processing with TKSBrokerAPI.
         self.figi = self._curFIGI  # Set current FIGI ID to processing with TKSBrokerAPI.
 
         try:
-            # --- Checking the common situation on the market or technical signals -------------------------------------
-
-            # Checking the availability of the instrument in the portfolio.
-            # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.GetInstrumentFromPortfolio
-            self._iData = self.GetInstrumentFromPortfolio(self._portfolio)
-
-            # --- Filtering anomalies:
             windowBuy = len(self._volumesOfBuyers) if self.windowHampel <= 0 or self.windowHampel >= len(self._volumesOfBuyers) else self.windowHampel
             aFilteredBuy = list(HampelFilter(self._volumesOfBuyers, window=windowBuy))  # Positions of volume anomalies in orders of Buyers.
 
@@ -360,53 +385,50 @@ class TradeScenario(TinkoffBrokerServer):
                 uLogger.debug("[{}] Filtered volume anomalies in orders of Buyers: {}".format(self._curTicker, onlyAnomaliesOfBuyers))
                 uLogger.debug("[{}] Filtered volume anomalies in orders of Sellers: {}".format(self._curTicker, onlyAnomaliesOfSellers))
 
-            # --- Checking closing position rules if instrument already yet in portfolio -------------------------------
+        except Exception as error:
+            return {
+                "result": "error", "message": f"Anomaly detection failed ({type(error).__name__})",
+                "anomalies": None, "notification": "not_attempted",
+            }
 
-            pass
+        anomalies = {"buyers": onlyAnomaliesOfBuyers, "sellers": onlyAnomaliesOfSellers}
 
-            # --- Checking opening position rules for an instrument ----------------------------------------------------
+        if not (onlyAnomaliesOfBuyers or onlyAnomaliesOfSellers):
+            return {
+                "result": "cancel", "message": "No volume anomalies detected",
+                "anomalies": anomalies, "notification": "not_attempted",
+            }
 
-            pass
+        try:
+            self._iData = self.GetInstrumentFromPortfolio(self._portfolio)
+            msg = self._CreateMessage(onlyAnomaliesOfBuyers, onlyAnomaliesOfSellers)
+            sent = self._TGSender(msg)
 
-            # --- Final steps ------------------------------------------------------------------------------------------
+        except Exception as error:
+            uLogger.warning("Telegram alert failed (%s).", type(error).__name__)
+            sent = False
 
-            if onlyAnomaliesOfBuyers or onlyAnomaliesOfSellers:
-                msg = self._CreateMessage(onlyAnomaliesOfBuyers, onlyAnomaliesOfSellers)
-
-                if self._TGSender(msg):
-                    result = {"result": "success", "message": "Anomalies found in volumes orders and sent via TG Bot"}
-
-                else:
-                    result = {"result": "partial", "message": "Anomalies found in volumes orders, but can not sent via TG Bot"}
-
-            else:
-                result = {"result": "cancel", "message": "Anomalies not found in volumes orders"}
-
-        except Exception as e:
-            uLogger.debug(tb.format_exc())
-            result = {"result": "error", "message": "An error occurred during trade steps execution: {}".format(e)}
-
-        return result
+        return {
+            "result": "success" if sent else "partial",
+            "message": (
+                "Volume anomalies detected and alert sent" if sent
+                else "Volume anomalies detected. Alert delivery unconfirmed"
+            ),
+            "anomalies": anomalies,
+            "notification": "sent" if sent else "failed",
+        }
 
     def Run(self, instruments: list, portfolio: dict = None) -> list[dict]:
         """
-        Runner of trade steps for all given instruments tickers.
+        Scan order books for the selected tickers and send alerts.
 
-        :param instruments: Tickers list for trading.
+        :param instruments: Tickers to monitor.
         :param portfolio: This is a dictionary with some sections: `{"raw": {...}, "stat": {...}, "analytics": {...}}`.
-        :return: List of dictionaries with trade results for all instruments.
+        :return: Detection and delivery results for each instrument.
         """
-        tag = "{}{}{}{}{}".format(
-            "[{}] ".format(self._pipelineId) if self._pipelineId and self._pipelineId > 0 else "",
-            "[{}] ".format(self.userName) if self.userName else "",
-            "[{}] ".format(self.accountId) if self.accountId else "",
-            "[{}] ".format(self.comment) if self.comment else "",
-            "[{}] ".format(SCENARIO_ID) if SCENARIO_ID else "",
-        )
+        tag = f"[{SCENARIO_ID}] [pipeline {self._pipelineId}] "
 
         uLogger.debug("{}Processing tickers list: {}".format(tag, instruments))
-
-        # --- Preparatory operations, before the main steps of the trade scenario --------------------------------------
 
         # Gets the user's portfolio once before start iteration by all instruments or using given `portfolio` if it is not empty.
         # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview
@@ -414,47 +436,58 @@ class TradeScenario(TinkoffBrokerServer):
 
         # --- Running the main steps of the scenario, in a loop for all given tickers ----------------------------------
 
-        tradeResults = []  # Dictionaries like this: `{"result": "operation's result", "message": "some comments"}`.
+        results = []
         for ticker in instruments:
             uLogger.debug("{}[{}] ticker processing...".format(tag, ticker))
 
-            self.ticker = ticker
-            self._curTicker = ticker  # Saving original name of current ticker.
-
-            # Getting raw instrument's data by its ticker from broker cache.
-            # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.SearchByTicker
-            self._rawIData = self.SearchByTicker(requestPrice=False, show=False)
-
-            self.figi = self._rawIData["figi"]
-            self._curFIGI = self.figi  # Saving original FIGI ID.
-
-            notEmptyBook = self._UpdateOrderBook()  # Receiving actual prices for current instrument and re-calculating some volume parameters.
-
-            # --- Trying to run scenario steps for current ticker ------------------------------------------------------
+            self._curTicker = ticker
+            self._curFIGI = ""
+            self._rawIData = {}
 
             try:
-                if notEmptyBook:
-                    tradeResults.append(self.Steps())
+                self.ticker = ticker
+                instrument = self.SearchByTicker(requestPrice=False, show=False)
+                instrument = dict(instrument) if isinstance(instrument, dict) else {}
+                figi = instrument.get("figi")
+
+                if not isinstance(figi, str) or not figi.strip():
+                    results.append({
+                        "result": "failure", "message": f"Instrument [{ticker}] is absent from the broker catalogue",
+                        "anomalies": None, "notification": "not_attempted",
+                    })
+                    uLogger.warning("{}[{}] instrument lookup returned no FIGI".format(tag, ticker))
 
                 else:
-                    tradeResults.append({"result": "failure", "message": "Operations are not possible at the moment, try again later"})
+                    self._rawIData = instrument
+                    self._curFIGI = figi
 
-                uLogger.info("{}[{}] [{}] {}".format(tag, self._curTicker, tradeResults[-1]["result"], tradeResults[-1]["message"]))
+                    if self._UpdateOrderBook():
+                        results.append(self.Steps())
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.error("{}An error occurred in Trader: {}".format(tag, e))
-                tradeResults.append({"result": "error", "message": "An error occurred in Trader"})
+                    else:
+                        results.append({
+                            "result": "failure", "message": "Order book unavailable for anomaly detection",
+                            "anomalies": None, "notification": "not_attempted",
+                        })
+
+                uLogger.info("{}[{}] [{}] {}".format(tag, self._curTicker, results[-1]["result"], results[-1]["message"]))
+
+            except Exception as error:
+                uLogger.error(f"{tag}Detector failed ({type(error).__name__})")
+                results.append({
+                    "result": "error", "message": "Anomaly detector failed",
+                    "anomalies": None, "notification": "not_attempted",
+                })
 
             self.ticker = self._curTicker  # Reload current ticker in base class.
             self.figi = self._curFIGI  # Reload current FIGI ID in base class.
 
             uLogger.debug("{}[{}] ticker processed".format(tag, ticker))
 
-        return tradeResults
+        return results
 
 
-def IRunner(**kwargs) -> dict:
+def IRunner(**kwargs) -> list[dict]:
     """Runner for one instance of `TradeScenario()` class with all parameters of one instrument."""
     return kwargs["trader"].Run(instruments=kwargs["tasks"], portfolio=kwargs["portfolio"] if "portfolio" in kwargs.keys() else None)
 
@@ -466,30 +499,42 @@ def _IWrapper(kwargs):
     return IRunner(**kwargs)
 
 
+def _ReadSettings(path: str) -> dict:
+    """Load a single YAML mapping without retaining secret-bearing constructor errors."""
+
+    try:
+        with open(path, encoding="utf-8") as stream:
+            settings = yaml.safe_load(stream)
+
+    except Exception:  # noqa: BLE001 - YAML scalar constructors can raise built-in exceptions containing credentials.
+        settings = None
+
+    # Raise outside the handler so a parser exception cannot appear in the traceback.
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid configuration or credentials file")
+
+    return settings
+
+
 def ConfigDecorator(func):
     """Some technical operations before scenario runs."""
 
     def Wrapper(**kwargs):
         if not os.path.exists(kwargs["config"]):
-            uLogger.error("Config file not found! Check the path: [{}]".format(os.path.abspath(kwargs["config"])))
-
-            raise Exception("Config file not found")
+            raise FileNotFoundError("Config file not found")
 
         if not os.path.exists(kwargs["secrets"]):
-            uLogger.error("User account file not found! Check the path: [{}]".format(os.path.abspath(kwargs["secrets"])))
+            raise FileNotFoundError("User account file not found")
 
-            raise Exception("User account file not found")
-
-        params = yaml.safe_load(open(kwargs["config"], encoding="UTF-8"))  # Loading main config file.
-        userData = yaml.safe_load(open(kwargs["secrets"], encoding="UTF-8"))  # Loading config file with user secrets.
-        params.update(userData)  # Merging main parameters and secrets.
+        params = _ReadSettings(kwargs["config"])
+        params.update(_ReadSettings(kwargs["secrets"]))
 
         if not isinstance(params.get("sandbox", True), bool):
             raise ValueError("sandbox must be a YAML boolean (true or false)")
 
         uLogger.level = 10  # Log level for TKSBrokerAPI, DEBUG (10) recommended by default.
-        uLogger.handlers[0].level = params["consoleVerbosity"]  # Console log level, INFO (20) recommended by default.
-        uLogger.handlers[1].level = params["logfileVerbosity"]  # TKSBrokerAPI.log file log level, DEBUG (10) recommended by default.
+        for handler in uLogger.handlers:
+            handler.setLevel(params["logfileVerbosity" if isinstance(handler, logging.FileHandler) else "consoleVerbosity"])
 
         # Detect bot token:
         params["botToken"] = params["botToken"] if "botToken" in params.keys() and params["botToken"] else ""
@@ -523,28 +568,27 @@ def ConfigDecorator(func):
         uLogger.info("{} just started. Crontab: [{}]. Waiting for the next working period...".format(SCENARIO_ID, timeToWork))
 
         if params["infiniteWorkMode"]:
-            iteration = 0  # Iteration counter (1 iteration = trade operations by all instruments were finished).
+            iteration = 0
             executed = False  # At first no finished iteration.
 
             while True:
                 if pycron.is_now(timeToWork):
                     iteration += 1
 
-                    uLogger.info("--- Trade iteration: [{}]".format(iteration))
+                    uLogger.info("--- Scan iteration: [{}]".format(iteration))
 
                     try:
-                        func(**params)  # Executing trade operations by all instruments at once.
+                        func(**params)
 
-                    except Exception as e:
-                        uLogger.debug(tb.format_exc())
-                        uLogger.error("An error occurred: {}".format(e))
+                    except Exception as error:
+                        uLogger.error(f"Scenario failed ({type(error).__name__})")
                         uLogger.warning("Technical pause {} seconds after failure...".format(params["waitAfterCrash"]))
 
                         sleep(params["waitAfterCrash"])
 
-                    executed = True  # For the current period, one trading iteration has been completed, we need to wait for the next one.
+                    executed = True
 
-                    uLogger.info("--- Trade iteration completed: [{}]".format(iteration))
+                    uLogger.info("--- Scan iteration completed: [{}]".format(iteration))
 
                     uLogger.info("Technical pause {} seconds at the end of each iteration...".format(params["waitAfterIteration"]))
 
@@ -565,11 +609,10 @@ def ConfigDecorator(func):
                 uLogger.warning("{} launches one time during non-working period! Crontab: [{}]".format(SCENARIO_ID, timeToWork))
 
             try:
-                func(**params)  # Executing trade operations by all instruments at once only one time.
+                func(**params)
 
-            except Exception as e:
-                uLogger.debug(tb.format_exc())
-                uLogger.error("An error occurred: {}".format(e))
+            except Exception as error:
+                uLogger.error(f"Scenario failed ({type(error).__name__})")
 
     return Wrapper
 
@@ -577,15 +620,14 @@ def ConfigDecorator(func):
 @ConfigDecorator
 def TradeManager(**kwargs) -> None:
     """
-    Runner for a trade scenario. Initialization of an instance of the trading scenario class and parameterization
-    of the main trading parameters.
+    Initialize the notifier pipelines and run an order book scan.
 
     Release API documentation of TKSBrokerAPI module (release version):
     - en: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html
 
     The latest documentation on the TKSBrokerAPI platform:
-    - en: https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README_EN.md
-    - ru: https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/README.md
+    - en: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README.md
+    - ru: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/docs/1.x/README_RU.md
 
     The `@ConfigDecorator` received:
     - **config:** str, e.g. `config.yaml`, path to the main configuration YAML-file.
@@ -593,24 +635,18 @@ def TradeManager(**kwargs) -> None:
 
     After loading configurations the `@ConfigDecorator` push to the `TradeManager()` next parameters:
     - **kwargs:** dict with all parameters and secrets from YAML-files:
-      - **userName:** str, user name for identification in log;
+      - **userName:** str, user label retained for compatibility;
       - **userAccount:** str, `accountId`, also it can set up from `TKS_ACCOUNT_ID` environment variable;
-      - **userToken:** str, api-token, also it can set up from `TKS_API_TOKEN` environment variable;
+      - **userToken:** explicit token or `None` (YAML `null`) to select the token by environment.
       - **comment:** str, some comment for the user account, can be empty;
-      - all other variables from `config.yaml` to parametrize trade scenario.
+      - all other variables from `config.yaml` configure the notifier.
     """
-    # --- Section of operations performed before the main trading iteration --------------------------------------------
 
-    tag = "{}{}{}{}".format(
-        "[{}] ".format(kwargs["userName"]) if kwargs["userName"] else "",
-        "[{}] ".format(kwargs["userAccount"]) if kwargs["userAccount"] else "",
-        "[{}] ".format(kwargs["comment"]) if kwargs["comment"] else "",
-        "[{}] ".format(SCENARIO_ID) if SCENARIO_ID else "",
-    )
+    tag = f"[{SCENARIO_ID}] "
 
     uLogger.info(">>> Scenario runs: {}".format(tag))
 
-    # Trade Reporter initialization. It also updates the instruments cache once.
+    # Read the instrument cache and portfolio context once for all pipelines.
     # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer
     sandbox = kwargs.get("sandbox", True)
     reporter = TinkoffBrokerServer(token=kwargs["userToken"], accountId=kwargs["userAccount"], sandbox=sandbox)
@@ -619,8 +655,6 @@ def TradeManager(**kwargs) -> None:
     # This is a dictionary with some sections: `{"raw": {...}, "stat": {...}, "analytics": {...}}`
     # TKSBrokerAPI: https://tim55667757.github.io/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html#TinkoffBrokerServer.Overview
     overview = reporter.Overview(show=False)
-
-    # --- The main section with trade iteration ------------------------------------------------------------------------
 
     # Splitting list of tickers by equal parts. Parts count is equal to the available CPU for usages:
     pieces = SeparateByEqualParts(elements=kwargs["tickers"], parts=CPU_USAGES, union=True)
@@ -647,27 +681,25 @@ def TradeManager(**kwargs) -> None:
             }
         )
 
-        # Setting trading parameters from the configuration file for each pipeline:
+        # Apply the configuration to each notifier.
         UpdateClassFields(traders[-1]["trader"], kwargs["fields"])
 
-    if traders:  # If the pipelines are initialized and parameterized successes, then we launch trade operations in parallel on all pipelines:
-        uLogger.info("{}All pipelines initialized, count: [{}], tickers for trading:\n{}".format(
+    if traders:
+        uLogger.info("{}All pipelines initialized, count: [{}], tickers to monitor:\n{}".format(
             tag, len(pieces), "\n".join(["[{}]: {}".format(i + 1, pieces[i]) for i, piece in enumerate(pieces)]),
         ))
 
         with ThreadPool(processes=CPU_USAGES) as poolSteps:  # Create a pool for multiprocessing pipeline
-            poolSteps.map(_IWrapper, traders)  # We execute the trading script in parallel mode for all instruments
+            poolSteps.map(_IWrapper, traders)
 
         poolSteps.join()  # We are waiting for the end of the work of all threads in the pool
-
-    # --- Section of operations performed after the trading iteration --------------------------------------------------
 
     uLogger.info(">>> Scenario operations completed for all instruments: {}".format(tag))
 
 
 if __name__ == "__main__":
     try:
-        # Initialization, parametrization and run trading scenario for each instrument:
+        # Load the settings and run the notifier.
         if len(sys.argv) >= 3:
             TradeManager(config=sys.argv[1], secrets=sys.argv[2])
 
@@ -677,6 +709,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         uLogger.warning("TradeManager interrupted by user")
 
-    except BaseException as eMsg:
-        uLogger.debug(tb.format_exc())
-        uLogger.error("TradeManager error: {}".format(eMsg))
+    except Exception as error:
+        uLogger.error(f"TradeManager failed ({type(error).__name__}). Check the configuration and credentials.")
