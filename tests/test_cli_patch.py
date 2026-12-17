@@ -634,6 +634,37 @@ def test_CloseTradesReportsMissingTargets(sandbox_cli, monkeypatch, capsys, targ
     assert streams.err.startswith(f"{expected} ") and "private-missing" not in streams.err, "Unsafe or missing failure diagnostic"
 
 
+def test_CloseBatchWithReusedRejectionIdIsUnresolved(sandbox_cli, monkeypatch, capsys):
+    """An earlier fill ID on a later refusal does not confirm the close batch's outcome."""
+
+    run, submitted, responses = sandbox_cli
+    instruments = {
+        ticker: {"ticker": ticker, "figi": figi, "lot": 1, "currency": "rub"}
+        for ticker, figi in (("DEMO", "TEST-FIGI"), ("NEXT", "NEXT-FIGI"), ("LAST", "LAST-FIGI"))
+    }
+    Path("dump.sandbox.json").write_text(json.dumps({"Shares": instruments}), encoding="utf-8")
+    by_figi = {item["figi"]: item for item in instruments.values()}
+    stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
+    stats["Shares"] = [
+        {**item, "direction": "Long", "lots": 1, "volume": 1, "lotSize": 1, "availableLots": 1, "blocked": 0}
+        for item in instruments.values()
+    ]
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda client, **_: instruments[client.ticker])
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByFIGI", lambda client, **_: by_figi[client.figi])
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
+    responses.extend([
+        {"orderId": "same-id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
+         "stages": [{"tradeId": "first-fill", "quantity": "1"}]},
+        {"orderId": "same-id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": "0"},
+    ])
+
+    assert run("--close-trades", "DEMO", "NEXT", "LAST") == 64
+    assert [(route, body["instrumentId"]) for route, body in submitted] == [("PostOrder", "TEST-FIGI"), ("PostOrder", "NEXT-FIGI")]
+    assert submitted[0][1]["orderId"] != submitted[1][1]["orderId"]
+    streams = capsys.readouterr()
+    assert streams.err.startswith("64 CONNECTOR_WRITE_UNRESOLVED ") and "same-id" not in streams.err
+
+
 @pytest.mark.parametrize(("targets", "expected"), [
     (["DEMO"], 0),
     (["DEMO", "OTHER"], 70),

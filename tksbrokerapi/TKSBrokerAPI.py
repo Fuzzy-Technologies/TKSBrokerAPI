@@ -192,25 +192,41 @@ def _IsBond(instrument: dict) -> bool:
     return instrument.get("type") == "Bonds" or instrument.get("instrumentType") == "bond"
 
 
-_ORDER_PRICE_CLASSES = {
-    "type": {"Bonds": "bond", "Futures": "future"},
-    "instrumentType": {"bond": "bond", "future": "future", "futures": "future"},
-    "instrumentKind": {"INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future"},
+_ORDER_KINDS = {
+    "type": {"Bonds": "bond", "Futures": "future", "Shares": "share", "Etfs": "etf", "Currencies": "currency"},
+    "instrumentType": {
+        "bond": "bond", "future": "future", "futures": "future", "share": "share", "etf": "etf", "currency": "currency",
+    },
+    "instrumentKind": {
+        "INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future", "INSTRUMENT_TYPE_SHARE": "share",
+        "INSTRUMENT_TYPE_ETF": "etf", "INSTRUMENT_TYPE_CURRENCY": "currency",
+    },
 }
 
 
+def _OrderKinds(instrument: dict) -> set[str | None]:
+    """Normalize each supplied instrument discriminator and keep unknown values explicit."""
+
+    kinds = set()
+
+    for field, aliases in _ORDER_KINDS.items():
+        if field in instrument:
+            value = instrument[field]
+            kinds.add(aliases.get(value) if type(value) is str else None)
+
+    return kinds
+
+
 def _OrderPriceClass(instrument: dict) -> str:
-    """Require catalogue and provider fields to agree on the price convention."""
+    """Reject disputed price units while retaining old catalogues with no discriminators."""
 
-    classes = {
-        aliases.get(instrument[field], "other")
-        for field, aliases in _ORDER_PRICE_CLASSES.items() if field in instrument
-    }
+    kinds = _OrderKinds(instrument)
+    kind = next(iter(kinds), "other")
 
-    if len(classes) > 1:
-        raise ValueError("Conflicting instrument metadata for order price units")
+    if kind is None or len(kinds) > 1:
+        raise ValueError("Unknown or conflicting instrument metadata for order price units")
 
-    return next(iter(classes), "other")
+    return kind
 
 
 def _StopType(value: object) -> str:
@@ -339,30 +355,13 @@ def _InitialOrderPrice(order: dict) -> tuple[float | None, str | None]:
     return float(money.amount), price["currency"]
 
 
-_ACTIVE_ORDER_KINDS = {
-    "type": {"Bonds": "bond", "Futures": "future", "Shares": "share", "Etfs": "etf", "Currencies": "currency"},
-    "instrumentType": {
-        "bond": "bond", "future": "future", "futures": "future", "share": "share", "etf": "etf", "currency": "currency",
-    },
-    "instrumentKind": {
-        "INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future", "INSTRUMENT_TYPE_SHARE": "share",
-        "INSTRUMENT_TYPE_ETF": "etf", "INSTRUMENT_TYPE_CURRENCY": "currency",
-    },
-}
-
-
 def _ActiveOrderUnits(instrument: dict, initial_currency: str | None) -> tuple[str | None, str | None]:
     """Keep MarketData and OrderState units separate, even when both carry the same currency.
 
     See https://developer.tbank.ru/invest/intro/developer/table_order_currency
     """
 
-    kinds = set()
-
-    for field, aliases in _ACTIVE_ORDER_KINDS.items():
-        if field in instrument:
-            value = instrument[field]
-            kinds.add(aliases.get(value) if type(value) is str else None)
+    kinds = _OrderKinds(instrument)
 
     if len(kinds) != 1:
         return None, None
@@ -547,10 +546,19 @@ def _OrderRecordMatches(receipt: object, account_id: str) -> bool:
     )
 
 
+def _ValidFillBoard(row: dict) -> bool:
+    """Distinguish an omitted trading board from an explicit malformed one."""
+
+    board = row.get("classCode")
+    return "classCode" not in row or (
+        type(board) is str and bool(board) and board.isprintable() and board.strip() == board
+    )
+
+
 def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: dict) -> _FillBreakdown:
     """Validate supplied OrderStage identities and lot quantities against the aggregate fill."""
 
-    if any(field in receipt for field in ("executions", "trades", "orderTrades")):
+    if not _ValidFillBoard(receipt) or any(field in receipt for field in ("executions", "trades", "orderTrades")):
         return _FillBreakdown.INVALID
 
     currency = instrument.get("currency")
@@ -594,7 +602,7 @@ def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: d
 
         # Legacy catalogues may omit the board. The receipt and all stages must still agree.
         if "classCode" in stage:
-            if board is not None and stage["classCode"] != board:
+            if not _ValidFillBoard(stage) or (board is not None and stage["classCode"] != board):
                 return _FillBreakdown.INVALID
 
             board = stage["classCode"]
@@ -4484,11 +4492,11 @@ class TinkoffBrokerServer:
         return response, accepted
 
     def _ObserveOrder(self, receipt: dict, id_field: str, request: dict) -> bool:
-        """Retain the typed write outcome before classic methods return their original receipt."""
+        """Bind accepted orders and verified refusals to distinct broker identifiers."""
 
         accepted = self._OrderAccepted(receipt, id_field, request)
 
-        if accepted:
+        if accepted or (id_field == "orderId" and _cli_status._Rejected(receipt, request)):
             order_id = receipt[id_field]
 
             if order_id in self._acknowledged_order_ids:
@@ -4684,6 +4692,9 @@ class TinkoffBrokerServer:
         self._figi = instrument["figi"]
         self._CheckOrderScope(account_id, server)
 
+        # Even an unpriced entry must not rely on inconsistent listing metadata.
+        price_class = _OrderPriceClass(instrument)
+
         # Validate protection before the entry and check expiration again at stop submission.
         if tp > 0 or sl > 0:
             _StopExpiry(expDate)
@@ -4774,7 +4785,6 @@ class TinkoffBrokerServer:
                         "figi", "uid", "ticker", "classCode", "lot", "currency", "step", "minPriceIncrement",
                         "type", "instrumentType", "instrumentKind",
                     )
-                    price_class = _OrderPriceClass(instrument)
 
                     if (
                         str(self.accountId) != body["accountId"] or self.server != server

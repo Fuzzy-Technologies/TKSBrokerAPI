@@ -22,12 +22,14 @@ Capture the integer immediately after the command. A failure diagnostic on stder
 | 67 | `CONNECTOR_TIMEOUT` | Transport | `--limits` | Read deadline exceeded | Check service health | Back off on safe reads |
 | 68 | `CONNECTOR_INVALID_RESPONSE` | Protocol | `--overview` | Duplicate accounts | Verify provider evidence | Safe reads only |
 | 69 | `BROKER_RATE_LIMITED` | Broker | `--deals` | HTTP 429 | Respect provider delay | Deferred reads only |
-| 70 | `CONNECTOR_PARTIAL` | External steps | `--buy` | Incomplete requested protection | Inspect confirmed fills and stops | No batch replay |
+| 70 | `CONNECTOR_PARTIAL` | External steps | `--buy` | Incomplete execution evidence or protection | Inspect confirmed fills and stops | No batch replay |
 | 71 | `BROKER_UNAVAILABLE` | Broker | `--overview` | HTTP 503 | Check service status | Deferred reads only |
 
 A valid empty read, help and version return zero. Submission success confirms acceptance only. A partial fill alone does not mean a failed batch. An unresolved write takes priority over subsequent errors. Never submit again based solely on a status. Verify the affected account, request and broker state first. A failed export cannot undo a confirmed trade.
 
 For a classic market or limit submission, an initial connection timeout returns `67`. A complete HTTP 401 or 403 denial returns `65`, and a complete HTTP 429 denial returns `69`. An interrupted reply, malformed body or conflicting order evidence leaves the result unresolved (`64`).
+
+A reply that reuses a broker order ID already associated with another submission on the same client is unresolved (`64`), including a reply that reports rejection. A full-fill reply without `lotsExecuted` leaves execution evidence incomplete (`70`). A partial-fill reply without the count leaves the write unresolved (`64`). Both missing-count replies pause the client before any protection can be sent.
 
 ## Update a 1.6 wrapper
 
