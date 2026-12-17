@@ -823,6 +823,9 @@ def test_RequestValidationPerformsNoIO(monkeypatch: pytest.MonkeyPatch) -> None:
         CursorRequest(INTERVAL, max_pages=0)
     with pytest.raises(ValueError, match="positive"):
         MaxLotsRequest("instrument-A", Quotation(0, "RUB"))
+
+    with pytest.raises(ValueError, match="currency"):
+        MaxLotsRequest("instrument-A", Quotation(10, "invalid"))
     assert calls == []
 
 
@@ -1051,3 +1054,61 @@ def test_HistoryUsesAbsoluteTimeAcrossClockChanges() -> None:
 
         with pytest.raises(ValueError, match="nonexistent"):
             OperationsRequest(gap, first)
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize(("route", "field", "extra"), [
+    ("Positions", "", {"isPartial": True}),
+    ("Positions", "securities", {"isConsistent": False}),
+    ("Positions", "", {"isPartial": 0}),
+    ("Positions", "", {"provider": "unrelated"}),
+    ("WithdrawLimits", "", {"environment": "unrelated"}),
+    ("WithdrawLimits", "", {"isConsistent": False}),
+    ("WithdrawLimits", "blocked", {"partial": True}),
+    ("WithdrawLimits", "", {"nextCursor": "more"}),
+    ("MaxLots", "buyMarginLimits", {"hasNext": True}),
+    ("MaxLots", "", {"instrumentId": "instrument-B"}),
+    ("MaxLots", "sellLimits", {"instrumentId": "instrument-B"}),
+    ("MaxLots", "", {"price": {"units": "10", "nano": 1}}),
+    ("MaxLots", "", {"currency": "usd"}),
+])
+def test_RejectInconsistentReadEvidence(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, route: str, field: str, extra: dict[str, object],
+) -> None:
+    """Reject explicit contradictions even when all balances and ceilings look usable."""
+
+    calls = _Responses(monkeypatch)
+    original = requests.adapters.HTTPAdapter.send
+
+    def Contradiction(
+        adapter: requests.adapters.HTTPAdapter, request: requests.PreparedRequest, **options: Any,
+    ) -> requests.Response:
+        """Alter the selected response, leaving account discovery intact."""
+
+        response = original(adapter, request, **options)
+
+        if (request.url or "").endswith(route):
+            payload = json.loads(response.content)
+            record = payload[field] if field else payload
+
+            if isinstance(record, list):
+                record = record[0]
+
+            record.update(extra)
+            response._content = json.dumps(payload).encode()
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Contradiction)
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client, pytest.raises(ValueError):
+        if route == "Positions":
+            client.ReadPositions()
+
+        elif route == "WithdrawLimits":
+            client.ReadWithdrawLimits()
+
+        else:
+            client.ReadMaxLots(MaxLotsRequest("instrument-A", Quotation("10", "RUB")))
+
+    assert len(calls) == 2 and (calls[-1].url or "").endswith(route)
