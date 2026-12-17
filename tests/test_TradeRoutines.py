@@ -1513,76 +1513,122 @@ class TestTradeRoutinesMethods:
                 pass  # Acceptable fallback on bad input.
 
     def test_BayesianAggregationCheckType(self):
+        """Return a float for ordinary probabilities."""
+
         result = TradeRoutines.BayesianAggregation(0.6, 0.7)
 
         assert isinstance(result, float), "BayesianAggregation must return a float!"
 
     def test_BayesianAggregationPositive(self):
-        testCases = [
+        """Preserve Bayesian fusion and its fallback for conflicting certainties."""
+
+        test_cases = [
             (0.5, 0.5, 0.5),
             (0.8, 0.9, (0.8 * 0.9) / (0.8 * 0.9 + 0.2 * 0.1)),
             (0.0, 0.0, 0.0),
+            (0.0, 0.8, 0.0),
+            (0.8, 1.0, 1.0),
+            (0.0, 1.0, 0.0),
+            (1.0, 0.0, 0.0),
             (1.0, 1.0, 1.0),
         ]
 
-        for p1, p2, expected in testCases:
+        for p1, p2, expected in test_cases:
             result = TradeRoutines.BayesianAggregation(p1, p2)
 
             assert abs(result - expected) < 1e-10, f"Incorrect result for {p1}, {p2}: {result}, expected: {expected}"
 
-    def test_BayesianAggregationNegative(self):
-        testCases = [
-            (1.2, 0.5),
-            (0.5, -0.1),
-            ("bad", 0.5),
-            (None, 0.7),
-        ]
+    @pytest.mark.parametrize(
+        "invalid, error",
+        [
+            (1.2, ValueError),
+            (-0.1, ValueError),
+            (math.nan, ValueError),
+            (math.inf, ValueError),
+            (-math.inf, ValueError),
+            ("bad", TypeError),
+            (None, TypeError),
+        ],
+    )
+    @pytest.mark.parametrize("first", [True, False])
+    def test_BayesianAggregationNegative(self, invalid, error, first):
+        """Reject an invalid value in either probability argument."""
 
-        for p1, p2 in testCases:
-            try:
-                result = TradeRoutines.BayesianAggregation(p1, p2)
+        p1, p2 = (invalid, 0.5) if first else (0.5, invalid)
 
-                assert 0.0 <= result <= 1.0, f"Result out of bounds: {result}"
+        with pytest.raises(error) as caught:
+            TradeRoutines.BayesianAggregation(p1, p2)
 
-            except Exception:
-                pass  # Acceptable on bad input.
+        assert caught.type is error, f"Incorrect exception for probabilities {p1!r}, {p2!r}"
 
     def test_VolatilityWeightCheckType(self):
+        """Return a float for ordinary volatilities."""
+
         result = TradeRoutines.VolatilityWeight(0.01, 0.02)
 
         assert isinstance(result, float), "VolatilityWeight must return a float!"
 
     def test_VolatilityWeightPositive(self):
-        testCases = [
+        """Preserve relative weights and the cases where only one volatility is zero."""
+
+        test_cases = [
             (0.01, 0.01, 0.5),
-            (0.02, 0.01, 0.3333333333),
-            (0.01, 0.02, 0.6666666667),
+            (0.02, 0.01, 1 / 3),
+            (0.01, 0.02, 2 / 3),
             (0.0, 0.01, 1.0),
             (0.01, 0.0, 0.0),
         ]
 
-        for sigmaLow, sigmaHigh, expected in testCases:
-            result = TradeRoutines.VolatilityWeight(sigmaLow, sigmaHigh)
+        for sigma_low, sigma_high, expected in test_cases:
+            result = TradeRoutines.VolatilityWeight(sigma_low, sigma_high)
 
-            assert abs(result - expected) < 1e-10, f"Incorrect result for {sigmaLow}, {sigmaHigh}: {result}, expected: {expected}"
+            assert abs(result - expected) < 1e-10, f"Incorrect weight for {sigma_low}, {sigma_high}: {result}, expected: {expected}"
 
-    def test_VolatilityWeightNegative(self):
-        testCases = [
-            (-0.01, 0.02),     # Negative sigmaLow.
-            (0.02, -0.01),     # Negative sigmaHigh.
-            (0.0, 0.0),        # Both zero.
-            (None, 0.01),      # None input.
-            ("bad", 0.01),     # Non-numeric input.
-        ]
+    @pytest.mark.parametrize(
+        "sigma_low, sigma_high, expected",
+        [
+            (1.5e308, 1e308, 0.4),
+            (1e308, 1.5e308, 0.6),
+            (np.float64(1.5e308), np.float64(1.5e308), 0.5),
+            (np.float32(3e38), np.float32(3e38), 0.5),
+        ],
+    )
+    def test_VolatilityWeightLargeFinite(self, sigma_low, sigma_high, expected):
+        """Preserve the expected ratio when the unscaled sum would overflow."""
 
-        for sigmaLow, sigmaHigh in testCases:
-            try:
-                result = TradeRoutines.VolatilityWeight(sigmaLow, sigmaHigh)
+        with np.errstate(over="raise"):
+            result = TradeRoutines.VolatilityWeight(sigma_low, sigma_high)
 
-                assert 0.0 <= result <= 1.0 or np.isnan(result), f"Unexpected result: {result}"
+        assert result == pytest.approx(expected), f"Incorrect large-volatility weight: {result}"
 
-            except Exception:
-                pass  # Acceptable if function raises.
+    @pytest.mark.parametrize(
+        "invalid, error",
+        [
+            (-0.01, ValueError),
+            (math.nan, ValueError),
+            (math.inf, ValueError),
+            (-math.inf, ValueError),
+            ("bad", TypeError),
+            (None, TypeError),
+        ],
+    )
+    @pytest.mark.parametrize("first", [True, False])
+    def test_VolatilityWeightNegative(self, invalid, error, first):
+        """Reject an invalid value in either volatility argument."""
+
+        sigma_low, sigma_high = (invalid, 0.02) if first else (0.02, invalid)
+
+        with pytest.raises(error) as caught:
+            TradeRoutines.VolatilityWeight(sigma_low, sigma_high)
+
+        assert caught.type is error, f"Incorrect exception for volatilities {sigma_low!r}, {sigma_high!r}"
+
+    @pytest.mark.parametrize("zero", [0.0, np.float64(0.0)])
+    def test_VolatilityWeightZeroTotal(self, zero):
+        """Raise consistently for a zero total, including with NumPy inputs."""
+
+        with pytest.raises(ZeroDivisionError):
+            TradeRoutines.VolatilityWeight(zero, zero)
 
     def test_RollingMeanCheckType(self):
         series = self.GenerateSeries(length=100).values

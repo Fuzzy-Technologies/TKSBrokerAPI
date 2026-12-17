@@ -1142,13 +1142,19 @@ def ZScore(logTargetRatio: float, meanReturn: float, volatility: float, horizon:
 
 def BayesianAggregation(p1: float, p2: float) -> float:
     """
-    Combines two conditional probabilities using Bayesian aggregation.
+    Combine two conditional probabilities using Bayesian aggregation.
 
-    :param p1: First probability.
-    :param p2: Second probability.
+    :param p1: First finite probability in [0.0, 1.0].
+    :param p2: Second finite probability in [0.0, 1.0].
 
-    :return: Aggregated probability using Bayesian fusion.
+    :return: Aggregated probability, or 0.0 for opposing certainties (0 and 1).
+    :raises ValueError: A probability is outside [0.0, 1.0] or nonfinite.
+    :raises TypeError: An argument is not a real number.
     """
+
+    if not (0 <= p1 <= 1 and 0 <= p2 <= 1):
+        raise ValueError("Both probabilities must be finite and in [0.0, 1.0]")
+
     numerator = p1 * p2
     denominator = numerator + (1 - p1) * (1 - p2)
 
@@ -1157,14 +1163,30 @@ def BayesianAggregation(p1: float, p2: float) -> float:
 
 def VolatilityWeight(sigmaLow: float, sigmaHigh: float) -> float:
     """
-    Computes a dynamic weight coefficient based on relative volatility of two timeframes.
+    Compute the share of total volatility from the higher timeframe.
 
-    :param sigmaLow: Volatility from the lower timeframe (faster/shorter interval).
-    :param sigmaHigh: Volatility from the higher timeframe (slower/longer interval).
+    :param sigmaLow: Finite, nonnegative volatility from the lower timeframe.
+    :param sigmaHigh: Finite, nonnegative volatility from the higher timeframe.
 
-    :return: Weight alpha in the range [0.0, 1.0], prioritizing a higher timeframe when its volatility is higher.
+    :return: Weight in [0.0, 1.0].
+    :raises ValueError: A volatility is negative or nonfinite.
+    :raises ZeroDivisionError: Both volatilities are zero.
+    :raises TypeError: An argument is not a real number.
     """
-    return sigmaHigh / (sigmaHigh + sigmaLow)
+
+    if not (0 <= sigmaLow < math.inf and 0 <= sigmaHigh < math.inf):
+        raise ValueError("Both volatilities must be finite and nonnegative")
+
+    scale = max(sigmaLow, sigmaHigh)
+
+    if scale == 0:
+        raise ZeroDivisionError("Total volatility must be greater than zero")
+
+    # Scaling by the larger input keeps the sum in [1, 2].
+    low = sigmaLow / scale
+    high = sigmaHigh / scale
+
+    return high / (low + high)
 
 
 @jit(nopython=True)
