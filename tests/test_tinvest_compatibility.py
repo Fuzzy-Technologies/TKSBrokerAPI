@@ -167,7 +167,7 @@ def test_SandboxContractIndex() -> None:
     assert f"[21-row SandboxService contract]({SANDBOX_MATRIX.name})" in overview
     assert "ru.tinkoff.piapi:java-sdk-grpc-contract:1.55" in overview
     assert contract.count("\n| `") == 21
-    assert "CancelSandboxOrders` | `CancelOrdersRequest` → `CancelOrdersResponse` | Blocked" in contract
+    assert "CancelSandboxOrders` | `CancelOrdersRequest` → `CancelOrdersResponse` | Shared `TInvest.CancelOrders`" in contract
 
 
 def test_BondWireUnits(tmp_path, monkeypatch):
