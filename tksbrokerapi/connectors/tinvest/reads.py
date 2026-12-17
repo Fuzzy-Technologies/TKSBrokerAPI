@@ -61,6 +61,7 @@ _ROUTES = {
     },
 }
 _OPERATION_STATES = frozenset(TKS_OPERATION_STATES)
+_INSTRUMENT_UID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
 _OPERATION_TIME = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,9}))?(?:Z|[+-][0-9]{2}:[0-9]{2})"
 )
@@ -363,36 +364,65 @@ def _Interval(request: OperationsRequest, *, cursor: bool) -> dict[str, object]:
     return body
 
 
+def _CheckCursorInstrument(row: Mapping[str, object], instrument: str) -> None:
+    """Compare only identifiers in the requested namespace, without a catalogue lookup."""
+
+    if _INSTRUMENT_UID.fullmatch(instrument):
+        uid = _Text(row, "instrumentUid")
+
+        if uid is not None and uid.lower() != instrument.lower():
+            raise ValueError("T-Invest operation belongs to another instrumentUid")
+
+    elif "_" in instrument:
+        ticker, board = _Text(row, "ticker"), _Text(row, "classCode")
+
+        if ticker and board and f"{ticker}_{board}" != instrument:
+            raise ValueError("T-Invest operation belongs to another instrument or trading board")
+
+    elif _Text(row, "figi") not in (None, instrument):
+        raise ValueError("T-Invest operation belongs to another instrument (figi)")
+
+
 def _OperationItem(
-    config: SessionConfig, value: object, *, cursor: bool,
-    bounds: tuple[datetime, datetime] | None = None, figi: str | None = None,
+    config: SessionConfig, value: object, *, cursor: bool, interval: OperationsRequest,
 ) -> tuple[str, Mapping[str, JSONValue]]:
     """Check the supplied operation fields against the requested scope and interval."""
 
     # The v1 range Operation has no account field. Its request binds the
     # account, while cursor OperationItem must echo broker_account_id.
-    row = _Record(config, value, required_scope="brokerAccountId" if cursor else None)
+    row = _Record(
+        config, value, required_scope="brokerAccountId" if cursor else None,
+        instrument_id=interval.instrument_id if cursor else None,
+    )
     identity = _Text(row, "id")
 
     if identity is None:
         raise ValueError("T-Invest operation requires an ID")
 
-    if figi is not None and row.get("figi") not in (None, "", figi):
-        raise ValueError("T-Invest operation belongs to another FIGI")
+    if interval.instrument_id is not None:
+        if cursor:
+            _CheckCursorInstrument(row, interval.instrument_id)
+
+        elif row.get("figi") not in (None, "", interval.instrument_id):
+            raise ValueError("T-Invest operation belongs to another FIGI")
+
+    if interval.state != "OPERATION_STATE_UNSPECIFIED" and row.get("state", interval.state) != interval.state:
+        raise ValueError("T-Invest operation contradicts the requested state")
 
     date = row.get("date")
 
-    if bounds is not None and date is not None:
+    if date is not None:
         stamp = _OPERATION_TIME.fullmatch(date) if isinstance(date, str) else None
 
         if stamp is None:
             raise ValueError("invalid T-Invest operation timestamp")
 
         instant = datetime.fromisoformat(stamp[0])
+        start, end = interval.from_time.astimezone(UTC), interval.to_time.astimezone(UTC)
         # Protobuf timestamps have nanosecond precision; datetime retains only microseconds.
         submicroseconds = (stamp[1] or "")[6:].rstrip("0")
 
-        if not bounds[0] <= instant <= bounds[1] or (instant == bounds[1] and submicroseconds):
+        if not start <= instant <= end or (instant == end and submicroseconds):
             raise ValueError("T-Invest operation lies outside the requested interval")
 
     frozen = _Freeze(row)
@@ -414,11 +444,10 @@ def ReadOperations(
         raise TypeError("T-Invest operations must be a list")
     if len(values) >= TKS_LEGACY_OPERATION_LIMIT:
         raise ValueError("T-Invest operations reached the legacy limit; use ReadOperationsByCursor")
-    bounds = request.from_time.astimezone(UTC), request.to_time.astimezone(UTC)
     items: list[Mapping[str, JSONValue]] = []
     seen: set[str] = set()
     for value in values:
-        identity, item = _OperationItem(config, value, cursor=False, bounds=bounds, figi=request.instrument_id)
+        identity, item = _OperationItem(config, value, cursor=False, interval=request)
         if identity in seen:
             raise ValueError("duplicate T-Invest operation")
         seen.add(identity)
@@ -450,7 +479,9 @@ def ReadOperationsByCursor(
         if pages >= request.max_pages:
             raise ValueError("T-Invest operations exceeded the page bound")
         body = {**base, "cursor": cursor}
-        payload = _Record(config, post(_URL(config, route), body), cursor_page=True)
+        payload = _Record(
+            config, post(_URL(config, route), body), cursor_page=True, instrument_id=request.interval.instrument_id,
+        )
         pages += 1
         values, has_next = payload.get("items"), payload.get("hasNext")
 
@@ -461,7 +492,7 @@ def ReadOperationsByCursor(
             raise ValueError("T-Invest operations exceeded the requested page limit")
 
         for value in values:
-            identity, item = _OperationItem(config, value, cursor=True)
+            identity, item = _OperationItem(config, value, cursor=True, interval=request.interval)
             previous = items.get(identity)
             if previous is not None and previous != item:
                 raise ValueError("T-Invest operation changed on overlapping pages")
