@@ -53,6 +53,7 @@ def StageTests(work: Path) -> None:
         tests,
         ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "__pycache__", ".pytest_cache"),
     )
+    shutil.copytree(ROOT / "docs" / "adr", tests / "_adr")
     for guide in ("docs/exit-codes.md", "docs/ru/exit-codes.md"):
         (work / "tests" / guide).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / guide, work / "tests" / guide)
