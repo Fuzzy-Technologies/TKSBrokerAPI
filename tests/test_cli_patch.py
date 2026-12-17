@@ -92,7 +92,10 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
 
 @pytest.mark.parametrize(("args", "receipt", "success"), [
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
-    (["--buy", "1"], {"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, True),
+    (["--buy", "1"], {
+        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+        "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+    }, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
     (["--buy-limit", "1", "128"], {"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
@@ -137,19 +140,52 @@ def test_MainPropagatesInterruptions(monkeypatch, error_type, options):
 
 
 def test_PartialFillAndRejectedProtection(sandbox_cli):
-    """Place protection only for the confirmed fill and still try SL if TP fails."""
+    """Report the partial fill and end the command immediately after a rejected take profit."""
 
     run, submitted, responses = sandbox_cli
     responses.extend([
-        {"orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1"},
+        {
+            "orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1",
+            "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+        },
         {"code": 3, "message": "declined"},
-        {"stopOrderId": "accepted-sl"},
     ])
-    assert run("--buy", "3", "105", "95") != 0
-    assert [request["quantity"] for _, request in submitted] == ["3", "1", "1"]
-    assert [request["stopOrderType"] for _, request in submitted[1:]] == [
-        "STOP_ORDER_TYPE_TAKE_PROFIT", "STOP_ORDER_TYPE_STOP_LOSS",
-    ]
+    assert run("--buy", "3", "105", "95") == 64, "The CLI hid incomplete protection"
+    assert [request["quantity"] for _, request in submitted] == ["3", "1"], "The CLI continued after a refusal"
+    assert submitted[-1][1]["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT", "The CLI changed stop order"
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize(("scenario", "expected", "sent"), [
+    ("confirmed", 0, ["a", "b", "c"]), ("duplicate", 2, []), ("ambiguous", 6, []),
+    ("missing", 6, []), ("late-missing", 10, ["a"]), ("absent", 64, ["a"]), ("conflict", 64, ["a"]), ("wrong-kind", 64, ["a"]),
+    ("foreign", 64, ["a"]), ("late-conflict", 64, ["a", "b"]),
+])
+def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, capsys, stop, scenario, expected, sent):
+    """Check both cancellation routes, including an unresolved second write after a confirmed first."""
+
+    run, submitted, responses = sandbox_cli
+    field = "stopOrderId" if stop else "orderId"
+    other = "orderId" if stop else "stopOrderId"
+    targets = ["a", "b", "c"]
+    active = [{field: key} for key in targets]
+    overlap = [{other: "b"}] if scenario == "ambiguous" else []
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestPendingOrders", Mock(return_value=overlap if stop else active))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "RequestStopOrders", Mock(return_value=active if stop else overlap))
+    timestamp = {"time": "2026-01-05T12:00:00Z"}
+    first = {
+        "absent": {}, "conflict": {**timestamp, field: "b"}, "wrong-kind": {**timestamp, other: "a"},
+        "foreign": {**timestamp, "accountId": "foreign"},
+    }.get(scenario, {**timestamp, field: "a"})
+    responses.extend([first, {**timestamp, field: "c" if scenario == "late-conflict" else "b"}, timestamp])
+    arguments = {
+        "duplicate": ["a", "b", "a"], "missing": ["missing", "a"], "late-missing": ["a", "missing", "b"],
+    }.get(scenario, targets)
+    assert run("--close-orders", *arguments) == expected
+    assert [body[field] for _, body in submitted] == sent, "Unexpected cancellation after failed validation or receipt"
+
+    if expected == 64:
+        assert "64 CONNECTOR_WRITE_UNRESOLVED" in capsys.readouterr().err
 
 
 def test_ExportCatalogWorkbook(sandbox_cli):
@@ -191,12 +227,15 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
         calls.append((method, request))
 
         if method == "PostStopOrder":
-            return {"stopOrderId": "stop"}
+            return {"stopOrderId": f"stop-{request['orderId']}"}
 
         if method in ("CancelOrder", "CancelStopOrder"):
             return {"time": "2026-01-01T10:00:00Z"}
 
-        return {"orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
+        return {
+            "orderId": f"market-{request['orderId']}", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
+            "stages": [{"tradeId": f"trade-{len(calls)}", "quantity": "1"}],
+        }
 
     monkeypatch.setattr(client, "SendAPIRequest", Send)
     stats = {key: [] for key in broker.TKS_INSTRUMENTS}
@@ -394,7 +433,10 @@ def test_CliMarketLots(sandbox_cli, args, size):
     """Only omitted sizes may default to one lot."""
 
     run, submitted, responses = sandbox_cli
-    responses.append({"orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"})
+    responses.append({
+        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+        "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
+    })
     assert run(*args, *size) == 0
     assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
 
@@ -455,10 +497,11 @@ def test_RejectInvalidCloseScopeBeforeDispatch(monkeypatch, capsys, scope):
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "accountId": "other"}, 64),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": 1}, 64),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "orderRequestId": "other"}, 64),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "orderType": "ORDER_TYPE_LIMIT"}, 64),
     ({"executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, 64),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"}, 64),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 0),
-    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, 0),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, 70),
     ({"stopOrderId": "wrong"}, 64), ({"code": 3}, 64), ({}, 64),
 ])
 def test_DispatchResult(sandbox_cli, receipt, expected):
@@ -559,3 +602,36 @@ def test_CloseTradesReportsMissingTargets(sandbox_cli, monkeypatch, capsys, targ
     assert writes == ([] if receipt is None else [("PostOrder", "TEST-FIGI")]), "A close targeted the wrong instrument or was repeated"
     streams = capsys.readouterr()
     assert streams.err.startswith(f"{expected} ") and "private-missing" not in streams.err, "Unsafe or missing failure diagnostic"
+
+
+@pytest.mark.parametrize(("targets", "expected"), [
+    (["DEMO"], 0),
+    (["DEMO", "OTHER"], 70),
+    (["OTHER", "DEMO"], 10),
+    (["OTHER"], 6),
+])
+def test_CloseBatchCannotReportSuccessForSkippedPositions(sandbox_cli, monkeypatch, targets, expected):
+    """Distinguish a single accepted order from a batch halted before the next position."""
+
+    run, submitted, responses = sandbox_cli
+    stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
+    catalogue = {}
+
+    for name, available in (("DEMO", 1), ("OTHER", 0)):
+        figi = "TEST-FIGI" if name == "DEMO" else "OTHER-FIGI"
+        catalogue[name] = {"ticker": name, "figi": figi, "lot": 1, "currency": "rub"}
+        stats["Shares"].append({
+            "ticker": name, "figi": figi, "direction": "Long", "lots": 1, "volume": 1, "lotSize": 1,
+            "availableLots": available, "blocked": 1 - available,
+        })
+
+    def Search(client, **kwargs):
+        """Resolve the current ticker without changing the order of requested closes."""
+
+        return catalogue[client.ticker]
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Search)
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
+    responses.append({"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"})
+    assert run("--close-trades", *targets) == expected, "The CLI hid an unattempted or blocked close"
+    assert len(submitted) == int("DEMO" in targets), "A blocked position caused an extra submission"

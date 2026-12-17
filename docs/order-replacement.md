@@ -62,8 +62,12 @@ contradictory evidence remains `unresolved`.
 `executedOrderPrice`, when supplied, must agree with the limit currency. The
 execution field describes an amount across executed lots in `OrderState` and
 an average per security in `PostOrderResponse`. The repost uses the original
-limit and the confirmed remaining lots. Totals, commissions and stage prices
-can have different meanings and units.
+limit and the confirmed remaining lots. The initial and total cash amounts
+must agree with the settlement currency. When an order or stage explicitly
+identifies a share, all supplied stage prices must use that currency too.
+The usual order response can omit the instrument class. A UID or FIGI alone
+cannot establish stage price units, since bonds can report stages in points.
+Always validate the stage account, identity and wire amount.
 [T-Invest price fields](https://developer.tbank.ru/invest/intro/developer/table_order_currency)
 
 The [order response contract](https://developer.tbank.ru/invest/services/orders/methods)
@@ -74,7 +78,17 @@ from the declared response. If supplied as an extension it must match the
 bound account. On a conflict, keep the confirmed original fills and intended
 remainder. Reconcile using the new request key with
 [`ORDER_ID_TYPE_REQUEST`](https://developer.tbank.ru/invest/api/orders-service-get-order-state).
-An unresolved reply never authorizes another submission.
+An unresolved reply never authorizes another submission. Both the live and
+sandbox paths require complete HTTP 200 replies. A cancelled terminal state
+can resolve a lost cancellation receipt. A conflicting cancellation ID leaves
+that receipt unknown even if the terminal state is conclusive.
+
+If a cancellation or repost was attempted and the outcome remains unresolved,
+`TinkoffBrokerServer.Paused` stays true. Further entries and replacements on
+the same client are blocked. Use `ReconcileOrder` with the original request
+key for an uncertain cancellation or the replacement key for a lost repost
+receipt. A read alone cannot clear the pause. Check fills, positions and active
+orders before starting a fresh trading session.
 
 The fallback has three ordered stages:
 

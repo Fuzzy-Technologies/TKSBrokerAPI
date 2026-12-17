@@ -8,7 +8,7 @@ state and posts only the remaining target lots in explicit currency units.
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from uuid import UUID
 
@@ -80,6 +80,7 @@ class _OrderTemplate:
     price_currency: str
     requested_lots: int
     figi: str | None = None
+    is_share: bool | None = field(default=None, compare=False)
 
     def Payload(self, account_id: str, request_id: str, lots: int) -> dict[str, object]:
         """Build the exact repost body with the replacement idempotency key."""
@@ -132,13 +133,16 @@ def _ReplacementRecord(config: SessionConfig, value: object) -> Mapping[str, obj
     """Reject contradictory scope, completeness and price-unit metadata."""
 
     record = _Record(config, value)
-    scope_fields = ("accountId", "brokerAccountId", "provider", "environment", "priceType")
+    scope_fields = ("accountId", "brokerAccountId", "provider", "environment", "priceType", "timeInForce")
 
     if any(type(record[key]) is not str for key in scope_fields if key in record):
         raise ValueError("T-Invest replacement metadata requires plain strings")
 
     if record.get("priceType", _PRICE_TYPE) != _PRICE_TYPE:
         raise ValueError("T-Invest replacement requires a settlement-currency price")
+
+    if record.get("timeInForce", _TIME_IN_FORCE) != _TIME_IN_FORCE or "stopOrderId" in record:
+        raise ValueError("T-Invest replacement requires a regular DAY order")
 
     return record
 
@@ -197,34 +201,70 @@ def _CheckCurrency(config: SessionConfig, payload: Mapping[str, object], currenc
     settlement = _CurrencyCode(currency)
     value = payload.get("currency", settlement)
 
-    if type(value) is not str or value.upper() != settlement:
+    if type(value) is not str or _CurrencyCode(value) != settlement:
         raise ValueError("T-Invest order and price currencies differ")
 
-    if "executedOrderPrice" in payload:
-        executed = DecodeMoney(_ReplacementRecord(config, payload["executedOrderPrice"]))
+    for field in ("executedOrderPrice", "initialOrderPrice", "totalOrderAmount"):
+        if field not in payload:
+            continue
+
+        executed = DecodeMoney(_ReplacementRecord(config, payload[field]))
 
         if executed.currency != settlement:
             raise ValueError("T-Invest execution and price currencies differ")
 
 
-def _CheckStages(config: SessionConfig, payload: Mapping[str, object], filled: int) -> None:
+def _ShareEvidence(payload: Mapping[str, object], known: bool | None) -> bool | None:
+    """Carry explicit share evidence across replies. Neither a UID nor a FIGI identifies the asset class."""
+
+    for key, share in (("instrumentKind", "INSTRUMENT_TYPE_SHARE"), ("instrumentType", "share")):
+        if key not in payload:
+            continue
+
+        value = payload[key]
+
+        if type(value) is not str or not value or value != value.strip():
+            raise ValueError("Invalid T-Invest instrument class")
+
+        if known is not None and known != (value == share):
+            raise ValueError("Conflicting T-Invest share evidence")
+
+        known = value == share
+
+    return known
+
+
+def _CheckStages(
+    config: SessionConfig, payload: Mapping[str, object], filled: int, currency: str, is_share: bool | None,
+) -> bool | None:
     """Reported trade lots are a lower bound on cumulative fills, never an additional fill."""
 
     stages = payload.get("stages", [])
 
-    if not isinstance(stages, list):
-        raise TypeError("T-Invest order stages must be a list")
+    if not isinstance(stages, list) or any(key in payload for key in ("executions", "trades", "orderTrades")):
+        raise TypeError("T-Invest replacement requires an unambiguous order stage list")
 
     seen = set()
     total = 0
+    currencies = set()
+    is_share = _ShareEvidence(payload, is_share)
 
     for raw_stage in stages:
         stage = _ReplacementRecord(config, raw_stage)
+        is_share = _ShareEvidence(stage, is_share)
         trade = stage.get("tradeId")
         lots = _Integer(stage.get("quantity"), "stage lots")
 
         if type(trade) is not str or not trade or trade != trade.strip() or trade in seen or not lots:
             raise ValueError("invalid or duplicate T-Invest execution")
+
+        for field in ("orderId", "orderRequestId", "instrumentUid", "figi", "direction"):
+            if field in stage and (type(stage[field]) is not str or stage[field] != payload.get(field)):
+                raise ValueError("T-Invest execution belongs to a different order")
+
+        if "price" in stage:
+            price = DecodeMoney(_ReplacementRecord(config, stage["price"]))
+            currencies.add(price.currency)
 
         seen.add(trade)
         total += lots
@@ -232,9 +272,15 @@ def _CheckStages(config: SessionConfig, payload: Mapping[str, object], filled: i
     if total > filled:
         raise ValueError("T-Invest executions exceed reported cumulative fills")
 
+    # A currency limit alone cannot establish the units of a bond's execution stages.
+    if is_share and currencies - {_CurrencyCode(currency)}:
+        raise ValueError("T-Invest share execution currency differs from the limit")
+
+    return is_share
+
 
 def _State(
-    config: SessionConfig, value: object, request: ReplaceRequest,
+    config: SessionConfig, value: object, request: ReplaceRequest, is_share: bool | None,
 ) -> tuple[OrderState, _OrderTemplate]:
     """Normalize an exact state while retaining the repost template."""
 
@@ -254,8 +300,6 @@ def _State(
     filled = _Integer(payload.get("lotsExecuted"), "executed lots")
     status = _Status(payload.get("executionReportStatus"))
 
-    _CheckStages(config, payload, filled)
-
     if not requested or filled > requested:
         raise ValueError("T-Invest order quantities are inconsistent")
 
@@ -267,19 +311,28 @@ def _State(
     ):
         raise ValueError("T-Invest order status contradicts its quantities")
 
+    template = _Template(config, payload, requested)
+    is_share = _CheckStages(config, payload, filled, template.price_currency, is_share)
+
     return OrderState(
         request.original_order_id,
         request.original_request_id,
         status,
         filled,
-    ), _Template(config, payload, requested)
+    ), replace(template, is_share=is_share)
 
 
 def _Cancellation(config: SessionConfig, value: object, order_id: str) -> CancellationReceipt:
     """Require a scoped, complete reply and an aware cancellation timestamp."""
 
     try:
-        timestamp = _ReplacementRecord(config, value).get("time")
+        payload = _ReplacementRecord(config, value)
+        echo = payload.get("orderId", order_id)
+
+        if type(echo) is not str or echo != order_id:
+            return CancellationReceipt(order_id, CancellationOutcome.UNKNOWN)
+
+        timestamp = payload.get("time")
 
         if type(timestamp) is str and datetime.fromisoformat(timestamp).utcoffset() is not None:
             return CancellationReceipt(order_id, CancellationOutcome.ACKNOWLEDGED)
@@ -350,6 +403,7 @@ def _Receipt(
 
     status = payload.get("executionReportStatus")
     executed = _Integer(payload.get("lotsExecuted"), "replacement executed lots")
+    _CheckStages(config, payload, executed, template.price_currency, template.is_share)
 
     if type(status) is not str:
         raise ValueError("T-Invest replacement status is not canonical")
@@ -433,7 +487,7 @@ class TInvestOrderReplacement:
         account_id = config.account.account_id
         reconciled_template: _OrderTemplate | None = None
 
-        def ReadState() -> tuple[OrderState, _OrderTemplate]:
+        def ReadState(is_share: bool | None = None) -> tuple[OrderState, _OrderTemplate]:
             """Read and normalize the exact original order under the bound account."""
 
             payload = self._post(self._routes["state"], {
@@ -443,7 +497,7 @@ class TInvestOrderReplacement:
                 "priceType": _PRICE_TYPE,
             })
 
-            return _State(config, payload, request)
+            return _State(config, payload, request, is_share)
 
         try:
             preflight_state, preflight_template = ReadState()
@@ -492,7 +546,7 @@ class TInvestOrderReplacement:
             """Require terminal state evidence with the unchanged original definition."""
 
             nonlocal reconciled_template
-            state, reconciled_template = ReadState()
+            state, reconciled_template = ReadState(preflight_template.is_share)
 
             if reconciled_template != preflight_template:
                 raise ValueError("T-Invest order definition changed during cancellation")

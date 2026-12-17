@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
@@ -449,8 +450,18 @@ def test_ContradictoryReplacementCannotBeConfirmed(override: dict[str, object], 
     pytest.param("preflight", {"provider": "foreign"}, id="foreign-preflight-provider"),
     pytest.param("preflight", {"environment": "foreign"}, id="foreign-preflight-environment"),
     pytest.param("preflight", {"isPartial": True}, id="incomplete-preflight"),
+    pytest.param("preflight", {"timeInForce": "TIME_IN_FORCE_FILL_OR_KILL"}, id="non-day-order"),
+    pytest.param("preflight", {"initialOrderPrice": {"units": "615", "nano": 0, "currency": "usd"}},
+                 id="foreign-initial-currency"),
     pytest.param("preflight", {"stages": [{"tradeId": "1", "quantity": "1", "accountId": "other"}]},
                  id="foreign-execution-account"),
+    pytest.param("preflight", {"stages": [{"tradeId": "1", "quantity": "1", "orderId": "other"}]},
+                 id="foreign-execution-order"),
+    pytest.param("terminal", {"stages": [{"tradeId": "1", "quantity": "1", "price": {
+        "units": "123", "nano": 0, "currency": "rub", "brokerAccountId": "other",
+    }}]}, id="foreign-stage-price-account"),
+    pytest.param("terminal", {"totalOrderAmount": {"units": "246", "nano": 0, "currency": "usd"}},
+                 id="foreign-terminal-total"),
     pytest.param("terminal", {"isConsistent": False}, id="inconsistent-terminal-state"),
     pytest.param("terminal", {"stages": [{"tradeId": "1", "quantity": "1", "isPartial": True}]},
                  id="incomplete-execution"),
@@ -459,6 +470,11 @@ def test_ContradictoryReplacementCannotBeConfirmed(override: dict[str, object], 
     pytest.param("terminal", {"priceType": "PRICE_TYPE_POINT"}, id="terminal-point-quote"),
     pytest.param("receipt", {"provider": "foreign"}, id="foreign-receipt-provider"),
     pytest.param("receipt", {"isPartial": True}, id="incomplete-receipt"),
+    pytest.param("receipt", {"stages": [{"tradeId": "1", "quantity": "1"}]}, id="unfilled-with-trade"),
+    pytest.param("receipt", {"timeInForce": "TIME_IN_FORCE_FILL_AND_KILL"}, id="non-day-repost"),
+    pytest.param("receipt", {"stopOrderId": "other"}, id="stop-order-receipt"),
+    pytest.param("receipt", {"totalOrderAmount": {"units": "123", "nano": 0, "currency": "rub", "accountId": "other"}},
+                 id="foreign-total-account"),
 ])
 def test_ContradictoryReplacementEnvelopeFailsClosed(stage: str, change: dict[str, object], sandbox: bool) -> None:
     """Stop at the first untrusted response and retain fills only from confirmed terminal state."""
@@ -506,6 +522,31 @@ def test_ExecutionAmountsPreservePerSecurityReplacementPrice() -> None:
     assert calls[-1][0] == "PostOrder" and len(calls) == 4, "Send only one cancellation and one replacement"
     assert calls[-1][1]["price"] == {"units": "123", "nano": 450_000_000}, "Repost the per-security limit"
     assert calls[-1][1]["priceType"] == "PRICE_TYPE_CURRENCY", "Keep the original limit in settlement currency"
+
+
+@pytest.mark.parametrize(("identity", "step", "currency", "allowed"), [
+    ({"instrumentType": "share"}, 0, "usd", False),
+    ({"instrumentKind": "INSTRUMENT_TYPE_SHARE"}, 2, "usd", False),
+    ({"instrumentType": "share"}, 3, "usd", False),
+    ({"instrumentKind": "INSTRUMENT_TYPE_SHARE", "instrumentType": "bond"}, 0, "rub", False),
+    ({"instrumentType": "share"}, 2, "RUB", True),
+    ({"instrumentType": "bond"}, 2, "usd", True),
+    ({}, 2, "usd", True),
+])
+def test_StageCurrencyRequiresInstrumentEvidence(identity, step, currency, allowed) -> None:
+    """Pin explicit share evidence through reposting without treating a bond point quote as cash."""
+
+    replies = [State("EXECUTION_REPORT_STATUS_PARTIALLYFILL", 1) | identity, {"time": TIME},
+               State("EXECUTION_REPORT_STATUS_CANCELLED", 2), Receipt(3, status="EXECUTION_REPORT_STATUS_PARTIALLYFILL")]
+    replies[3]["lotsExecuted"] = "1"
+    replies[step]["stages"] = [{
+        "tradeId": "trade-1", "quantity": "1", "price": {"units": "100", "nano": 0, "currency": currency},
+    }]
+    client, calls = Client(*replies)
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+    expected = ReplacementOutcome.PARTIAL if allowed else ReplacementOutcome.UNRESOLVED
+    assert result.outcome is expected, "Execution currency must be checked against established share terms"
+    assert len(calls) == (4 if allowed else step + 1), "Only confirmed responses can authorize another mutation"
 
 
 @pytest.mark.parametrize("scope", [{}, {"accountId": ACCOUNT}, {"brokerAccountId": ACCOUNT}])
@@ -563,7 +604,10 @@ def test_DirectAdapterRequiresPersistableKeys(old: str, new: str) -> None:
     post.assert_not_called()
 
 
-@pytest.mark.parametrize("reply", [OSError("reply lost"), {"time": TIME, "provider": "foreign"}])
+@pytest.mark.parametrize("reply", [
+    OSError("reply lost"), {"time": TIME, "provider": "foreign"}, {"time": TIME, "orderId": "other"},
+    {"time": TIME, "stopOrderId": OLD_ORDER},
+])
 def test_UntrustedCancellationReplyCanBeResolvedByExactTerminalState(reply: object) -> None:
     """Do not repeat cancellation; an exact cancelled state is sufficient to continue."""
 
@@ -579,6 +623,114 @@ def test_UntrustedCancellationReplyCanBeResolvedByExactTerminalState(reply: obje
     assert result.outcome is ReplacementOutcome.PARTIAL
     assert result.cancellation is not None and result.cancellation.outcome.value == "unknown"
     assert [method for method, _ in calls] == ["GetOrderState", "CancelOrder", "GetOrderState", "PostOrder"]
+    assert not client.Paused, "An exact terminal state and confirmed repost resolved the missing reply"
+
+
+def test_TradingPauseAlsoBlocksReplacement() -> None:
+    """A paused client must not replace an order as a way to bypass the account barrier."""
+
+    client, calls = Client()
+    client._PauseTrade()
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert not calls, "A paused client started a replacement"
+
+
+@pytest.mark.parametrize("step", [1, 3], ids=["cancel", "repost"])
+def test_InterruptedReplacementWritePausesBeforePropagating(step: int) -> None:
+    """An interruption after a mutation starts must not silently release the next order."""
+
+    client, _ = Client()
+    replies = [State("EXECUTION_REPORT_STATUS_NEW", 0), {"time": TIME}, State("EXECUTION_REPORT_STATUS_CANCELLED", 2)]
+    client.SendAPIRequest = Mock(side_effect=[*replies[:step], KeyboardInterrupt()])
+
+    with pytest.raises(KeyboardInterrupt):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert client.Paused and client.SendAPIRequest.call_count == step + 1, "Interrupted replacement did not halt"
+
+
+@pytest.mark.parametrize("step", [0, 1, 2, 3], ids=["preflight", "cancel", "terminal", "repost"])
+@pytest.mark.parametrize("status", [206, 200], ids=["partial-status", "content-range"])
+def test_IncompleteSandboxResponseCannotConfirmReplacement(
+    step: int, status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even a valid JSON document cannot confirm a partial HTTP response at the SDK boundary."""
+
+    monkeypatch.chdir(tmp_path)
+    cache = tmp_path / "catalog.json"
+    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "lot": 1}}}), encoding="utf-8")
+    client = broker.TinkoffBrokerServer(token="synthetic", accountId=ACCOUNT, defaultCache=str(cache), sandbox=True)
+    replies = [State("EXECUTION_REPORT_STATUS_NEW", 0), {"time": TIME},
+               State("EXECUTION_REPORT_STATUS_CANCELLED", 2), Receipt(3)]
+    calls = []
+
+    def Send(adapter, request, **kwargs):
+        """Inject one partial response beneath the real request retry and decoding logic."""
+
+        index = len(calls)
+        calls.append(request.url.rsplit("/", 1)[-1])
+        response = requests.Response()
+        response.status_code = status if index == step else 200
+        response.url, response.request = request.url, request
+        response._content = json.dumps(replies[index]).encode()
+        response._content_consumed = True
+
+        if index == step and status == 200:
+            response.headers["Content-Range"] = "bytes 0-50/100"
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+    routes = ["GetSandboxOrderState", "CancelSandboxOrder", "GetSandboxOrderState", "PostSandboxOrder"]
+
+    if step == 1:
+        assert result.cancellation is not None and result.cancellation.outcome.value == "unknown"
+        assert result.outcome is ReplacementOutcome.PARTIAL and calls == routes, "Terminal evidence resolved cancellation"
+
+    else:
+        assert result.outcome is ReplacementOutcome.UNRESOLVED and result.replacement is None
+        assert calls == routes[:step + 1], "A partial HTTP reply authorized a later mutation"
+        assert client.Paused == (step > 0), "Only a mutation leaves the client paused"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("lost", ["terminal", "repost"])
+def test_LostReplyBlocksFurtherMutationsButAllowsReconciliation(sandbox: bool, lost: str) -> None:
+    """Retain the uncertain key for read-only recovery and reject another write on this client."""
+
+    terminal = State("EXECUTION_REPORT_STATUS_CANCELLED", 3)
+    key = OLD_KEY if lost == "terminal" else NEW_KEY
+    replies = [State("EXECUTION_REPORT_STATUS_NEW", 0), {"time": TIME}]
+
+    if lost == "repost":
+        replies.append(terminal)
+
+    recovery = terminal if lost == "terminal" else Receipt(2)
+    client, calls = Client(*replies, TimeoutError("lost reply"), sandbox=sandbox)
+    result = client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    assert result.outcome is ReplacementOutcome.UNRESOLVED and client.Paused, "Uncertain mutation did not pause trading"
+    assert (result.filled_lots, result.replacement_lots) == ((0, 0) if lost == "terminal" else (3, 2))
+    assert len(calls) == len(replies) + 1, "Uncertain write or state check was repeated"
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        client.ReplaceOrder(OLD_ORDER, OLD_KEY, NEW_KEY, 5, original_time_in_force=DAY)
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        client.Buy(lots=1)
+
+    assert len(calls) == len(replies) + 1, "A second command reached the transport"
+    lookup = Mock(return_value=recovery)
+    client.SendAPIRequest = lookup
+    assert client.ReconcileOrder(key) == recovery and client.Paused, "A lookup cannot silently clear the pause"
+    lookup.assert_called_once_with(
+        client.server + "/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrderState", reqType="POST",
+        _internalBody={"orderIdType": "ORDER_ID_TYPE_REQUEST", "orderId": key, "accountId": ACCOUNT},
+    )
 
 
 @pytest.mark.parametrize("terminal", [
