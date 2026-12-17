@@ -431,11 +431,11 @@ class BuyingPowerGate:
         )
 
     def _Poll(self, deadline: float) -> bool:
-        """Read only positions evidence and respect the shared rate-limit deadline."""
+        """Share the next allowed read across refreshes after throttling or stale evidence."""
 
-        for attempt in range(self._attempts):
+        for _ in range(self._attempts):
             now = self._clock()
-            delay = max(self._interval if attempt else 0, self._retry_at - now)
+            delay = max(0, self._retry_at - now)
 
             if now + delay >= deadline:
                 return False
@@ -480,20 +480,19 @@ class BuyingPowerGate:
             # its complete scalar boundary before any scope comparison so a
             # forged equality method cannot impersonate this account.
             snapshot = _PositionsSnapshot(row)
+            observed_at = self._clock()
 
-            if snapshot is None:
-                continue
+            if snapshot is not None and observed_at < deadline:
+                with self._lock:
+                    if revision == self._revision and self._Matches(snapshot, generation):
+                        self._positions = snapshot
+                        self._currency = snapshot.currency
+                        self._covered = revision
 
-            if self._clock() >= deadline:
-                return False
+                        return True
 
-            with self._lock:
-                if revision == self._revision and self._Matches(snapshot, generation):
-                    self._positions = snapshot
-                    self._currency = snapshot.currency
-                    self._covered = revision
-
-                    return True
+            # A second batch can take over immediately after the final failed attempt.
+            self._retry_at = observed_at + self._interval
 
         return False
 
