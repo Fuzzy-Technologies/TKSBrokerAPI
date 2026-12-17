@@ -1,6 +1,6 @@
 """Edit a finite set of navigation commands without invoking a shell or saving raw input."""
 
-from tksbrokerapi.terminal_workspace import _SHORTCUTS, Workspace
+from tksbrokerapi.terminal_workspace import _ORDER_ACTIONS, _SHORTCUTS, Workspace
 
 _VIEWS = ("overview", "depth", "orders", "history")
 _ACTIONS = {
@@ -30,6 +30,9 @@ class Editor:
         self._history: list[str] = []
         self._restore = ""
         self._index = 0
+        self._armed = False
+        self._menu: tuple[str, ...] = ()
+        self._selected = 0
         self._query: str | None = None
         self._matches: list[str] = []
         self.text = ""
@@ -58,6 +61,67 @@ class Editor:
                 return item[len(self.text):]
         return ""
 
+    def _Candidates(self) -> tuple[str, ...]:
+        """Complete grammar and locally cached symbols without issuing a search."""
+
+        if not self.text or self._query is not None or self.cursor != len(self.text):
+            return ()
+        prefix = self.text.lower()
+        verb, space, _ = prefix.partition(" ")
+        choices = list(self._Choices())
+        choices.extend(("lang en", "lang ru", "time local", "time utc"))
+        if self.workspace.live:
+            choices.extend(name for name in sorted(_ORDER_ACTIONS) if self.workspace.Accepts(name))
+            if not space or verb in ("depth", "find", "search", "fav", "unfav"):
+                base = verb + space if space else ""
+                choices.extend(base + symbol for symbol in self.workspace.Tickers())
+            words = prefix.split(" ")
+            if space and verb in ("grid", "split"):
+                choices.extend((verb + " buy", verb + " sell"))
+            if space and words and verb in ("buy", "sell", "split", "replace"):
+                index = {"buy": 2, "sell": 2, "split": 4, "replace": 3}[verb]
+                if len(words) == index + 1 and all(words[:index]) and words[index - 1].isdecimal():
+                    base = " ".join(words[:index]) + " "
+                    kinds = ("market", "limit", "stop", "stop-limit", "stop-loss", "take-profit")
+                    choices.extend(base + kind for kind in kinds)
+        unique: dict[str, str] = {}
+        for choice in choices:
+            key = choice.lower()
+            if key.startswith(prefix) and (space or " " not in key):
+                unique[key] = choice
+        return tuple(unique.values())
+
+    def Hints(self, width: int, height: int) -> tuple[str, ...]:
+        """Show five inline matches or an expanded keyboard list after a second Tab."""
+
+        if self.workspace.ticket is not self._ticket or self.message:
+            return ()
+        if self._menu:
+            count = max(1, height - 11)
+            first = (self._selected // count) * count
+            title = "↑↓ Выбор  Enter Вставить  Esc Закрыть" if self.workspace.language == "ru" else (
+                "↑↓ Select  Enter Copy  Esc Close")
+            return (f"{self._selected + 1}/{len(self._menu)}   {title}",
+                    *(("> " if i == self._selected else "  ") + word
+                      for i, word in enumerate(self._menu[first:first + count], first)))
+        matches = self._Candidates()
+        if self.workspace.live and not matches:
+            verb = self.text.partition(" ")[0].lower()
+            if verb in ("buy", "sell") and len(self.text.split()) <= 2:
+                return (("Лоты   Enter Предпросмотр по рынку   ·   или limit ЦЕНА" if self.workspace.language == "ru"
+                         else "Lots   Enter Market preview   ·   or limit PRICE"),)
+            if verb == "split" and len(self.text.split()) <= 2:
+                return ("split buy 11 4 limit 100   →   4 + 4 + 3",)
+            if verb == "grid" and len(self.text.split()) <= 2:
+                return ("grid buy 2 levels 100 99 97",)
+        if not matches or (len(matches) == 1 and matches[0].lower() == self.text.lower()):
+            return ()
+        shown = list(matches[:5])
+        while len(shown) > 1 and len("   ".join(shown)) > width - 18:
+            shown.pop()
+        more = "   …  Tab Tab" if len(matches) > len(shown) else ""
+        return ("   ".join(shown) + more,)
+
     def _Complete(self, width: int, height: int) -> None:
         """Cycle views on an empty draft or complete the prefix without submitting it."""
 
@@ -66,14 +130,20 @@ class Editor:
             current = views.index(self.workspace.view) if self.workspace.view in views else -1
             self.workspace.Handle(views[(current + 1) % len(views)], width, height)
             return
-        matches = [item for item in self._Choices() if item.startswith(self.text.lower())]
-        if matches:
-            prefix = matches[0]
-            for item in matches[1:]:
-                while not item.startswith(prefix):
-                    prefix = prefix[:-1]
-            self._Replace(prefix)
-        self.message = "   ".join(matches) or ("Нет совпадений" if self.workspace.language == "ru" else "No matches")
+        matches = self._Candidates()
+        if not matches:
+            self.message = "Нет совпадений" if self.workspace.language == "ru" else "No matches"
+            return
+        if self._armed and len(matches) > 1:
+            self._menu = matches
+            self._selected = 0
+            return
+        prefix = matches[0]
+        for item in matches[1:]:
+            while not item.lower().startswith(prefix.lower()):
+                prefix = prefix[:-1]
+        self._Replace(prefix)
+        self._armed = True
 
     def _Search(self, key: str) -> None:
         """Ctrl+R searches only successful command names. Enter copies and Esc cancels."""
@@ -108,6 +178,10 @@ class Editor:
             command = "export " + self.text.strip()[7:]
         if self.workspace.live:
             command = _SHORTCUTS.get(command, command)
+            if (token and command == token and command not in self._Choices() and not self.workspace.Accepts(command)
+                    and token.upper() in self.workspace.Tickers()):
+                target = "depth " if "depth " + token in self.workspace.LiveCommands() else "find "
+                command = target + token
             if not command and self.workspace.view in ("overview", "monitor", "search"):
                 command = "enter"
         self._Replace("")
@@ -127,7 +201,7 @@ class Editor:
         if command == "enter" and self.workspace.view == "palette":
             self._Replace(self.workspace.draft)
             self.workspace.draft = ""
-        elif (command in self._Choices() and self._history[-1:] != [command]
+        elif (" " not in command and command in self._Choices() and self._history[-1:] != [command]
               and command.split()[0] in (*_VIEWS, *self.workspace.Panels(), "help", "palette", "back")):
             self._history = [*self._history[-63:], command]
         self._index = len(self._history)
@@ -145,6 +219,18 @@ class Editor:
         if not self.workspace.Enabled(width, height):
             return key != "q"
         self.message = ""
+        if self._menu:
+            if key in ("up", "down", "complete"):
+                self._selected = (self._selected + (-1 if key == "up" else 1)) % len(self._menu)
+                return True
+            if key == "return":
+                self._Replace(self._menu[self._selected])
+            self._menu = ()
+            self._armed = False
+            if key in ("return", "escape"):
+                return True
+        if key != "complete":
+            self._armed = False
         if self._query is not None or key == "search":
             self._Search(key)
         elif key == "return":
@@ -168,7 +254,7 @@ class Editor:
         elif not self.text and self.workspace.live and self.workspace.view == "account" and key in ("i", "I"):
             self.workspace.Handle("account id", width, height)
         elif not self.text and (
-            (self.workspace.view in ("allocation", "account") and key in ("left", "right"))
+            (self.workspace.view in ("allocation", "account", "search") and key in ("left", "right"))
             or (self.workspace.view == "chart" and key in ("left", "right", "home", "end", "+", "-"))
         ):
             self.workspace.Handle(key, width, height)

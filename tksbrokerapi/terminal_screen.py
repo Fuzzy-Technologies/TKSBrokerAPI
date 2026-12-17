@@ -145,7 +145,7 @@ def RunScreen(workspace: Workspace) -> int | None:
                     deadline = time.monotonic() + 0.25
                     lines, row, column = Layout(
                         workspace, *size, editor.text, editor.cursor, color=color, message=editor.message,
-                        suggestion=editor.Suggestion(), ascii_only=ascii_only,
+                        suggestion=editor.Suggestion(), hints=editor.Hints(*size), ascii_only=ascii_only,
                     )
                     if changed or lines != previous:
                         _Paint(previous, lines, row, column)

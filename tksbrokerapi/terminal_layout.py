@@ -6,6 +6,7 @@ lifetime. Every frame reserves the rightmost column to prevent a soft wrap.
 
 import re
 import unicodedata
+from functools import cache
 
 from tksbrokerapi.terminal_workspace import Workspace
 
@@ -34,9 +35,9 @@ _HINTS = {
     "history": ("↑↓ Scroll", "↑↓ Прокрутка"),
     "allocation": ("←→ Group by   ↑↓ Scroll", "←→ Группировка   ↑↓ Прокрутка"),
     "account": ("←→ Section  ↑↓ Scroll  I Show/hide ID (15s)", "←→ Раздел  ↑↓ Листать  I Показать/скрыть ID (15 с)"),
-    "search": ("↑↓ Select   Enter Add favorite", "↑↓ Выбор   Enter В избранное"),
+    "search": ("↑↓ Select   ←→ Board   Enter Add", "↑↓ Выбор   ←→ Режим   Enter Добавить"),
     "calendar": ("↑↓ Scroll", "↑↓ Прокрутка"),
-    "trade": ("Review before confirming", "Проверьте перед подтверждением"),
+    "trade": ("↑↓ Instrument   8 Search", "↑↓ Инструмент   8 Поиск"),
     "palette": ("↑↓ Select   Enter Edit", "↑↓ Выбор   Enter Вставить"),
 }
 _TIPS = {
@@ -46,6 +47,10 @@ _TIPS = {
                 "* Избранное   Del/- снимает метку, позиции сохраняются"),
     "search": ("find TMON@ + Enter   Enter on a result returns to Monitor",
                "find TMON@ + Enter   Enter на результате откроет монитор"),
+    "trade": ("buy 2 / sell 1   Market preview   ·   8 Search → Enter → 0",
+              "buy 2 / sell 1   Просмотр по рынку   ·   8 Поиск → Enter → 0"),
+    "depth": ("buy 2 / sell 1   Preview a market order for the selected ticker",
+              "buy 2 / sell 1   Предпросмотр по рынку для выбранной бумаги"),
     "allocation": ("Try allocation sector for a breakdown by industry. F1 More",
                    "Введите allocation sector для разбивки по отраслям. F1 Ещё"),
     "account": ("mode Profiles   token Change key using hidden input only",
@@ -89,7 +94,27 @@ _DECORATE = re.compile(
     r"|(?<=  )\d+(?:[.,]\d+)? +(?=█))"
 )
 
-_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓←→−—–", "+++++++++-|.#^v<>---")
+_ASCII = str.maketrans("┌┬┐├┼┤└┴┘─│·█↑↓←→−—–▄▀╭╮╰╯○●□≡", "+++++++++-|.#^v<>---##++++oO#=")
+_GEAR = (
+    "             ▄█████▄",
+    "      ▄▄▄    ███████    ▄▄▄",
+    "    ▄█████▄████▀▀▀████▄█████▄",
+    "   ███████▀▀         ▀▀███████",
+    "    ▀███▀     ○   ○     ▀███▀",
+    "    ▄██▀   ╭──┴───┴──╮   ▀██▄",
+    "▄█████▀  ╭─┤  ●   ●  ├─╮  ▀█████▄",
+    "██████   ╰─┤   ╰─╯   ├─╯   ██████",
+    "██████     ╰───┬─┬───╯     ██████",
+    "▀█████▄   ╭────┴─┴────╮   ▄█████▀",
+    "    ▀██▄  │  □   ≡≡≡  │  ▄██▀",
+    "    ▄███▄ ╰───────────╯ ▄███▄",
+    "   ███████▄▄         ▄▄███████",
+    "    ▀█████▀████▄▄▄████▀█████▀",
+    "      ▀▀▀    ███████    ▀▀▀",
+    "             ▀█████▀",
+)
+_GEAR_WIDTH = max(map(len, _GEAR))
+_GRADIENT = ((0, 246, 255), (33, 157, 255), (118, 99, 255), (188, 80, 255), (255, 77, 217))
 _ROBOT = (
     r"     _/^^\_     ",
     r" __./ o  o \.__ ",
@@ -114,6 +139,38 @@ _SLOGAN = "The Trade Automation Platform"
 _VALUES = "Technologies · Knowledge · Science"
 
 
+def _GearInk(row: int, column: int, glyph: str) -> str:
+    """Interpolate only the metal rim, with fixed colors for the robot."""
+
+    if glyph in "█▀▄":
+        position = (column / (_GEAR_WIDTH - 1) - 0.5) * 0.81 + (row / (len(_GEAR) - 1) - 0.5) * 0.64 + 0.5
+        step = max(0.0, min(position, 1.0)) * (len(_GRADIENT) - 1)
+        i = min(int(step), len(_GRADIENT) - 2)
+        rgb = (round(a + (b - a) * (step - i)) for a, b in zip(_GRADIENT[i], _GRADIENT[i + 1], strict=True))
+        return "38;2;" + ";".join(map(str, rgb)) + ";48;5;234"
+    if glyph in "●□":
+        return _GREEN
+    if glyph == "≡":
+        return "1;38;5;207;48;5;234"
+    if glyph in "○┴┬" or (row == 7 and 15 <= column <= 17):
+        return _ACCENT
+    return _VIOLET if abs(column - _GEAR_WIDTH // 2) > 5 else _INK
+
+
+@cache
+def _GearRuns(row: int) -> tuple[tuple[str, str], ...]:
+    """Compute each fixed art row once, merging adjacent cells of the same style."""
+
+    parts: list[tuple[str, str]] = []
+    for column, glyph in enumerate(_GEAR[row]):
+        style = _GearInk(row, column, glyph) if glyph != " " else _INK
+        if parts and parts[-1][1] == style:
+            parts[-1] = (parts[-1][0] + glyph, style)
+        else:
+            parts.append((glyph, style))
+    return tuple(parts)
+
+
 def _Banner(width: int, height: int) -> tuple[tuple[str, str, str], ...]:
     """Align the slogan to the wordmark independently of the robot."""
 
@@ -126,6 +183,14 @@ def _Banner(width: int, height: int) -> tuple[tuple[str, str, str], ...]:
             (r"  \_==_/  ", "", ""),
         )
     span = len(_TKS[0]) + len(_BROKER[0])
+    # Keep at least twelve command rows under the full-size artwork.
+    if width >= _GEAR_WIDTH + 3 + span and height >= len(_GEAR) + 16:
+        wordmark = [*zip(_TKS, _BROKER, strict=True), ("", ""), (_SLOGAN.center(span), "")]
+        start = (len(_GEAR) - len(wordmark)) // 2
+        return tuple(
+            (icon.ljust(_GEAR_WIDTH + 3), *(wordmark[i - start] if start <= i < start + len(wordmark) else ("", "")))
+            for i, icon in enumerate(_GEAR)
+        )
     return (
         *((_ROBOT[i] + "  ", _TKS[i], _BROKER[i]) for i in range(4)),
         (_ROBOT[4], "", ""),
@@ -232,11 +297,13 @@ def _Help(panels: tuple[str, ...], live: bool, ru: bool) -> tuple[str, ...]:
     if "calendar" in panels:
         Add("9  calendar", "Payments calendar", "Календарь выплат")
     if "trade" in panels:
-        Add("0  trade", "Check mode and ticket before confirming", "Проверьте режим и заявку до отправки")
+        Add("0  trade", "↑↓ Choose a holding or favorite", "↑↓ Позиции и избранное")
+        Add("   buy 2 / sell 1", "Market preview in lots, no submission", "Рынок, лоты. Предпросмотр без отправки")
+        Add("   Tab Tab", "List matches. ↑↓ then Enter to copy", "Все варианты. ↑↓ и Enter для вставки")
     if live:
         if "monitor" in panels:
             Add("   Insert / +", "In Monitor, start a search with find", "В мониторе открыть поиск с find")
-            Add("   find TMON@", "↑↓ Select, Enter adds a favorite", "↑↓ Выбор, Enter добавляет в избранное")
+            Add("   find TMON@", "↑↓ Security, ←→ Board, Enter adds", "↑↓ Бумага, ←→ Режим, Enter добавляет")
             Add("   Delete / -", "Unstar in Monitor, keep holdings", "Снять * в мониторе, позиции остаются")
             Add("   fav TICKER", "Add to favorites", "Добавить в избранное")
             Add("   unfav TICKER", "Remove from favorites", "Убрать из избранного")
@@ -282,16 +349,16 @@ def _HelpRows(panels: tuple[str, ...], live: bool, ru: bool, width: int, budget:
     return rows
 
 
-def _TitleGap(view: str, height: int) -> bool:
-    """Preserve usable space on small terminals and the existing allocation grid."""
+def _TitleGap(height: int) -> bool:
+    """Separate the view title from its contents unless the terminal is short."""
 
-    return height >= 16 and view != "allocation"
+    return height >= 16
 
 
 def HelpLimit(workspace: Workspace, width: int, height: int) -> int:
     """Bound the help offset without rendering panels or reading the data source."""
 
-    budget = height - 8 - int(_TitleGap("help", height))
+    budget = height - 8 - int(_TitleGap(height))
     banner = _Banner(width - 5, height - 8)
     if banner:
         budget -= len(banner) + 3
@@ -317,7 +384,7 @@ def _Box(rows: tuple[str, ...], width: int) -> tuple[str, ...]:
 
 def Layout(
     workspace: Workspace, width: int, height: int, text: str, cursor: int, *, color: bool, message: str = "",
-    suggestion: str = "", ascii_only: bool = False,
+    suggestion: str = "", ascii_only: bool = False, hints: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], int, int]:
     """Return one bounded frame and zero-based cursor coordinates without I/O."""
 
@@ -388,7 +455,7 @@ def Layout(
 
     panels = workspace.Panels()
     live = getattr(workspace, "live", False)
-    gap = _TitleGap(view, height)
+    gap = _TitleGap(height)
     budget = height - 8 - int(gap)
     content = limit - 4
     boxed = not live and view in ("depth", "orders", "history", "reports") and budget >= 6
@@ -444,9 +511,14 @@ def Layout(
     if gap:
         Line()
     if banner:
-        for icon, left, right in banner:
+        for i, (icon, left, right) in enumerate(banner):
             size = len(icon) + len(left) + len(right)
-            frame.append(Paint("  " + icon, _GREEN) + Paint(left, _ACCENT)
+            if len(banner) == len(_GEAR) and color:
+                art = Paint("  ", _INK) + "".join(Paint(part, ink) for part, ink in _GearRuns(i))
+                art += Paint(icon[len(_GEAR[i]):], _INK)
+            else:
+                art = Paint("  " + icon, _GREEN)
+            frame.append(art + Paint(left, _ACCENT)
                          + Paint(right, _VIOLET) + Paint(" " * (limit - size - 2), _INK))
         Line()
         Line("  " + _VALUES.rjust(len(navigation.removesuffix(" >"))), _ACCENT)
@@ -491,6 +563,16 @@ def Layout(
     Line("  " + status, _NOTICE if stale else _MUTED)
     if message:
         Line("  " + message, _NOTICE)
+    elif hints:
+        # Keep the identity, status and editable prompt visible during keyboard selection.
+        if len(hints) > 1:
+            visible_hints = hints[1:height - 8]
+            status_line = frame.pop()
+            del frame[-len(visible_hints):]
+            for option in visible_hints:
+                Line("  " + option, _ACCENT if option.startswith("> ") else _INK)
+            frame.append(status_line)
+        Line("  " + hints[0], _ACCENT if len(hints) > 1 else _MUTED)
     elif live and view == "search" and text.lower().startswith("find "):
         Line("  После поиска   ↑↓ Выбор   Enter В избранное и в монитор" if ru else
              "  After search   ↑↓ Select   Enter Add favorite and monitor", _MUTED)

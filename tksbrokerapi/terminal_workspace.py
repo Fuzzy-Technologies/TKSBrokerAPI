@@ -218,6 +218,12 @@ class Workspace:
             return self.view == "trade" or verb in ("buy", "sell", "grid", "split", "revoke", "amend")
         return verb in {"depth", "find", "search", "fav", "unfav", "sort", "allocation", "account", "lang", "time"}
 
+    def Tickers(self) -> tuple[str, ...]:
+        """Get bounded local completion data if this provider supports it."""
+
+        symbols = getattr(self._source, "Tickers", None)
+        return tuple(symbols()) if callable(symbols) else ()
+
     def LiveCommands(self) -> tuple[str, ...]:
         """Offer only current session tickers, never generic broker commands."""
 

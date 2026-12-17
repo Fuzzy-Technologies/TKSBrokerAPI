@@ -48,3 +48,17 @@ def test_PaletteAndExit() -> None:
     with pytest.raises(KeyboardInterrupt):
         editor.Key("interrupt", 80, 24)
     assert not editor.Key("eof", 80, 24)
+
+
+def test_local_completion() -> None:
+    """A second Tab lists all matches. Copying a choice must never execute it."""
+
+    workspace = DemoWorkspace()
+    editor = Editor(workspace)
+    for key in ("t", "complete", "complete"):
+        editor.Key(key, 80, 24)
+    assert any("time" in row for row in editor.Hints(80, 24))
+    editor.Key("down", 80, 24)
+    assert editor.Key("return", 80, 24)
+    assert editor.text == "time" and workspace.view == "overview"
+    workspace.Close()

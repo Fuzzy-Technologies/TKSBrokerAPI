@@ -187,3 +187,31 @@ def test_WideHelp() -> None:
                                                 "mode", "token", "exit"))
         for group in ("type", "currency", "positions", "company", "sector", "country"):
             assert f"allocation {group}" in screen
+
+
+def test_gear_and_allocation_spacing() -> None:
+    """Keep instructions reachable when the help banner changes size."""
+
+    ui = Mock(spec=Workspace, live=True, view="help", selected=0, language="en", local_time=True)
+    ui.Panels.return_value = ("monitor", "allocation", "account", "search", "calendar", "trade")
+    ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", ())
+    for language in ("en", "ru"):
+        ui.language = language
+        ui.view = "help"
+        for width, height, gear in ((64, 18, False), (80, 48, False), (144, 38, False), (97, 40, True), (144, 52, True)):
+            ui.selected = HelpLimit(ui, width, height)
+            plain = Layout(ui, width, height, "", 0, color=False)[0]
+            styled = Layout(ui, width, height, "", 0, color=True)[0]
+            assert tuple(re.sub(r"\x1b\[[0-9;]+m", "", line) for line in styled) == plain
+            assert len(plain) == height and all(len(line) == width - 1 for line in plain)
+            assert "exit" in "".join(plain)
+            assert ("●   ●" in "".join(plain)) == gear
+            assert ("38;2;" in "".join(styled)) == gear
+            if gear:
+                assert sum("█" in row for row in plain) == 16
+                assert "The Trade Automation Platform" in "".join(plain)
+                assert "".join(Layout(ui, width, height, "", 0, color=False, ascii_only=True)[0]).isascii()
+        ui.view = "allocation"
+        ui.Frame.return_value = ("T-Invest | LIVE | READ ONLY | ***123", "UTC", ("[Type]",))
+        lines = Layout(ui, 144, 38, "", 0, color=False)[0]
+        assert not lines[4].strip() and "[Type]" in lines[5]
