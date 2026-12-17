@@ -1,8 +1,11 @@
 """Verify provider-neutral cost evidence and T-Invest preview normalization offline."""
 
+import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, Inexact, localcontext
+from pathlib import Path
 
 import pytest
 
@@ -46,7 +49,19 @@ def _Wire(amount: str, currency: str = "rub") -> dict[str, object]:
 
     value = Decimal(amount)
     units = int(value)
+
     return {"units": str(units), "nano": int((value - units) * Decimal(1_000_000_000)), "currency": currency}
+
+
+def _Preview() -> dict[str, object]:
+    """Build fresh GetOrderPrice evidence for two lots."""
+
+    return {
+        "initialOrderAmount": _Wire("1984.4"),
+        "totalOrderAmount": _Wire("1991.36"),
+        "executedCommission": _Wire("5.96"),
+        "lotsRequested": "2",
+    }
 
 
 def _Fee(
@@ -77,26 +92,167 @@ def test_PreviewAggregateIsNotDoubleCounted(side: TradeSide) -> None:
     """Keep the aggregate estimate independent of its diagnostic components."""
 
     request = replace(_REQUEST, side=side)
-    preview = DecodeTInvestOrderPreview(
-        request,
-        {
-            "initialOrderAmount": _Wire("1984.4"),
-            "totalOrderAmount": _Wire("1991.36"),
-            "executedCommission": _Wire("5.96"),
-            "serviceCommission": _Wire("1"),
-            "dealCommission": _Wire("4.96"),
-            "aciValue": _Wire("1"),
-            # A converted equivalent is intentionally ignored, not charged again.
-            "executedCommissionRub": _Wire("5.96"),
-        },
-        _SCOPE,
-    )
+    path = Path(__file__).with_name("fixtures") / "orders_GetOrderPrice.json"
+    contract = json.loads(path.read_text(encoding="utf-8"))
+    preview = DecodeTInvestOrderPreview(request, contract["GetOrderPriceResponse"], _SCOPE, require_lots=True)
 
     assert preview.request.side is side
     assert preview.EstimatedCharge == Money("5.96", "RUB")
     assert sum((row.amount.amount for row in preview.components), Decimal(0)) == Decimal("5.96")
     assert preview.total_amount == Money("1991.36", "RUB")
     assert preview.accrued_interest == Money("1", "RUB")
+
+
+@pytest.mark.parametrize("lots", ["2", 2])
+def test_PreviewPreservesBondEvidenceExactly(lots: str | int) -> None:
+    """Keep the supplied accrual and conversion rate independent of the order totals."""
+
+    payload = _Preview() | {
+        "lotsRequested": lots,
+        "extraBond": {
+            "aciValue": _Wire("1.000000001"),
+            "nominalConversionRate": {"units": "95", "nano": 123456789},
+        },
+        "serviceCommission": _Wire("1"),
+        "dealCommission": _Wire("4.96"),
+        "executedCommissionRub": _Wire("5.96"),
+    }
+
+    with localcontext() as context:
+        context.prec = 3
+        context.traps[Inexact] = True
+        preview = DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE, require_lots=True)
+
+    assert preview.clean_amount == Money("1984.4", "RUB")
+    assert preview.total_amount == Money("1991.36", "RUB")
+    assert preview.accrued_interest == Money("1.000000001", "RUB")
+    assert preview.nominal_conversion_rate == Quotation("95.123456789", "ratio")
+    assert preview.EstimatedCharge == Money("5.96", "RUB")
+    assert [row.name for row in preview.components] == ["service", "deal"]
+
+
+def test_PreviewAcceptsOnlyConsistentLegacyAccrual() -> None:
+    """Normalize matching legacy and nested values once and reject disagreements."""
+
+    payload = _Preview() | {"extraBond": {"aciValue": _Wire("1")}}
+    preview = DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE)
+    assert preview.accrued_interest == Money("1", "RUB")
+    assert preview.nominal_conversion_rate is None
+    legacy = _Preview() | {"aciValue": _Wire("1")}
+    assert DecodeTInvestOrderPreview(_REQUEST, legacy, _SCOPE) == preview
+
+    with pytest.raises(ValueError, match="extraBond"):
+        DecodeTInvestOrderPreview(_REQUEST, legacy, _SCOPE, require_lots=True)
+
+    assert DecodeTInvestOrderPreview(_REQUEST, payload | {"aciValue": _Wire("1", "RUB")}, _SCOPE) == preview
+
+    for disputed in (_Wire("1.000000001"), _Wire("1", "USD")):
+        with pytest.raises(ValueError, match="conflicting.*aciValue"):
+            DecodeTInvestOrderPreview(_REQUEST, payload | {"aciValue": disputed}, _SCOPE)
+
+
+@pytest.mark.parametrize("lots", ["3", 3, 0, -2, True, 2.0, None, " 2", "+2", "02", "２", "2.0", "2e0", [], {}])
+def test_PreviewRejectsMismatchedOrMalformedLotEcho(lots: object) -> None:
+    """Reject contradictory quantities even when all money fields are valid."""
+
+    with pytest.raises(ValueError, match="lotsRequested"):
+        DecodeTInvestOrderPreview(_REQUEST, _Preview() | {"lotsRequested": lots}, _SCOPE)
+
+
+def test_PreviewRejectsConflictingInstrumentTypes() -> None:
+    """The provider declares instrument_extra as a oneof."""
+
+    response = _Preview() | {"extraBond": {"aciValue": _Wire("1")}, "extraFuture": {"initialMargin": _Wire("3")}}
+
+    with pytest.raises(ValueError, match="instrument"):
+        DecodeTInvestOrderPreview(_REQUEST, response, _SCOPE)
+
+
+def test_PreviewRequiresEchoOnFreshReadsAndBoundsInt64() -> None:
+    """Only legacy replay can omit the echo and matching counts must fit the wire."""
+
+    payload = _Preview()
+    del payload["lotsRequested"]
+    assert DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE).request == _REQUEST
+
+    with pytest.raises(ValueError, match="lotsRequested"):
+        DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE, require_lots=True)
+
+    with pytest.raises(TypeError, match="require_lots"):
+        DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE, require_lots=0)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="lotsRequested"):
+        DecodeTInvestOrderPreview(_REQUEST, {"lotsRequested": "3"}, _SCOPE, require_lots=True)
+
+    maximum = 2 ** 63 - 1
+    request = replace(_REQUEST, lots=maximum)
+    assert DecodeTInvestOrderPreview(request, payload | {"lotsRequested": str(maximum)}, _SCOPE).request == request
+
+    with pytest.raises(ValueError, match="lotsRequested"):
+        DecodeTInvestOrderPreview(replace(request, lots=maximum + 1), payload | {"lotsRequested": maximum + 1}, _SCOPE)
+
+
+def test_PreviewCannotInferMissingAggregateFromComponents() -> None:
+    """A missing estimate remains unavailable even when a converted zero is present."""
+
+    payload = _Preview() | {"serviceCommission": _Wire("0"), "executedCommissionRub": _Wire("0")}
+    del payload["executedCommission"]
+
+    with pytest.raises(TypeError, match="executedCommission"):
+        DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE)
+
+    payload["executedCommission"] = _Wire("0")
+    preview = DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE)
+    assert preview.EstimatedCharge == Money("0", "RUB")
+    assert preview.accrued_interest is None
+
+
+def test_PreviewKeepsConversionAndSettlementDistinct() -> None:
+    """A converted aggregate and a nominal ratio are separate evidence."""
+
+    payload = _Preview() | {
+        "initialOrderAmount": _Wire("20", "USD"),
+        "totalOrderAmount": _Wire("20.1", "USD"),
+        "executedCommission": _Wire("0.1", "USD"),
+        "executedCommissionRub": _Wire("9.5"),
+        "extraBond": {"nominalConversionRate": {"units": "95", "nano": 0}},
+    }
+    preview = DecodeTInvestOrderPreview(_REQUEST, payload, _SCOPE)
+    assert preview.EstimatedCharge == Money("0.1", "USD")
+    assert preview.accrued_interest is None
+    assert preview.nominal_conversion_rate == Quotation(95, "ratio")
+
+    with pytest.raises(ValueError, match="conversion rate"):
+        replace(preview, nominal_conversion_rate=Quotation(95, "percent"))
+
+    with pytest.raises(ValueError, match="conversion rate"):
+        replace(preview, nominal_conversion_rate=Money(95, "RUB"))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="fee components"):
+        DecodeTInvestOrderPreview(_REQUEST, payload | {"serviceCommission": _Wire("0.1")}, _SCOPE)
+
+
+@pytest.mark.parametrize(
+    ("extra", "error", "message"),
+    [
+        ([], TypeError, "extraBond"),
+        ({"error": "failed"}, RuntimeError, "extraBond"),
+        ({"aciValue": 1}, TypeError, "extraBond.aciValue"),
+        ({"aciValue": _Wire("1") | {"code": 5}}, RuntimeError, "extraBond.aciValue"),
+        ({"aciValue": _Wire("1", "USD")}, ValueError, "settlement currency"),
+        ({"aciValue": {"units": str(2 ** 63), "nano": 0, "currency": "rub"}}, ValueError, "extraBond.aciValue"),
+        ({"lotsRequested": "3"}, ValueError, "extraBond"),
+        ({"nominalConversionRate": {"units": "95", "nano": 0, "lotsRequested": "3"}}, ValueError, "nominalConversionRate"),
+        ({"nominalConversionRate": {"units": "95", "nano": 0, "currency": "usd"}}, ValueError, "nominalConversionRate"),
+        ({"nominalConversionRate": 1.5}, TypeError, "nominalConversionRate"),
+        ({"nominalConversionRate": {"units": "0", "nano": 0}}, ValueError, "conversion rate"),
+    ],
+)
+def test_PreviewRejectsMalformedBondEvidence(extra: object, error: type[Exception], message: str) -> None:
+    """Reject malformed nested data before reporting a usable estimate."""
+
+    with pytest.raises(error, match=message):
+        DecodeTInvestOrderPreview(_REQUEST, _Preview() | {"extraBond": extra}, _SCOPE)
 
 
 @pytest.mark.parametrize(
@@ -395,7 +551,7 @@ def test_MissingProvisionalAndConfirmedZeroRemainDistinct(value: CommissionEvide
         lambda: Evidence(EvidenceStatus.OBSERVED, _SCOPE, Money(1, "RUB"), Decimal("1.1")),
     ],
 )
-def test_InvalidCostEvidenceIsRejected(operation) -> None:
+def test_InvalidCostEvidenceIsRejected(operation: Callable[[], object]) -> None:
     """Fail before an invalid state can reach exit analytics."""
 
     with pytest.raises((TypeError, ValueError)):

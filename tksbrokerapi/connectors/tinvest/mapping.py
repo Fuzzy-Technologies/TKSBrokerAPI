@@ -8,6 +8,14 @@ from datetime import UTC, datetime, tzinfo
 from decimal import Decimal
 from typing import Any
 
+from tksbrokerapi.connectors.contract import (
+    AccountRef,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
+)
+from tksbrokerapi.domain.market import Execution, OpenOrder
+from tksbrokerapi.domain.money import Money, Quotation
 from tksbrokerapi.domain.records import (
     AccountDetails,
     InstrumentTerms,
@@ -256,13 +264,33 @@ def Schedule(exchange: Row, *, zone: tzinfo = UTC) -> tuple[TradingDay, ...]:
     return tuple(result)
 
 
-def ExchangeCalendar(response: Row | None, venue: str, *, zone: tzinfo = UTC) -> TradingCalendar:
-    """Select one venue from a TradingSchedules response. None or an absent venue means unavailable."""
+def ExchangeCalendar(
+    response: Row | None,
+    venue: str,
+    *,
+    zone: tzinfo = UTC,
+    starts_at: datetime | None = None,
+    ends_at: datetime | None = None,
+) -> TradingCalendar:
+    """Reject failed or partial reads before selecting a venue from fresh or saved evidence."""
 
-    if response is not None and not isinstance(response, Mapping):
+    if response is None:
+        return TradingCalendar(_PROVIDER, venue, zone, None, starts_at, ends_at)
+
+    if not isinstance(response, Mapping):
         raise TypeError("T-Invest TradingSchedules response must be an object")
 
-    exchanges = response.get("exchanges") if response is not None else []
+    if "code" in response or "error" in response:
+        raise RuntimeError("T-Invest returned a trading schedule error")
+
+    if (
+        response.get("hasNext", False) is not False
+        or response.get("nextPageToken", "") != ""
+        or response.get("nextCursor", "") != ""
+    ):
+        raise ValueError("T-Invest trading schedule response is incomplete")
+
+    exchanges = response.get("exchanges")
 
     if not isinstance(exchanges, list) or not all(isinstance(row, Mapping) for row in exchanges):
         raise TypeError("T-Invest TradingSchedules requires an exchanges list")
@@ -274,7 +302,7 @@ def ExchangeCalendar(response: Row | None, venue: str, *, zone: tzinfo = UTC) ->
 
     days = Schedule(matches[0], zone=zone) if matches else None
 
-    return TradingCalendar(_PROVIDER, venue, zone, days)
+    return TradingCalendar(_PROVIDER, venue, zone, days, starts_at, ends_at)
 
 
 def Capabilities(session) -> tuple[str, ...]:
@@ -401,17 +429,13 @@ class TInvestMapper[Reference, AccountType, PositionType, Cash, Quote, ActiveOrd
         return self.fill(order.instrument, order.order_id, trade_id, signed_units, self.money(payments[key]))
 
 
-def BindTInvest():
+def BindTInvest() -> TInvestMapper[
+    InstrumentRef, AccountRef, PortfolioPosition, Money, Quotation, OpenOrder, Execution[Money],
+]:
     """Connect to the installed v1 contracts without cloning their types or conversion rules."""
 
-    from tksbrokerapi.connectors.contract import (
-        AccountRef,
-        InstrumentRef,
-        NativeIdentifier,
-    )
     from tksbrokerapi.connectors.tinvest.portfolio import _NormalizePosition
     from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
-    from tksbrokerapi.domain.market import Execution, OpenOrder
 
     def Reference(identifiers: Identifiers) -> InstrumentRef:
         """Construct native aliases in the same priority order as the portfolio adapter."""

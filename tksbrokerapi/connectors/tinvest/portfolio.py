@@ -23,6 +23,12 @@ from tksbrokerapi.connectors.contract import (
     PortfolioSnapshot,
     SessionConfig,
 )
+from tksbrokerapi.connectors.tinvest.preview import ReadOrderPrice
+from tksbrokerapi.cost_evidence import (
+    PREVIEW_ORDER_COST,
+    OrderPricePreview,
+    PreviewRequest,
+)
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 
 _PROVIDER = "t-invest"
@@ -49,7 +55,7 @@ _UNITS_TEXT = re.compile(r"-?[0-9]{1,19}")
 class TInvestPortfolioTransport(Protocol):
     """A configured transport that propagates failures and returns JSON mappings."""
 
-    def Post(self, url: str, body: Mapping[str, str]) -> Mapping[str, object]:
+    def Post(self, url: str, body: Mapping[str, object]) -> Mapping[str, object]:
         """Send a REST POST without changing its account or environment."""
 
         ...
@@ -171,11 +177,16 @@ def _ValidateEndpoint(config: SessionConfig) -> None:
 def OpenTInvestPortfolio(
     config: SessionConfig,
     transport_factory: Callable[[SessionConfig], TInvestPortfolioTransport],
+    *,
+    enable_preview: bool = False,
 ) -> ConnectorSession:
     """Open a T-Invest portfolio session using caller-configured authentication."""
 
     if config.account.provider != _PROVIDER:
         raise ValueError(f"T-Invest portfolio requires provider ID {_PROVIDER}")
+
+    if type(enable_preview) is not bool:
+        raise TypeError("enable_preview must be a boolean")
 
     _ValidateEndpoint(config)
     route = _PORTFOLIO_ROUTES[config.account.environment]
@@ -204,4 +215,14 @@ def OpenTInvestPortfolio(
             tuple(_NormalizePosition(config, row) for row in positions),
         )
 
-    return ConnectorSession(config, (READ_PORTFOLIO.Bind(ReadPortfolio),), close=transport.Close)
+    def Preview(request: PreviewRequest) -> OrderPricePreview:
+        """Share authentication and cleanup with the read-only portfolio operation."""
+
+        return ReadOrderPrice(config, request, transport.Post)
+
+    operations = [READ_PORTFOLIO.Bind(ReadPortfolio)]
+
+    if enable_preview:
+        operations.append(PREVIEW_ORDER_COST.Bind(Preview))
+
+    return ConnectorSession(config, operations, close=transport.Close)

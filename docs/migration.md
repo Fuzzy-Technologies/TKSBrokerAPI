@@ -16,15 +16,35 @@ The [2.x compatibility policy](compatibility-policy.md) defines the labels used 
 
 | Status | Impact and action |
 | --- | --- |
+| Breaking | Update scripts for the [CLI exit codes](exit-codes.md). Reconcile unresolved writes (`64`) before any further action. |
 | Breaking | The 2.0 build requires Python 3.14 or later. Use 3.14 or 3.15 for this checkout. Keep 1.6 on 3.12 or 3.13. |
+| Breaking | [Configure the sandbox token](#sandbox-credentials) as `TKS_SANDBOX_TOKEN` in 2.0. Keep `TKS_API_TOKEN` for live access. Replace `token=""` with `token=None` or omit the argument. |
 | Breaking | Only an omitted market order size defaults to one lot. For market, limit and stop orders, pass a built-in Python `int` from 1 through `2**63 - 1`. Explicit `None`, booleans and floats fail. Invalid sizes trigger a warning and prevent submission. Python raises `ValueError` and the CLI exits with a nonzero status. |
+| Breaking | In classic `Overview()`, bond stop `currentPrice` is clean cash per bond. A quote of 97.5 on nominal 800 gives 780. Check `percentChanges is not None` before using the difference. Futures retain cash `profit` with `percentProfit=None` because the portfolio lacks an invested capital amount. |
 | Breaking | File logging is opt-in. Use `--log-file PATH` for one command. In Python, save `handler = UniLogger.EnableLogger(path)` and call `UniLogger.DisableLogger(handler)` when finished. |
+| Changed | The history updater logs one outcome per ticker and totals for each cycle to the console and optional `--log-file`. Only a cycle that updates every CSV is `completed`. Empty responses leave files untouched. A partial or failed cycle keeps the schedule running. Ctrl+C stops it normally, so check the cycle log for the result. |
 | Breaking | The CLI reads `--buy-limit` and `--sell-limit` lot counts as integers and prices as decimal text. Change a lot argument such as `1.0` to `1`. Check the instrument’s price step. Prices outside a known grid fail validation. |
 | Breaking | `FastBBands` and `FastPSAR` preserve the pandas Series index. Use `.iloc` for positional access. When both inputs are Series, `FastPSAR(high, low)` returns `None` if labels or their order differ. Check `high.index.equals(low.index)` before pairing candles. |
 | Breaking | In 1.6, `DetermineDecimalPrecision` sampled prices at random. In 2.0, `sampleSize` sets the batch size. A rare price anywhere in the input can increase the displayed precision. Set `maxDigits` to cap the number of decimal places. |
 | Compatible | Import `TInvest` alongside `TinkoffBrokerServer` and use `ReadPortfolio()` to retrieve a normalized portfolio in one call. |
 | Compatible | Run `tksbrokerapi overview snapshot.json` offline on a [saved overview snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot). The classic `--overview` still requests account data. |
 | Compatible | The `TinkoffBrokerServer` import, `RequestPortfolio()` dictionary, `tksbrokerapi` command, `--help`, `--version` and `--sandbox` remain available. Run `tksbrokerapi --help` to inspect the installed CLI offline. |
+
+### Sandbox credentials
+
+In 1.6 a sandbox launcher used `TKS_API_TOKEN`. In your **2.0** shell, IDE, CI job or scheduled history update, supply the sandbox credential as `TKS_SANDBOX_TOKEN`. Remove any assignment that copies it into `TKS_API_TOKEN`. Leave the live token unchanged. For the YAML examples, update existing `secrets.yaml` files from `userToken: ""` to `userToken: null`.
+
+The read-only check is the same in both versions. Run it in the appropriate environment only if you intend to contact the sandbox.
+
+```sh
+tksbrokerapi --sandbox --accounts
+```
+
+Expect a list of virtual accounts, which may be empty. In 2.0, a missing or blank sandbox variable produces a nonzero exit naming `TKS_SANDBOX_TOKEN` before any request, even with a live token present. Use `--help` and `--version` offline without credentials.
+
+The CLI and `TinkoffBrokerServer` default to live. Choose the sandbox explicitly with `--sandbox` or `TinkoffBrokerServer(sandbox=True)`, including for the initial catalogue download. `TInvest` always requires an explicit mode. Neither token variable changes the mode.
+
+A valid `--token` or `token=` overrides the selected variable for that call only. Remove `--token ""` from wrappers. An empty or malformed override stops the call before any request. Python checks only the supplied `environ` mapping, even `{}`, or the process environment if no mapping is supplied.
 
 ### Check a CLI wrapper offline
 
@@ -39,7 +59,9 @@ with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
     print(ParseArgs().buy_limit)
 ```
 
-In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `255` for an invalid expression.
+In 1.6.287, `TinkoffBrokerServer.ParseOrderParameters()` appeared in the generated reference but always returned `None`. The 2.x API omits this stub. Neither version supports `--buy-limit-order-grid` or `--sell-limit-order-grid`. For a single limit order, use `--buy-limit` or `--sell-limit` as in the parser check above.
+
+In 2.1, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `2` for an invalid expression.
 
 ## Before · Read the 1.6 response
 
@@ -62,16 +84,28 @@ assert NanoToFloat(**row["quantity"]) == 12.5
 
 ## After · Read a 2.0 snapshot
 
-For a strategy that only needs holdings, use the public `TInvest` client. This example assumes the host already supplies `token` and `account` for the same sandbox session. It makes a sandbox request. For an offline rehearsal, skip to the next section.
+For a strategy that only needs holdings, use the public `TInvest` client. Set `TKS_SANDBOX_TOKEN` and assign an accessible virtual account ID to `account`. This example contacts the sandbox. For an offline rehearsal, skip to the next section.
 
 ```python
 from tksbrokerapi.TKSBrokerAPI import TInvest
 
-with TInvest(token=token, accountId=account, sandbox=True) as trader:
+with TInvest(sandbox=True, accountId=account) as trader:
     portfolio = trader.ReadPortfolio()
 ```
 
-All three arguments are explicit. Construction performs no I/O. The context owns the connection and closes it even if the read fails. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows. A failed read raises an error and never changes the selected environment.
+Construction and context entry perform no I/O. The first read verifies the account through `GetAccounts` and binds it for this context. Exit closes the connection even on failure. You can still use `portfolio.positions` afterwards. Each `quantity` counts instrument units. An empty portfolio has no rows.
+
+An explicit `accountId` wins over `TKS_ACCOUNT_ID` in a supplied `environ=env` mapping. The facade does not read the account ID from the process automatically. A stale ID fails without substitution. For token-only discovery use `TInvest(sandbox=True)`. After the first read, inspect `trader.Selection.status` and the masked `trader.Selection.notice`. On failure, catch `AccountSelectionError` from `tksbrokerapi.account_discovery` and inspect `error.selection`. An unverified directory blocks the portfolio request. Start a new context to retry.
+
+The classic CLI checks `--account-id`, then the process variable `TKS_ACCOUNT_ID`, then the accounts visible to the token. Full and read-only access count equally. With neither selector, a synthetic `tksbrokerapi --sandbox --overview` behaves as follows.
+
+| Open and accessible | stderr | stdout |
+| --- | --- | --- |
+| Zero | `No accessible open account matches the request.` | No report |
+| One | `Auto-selected account ***101. Only one open account is accessible with this token.` | Normal report output |
+| Several | `Multiple accounts are accessible. Run --accounts and specify --account-id or TKS_ACCOUNT_ID.` | No report |
+
+Selection errors exit with `6` for an invalid local choice or a [connector code](exit-codes.md) for a failed read. No prompt reads stdin. The same selection applies to all classic Overview variants, `--deals`, `--limits` and `--user-info`. The latter reads margin data only for the selected account. `--accounts` remains list-only. Automatic selection never authorizes a trade. Offline snapshot rendering needs no discovery.
 
 ### Try the connector offline
 
@@ -133,7 +167,49 @@ The JSON envelope has its own schema version. Use the decoder for exact decimals
 
 This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
 
+## Bond yields
+
+For offline reports, run `python docs/examples/bond_report.py` and `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` in a clean checkout with the package installed. See the [bond report guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/bond-reports.md) and [portfolio exit example](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/portfolio-exits.md).
+
+**Breaking in 2.0** · Keep `client.ExtendBondsData(instruments, xlsx=False)`. Read the new columns by name. For example, replace `row["currentYield"]` with `row["yield_to_maturity_pct"]` when you need the effective annual yield. Check `yield_to_maturity_pct_status` first. If it is `unavailable`, inspect `yield_to_maturity_pct_reason` and leave the value missing. Zero and negative yields are valid results.
+
+Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses the UTC observation date once per request. A settlement date does not retrieve historical prices or infer an exchange settlement cycle. Use `assume_entitled=True` only if you can justify entitlement when an otherwise documented coupon lacks a record date.
+
+| 1.6 field | Meaning and 2.0 migration |
+| --- | --- |
+| `sumCoupons`, `periodDays` | All returned coupon amounts per bond and their total period days, including past events. Keep for schedule summaries. |
+| `sumLastCoupons`, `lastPayments` | Future coupon cash per bond, then that sum less accrued interest. Both exclude principal. Use dated payments for valuation. |
+| `daysToMaturity` | Previously truncated elapsed time. Both this field and `days_to_maturity` now count calendar days from settlement to documented maturity. |
+| `couponsYield` | Annualized average over returned periods as a percent of par. Use `coupon_rate_pct` only for a documented contractual annual rate. |
+| `currentYield` | Annualized remaining coupon cash less accrual as a percent of clean price. Use `yield_to_maturity_pct` for gross annual effective return including principal. |
+
+**Public data only** · The table and workbook exclude `requiredTests`, `dlongClient`, `dshortClient` and unrecognized provider extensions. The legacy `klong` and `kshort` columns stay blank with `client_terms_reason = "requires_scoped_snapshot"`. These [T-Invest terms](https://developer.tbank.ru/invest/services/instruments/methods) depend on the client. Use an account- and environment-specific [bond snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/382) for them. The generic `dlong`, `dshort`, `dlongMin` and `dshortMin` ratios remain separate from issuer risk.
+
+Read `placementPrice` in `placement_currency` and `aciValue` in `aciCurrency`. Both amounts are per bond. The workbook stores issue counts longer than 15 digits as text to preserve the exact integer. Excel stores decimal metrics such as `clean_price` and `yield_to_maturity_pct` as numbers rounded to 15 significant digits. The same rule applies to coupon amounts in the separate calendar workbook. Missing values stay blank. Values outside Excel’s numeric range are written as text. Use the Python table for full `Decimal` precision.
+
+**Deprecated in 2.0** · `client.ExtendBondsData(instruments, legacy_estimates=True)` requests both old percentage estimates and emits `DeprecationWarning`. Earliest removal is 3.0. The corrected day count can change `currentYield`. Missing inputs or a zero denominator leave an estimate unavailable. An empty calendar leaves the aggregates missing. Mixed currencies prevent coupon totals. A sum of scheduled amounts cannot establish entitlement.
+
+A quote of 90 means 90% of outstanding par. `clean_price` and `dirty_price` are cash per bond in `nominalCurrency`. Dirty price includes accrued interest. A premium makes `discount_to_par_pct` negative. A supplied entry fee affects `acquisition_outlay` only. In the example below, 1.6 returned 0% on a 900 RUB purchase because there were no coupons. The offline calculation includes 1,000 RUB at maturity after 365 days.
+
+```pycon
+>>> from datetime import date
+>>> from tksbrokerapi.bond_pricing import PriceBond
+>>> from tksbrokerapi.domain.money import Money, Quotation
+>>> result = PriceBond(
+...     settlement=date(2026, 1, 1), maturity=date(2027, 1, 1),
+...     nominal=Money(1000, "RUB"), quote=Quotation(90, "percent"),
+...     accrued_interest=Money(0, "RUB"), zero_coupon=True,
+... )
+>>> print(f"{result.yield_to_maturity_pct:.4f}%")
+11.1111%
+
+```
+
+For coupon income, `current_coupon_yield_pct` is the next coupon divided by the clean price, times 100. Read `next_coupon_amount` and `next_coupon_period_days` alongside it. For annual coupon cash divided by clean price in percent, supply `annual_coupon_cash` to `PriceBond` and use `annual_coupon_cash_yield_pct`.
+
+`ShowInstrumentInfo()` (`--info`, `-i`) and the extended workbook (`--bonds-xlsx`, `-b`) use the new measures. `CreateBondsCalendar()`, `ShowBondsCalendar()`, `--calendar` (`-c`) and the calendar in `Overview()` use payment rows. A scheduled coupon does not prove receipt or determine portfolio P&L.
+
 ## Application setup and planned work
 
-- The legacy client reads process environment variables. Import `Authentication` from `tksbrokerapi.configuration` for the new connector. Pass an environment mapping explicitly to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. Resolve `TKS_API_TOKEN` inside the trusted transport factory. An explicitly empty token fails. Keep credentials out of exports.
+- For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.
 - For another provider, bind the same operation on its session and check `Supports` first. The T-Invest portfolio adapter currently binds only `READ_PORTFOLIO`. Account discovery and order submission are separate capabilities in the [connector plan](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169).

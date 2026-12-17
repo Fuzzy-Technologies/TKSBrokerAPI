@@ -3,6 +3,7 @@
 
 """Exercise the broker client against synthetic responses and a fixed catalog."""
 
+import json
 import logging
 import os
 import sys
@@ -17,7 +18,30 @@ import requests
 from tksbrokerapi import TKSBrokerAPI
 
 FIXTURE_DIRECTORY = Path(__file__).resolve().parent
+CATALOG_SOURCE = FIXTURE_DIRECTORY / "InstrumentsDump.json"
 CATALOG_TIME = datetime(2022, 11, 13, 15, tzinfo=UTC)
+CATALOG_SAMPLE = {
+    "Currencies": ("USD000UTSTOM", "CNYRUB_TOM"),
+    "Shares": ("IBM", "POSI", "YNDX"),
+    "Bonds": ("RU000A101YV8",),
+    "Etfs": ("TGLD",),
+    "Futures": ("PZH2",),
+}
+
+
+@pytest.fixture(scope="module")
+def CompactCatalog() -> bytes:
+    """Keep the complete records used by ticker, FIGI and instrument report checks."""
+
+    with CATALOG_SOURCE.open(encoding="utf-8") as source:
+        catalog = json.load(source)
+
+    sample = {
+        section: {ticker: catalog[section][ticker] for ticker in tickers}
+        for section, tickers in CATALOG_SAMPLE.items()
+    }
+
+    return json.dumps(sample, ensure_ascii=False).encode("utf-8")
 
 
 class CatalogDateTime(datetime):
@@ -37,14 +61,20 @@ class TestTKSBrokerAPIMethods:
     """Exercise legacy broker methods with an isolated cache per test."""
 
     @pytest.fixture(scope="function", autouse=True)
-    def BrokerServer(self, tmp_path, monkeypatch, caplog):
+    def BrokerServer(self, tmp_path, monkeypatch, caplog, request, CompactCatalog):
         """Load a private copy and restore global settings after each test."""
 
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(TKSBrokerAPI, "datetime", CatalogDateTime)
         caplog.set_level(logging.CRITICAL, logger=TKSBrokerAPI.uLogger.name)
-        cache = tmp_path / "InstrumentsDump.json"
-        copyfile(FIXTURE_DIRECTORY / cache.name, cache)
+        cache = tmp_path / CATALOG_SOURCE.name
+
+        if request.node.get_closest_marker("full_catalog"):
+            copyfile(CATALOG_SOURCE, cache)
+
+        else:
+            cache.write_bytes(CompactCatalog)
+
         timestamp = CATALOG_TIME.timestamp()
         os.utime(cache, (timestamp, timestamp))
 
@@ -204,6 +234,7 @@ class TestTKSBrokerAPIMethods:
             assert isinstance(result, dict), "Result must be a dict even when empty token!"
             assert result == {"message": "Authentication token is missing or invalid"}
 
+    @pytest.mark.full_catalog
     def test_OverviewCheckType(self):
         # Basic check that Overview returns the correct structure:
         fakePortfolio = {
@@ -232,6 +263,7 @@ class TestTKSBrokerAPIMethods:
             assert isinstance(result, dict), "Overview must return a dict"
             assert "raw" in result and "stat" in result and "analytics" in result, "Missing sections in Overview result"
 
+    @pytest.mark.full_catalog
     def test_OverviewPositive(self):
         # Test a positive, full Overview response
         fakePortfolio = {
@@ -260,6 +292,7 @@ class TestTKSBrokerAPIMethods:
             assert result["stat"]["portfolioCostRUB"] >= 0, "Portfolio cost should be non-negative"
             assert isinstance(result["analytics"], dict), "Analytics section must exist"
 
+    @pytest.mark.full_catalog
     def test_OverviewNegative(self):
         # Case 1: all four API responses are minimally valid
         fakePortfolio = {
@@ -290,6 +323,7 @@ class TestTKSBrokerAPIMethods:
             assert isinstance(result["raw"]["Currencies"], list), "Currencies must be a list"
             assert isinstance(result["raw"]["Shares"], list), "Shares must be a list"
 
+    @pytest.mark.full_catalog
     def test_OverviewNegativeWithEmptyToken(self):
         # Case 2: simulate empty auth token errors
         fakeError = {
@@ -432,9 +466,11 @@ class TestTKSBrokerAPIMethods:
 
             assert result == test[1], 'FIGI: {}\nExpected: {}\nActual: {}'.format(test[0], test[1], result)
 
+    @pytest.mark.full_catalog
     def test_ShowInstrumentsInfoCheckType(self):
         assert isinstance(self.server.ShowInstrumentsInfo(show=False), str), "Not str type returned!"
 
+    @pytest.mark.full_catalog
     def test_ShowInstrumentsInfoPositive(self):
         """Compare the catalog report and its timestamp against the captured output."""
 
