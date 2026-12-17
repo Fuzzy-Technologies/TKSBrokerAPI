@@ -206,6 +206,7 @@ def test_AccountSwitchCannotSendProtectionInAnotherAccount(trader, monkeypatch, 
     {"stages": [{"tradeId": "fill-A", "quantity": "1", "brokerAccountId": "other"}]},
     {"stages": [{"tradeId": "fill-A", "quantity": "1", "lots": "2"}]},
     {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": "invalid"}]},
+    {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": 0, "currency": "usd"}}]},
     {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": -1, "currency": "rub"}}]},
     {"stages": [{"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": 0}}]},
     {"stages": _DETAILED_FILL["stages"], "executions": [{"tradeId": "fill-B", "quantity": "1"}]},
@@ -217,6 +218,44 @@ def test_SuppliedButUnusableStagesNeverAuthorizeProtection(trader, monkeypatch, 
     sent = Record(monkeypatch, (200, entry))
     assert trader.Trade("Sell", tp=1, sl=.5, request_id=_KEY) == entry and trader.Paused
     assert [method for method, _ in sent] == ["PostOrder"]
+
+
+@pytest.mark.parametrize("location", [
+    "currency", "executedOrderPrice", "totalOrderAmount", "initialOrderPrice", "initialSecurityPrice", "stage",
+    "stage-account", "price-account",
+])
+def test_MarketCurrencyConflictStopsProtectionWithoutLosingFill(trader, monkeypatch, location):
+    """A price with a conflicting currency or account cannot authorize default protection."""
+
+    usd = {"units": "1", "nano": 0, "currency": "usd"}
+    foreign = {**usd, "currency": "rub", "brokerAccountId": "other"}
+    entry = dict(_FILL)
+
+    if location in ("stage", "stage-account"):
+        first = _DETAILED_FILL["stages"][0]
+        second = {"tradeId": "fill-B", "quantity": "1", "price": usd if location == "stage" else foreign}
+        entry.update(lotsExecuted="2", stages=[first, second])
+
+    elif location == "price-account":
+        entry["executedOrderPrice"] = foreign
+
+    else:
+        entry[location] = "usd" if location == "currency" else usd
+
+    sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "unexpected"}))
+    result = trader.Trade("Buy", lots=int(entry["lotsExecuted"]), tp=1, sl=.5, request_id=_KEY)
+    assert result == entry and trader.Paused, "The original fill must remain visible on the paused client"
+    assert [method for method, _ in sent] == ["PostOrder"], "Conflicting price evidence triggered a protective order"
+
+
+def test_ConsistentMarketPricesAuthorizeProtection(trader, monkeypatch):
+    """Preserve aggregation and case-insensitive currency matching across different money fields."""
+
+    price = {"units": "1", "nano": 0, "currency": "RUB", "accountId": "fixture"}
+    entry = {**_DETAILED_FILL, "currency": "rub", "executedOrderPrice": price, "totalOrderAmount": price}
+    sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "guard"}))
+    assert trader.Trade("Buy", tp=1, request_id=_KEY) == entry and not trader.Paused
+    assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "Valid prices blocked protection"
 
 
 @pytest.mark.parametrize("policy", [None, "C", " strict_halt", [], False])

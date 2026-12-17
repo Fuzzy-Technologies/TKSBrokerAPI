@@ -138,7 +138,7 @@ from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
 from tksbrokerapi.connectors.tinvest.quotations import (
     DecodeMoney, DecodeMoneyRows, DecodeQuotation, EncodeOrderPrice, EncodeQuotation,
 )
-from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding
+from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding, _CurrencyCode as _OrderCurrencyCode
 from tksbrokerapi.execution import FillProtectionPolicy, _FillProtectionPolicy, _FillProtectionPolicyType
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
@@ -379,6 +379,24 @@ def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: 
     if any(field in receipt for field in ("executions", "trades", "orderTrades")):
         return _FillBreakdown.INVALID
 
+    currency = instrument.get("currency")
+
+    try:
+        if "currency" in receipt and _OrderCurrencyCode(receipt["currency"]) != _OrderCurrencyCode(currency):
+            return _FillBreakdown.INVALID
+
+        for field in ("executedOrderPrice", "totalOrderAmount", "initialOrderPrice", "initialSecurityPrice"):
+            if field not in receipt:
+                continue
+
+            price = receipt[field]
+
+            if not _OrderRecordMatches(price, request["accountId"]) or DecodeMoney(price).currency != _OrderCurrencyCode(currency):
+                return _FillBreakdown.INVALID
+
+    except (TypeError, ValueError):
+        return _FillBreakdown.INVALID
+
     if "stages" not in receipt:
         return _FillBreakdown.MISSING
 
@@ -409,8 +427,14 @@ def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: 
 
         if "price" in stage:
             try:
-                # OrderStage uses the provider's MoneyValue, even where price is quoted in points.
-                DecodeMoney(stage["price"])
+                if not _OrderRecordMatches(stage["price"], request["accountId"]):
+                    return _FillBreakdown.INVALID
+
+                price_value = DecodeMoney(stage["price"])
+
+                # Only a bond stage uses points rather than the settlement currency.
+                if not _IsBond(instrument) and price_value.currency != _OrderCurrencyCode(currency):
+                    return _FillBreakdown.INVALID
 
             except (TypeError, ValueError):
                 return _FillBreakdown.INVALID

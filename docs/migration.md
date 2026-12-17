@@ -13,6 +13,7 @@ Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment
 ## What changes
 
 The [2.x compatibility policy](compatibility-policy.md) defines the labels used here and in the release notes.
+The [legacy guide inventory](compatibility-policy.md#legacy-guide-inventory) maps the original English and Russian sections to proposed 2.0 topics for review.
 
 | Status | Impact and action |
 | --- | --- |
