@@ -79,13 +79,8 @@ A warning on stderr explains a discrepancy or incomplete balance observations.
 A close prints the confirmed ID. The CLI never prompts for an account or infers
 consent from a stored ID. Use the full option names.
 
-| Exit | Account management outcome |
-| --- | --- |
-| 0 | Confirmed result. Review any balance warning. |
-| 2 | Invalid input, incompatible actions or logging setup failure. |
-| 3 | Explicit provider refusal. |
-| 4 | Unresolved write. Reconcile read-only before any further action. |
-| 255 | Credential, verification or client failure. Check state before continuing. |
+The [CLI exit-code reference](../docs/exit-codes.md) defines the account management
+statuses and explains how to migrate wrappers from the sandbox draft.
 
 Standard CI uses synthetic fixtures only. See `test_sandbox_cli.py` and
 `test_sandbox_cli_failures.py` for exact commands, outcomes and redaction checks.

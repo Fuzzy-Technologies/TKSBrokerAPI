@@ -131,7 +131,9 @@ def RunCli(monkeypatch, argv):
     (["-p", "DEMO", "OTHER"], "GetListOfPrices", {"instruments": ["DEMO", "OTHER"], "show": True}),
     (["-d", "week", "--no-canceled"], "Deals", {"start": "week", "end": None, "show": True, "showCancelled": False}),
     (["-b", "BOND"], "ExtendBondsData", {"instruments": ["BOND"], "xlsx": True}),
-    (["--buy"], "Buy", {"lots": BASELINE["cli"]["default_market_lots"], "tp": 0.0, "sl": 0.0, "expDate": "Undefined"}),
+    (["--buy", "-t", "DEMO", "--account-id", "fixture"], "Buy", {
+        "lots": BASELINE["cli"]["default_market_lots"], "tp": 0.0, "sl": 0.0, "expDate": "Undefined",
+    }),
 ])
 def test_CliDispatchesLegacyOperations(monkeypatch, argv, method, kwargs):
     """Exercise selected read operations and the one-lot default through Main with an offline client."""

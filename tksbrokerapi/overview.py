@@ -245,6 +245,48 @@ class Outputs[Result](Protocol):
         ...
 
 
+class _InvalidSnapshot(ValueError):
+    """The input bytes or decoded holdings failed validation before rendering."""
+
+
+def _ProjectCommand[Result](
+    argv: Sequence[str],
+    parser: argparse.ArgumentParser,
+    deserialize: Callable[[str], Fields],
+    project: Callable[[str, Fields], Result],
+    outputs: Outputs[Result],
+) -> int:
+    """Distinguish bad local data from invalid delivery options and file errors."""
+
+    parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--format", default="console")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+
+    try:
+        envelope = deserialize(args.snapshot.read_text(encoding="utf-8"))
+        result = _ProjectSnapshot(envelope, project)
+
+    except (ValueError, TypeError, DecimalException, RecursionError):
+        raise _InvalidSnapshot from None
+
+    if args.output is not None:
+        if args.output.exists() and args.output.samefile(args.snapshot):
+            raise ValueError("output must differ from the input snapshot")
+
+        outputs.Save(result, args.format, args.output)
+
+    else:
+        text = outputs.Render(result, args.format)
+
+        if isinstance(text, bytes):
+            raise ValueError("binary formats require --output")
+
+        sys.stdout.write(text if text.endswith("\n") else text + "\n")
+
+    return 0
+
+
 def Main[Result](
     argv: Sequence[str],
     *,
@@ -255,39 +297,18 @@ def Main[Result](
     """Run the offline snapshot command with the application's query and presentation adapters."""
 
     parser = argparse.ArgumentParser(description="Project one saved account snapshot without broker access.")
-    parser.add_argument("snapshot", type=Path)
-    parser.add_argument("--format", default="console")
-    parser.add_argument("--output", type=Path)
-    args = parser.parse_args(argv)
 
     try:
-        envelope = deserialize(args.snapshot.read_text(encoding="utf-8"))
-        result = _ProjectSnapshot(envelope, project)
+        return _ProjectCommand(argv, parser, deserialize, project, outputs)
 
-        if args.output is not None:
-            if args.output.exists() and args.output.samefile(args.snapshot):
-                raise ValueError("output must differ from the input snapshot")
-
-            outputs.Save(result, args.format, args.output)
-
-        else:
-            text = outputs.Render(result, args.format)
-
-            if isinstance(text, bytes):
-                raise ValueError("binary formats require --output")
-
-            sys.stdout.write(text if text.endswith("\n") else text + "\n")
-
-    except (OSError, ValueError, TypeError, DecimalException, RecursionError) as error:
-        # A rejected snapshot can contain terminal controls in a field name.
-        parser.error(ascii(str(error))[1:-1])
-
-    return 0
+    except (OSError, ValueError, TypeError, DecimalException, RecursionError):
+        parser.error("Check the input snapshot, format and destination.")
 
 
 def _RunCommand(argv: Sequence[str]) -> int:
     """Use the same offline adapters for the package command and the module entry point."""
 
+    from tksbrokerapi import _cli_status
     from tksbrokerapi.presentation.renderers import Renderers
     from tksbrokerapi.presentation.serialization import (
         DeserializeProjection,
@@ -295,12 +316,21 @@ def _RunCommand(argv: Sequence[str]) -> int:
     )
     from tksbrokerapi.projections import Projection
 
-    return Main(
-        argv,
-        deserialize=DeserializeProjection,
-        project=Projection,
-        outputs=Renderers(SerializeProjection),
+    parser = _cli_status.CommandParser(
+        description="Project one saved account snapshot without broker access.",
     )
+
+    try:
+        return _ProjectCommand(argv, parser, DeserializeProjection, Projection, Renderers(SerializeProjection))
+
+    except _InvalidSnapshot:
+        return _cli_status.Report(_cli_status.ExitCode.PLATFORM_INVALID_DATA)
+
+    except ValueError:
+        return _cli_status.Report(_cli_status.ExitCode.PLATFORM_USAGE)
+
+    except Exception as error:
+        return _cli_status.Report(_cli_status.Failure(error))
 
 
 if __name__ == "__main__":
