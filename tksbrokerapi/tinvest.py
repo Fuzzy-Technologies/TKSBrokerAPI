@@ -33,6 +33,17 @@ from tksbrokerapi.connectors.contract import (
     UnsupportedOperation,
 )
 from tksbrokerapi.connectors.tinvest.accounts import ACCOUNTS_ROUTE
+from tksbrokerapi.connectors.tinvest.order_controls import (
+    CANCEL_BATCH,
+    POST_ASYNC,
+    READ_STATE,
+    AsyncRequest,
+    BatchRequest,
+    OrderResult,
+    OrderState,
+    StateRequest,
+    _RunOrder,
+)
 from tksbrokerapi.connectors.tinvest.portfolio import OpenTInvestPortfolio
 from tksbrokerapi.connectors.tinvest.preview import PreparePreviewRequest
 from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
@@ -208,6 +219,9 @@ def _DecodePortfolio(response: Response) -> Mapping[str, object]:
     elif url.endswith(CLOSE_ACCOUNT_ROUTE):
         operation = _CLOSE_ACCOUNT.name
 
+    elif url.endswith(("OrderAsync", "Orders", "OrderState")):
+        operation = url.rsplit("/", 1)[-1]
+
     else:
         operation = READ_PORTFOLIO.name
 
@@ -257,12 +271,14 @@ class _PortfolioAccess:
     A failed selection is final for this context, even if the caller retries.
     """
 
-    def __init__(self, environment: Environment, account_id: str | None, token: _TInvestToken) -> None:
+    def __init__(self, environment: Environment, account_id: str | None, token: _TInvestToken, *, explicit: bool = False) -> None:
         """Fix the environment before any account or credential is inspected."""
 
         self._environment = environment
         self._endpoint = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
         self._account_id = account_id
+        self._explicit = explicit
+        self._attempted: set[str] = set()
         self._token: _TInvestToken | None = token
         self._headers: dict[str, str] = {}
         self._transport: _PortfolioTransport | None = None
@@ -347,7 +363,30 @@ class _PortfolioAccess:
         return SessionConfig(self.selection.account, self._endpoint), self._Transport()
 
     def Invoke(self, operation: Operation[Any, Any], request: object) -> object:
-        """Serialize account management and reads without switching portfolio bindings."""
+        """Serialize account management, orders and reads without switching portfolio bindings."""
+
+        if operation is CANCEL_BATCH or operation is POST_ASYNC or operation is READ_STATE:
+            if not self._explicit or type(request) is not dict:
+                raise ValueError("Provide an explicit accountId for order operations")
+
+            if self.selection is not None and self.selection.account is None:
+                raise AccountSelectionError(self.selection)
+
+            if self._account_id in self._close_attempts:
+                raise AccountSelectionError(AccountSelection(SelectionStatus.UNAVAILABLE))
+
+            transport = self._Transport()
+            verified = self._Discover(transport)
+
+            if self.selection is None:
+                self.selection = verified
+
+            elif self.selection.account != verified.account:
+                raise AccountSelectionError(verified)
+
+            return _RunOrder(
+                verified, self._environment, transport.Post, operation, request, self._attempted,
+            )
 
         if operation is _GET_ACCOUNTS and request is None:
             try:
@@ -467,6 +506,7 @@ class _PortfolioAccess:
         self._headers.clear()
         self._seen_ids.clear()
         self._close_attempts.clear()
+        self._attempted.clear()
         session, self._session = self._session, None
         transport, self._transport = self._transport, None
 
@@ -481,11 +521,11 @@ class _PortfolioAccess:
 
 
 class TInvest:
-    """Manage sandbox accounts and read the holdings of one verified account in either mode.
+    """Manage sandbox accounts, read holdings and control regular orders in either mode.
 
     Use as a context manager. Select the sandbox with ``sandbox=True`` or the
     official live endpoint with ``sandbox=False``. Construction and context
-    entry do no I/O. The first account-scoped read binds the selected account.
+    entry do no I/O. The first account-scoped read or order action binds the selected account.
     Inspect Selection for the chosen account or a safe automatic notice.
     """
 
@@ -508,6 +548,8 @@ class TInvest:
 
         environment = Environment.SANDBOX if sandbox else Environment.LIVE
 
+        explicit = accountId is not None
+
         if accountId is None and environ is not None:
             accountId = _ConfiguredAccountId(environ)
 
@@ -516,7 +558,7 @@ class TInvest:
         ):
             raise ValueError("T-Invest account ID must be non-empty and unpadded")
 
-        self._access = _PortfolioAccess(environment, accountId, _TInvestToken(sandbox, token, environ))
+        self._access = _PortfolioAccess(environment, accountId, _TInvestToken(sandbox, token, environ), explicit=explicit)
         self._client = BrokerClient(self._access.Prepare)
 
     @property
@@ -732,3 +774,40 @@ class TInvest:
             rows.append(row.WithPreview(exits.snapshot, outcome))
 
         return PortfolioExits(exits.snapshot, tuple(rows))
+
+    def PostOrderAsync(
+        self, *, request_id: str, instrument_id: str, direction: str, lots: int, limit_price: Decimal | None = None,
+    ) -> OrderResult:
+        """Submit one verified share order by FIGI or UID with an explicit accountId and fresh UUID.
+
+        Specify Buy or Sell, positive lots and optionally a settlement-currency
+        price per instrument. Require a verified exact tick, non-margin capacity and
+        current trading permission. Omit the price for a market order. Only the
+        subsequent state can establish execution. On uncertainty, read again
+        with ReconcileOrder and the original request key. Never resubmit.
+        """
+
+        request = AsyncRequest(request_id, instrument_id, direction, lots, limit_price)
+
+        return cast(OrderResult, self._client.Invoke(POST_ASYNC, request))
+
+    def CancelOrders(
+        self, *, idempotency_key: str, order_ids: tuple[str, ...], id_type: str, direction: str,
+        instrument_ids: tuple[str, ...] = (),
+    ) -> OrderResult:
+        """Cancel one to ten active regular orders in a single native call.
+
+        Specify an explicit accountId at construction, a fresh cancellation
+        UUID, exchange or request IDs, Buy or Sell and optionally a guard set
+        of up to ten FIGIs or UIDs. Any scope mismatch aborts the whole batch.
+        Check each state for late fills and missing evidence before acting.
+        """
+
+        request = BatchRequest(idempotency_key, order_ids, id_type, direction, instrument_ids)
+
+        return cast(OrderResult, self._client.Invoke(CANCEL_BATCH, request))
+
+    def ReconcileOrder(self, order_id: str, *, id_type: str = "request") -> OrderState:
+        """Read one regular order by request UUID or exchange ID. A mismatch raises ValueError."""
+
+        return cast(OrderState, self._client.Invoke(READ_STATE, StateRequest(order_id, id_type)))
