@@ -504,3 +504,23 @@ gh() {
     )
     assert calls.read_text(encoding="utf-8").splitlines() == expected_reads
     assert result.returncode == int(not passed), f"Unexpected stable approval outcome for {case}"
+
+
+def test_OfflineContainerLifecycle() -> None:
+    """Require the network-isolated candidate probe after startup and before preserving an image."""
+
+    job = MATRIX["jobs"]["test-container"]
+    assert set(job["needs"]) == {"build-distributions", "test-installed-client"}
+    steps = job["steps"]
+    build, = [index for index, step in enumerate(steps) if "check_docker_cli.sh --wheel" in step.get("run", "")]
+    probe, = [index for index, step in enumerate(steps) if "installed_lifecycle.py" in step.get("run", "")]
+    save, = [index for index, step in enumerate(steps) if "docker image save" in step.get("run", "")]
+    assert build < probe < save
+    assert set(steps[probe]) == {"name", "shell", "run"} and steps[probe]["shell"] == "bash"
+    command = steps[probe]["run"]
+    assert "set -euo pipefail" in command
+    assert "docker run --rm --pull never --network none --entrypoint python" in command
+    assert "source=$GITHUB_WORKSPACE/tests/installed_lifecycle.py,target=/tmp/installed_lifecycle.py,readonly" in command
+    assert "tksbrokerapi:candidate -I -B /tmp/installed_lifecycle.py --offline" in command
+    assert 'test "$result" = PASS_OFFLINE_LIFECYCLE' in command
+    assert "secrets." not in command and "--authorized-sandbox" not in command
