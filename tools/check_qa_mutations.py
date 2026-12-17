@@ -55,6 +55,11 @@ MUTATIONS = {
         READS, CURSOR_TESTS, "not start <= instant <= end", "not instant <= end", NO_REJECTION,
     ),
     "cursor-extra-nanosecond": Mutation(READS, CURSOR_TESTS, "or (instant == end and submicroseconds)", "", NO_REJECTION),
+    "cursor-forced-executed": Mutation(
+        READS, ("tests/test_cursor_filters.py::test_CursorFilterWindow",),
+        '"state": request.state', '"state": "OPERATION_STATE_EXECUTED"',
+        "AssertionError: Cursor changed the requested state",
+    ),
     "stage-foreign-currency": Mutation(
         BROKER, (ACKNOWLEDGEMENTS + "test_MarketCurrencyConflictStopsProtectionWithoutLosingFill",),
         "price_value.currency != _OrderCurrencyCode(currency)", "False",
@@ -241,7 +246,7 @@ def _RunTests(root: Path, tests: tuple[str, ...], functional_error: str) -> Resu
         process = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30, check=False)
 
     except subprocess.TimeoutExpired:
-        return Result("error", "pytest timed out after 30 seconds")
+        return Result("timeout", "pytest timed out after 30 seconds")
 
     try:
         report = ElementTree.parse(root / "pytest.xml")
@@ -303,13 +308,28 @@ def _Probe(snapshot: Path, tests: tuple[str, ...], mutation: Mutation | None = N
 
         if mutation is not None:
             target = root / mutation.source
+
+            if not target.is_file():
+                return Result("invalid", f"missing mutation target {mutation.source}")
+
             source = target.read_text(encoding="utf-8")
             count = source.count(mutation.original)
 
             if count != 1:
-                return Result("error", f"expected one substitution target in {mutation.source}, found {count}")
+                return Result("invalid", f"expected one substitution target in {mutation.source}, found {count}")
 
-            target.write_text(source.replace(mutation.original, mutation.replacement, 1), encoding="utf-8")
+            changed = source.replace(mutation.original, mutation.replacement, 1)
+
+            if changed == source:
+                return Result("equivalent", "substitution leaves the source unchanged")
+
+            try:
+                compile(changed, mutation.source, "exec", dont_inherit=True)
+
+            except SyntaxError as error:
+                return Result("invalid", f"mutation does not compile: {error}")
+
+            target.write_text(changed, encoding="utf-8")
             functional_error = mutation.functional_error
 
         return _RunTests(root, tests, functional_error)
