@@ -130,14 +130,33 @@ class PortfolioCostEvidence:
             raise ValueError("portfolio cost fields must share one coherent scope")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PreviewRequest:
     """Identity and economics of the order being previewed, never submitted."""
+
+    # The scenario is local evidence, outside the RPC fields, public constructor and exports.
+    __slots__ = ("instrument_id", "side", "lots", "limit_price", "_exit_context")
 
     instrument_id: str
     side: TradeSide
     lots: int
     limit_price: Quotation
+
+    def __getstate__(self) -> list[object]:
+        """Retain the binding when a previously applied quote is copied."""
+
+        return [getattr(self, name, None) for name in self.__slots__]
+
+    def __setstate__(self, state: list[object]) -> None:
+        """Accept the original four fields or the same fields with a scenario binding."""
+
+        if hasattr(self, "instrument_id") or len(state) not in (4, 5):
+            raise ValueError("invalid preview request state")
+
+        for name, value in zip(self.__slots__, state):
+            object.__setattr__(self, name, value)
+
+        self.__post_init__()
 
     def __post_init__(self) -> None:
         """Require an explicit positive lot count and positive limit price."""

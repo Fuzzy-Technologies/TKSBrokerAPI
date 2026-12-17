@@ -4,7 +4,7 @@
 
 **Check your portfolio in the terminal. Automate your strategy in Python.**
 
-[English guide](docs/1.x/README.md) · [Python API](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Examples](docs/examples) · [Release notes](CHANGELOG.md) | [Руководство на русском](docs/1.x/README_RU.md) · [История изменений](docs/ru/CHANGELOG.md)
+[English 1.x guide](docs/1.x/README.md) · [Python API 1.x](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Examples](docs/examples) · [Release notes](CHANGELOG.md) | [Руководство 1.x на русском](docs/1.x/README_RU.md) · [История изменений](docs/ru/CHANGELOG.md)
 
 TKSBrokerAPI is an open-source trading platform from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.
 
@@ -27,7 +27,7 @@ For **1.6.287 only**, set `TKS_API_TOKEN` to a [T-Invest sandbox token](docs/1.x
 tksbrokerapi --sandbox --accounts --output sandbox-accounts.md
 ```
 
-Open `sandbox-accounts.md`. A table with no account rows means you have no virtual accounts yet. You can still look up an instrument in Python without an account ID.
+Open `sandbox-accounts.md`. An empty table means the sandbox returned no accounts for this token. You can still look up an instrument in Python without an account ID.
 
 ```python
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer

@@ -42,8 +42,9 @@ calls. Supplied fees, including zero and applicable schedules, take precedence.
 The connector asks for a price without placing or changing an order.
 
 A current preview must fall between the snapshot and the assumed sale on
-the same UTC date. Use explicit fee scenarios for later dates. The estimated
-charge applies once at this size and price. Inspect `row.preview` for the
+the same UTC date. The quote may precede the assumed sale within that interval.
+Use explicit fee scenarios for later dates. Applying a preview binds its estimated
+charge to this observation and scenario. Inspect `row.preview` for the
 original evidence or a failure reason. Missing or contradictory responses
 leave the fee unknown. As a conservative reconciliation rule, the adapter
 withholds a net sale estimate if independently priced proceeds differ from the
@@ -92,4 +93,4 @@ python docs/examples/portfolio_exits.py --overview --ru
 
 Для предварительной оценки комиссии вызывай `trader.EstimateExits(plan, preview_fees=True)`. Если комиссия уже задана, включая явный ноль, дополнительный запрос не нужен. Для покупки или продажи по лимитной цене отдельно доступен `trader.PreviewOrderCost(request)`. Оба метода оставляют заявки без изменений.
 
-Предварительная комиссия действует для указанных цены и количества в день оценки по UTC. Для будущих дат задай тариф явно. Поле `row.preview` содержит ответ или причину отказа. Для облигации с ценой в процентах ответ должен содержать `extraBond.aciValue` даже при нулевом НКД. Значение сохраняется в исходном виде. В сценарии укажи НКД на весь объём один раз. Для повторного вывода без сети используй `exits.Project()`.
+Предварительная комиссия действует для указанных цены и количества в день оценки по UTC. После применения она привязана к снимку и сценарию. Для будущих дат задай тариф явно. Поле `row.preview` содержит ответ или причину отказа. Для облигации с ценой в процентах ответ должен содержать `extraBond.aciValue` даже при нулевом НКД. Значение сохраняется в исходном виде. В сценарии укажи НКД на весь объём один раз. Для повторного вывода без сети используй `exits.Project()`.

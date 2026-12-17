@@ -15,7 +15,7 @@ Apply the same rules to documented provider capabilities and extensions. Interna
 
 ## Release decisions
 
-Use semantic versioning from 2.0.0 onward. Apply the highest required increment across all changes. Use these labels in both [release notes](../CHANGELOG.md) and migration guidance.
+Use semantic versioning for the public 2.x contract. Apply the highest required increment across all changes. Use these labels in both the [release notes](../CHANGELOG.md) and migration guidance.
 
 | Label | Release | Example |
 | --- | --- | --- |
@@ -23,6 +23,8 @@ Use semantic versioning from 2.0.0 onward. Apply the highest required increment 
 | Compatible | Minor for an optional addition | Add an opt-in report format and keep the existing default. |
 | Deprecated | Minor for the first notice | Keep an old spelling working while recommending its replacement. |
 | Breaking | Major for any incompatible change | Change a quantity from lots to units, remove an alias or change the default account. |
+
+The 2.0 packaging workflow numbers builds using its run number plus 200. With that number as `N`, a stable build is `2.0.N` and a development build is `2.0.devN`. Use the version from the verified artifact in the published notes.
 
 Version serialized schemas independently. Give incompatible data a new schema version. An opt-in schema can ship in a minor release while the existing default and readers remain supported. Changing the default incompatibly or dropping a supported reader requires a major release.
 

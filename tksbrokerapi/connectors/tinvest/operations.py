@@ -21,6 +21,7 @@ from decimal import (
 
 from tksbrokerapi.connectors.tinvest.mapping import _Count, _Required, _Text
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
+from tksbrokerapi.connectors.tinvest.reads import _IsComplete
 from tksbrokerapi.domain.money import Money
 from tksbrokerapi.ledger import (
     LEDGER_PRECISION,
@@ -48,11 +49,14 @@ _TRADE_TIME = re.compile(
 )
 
 
-def _Record(value: object, account_id: str) -> _Row:
+def _Record(value: object, account_id: str, *, cursor_page: bool = False) -> _Row:
     """Reject explicit error markers and scope changes at every consumed level."""
 
     if not isinstance(value, Mapping) or "error" in value or "code" in value:
         raise UnresolvedHistory("invalid operation record")
+
+    if not _IsComplete(value, cursor_page=cursor_page):
+        raise UnresolvedHistory("incomplete operation record")
 
     if any(value.get(field, account_id) != account_id for field in ("accountId", "brokerAccountId")):
         raise UnresolvedHistory("unexpected operation account")
@@ -71,10 +75,10 @@ def _Items(account_id: str, pages: Iterable[tuple[str | None, _Row]]) -> Iterabl
         if complete or not isinstance(pair, tuple) or len(pair) != 2 or pair[0] != expected:
             raise UnresolvedHistory("unexpected operations cursor")
 
-        page = _Record(pair[1], account_id)
-        rows = page.get("items")
+        page = _Record(pair[1], account_id, cursor_page=True)
+        rows, has_next = page.get("items"), page.get("hasNext")
 
-        if not isinstance(rows, list) or type(page.get("hasNext")) is not bool:
+        if not isinstance(rows, list) or type(has_next) is not bool:
             raise UnresolvedHistory("missing operations or completion status")
 
         for value in rows:
@@ -85,7 +89,7 @@ def _Items(account_id: str, pages: Iterable[tuple[str | None, _Row]]) -> Iterabl
 
             yield item
 
-        complete = not page["hasNext"]
+        complete = not has_next
 
         if not complete:
             expected = _Required(page, "nextCursor")
@@ -146,6 +150,7 @@ def _CheckOperation(item: _Row, matches: list[Posting]) -> _Trades:
 
     account_id = matches[0].account_id
     instrument = _Required(item, "instrumentUid")
+    figi = _Text(item, "figi")
 
     if len({row.order_key for row in matches}) != 1:
         raise UnresolvedHistory("ambiguous order")
@@ -154,6 +159,9 @@ def _CheckOperation(item: _Row, matches: list[Posting]) -> _Trades:
 
     if any(row.NativeInstrument("instrument_uid") != instrument or row.currency != money.currency for row in matches):
         raise UnresolvedHistory("operation instrument or currency differs from evidence")
+
+    if figi is not None and any(row.NativeInstrument("figi") not in (None, figi) for row in matches):
+        raise UnresolvedHistory("operation FIGI differs from evidence")
 
     if sum((row.payment for row in matches), Decimal(0)) != money.amount:
         raise UnresolvedHistory("operation payment differs from posted allocations")

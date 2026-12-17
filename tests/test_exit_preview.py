@@ -2,7 +2,8 @@
 
 import json
 import tracemalloc
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from time import perf_counter_ns
@@ -290,6 +291,19 @@ def test_OneEstimateAndOfflineProjection(monkeypatch: pytest.MonkeyPatch) -> Non
     assert row.result.acquisition_fee == Money(2, "RUB")
     assert row.result.net_proceeds == Money(2202, "RUB")
     assert row.result.break_even_quote is None
+    assert "_exit_context" not in asdict(row.preview.request)
+    assert row.preview.scope.observed_at < _SALE.at
+    original, = _PLAN.Estimate(exits.snapshot).rows
+    assert original.WithPreview(exits.snapshot, row.preview) == row
+
+    rescheduled = replace(_ITEM, sale=replace(_SALE, at=_SALE.at + timedelta(minutes=30)))
+    alternative, = ExitPlan(_SCOPE, (rescheduled,)).Estimate(exits.snapshot).rows
+    rejected = alternative.WithPreview(exits.snapshot, row.preview)
+    assert rejected.preview is PreviewIssue.INVALID
+    assert alternative.WithPreview(exits.snapshot, deepcopy(row.preview)).preview is PreviewIssue.INVALID
+    assert rejected.result is not None and rejected.result.clean_sale == Money(2205, "RUB")
+    assert rejected.result.net_proceeds is None
+
     tomorrow = replace(_ITEM, sale=replace(_SALE, at=_NOW + timedelta(days=1)))
     later, = ExitPlan(_SCOPE, (tomorrow,)).Estimate(exits.snapshot).rows
     assert later.WithPreview(exits.snapshot, row.preview).preview is PreviewIssue.STALE
@@ -327,6 +341,22 @@ def test_RetainedPreviewMutationCannotRewriteProjection(monkeypatch: pytest.Monk
 
     assert original.data["rows"][0]["sale_fee"] == Money(3, "RUB").amount
     assert len(calls) == before
+
+
+def test_RescheduledFacadeEstimateReadsAnotherPreview(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allow a fresh quote for a changed sale time without reusing the prior scenario's evidence."""
+
+    calls = _Record(monkeypatch)
+    later = replace(_ITEM, sale=replace(_SALE, at=_SALE.at + timedelta(minutes=30)))
+    with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+        original, = client.EstimateExits(_PLAN, preview_fees=True).rows
+        changed, = client.EstimateExits(ExitPlan(_SCOPE, (later,)), preview_fees=True).rows
+
+    assert isinstance(original.preview, OrderPricePreview) and isinstance(changed.preview, OrderPricePreview)
+    assert changed.result is not None and changed.result.net_proceeds == Money(2202, "RUB")
+    assert [(call.url or "").rsplit("/", 1)[-1] for call in calls] == [
+        "GetAccounts", "GetSandboxPortfolio", "GetSandboxOrderPrice", "GetSandboxPortfolio", "GetSandboxOrderPrice",
+    ]
 
 
 @pytest.mark.parametrize(("patch", "issue"), [

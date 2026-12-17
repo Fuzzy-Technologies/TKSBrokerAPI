@@ -150,6 +150,20 @@ class ExitRow:
             ):
                 preview = PreviewIssue.STALE
 
+            else:
+                # Normalize the instant while retaining the civil date used by a fee schedule.
+                scenario = replace(self.selection, sale=replace(result.sale, at=sale_at))
+                context = (snapshot.observed_at, result.sale.at.date(), _PlanValue(scenario))
+                original_context = getattr(preview.request, "_exit_context", None)
+
+                if original_context is None:
+                    bound = replace(preview.request)
+                    object.__setattr__(bound, "_exit_context", context)
+                    preview = replace(preview, request=bound)
+
+                elif type(original_context) is not tuple or original_context != context:
+                    preview = PreviewIssue.INVALID
+
         if isinstance(preview, PreviewIssue):
             return replace(self, preview=preview, reasons=(*self.reasons, preview.value))
 
@@ -426,6 +440,7 @@ def _PreviewSignature(value: OrderPricePreview | PreviewIssue | None) -> object:
             None if value.nominal_conversion_rate is None
             else (value.nominal_conversion_rate.value, value.nominal_conversion_rate.unit)
         ),
+        getattr(request, "_exit_context", None),
     )
 
 
