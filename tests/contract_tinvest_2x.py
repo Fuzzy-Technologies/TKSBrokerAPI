@@ -4,12 +4,16 @@ from decimal import Decimal
 
 import pytest
 from tinvest_fixtures import ACCOUNT, SANDBOX, AssertRequest, Payload, Record
+
 from tksbrokerapi.connectors.contract import (
     LIST_ACCOUNTS,
     READ_PORTFOLIO,
     AccountRef,
     Environment,
     InstrumentKind,
+    InstrumentRef,
+    NativeIdentifier,
+    PortfolioPosition,
     SessionConfig,
     UnsupportedOperation,
 )
@@ -52,27 +56,41 @@ def OpenSession():
 
 
 def test_PortfolioAndOrderIdentity(monkeypatch):
-    """Match the connector, position mapper and order mapper on a common security."""
+    """Check both normalization paths against fixed holdings and the related order."""
 
     response = Payload("GetPortfolio")
     captured = Record(monkeypatch, response)
     mapper = BindTInvest()
 
+    # Both paths share the position decoder, so neither can supply the expected holdings.
+    security = InstrumentRef(
+        "t-invest", NativeIdentifier("instrument_uid", "fixture-security"), (NativeIdentifier("figi", "TEST-FIGI"),),
+    )
+    expected = (
+        PortfolioPosition(
+            instrument=security, kind=InstrumentKind.SHARE, quantity=Decimal(30), lots=Decimal(3),
+            source_kind="share", source_id="fixture-holding",
+        ),
+        PortfolioPosition(
+            instrument=InstrumentRef("t-invest", NativeIdentifier("figi", "TEST-FX")),
+            kind=InstrumentKind.CURRENCY, quantity=Decimal("-1.000000002"), source_kind="currency",
+        ),
+    )
+
     with OpenSession() as session:
         snapshot = session.Invoke(READ_PORTFOLIO, None)
         assert snapshot.account == session.Config.account
-        assert snapshot.positions == tuple(mapper.Position(session.Config, row) for row in response["positions"])
+        mapped = tuple(mapper.Position(session.Config, row) for row in response["positions"])
 
     AssertRequest(captured, _ROUTE, ACCOUNT)
-    security, currency = snapshot.positions
-    assert security.kind is InstrumentKind.SHARE
-    assert security.instrument.primary.value == "fixture-security"
-    assert security.instrument.aliases[0].value == "TEST-FIGI"
-    assert security.source_id == "fixture-holding"
-    assert security.quantity == Decimal(30) and security.lots == Decimal(3)
-    assert currency.quantity == Decimal("-1.000000002") and currency.lots is None
+
+    for path, positions in (("connector", snapshot.positions), ("mapper", mapped)):
+        assert positions == expected, f"The {path} changed the expected portfolio holdings"
+        assert positions[0].kind is InstrumentKind.SHARE, f"The {path} lost the normalized share kind"
+        assert positions[1].kind is InstrumentKind.CURRENCY, f"The {path} lost the normalized currency kind"
+
     order = mapper.Order(Payload("GetOrders")["orders"][0])
-    assert order.instrument == security.instrument
+    assert order.instrument == security, "The order and holding must identify the same security"
     assert (order.order_id, order.request_id) == ("fixture-order", "fixture-request")
     assert (order.status, order.requested_lots, order.filled_lots) == ("partial", 2, 1)
 

@@ -1,5 +1,6 @@
 """Exercise scoped, hypothetical exits on recorded portfolios and immutable offline snapshots."""
 
+from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
@@ -16,8 +17,9 @@ from tksbrokerapi.connectors.contract import (
     NativeIdentifier,
     PortfolioPosition,
     PortfolioSnapshot,
+    SessionConfig,
 )
-from tksbrokerapi.connectors.tinvest import portfolio
+from tksbrokerapi.connectors.tinvest import overview as overview_connector, portfolio
 from tksbrokerapi.domain.money import FxRate, Money, OrderCharges, Quotation
 from tksbrokerapi.exit_profit import (
     BrokerMark,
@@ -109,6 +111,158 @@ def test_OneReadForSelectedExits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert row["broker_profit_loss"] == 500 and row["broker_at"] == NOW, "Broker evidence was overwritten"
     assert row["estimated_pretax_profit_loss"] == 495 and row["net_proceeds"] == 5497, "Wrong exit fee or basis"
     AssertRequest(captured, "SandboxService/GetSandboxPortfolio", ACCOUNT)
+
+
+def test_OneObservationForOverviewAndSelectedExits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use recorded lots from the shared observation and replay saved estimates without I/O."""
+
+    clock = Mock(now=Mock(return_value=NOW))
+    monkeypatch.setattr(portfolio, "datetime", clock)
+    price = {"currency": "rub", "units": "110", "nano": 0}
+    payload = {
+        **ACCOUNT, "totalAmountPortfolio": {**price, "units": "18100"}, "positions": [
+            {
+                "instrumentUid": uid, "figi": f"FIGI-{uid}", "positionUid": f"pool-{uid}",
+                "instrumentType": "share", "quantity": {"units": "80", "nano": 0}, "currentPrice": price,
+            } for uid in ("B", "A")
+        ],
+    }
+    payload["positions"][1]["quantityLots"] = {"units": "8", "nano": 0}
+    limits = {
+        "money": [{**price, "units": "500"}], "blocked": [], "securities": [], "limitsLoadingInProgress": False,
+    }
+    plan = ExitPlan(SCOPE, (FIRST, SECOND, FIRST))
+    config = SessionConfig(SCOPE, "https://fixture.invalid/rest")
+
+    def Read(include_exit_holdings: bool) -> tuple[Projection, list[str]]:
+        transport = Mock(spec_set=["Post", "Close"])
+        transport.Post.side_effect = [payload, limits]
+        snapshot = overview_connector.ReadTInvestOverviewSnapshot(
+            config, lambda _: transport, include_exit_holdings=include_exit_holdings,
+        )
+        transport.Close.assert_called_once_with()
+        return snapshot, [entry.args[0].rsplit("/", 1)[-1] for entry in transport.Post.call_args_list]
+
+    with monkeypatch.context() as collection:
+        collection.setattr(overview_connector, "datetime", clock)
+        original, default_calls = Read(False)
+        snapshot, opt_in_calls = Read(True)
+    assert opt_in_calls == default_calls == ["GetSandboxPortfolio", "GetPositions"]
+    exit_fields = {"exit_holdings", "exit_holdings_checksum"}
+    assert exit_fields.isdisjoint(original.data)
+    assert {key: value for key, value in snapshot.data.items() if key not in exit_fields} == original.data
+
+    saved = DeserializeProjection(SerializeProjection(snapshot.name, snapshot.data))
+    saved_snapshot = Projection(saved["name"], saved["data"])
+    forbidden = Mock(side_effect=AssertionError("offline replay opened the transport"))
+    replayed = overview_connector.ReadTInvestOverviewSnapshot(
+        config, forbidden, snapshot=saved_snapshot, include_exit_holdings=True,
+    )
+    holdings = overview_connector.PortfolioFromTInvestOverview(replayed)
+    assert holdings.observed_at == NOW and holdings.account == SCOPE
+    assert holdings.positions[0].lots is None and holdings.positions[1].lots == Decimal(8)
+    assert holdings.positions[1].instrument.aliases == (NativeIdentifier("figi", "FIGI-A"),)
+    assert holdings.positions[2].lots is None and holdings.positions[2].kind is InstrumentKind.CURRENCY
+
+    default = QueryOverview(original.data, Projection)
+    overview = QueryOverview(replayed.data, Projection)
+    assert SerializeProjection(default.name, default.data) == SerializeProjection(overview.name, overview.data)
+    exits = plan.Estimate(holdings)
+    combined = exits.Project(overview)
+    combined_wire = SerializeProjection(combined.name, combined.data)
+    assert combined_wire == SerializeProjection(combined.name, exits.Project(overview).data)
+    assert combined.data == {**default.data, "exit_estimates": exits.Project().data["rows"]}
+    assert exits.rows[0].Fields()["broker_profit_loss"] == Decimal(500)
+    assert exits.rows[0].Fields()["estimated_pretax_profit_loss"] == Decimal(495)
+    assert exits.rows[1].reasons == ("missing_lots",)
+    first = combined.data["exit_estimates"][0]
+    assert str(first["rounded"]["values"]["estimated_pretax_profit_loss"]) == "495.00"
+    assert str(first["rounded_broker"]["values"]["broker_profit_loss"]) == "500.00"
+
+    with pytest.raises(ValueError, match="requires opt-in"):
+        overview_connector.PortfolioFromTInvestOverview(original)
+
+    first, *rest = saved_snapshot.data["exit_holdings"]
+    for changed in ({"source_id": "pool-A"}, {"lots": 8}, {"namespace": "figi"}):
+        bad = Projection(saved_snapshot.name, {**saved_snapshot.data, "exit_holdings": ({**first, **changed}, *rest)})
+        with pytest.raises(ValueError, match="does not match"):
+            overview_connector.ReadTInvestOverviewSnapshot(
+                config, forbidden, snapshot=bad, include_exit_holdings=True,
+            )
+
+    first_position, *other_positions = saved_snapshot.data["positions"]
+    mismatched_units = ({**first_position, "quantity": Decimal(70)}, *other_positions)
+    mismatched = Projection(saved_snapshot.name, {**saved_snapshot.data, "positions": mismatched_units})
+    with pytest.raises(ValueError, match="exit holdings do not match the recorded observation"):
+        overview_connector.PortfolioFromTInvestOverview(mismatched)
+
+    forbidden.assert_not_called()
+    calls = Record(monkeypatch, payload, directory=AccountList(SCOPE.account_id))
+    with TInvest(token="fixture-token", accountId=SCOPE.account_id, sandbox=True) as trader:
+        assert trader.EstimateExits(plan).rows == exits.rows
+
+    assert [(entry.url or "").rsplit("/", 1)[-1] for entry in calls] == ["GetAccounts", "GetSandboxPortfolio"]
+
+
+@pytest.mark.parametrize(("uid", "identity", "change", "reason"), [
+    ("A", NativeIdentifier("instrument_uid", "A"), {"figi_alias": None}, "ambiguous_position"),
+    ("A", NativeIdentifier("instrument_uid", "A"), {"figi_alias": "UNRELATED"}, "ambiguous_position"),
+    ("N", NativeIdentifier("figi", "N"), {"namespace": "figi"}, "missing_position"),
+    ("N", NativeIdentifier("instrument_uid", "N"), {"lots": Decimal(8)}, "missing_lots"),
+])
+def test_OverviewReplayBindsExitEvidenceToTheObservation(
+    uid: str, identity: NativeIdentifier, change: dict[str, object], reason: str,
+) -> None:
+    """Reject edits limited to the lot and listing data after a snapshot is saved."""
+
+    rows = [
+        {
+            "instrumentUid": native_id, "positionUid": f"pool-{native_id}", "instrumentType": "share",
+            "quantity": {"units": "80", "nano": 0}, "currentPrice": {"currency": "rub", "units": "110", "nano": 0},
+        } for native_id in ("A", "B", "N")
+    ]
+    for row in rows[:2]:
+        row.update(figi="SHARED", quantityLots={"units": "8", "nano": 0})
+
+    if reason != "missing_lots":
+        rows[2]["quantityLots"] = {"units": "8", "nano": 0}
+
+    transport = Mock(spec_set=["Post", "Close"])
+    transport.Post.side_effect = [
+        {**ACCOUNT, "totalAmountPortfolio": {"currency": "rub", "units": "26400", "nano": 0}, "positions": rows},
+        {"money": [], "blocked": [], "securities": [], "limitsLoadingInProgress": False},
+    ]
+    config = SessionConfig(SCOPE, "https://fixture.invalid/rest")
+    observed = overview_connector.ReadTInvestOverviewSnapshot(config, lambda _: transport, include_exit_holdings=True)
+    assert transport.Post.call_count == 2
+    transport.Close.assert_called_once_with()
+
+    def Reload(data: Mapping[str, object]) -> Projection:
+        decoded = DeserializeProjection(SerializeProjection(observed.name, data))
+        return Projection(decoded["name"], decoded["data"])
+
+    selector = replace(
+        FIRST, instrument=identity, basis=replace(BASIS, instrument_id=uid), sale=replace(SALE, instrument_id=uid),
+        broker_mark=None,
+    )
+    plan = ExitPlan(SCOPE, (selector,))
+    honest = Reload(observed.data)
+    assert plan.Estimate(overview_connector.PortfolioFromTInvestOverview(honest)).rows[0].reasons == (reason,)
+
+    edited = tuple(
+        {**record, **change} if record["source_id"] == f"pool-{uid}" else record for record in honest.data["exit_holdings"]
+    )
+    forged = Reload({**honest.data, "exit_holdings": edited})
+    assert QueryOverview(forged.data, Projection) == QueryOverview(honest.data, Projection)
+
+    with pytest.raises(ValueError, match="exit holdings do not match the recorded observation"):
+        overview_connector.PortfolioFromTInvestOverview(forged)
+
+    forbidden = Mock(side_effect=AssertionError("offline replay opened the transport"))
+    with pytest.raises(ValueError, match="exit holdings do not match the recorded observation"):
+        overview_connector.ReadTInvestOverviewSnapshot(config, forbidden, snapshot=forged, include_exit_holdings=True)
+
+    forbidden.assert_not_called()
 
 
 @pytest.mark.parametrize("scope", [
@@ -778,6 +932,56 @@ def test_OverviewCashAlongsideSelectedShare() -> None:
             exits.Project(QueryOverview({**snapshot, "positions": changed}, Projection))
 
 
+def test_OverviewSplitCashPoolsKeepTheIndependentExit() -> None:
+    """Join distinct pools by source without making their shared listing selectable."""
+
+    usd = NativeIdentifier("figi", "BBG0013HGFT4")
+    cash = PortfolioPosition(
+        InstrumentRef("t-invest", usd), InstrumentKind.CURRENCY, Decimal(2), source_id="cash-first",
+    )
+    holdings = (replace(HOLDING, source_id="shares"), cash, replace(cash, quantity=Decimal(3), source_id="cash-second"))
+    plan = ExitPlan(SCOPE, (FIRST, ExitSelection(usd, 1, 1, None, None)))
+    exits = plan.Estimate(replace(SNAPSHOT, positions=holdings))
+    share = {
+        "instrument_id": "A", "source_id": "shares", "asset": "share", "quantity": Decimal(80),
+        "reserved_units": None, "currency": "RUB", "value": Decimal(8800), "metadata_resolved": True,
+    }
+    first = {
+        "instrument_id": usd.value, "source_id": "cash-first", "asset": "cash", "quantity": Decimal(2),
+        "reserved_units": None, "currency": "USD", "value": Decimal(160), "metadata_resolved": False,
+    }
+    second = {**first, "source_id": "cash-second", "quantity": Decimal(3), "value": Decimal(240)}
+    saved = SerializeProjection("overview_snapshot", {
+        "provider": SCOPE.provider, "environment": SCOPE.environment.value, "account_id": SCOPE.account_id,
+        "observed_at": NOW, "base_currency": "RUB", "nav": Decimal(9200),
+        "source_ids": ("shares", "cash-first", "cash-second"), "positions": (second, share, first),
+    })
+    overview = QueryOverview(DeserializeProjection(saved)["data"], Projection)
+
+    combined = exits.Project(overview)
+    assert combined.data["positions"] == overview.data["positions"]
+    assert combined.data["exit_estimates"][0]["net_proceeds"] == Decimal(5497)
+    assert exits.rows[1].reasons == ("ambiguous_position",)
+
+    for changed in (
+        (second, share, {**first, "source_id": "foreign"}),
+        (second, share, {**first, "source_id": "cash-second"}),
+        (second, share, {**first, "instrument_id": "foreign"}),
+        ({**second, "source_id": "cash-first"}, share, {**first, "source_id": "cash-second"}),
+    ):
+        with pytest.raises(ValueError, match="Overview holding"):
+            exits.Project(Projection("overview", {**overview.data, "positions": changed}))
+
+    for ambiguous in (
+        replace(holdings[2], source_id=None),
+        replace(holdings[2], source_id="cash-first"),
+        replace(holdings[2], instrument=InstrumentRef("t-invest", NativeIdentifier("instrument_uid", usd.value))),
+    ):
+        uncertain = plan.Estimate(replace(SNAPSHOT, positions=(*holdings[:2], ambiguous)))
+        with pytest.raises(ValueError, match="ambiguous"):
+            uncertain.Project(overview)
+
+
 def test_BrokerFailureHasNoFallback(monkeypatch: pytest.MonkeyPatch) -> None:
     """A malformed provider observation must fail without a second read or a write."""
 
@@ -820,3 +1024,19 @@ def test_AmbiguousIdentities() -> None:
     for holdings in (duplicate, collision, shared):
         row = plan.Estimate(replace(SNAPSHOT, positions=holdings)).rows[0]
         assert row.reasons == ("ambiguous_position",), "A second identity could double-count the same holding"
+
+
+def test_SubMinorExitProjection():
+    """Project exact selected units and all three cost components with one rounded profit."""
+
+    basis = replace(FIRST.basis, clean_cost=Money("0.123", "RUB"), charges=OrderCharges(posted_fee=Money("0.234", "RUB")))
+    sale = replace(
+        SALE, price=Quotation("0.02816", "RUB"), tick=Quotation("0.00001", "RUB"),
+        fee_schedule=SaleFee("flat", Money("0.345", "RUB")),
+    )
+    plan = ExitPlan(SCOPE, (replace(FIRST, basis=basis, sale=sale),))
+    report = plan.Estimate(SNAPSHOT).Project()
+    row, = DeserializeProjection(SerializeProjection(report.name, report.data))["data"]["rows"]
+    assert row["assumed_price"] == Decimal("0.02816") and row["net_proceeds"] == Decimal("1.063")
+    assert row["estimated_pretax_profit_loss"] == Decimal("0.706")
+    assert str(row["rounded"]["values"]["estimated_pretax_profit_loss"]) == "0.71"

@@ -10,40 +10,60 @@
 * 🇷🇺 [История изменений на русском](docs/ru/CHANGELOG.md)
   * 💡 [All planned releases and features](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
   * 📂 [All open tasks in the backlog](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
-* [Moving from 1.6 to 2.0 (development preview)](docs/migration.md)
+* [2.0 user guide](docs/guide.md) · [Moving from 1.6 to 2.0 (development preview)](docs/migration.md)
 * 📚 [Documentation and examples](docs/1.x/README.md)
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
 ### TKSBrokerAPI 2.0 development preview
 
+![TKSBrokerAPI — trading automation with T-Invest](docs/media/FTech-card-TKSBrokerAPI-3.png)
+
 #### Digest
 
 A single portfolio snapshot can supply several reports. The [migration guide](docs/migration.md) shows how to move from a raw 1.6 response to typed positions, check instrument units and export the same observation without another broker request.
+
+The T-Invest connector supplies the data. Use the same positions and prices to compare the broker's profit figure with a hypothetical sale after commissions.
 
 #### Migration and validation
 
 Before switching a CLI wrapper, [test its argument parsing offline](docs/migration.md#check-a-cli-wrapper-offline). For a price of `12.50`, verify that the wrapper keeps both decimal places. The [offline connector example](docs/migration.md#try-the-connector-offline) uses synthetic holdings and needs no token.
 
-#### Changes
+Install the candidate and run `python docs/examples/portfolio_exits.py --overview --en` from its source checkout. Check for NAV of 8,800 RUB. For 50 shares, the broker's 500 RUB profit less a booked purchase fee of 2 RUB and an assumed sale fee of 3 RUB gives **495 RUB before tax**.
+
+#### Added
+
+* **Compatible** · [Manage sandbox accounts](docs/sandbox-lifecycle.md) through Python or the CLI. Open a practice account, verify repeated deposits and confirm closure. Supply the account ID explicitly for deposits and closure.
+* **Compatible** · Check [data coverage and NAV reconciliation](docs/migration.md#monetary-results-and-nav) separately. With complete, comparable RUB data, a nonzero difference below one kopeck is reported separately. Exactly one kopeck in either direction is a mismatch.
+* **Compatible** · Open a T-Invest session with `TInvest` from `tksbrokerapi.TKSBrokerAPI` and call [`ReadPortfolio()`](docs/migration.md#after--read-a-20-snapshot) to get holdings in instrument units.
+* **Compatible** · Read a portfolio once and [export the same data in multiple formats](docs/migration.md#export-the-same-observation). The new `tksbrokerapi overview snapshot.json` command works offline with a separately valued snapshot. The existing `--overview` command still queries the broker.
+* **Compatible** · Use [`--search-literal`](docs/migration.md#check-a-cli-wrapper-offline) for a literal substring. The existing `--search` and `-s` options still accept regular expressions.
+
+#### Fixed
+
+* **Compatible** · Aggregate amounts at full precision. For example, `0.123 + 0.234 + 0.345` RUB totals `0.702` and displays as `0.70`. Adding `0.004` to the unrounded subtotal gives `0.706`, displayed as `0.71`. Round final results in their own currency and keep payments as booked.
+* **Compatible** · Classic position closes use whole `availableLots` from [the portfolio report](docs/migration.md#what-changes). New and partially filled orders reserve their remaining lots. Contradictory reservation or custody data can prevent a close.
+
+#### Changed
 
 * **Breaking** · [Bond yields](docs/migration.md#bond-yields) now distinguish the next coupon from effective return through maturity. **Deprecated** · Request `legacy_estimates=True` to read `couponsYield` and `currentYield` during migration.
 * **Breaking** · Public bond tables and workbooks exclude client-specific tests, margin coefficients and rates. Read these terms from a scoped bond snapshot.
-* **Breaking** · [Update CLI wrappers](docs/exit-codes.md) for separate platform and integration statuses. Reconcile a possible write on `64`.
+* **Breaking** · [Update CLI wrappers](docs/exit-codes.md) for separate platform and integration statuses. Reconcile an unresolved write on `64`. On `70`, inspect confirmed fills and protective orders before continuing. Never replay a batch automatically.
+* **Breaking** · Check [order price units](docs/order-prices.md#bond-prices) before submission. A bond limit uses clean cash per bond. Bond stops and futures orders use points. A price off the applicable tick returns CLI status `2` before dispatch.
 * **Breaking** · Use Python 3.14 or 3.15. Review [lot validation, CLI price arguments, file logging and indicator changes](docs/migration.md#what-changes) before switching environments.
 * **Breaking** · [Update sandbox launchers](docs/migration.md#sandbox-credentials) to use `TKS_SANDBOX_TOKEN`. Live access still uses `TKS_API_TOKEN`. Omit the Python token argument or pass `None` to use the selected environment. An explicit empty string now fails.
 * **Breaking** · [Overview](docs/migration.md#what-changes) compares bond stops in cash per bond and omits unsupported futures return percentages.
 * **Breaking** · `fill_protection_policy` defaults to `protect_then_pause`, which permits one requested, validated protective order for a coherent fill with no breakdown before pausing. Choose `strict_halt` to pause before protection. Both policies stop before protection on invalid supplied details. See [fill and protection policy](docs/order-prices.md#choose-how-to-handle-missing-fill-details).
-* **Compatible** · Open a T-Invest session with `TInvest` from `tksbrokerapi.TKSBrokerAPI` and call [`ReadPortfolio()`](docs/migration.md#after--read-a-20-snapshot) to get holdings in instrument units.
-* **Compatible** · Read a portfolio once and [export the same data in multiple formats](docs/migration.md#export-the-same-observation). The new `tksbrokerapi overview snapshot.json` command works offline with a separately valued snapshot. The existing `--overview` command still queries the broker.
 
 
 ### [TKSBrokerAPI v1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287)
 
+Tagged 11 December 2026.
+
 [PyPI v1.6.287](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker 1.6.287](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287)
 
 
-##### Digest
+#### Digest
 
 TKSBrokerAPI 1.6 connects to the T-Invest REST API on the `tbank.ru` domain. Select the sandbox with `--sandbox`. The command `tksbrokerapi --sandbox --accounts` lists virtual accounts without requiring an account ID.
 
@@ -51,17 +71,17 @@ Python callers select the same mode with `TinkoffBrokerServer(token=None, sandbo
 
 The sandbox acceptance suite covers 51 scenarios, including market fills, limit and stop orders, portfolio reports, bond data and trading examples. Both Hampel notebooks were also exercised on the published development wheel.
 
-##### New features
+#### Added
 
 * [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Select the sandbox from the CLI or Python. The setting applies from the first request, including the instrument download. The client connects to production by default.
 
-##### Improvements
+#### Changed
 
 * [#165](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/165) Updated the REST URLs and certificate verification for the two official hosts. A custom Requests trust bundle takes precedence.
 * [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Orders carry the instrument ID. When a transport failure triggers a retry, the client reuses the order UUID.
 * [#260](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/260) Package installation and CLI commands are tested on Python 3.12 and 3.13. The original charts use PriceGenerator 1.x.
 
-##### Bug fixes
+#### Fixed
 
 * [#265](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/265) Fixed both Python 3.13 `SyntaxWarning` messages emitted when starting the Docker CLI. CI runs `--version` and `--help` in fresh containers before publication and after pulling the versioned image. Development builds use a separate Docker tag. The stable image is available as `latest`.
 

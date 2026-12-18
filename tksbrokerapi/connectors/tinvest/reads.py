@@ -91,6 +91,20 @@ def _URL(config: SessionConfig, route: str) -> str:
     return f"{config.endpoint.rstrip('/')}{_PREFIX}{route}"
 
 
+def _IsComplete(payload: Mapping[str, object], *, cursor_page: bool = False) -> bool:
+    """Check explicit completeness markers while allowing cursor pagination when requested."""
+
+    return (
+        payload.get("isPartial", False) is False
+        and payload.get("partial", False) is False
+        and payload.get("isConsistent", True) is True
+        and payload.get("nextPageToken", "") in ("", None)
+        and (cursor_page or (
+            payload.get("hasNext", False) is False and payload.get("nextCursor", "") in ("", None)
+        ))
+    )
+
+
 def _Record(
     config: SessionConfig, payload: object, *, required_scope: str | None = None,
     cursor_page: bool = False, instrument_id: str | None = None,
@@ -99,16 +113,7 @@ def _Record(
 
     if not isinstance(payload, Mapping) or "error" in payload or "code" in payload:
         raise ValueError("invalid T-Invest read response")
-    if (
-        payload.get("isPartial", False) is not False
-        or payload.get("partial", False) is not False
-        or payload.get("isConsistent", True) is not True
-        or payload.get("nextPageToken", "") not in ("", None)
-        or not cursor_page and (
-            payload.get("hasNext", False) is not False
-            or payload.get("nextCursor", "") not in ("", None)
-        )
-    ):
+    if not _IsComplete(payload, cursor_page=cursor_page):
         raise ValueError("T-Invest read response is incomplete")
 
     if (

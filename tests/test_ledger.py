@@ -108,6 +108,45 @@ def test_HistoricalLotRevisionUsesActualExecutionTime(units, expected):
     assert fractional.movements[0].Lots == Fraction(1, 1_000_000), "A sub-lot holding was truncated"
 
 
+@pytest.mark.parametrize(("start", "end", "size", "ticker"), [
+    (CHANGE - timedelta(hours=1), CHANGE, 1_000_000, "OLD"),
+    (CHANGE - timedelta(hours=2), CHANGE - timedelta(hours=1), 10, "OLD"),
+    (CHANGE - timedelta(days=1), CHANGE, 10, "OTHER"),
+], ids=["same-size-partial-overlap", "conflict-outside-fill", "conflicting-alias"])
+def test_LedgerRejectsOverlappingLotPeriodsBeforeSelectingFills(
+    start: datetime, end: datetime, size: int, ticker: str,
+) -> None:
+    """Direct lot periods must satisfy the same interval rules as sourced terms."""
+
+    fill = replace(
+        BUY, instrument_id="uid:share", instrument_namespace="uid", instrument_aliases=(("ticker", "OLD"),),
+    )
+    old = LotPeriod(
+        fill.instrument_id, CHANGE - timedelta(days=1), CHANGE, 1_000_000,
+        fill.instrument_namespace, fill.instrument_aliases,
+    )
+    other = replace(old, start=start, end=end, lot_size=size, instrument_aliases=(("ticker", ticker),))
+
+    for terms in permutations((old, other)):
+        with pytest.raises(UnresolvedHistory, match="historical lot terms"):
+            ReconcileLedger("demo", [fill], lot_history=iter(terms))
+
+
+def test_LedgerAcceptsEquivalentLotPeriodsAcrossOffsets() -> None:
+    """Duplicate evidence in another UTC offset must preserve units, cash and posted fees."""
+
+    old = LotPeriod("uid:share", CHANGE - timedelta(days=1), CHANGE, 1_000_000, "uid")
+    offset = timezone(timedelta(hours=3))
+    duplicate = replace(old, start=old.start.astimezone(offset), end=old.end.astimezone(offset))
+    legacy = replace(old, instrument_namespace=None, lot_size=10)
+    rows = tuple(replace(row, instrument_id=old.instrument_id, instrument_namespace="uid") for row in (BUY, FEE))
+    expected = ReconcileLedger("demo", rows, lot_history=(old,))
+    actual = ReconcileLedger("demo", rows, lot_history=(legacy, duplicate, old))
+
+    assert actual.movements[0].Lots == 2, "A raw identifier was mistaken for a namespaced instrument"
+    assert actual == expected, "Duplicate terms changed the ledger"
+
+
 def test_DirectedConversionAndProfitUnits():
     """Convert each currency exactly once and keep amounts distinct from percentage points."""
 
@@ -418,3 +457,24 @@ def test_ConfirmedZeroCannotBeReplacedByMissingFee():
 
     with pytest.raises(UnresolvedHistory):
         QueryLedgerDeals(replace(source, totals=(replace(total, posted_fees=None),)))
+
+
+def test_ExactPageReplayAndThreePostedFees():
+    """Reconcile overlapping pages with three real fees, one replay and a sub-kopeck fill."""
+
+    fills = [
+        replace(BUY, units=1, payment=-Decimal(value), event_key=f"buy-{index}", operation_id=f"b-{index}")
+        for index, value in enumerate(("0.123", "0.234", "0.345", "0.004"))
+    ]
+    fees = [replace(FEE, payment=Decimal("-0.01"), event_key=f"fee-{i}", operation_id=f"f-{i}") for i in range(3)]
+    first = ReconcileLedger("demo", fills[:3] + fees)
+    assert first.totals[0].clean == Decimal("-0.702")
+    assert first.totals[0].posted_fees == Decimal("-0.03")
+
+    for cut in (1, 2, 3):
+        pages = [*fills[:cut], *fees, *fills[cut - 1:], fees[1]]
+        ledger = ReconcileLedger("demo", reversed(pages))
+        total, = ledger.totals
+        assert total.clean == Decimal("-0.706") and total.amount == Decimal("-0.736")
+        assert total.posted_fees == Decimal("-0.03") and len(ledger.movements) == 7
+        assert MeasurePerformance("RUB", -total.amount, Decimal("1.442")).profit_loss == Decimal("0.706")

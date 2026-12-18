@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any, cast
 
 import pytest
@@ -19,6 +19,9 @@ from tksbrokerapi.connectors.contract import (
     PortfolioSnapshot,
     SessionConfig,
 )
+from tksbrokerapi.depth import BookLevel, OrderBook
+from tksbrokerapi.domain.money import Quotation
+from tksbrokerapi.domain.rounding import POLICY_VERSION
 from tksbrokerapi.examples import order_book_report, portfolio_report
 from tksbrokerapi.presentation.serialization import DeserializeProjection
 
@@ -198,6 +201,54 @@ def test_DepthReportKeepsInsufficientLiquidityAndClosesSession() -> None:
     assert opened == ["opened"] and closed == ["closed"]
 
 
+@pytest.mark.parametrize(("currency", "lots", "exact", "display"), [
+    ("RUB", 3, "0.702", "0.70"),
+    ("RUB", 4, "0.706", "0.71"),
+    ("JPY", 4, "0.706", "1"),
+    ("KWD", 4, "0.706", "0.706"),
+    ("ZZZ", 4, "0.706", None),
+])
+def test_DepthReportRoundsOnlyFinalCash(currency: str, lots: int, exact: str, display: str | None) -> None:
+    """Replay exact cash and currency-specific display values after consuming three or four levels."""
+
+    sample = order_book_report.ExampleScenario()
+    listing = replace(sample.request.terms.listing, lot_size=1, tick=Quotation("0.001", currency))
+    terms = replace(sample.request.terms, listing=listing, currency=currency)
+    scenario = replace(sample, request=replace(sample.request, terms=terms), lots=lots)
+    account = AccountRef("memory", Environment.SANDBOX, "rounding")
+    bids = tuple(BookLevel("bid", Quotation(value, currency), 1) for value in ("0.345", "0.234", "0.123", "0.004"))
+    book = OrderBook(
+        account, "fixture.book", scenario.as_of, (*bids, BookLevel("ask", Quotation("0.347", currency), 1)),
+        terms=terms, depth=scenario.request.depth, quoted_at=scenario.as_of,
+    )
+
+    def Open() -> ConnectorSession:
+        """Supply the four levels as a single offline observation."""
+
+        return ConnectorSession(
+            SessionConfig(account, "memory://rounding"),
+            (order_book_report.READ_ORDER_BOOK.Bind(lambda _: book),),
+        )
+
+    with localcontext(prec=2):
+        text = order_book_report.RenderDepth(Open, scenario, format="json")
+
+    row = DeserializeProjection(cast(str, text))["data"]["rows"][0]
+    assert row["gross_cash"] == Decimal(exact)
+    assert row["weighted_price"] == Decimal(exact) / lots and row["reference_price"] == Decimal("0.346")
+    assert row["spread_impact"] == Decimal("0.001") * lots
+    assert row["depth_slippage"] == Decimal("0.345") * lots - Decimal(exact)
+    rule, values = row["rounded"]["rule"], row["rounded"]["values"]
+    assert rule["version"] == POLICY_VERSION and rule["currency"] == currency
+    assert set(values) == {"gross_cash", "spread_impact", "depth_slippage"}
+
+    if display is None:
+        assert rule["status"] == "unknown_minor_unit" and all(value is None for value in values.values())
+
+    else:
+        assert rule["status"] == "known" and str(values["gross_cash"]) == display
+
+
 def test_DepthReportWithholdsPricesForStaleBook() -> None:
     """Retain a stale diagnostic without publishing a usable price."""
 
@@ -215,6 +266,7 @@ def test_DepthReportWithholdsPricesForStaleBook() -> None:
     assert row["status"] == "stale_book"
     assert row["covered_lots"] is None
     assert row["gross_cash"] is row["weighted_price"] is row["spread_pct"] is None
+    assert all(value is None for value in row["rounded"]["values"].values())
 
 
 def test_DepthScenarioRejectsInvalidInputBeforeOpeningSession() -> None:

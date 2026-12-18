@@ -14,6 +14,7 @@ from itertools import pairwise
 from unittest.mock import Mock, call
 
 import pytest
+import requests
 from openpyxl import load_workbook
 
 from test_bond_terms import Recorder, _CAPTURE, _CONFIG, _Listing
@@ -29,6 +30,7 @@ from tksbrokerapi.projections import Projection
 _SETTLEMENT = date(2026, 12, 15)
 _SHORT = "BBG002PD3452"
 _LONG = "BBG00R0Z4YW8"
+_ZERO_FIGI = "BBG0131NQLG8"
 _MATURITY_FIGI = "TCS00A10AHJ4"
 _MATURITY_ISIN = "RU000A10AHJ4"
 
@@ -123,6 +125,73 @@ def maturity_bond_api(bond_api):
     responses[_MATURITY_FIGI] = case
 
     return broker, case["listing"]
+
+
+@pytest.fixture
+def zero_coupon_bond_api(bond_api):
+    """Use published zero-coupon terms with synthetic historical quotes and complete flags."""
+
+    broker, responses = bond_api
+    case = _Bond(
+        _ZERO_FIGI, "RU000A103KG4", "RU000A103KG4", "90", "0", "25", ["2024-08-30", "2025-02-28"],
+    )
+    case["listing"].update(couponQuantityPerYear=0, uid="fixture-discount", placementDate="2021-09-03T00:00:00Z")
+    case["GetBondCoupons"]["events"].clear()
+    responses[_ZERO_FIGI] = case
+
+    return broker, case
+
+
+@pytest.mark.parametrize(("quote", "expected"), [("90", "11.1111111111"), ("100", "0"), ("110", "-9.0909090909")])
+def test_ConfirmedZeroCouponReachesPublicTable(zero_coupon_bond_api, quote, expected):
+    """Price principal exactly once and keep zero coupon yields available on the public path."""
+
+    broker, case = zero_coupon_bond_api
+    case["GetOrderBook"]["lastPrice"] = _Quote(quote)
+    table = broker.ExtendBondsData(_ZERO_FIGI, settlement=date(2024, 2, 29))
+    row = table.iloc[0]
+    assert row["days_to_maturity"] == 365, "The example must have an exact one-year redemption"
+    assert row["clean_price"] == row["dirty_price"], "A confirmed zero coupon cannot accrue coupon interest"
+    assert row["yield_to_maturity_pct_status"] == "available", "Complete principal-only terms should price"
+    assert abs(row["yield_to_maturity_pct"] - Decimal(expected)) <= Decimal("1e-8"), "Principal-only yield drifted"
+    assert abs(row["repricing_error"]) <= Decimal("1e-8"), "Principal repricing exceeded the RUB tolerance"
+    assert row["coupon_rate_pct"] == row["current_coupon_yield_pct"] == row["annual_coupon_cash_yield_pct"] == 0, (
+        "A confirmed zero coupon should report explicit zero coupon yields"
+    )
+    assert row["next_coupon_amount_reason"] == "zero_coupon" and row["calendar"] == [], "Invented a payment"
+    assert broker.SendAPIRequest.call_count == 2, "Coupon verification should reuse the existing data requests"
+
+
+@pytest.mark.parametrize(("listing", "schedule"), [
+    ({"couponQuantityPerYear": None}, {"events": []}),
+    ({"couponQuantityPerYear": False}, {"events": []}),
+    ({"couponQuantityPerYear": 0.0}, {"events": []}),
+    ({"indexedNominalFlag": None}, {"events": []}),
+    ({"amortizationFlag": True}, {"events": []}),
+    ({"floatingCouponFlag": True}, {"events": []}),
+    ({"perpetualFlag": True}, {"events": []}),
+    ({"callDate": "2025-02-26T00:00:00Z"}, {"events": []}),
+    ({"placementDate": "2024-03-01T00:00:00Z"}, {"events": []}),
+    ({"placementDate": "2024-02-01T24:00:00Z"}, {"events": []}),
+    ({"maturityDate": None}, {"events": []}),
+    ({"aciValue": None}, {"events": []}),
+    ({"aciValue": {"currency": "rub", "units": "1", "nano": 0}}, {"events": []}),
+    ({"aciValue": {"currency": "usd", "units": "0", "nano": 0}}, {"events": []}),
+    ({}, {}),
+    ({}, {"events": [], "code": 13}),
+    ({}, {"events": [], "hasNext": True}),
+    ({}, {"events": [], "figi": "other-figi"}),
+    ({}, {"events": [], "instrumentUid": "other-uid"}),
+])
+def test_ZeroFrequencyAloneCannotProveZeroCoupon(zero_coupon_bond_api, listing, schedule):
+    """Require both explicit principal-only terms and a complete matching empty calendar."""
+
+    broker, case = zero_coupon_bond_api
+    case["listing"].update(listing)
+    case["GetBondCoupons"] = schedule
+    row = broker.ExtendBondsData(_ZERO_FIGI, settlement=date(2024, 2, 29)).iloc[0]
+    assert row["yield_to_maturity_pct_status"] == "unavailable", "Incomplete evidence produced a principal-only yield"
+    assert row["coupon_rate_pct"] is None, "Missing or contradictory cash flows were reported as zero coupon"
 
 
 def _FreezeBondClock(monkeypatch: pytest.MonkeyPatch, timestamp: str) -> None:
@@ -596,6 +665,28 @@ def test_IncompleteBondCardKeepsUnavailableReason(bond_api, field, payload, reas
     assert ("992.20 rub" in text) == (field != "nominal"), "A failed nominal was used to convert a quote"
 
 
+def test_InvalidMaturityKeepsBondReportAndCouponRequest(bond_api):
+    """An invalid provider date cannot stop the report or enter the request window."""
+
+    broker, instrument = _InstrumentCard(bond_api)
+    instrument["maturityDate"] = 20270203
+    requests_seen = []
+    respond = broker.SendAPIRequest.side_effect
+
+    def Capture(url, reqType):
+        """Record the body at the real coupon request boundary."""
+
+        requests_seen.append(json.loads(broker.body))
+
+        return respond(url, reqType)
+
+    broker.SendAPIRequest.side_effect = Capture
+    text = broker.ShowInstrumentInfo(iJSON=instrument, show=False)
+    assert "Unavailable (unknown_maturity)" in text and "992.20 rub" in text
+    assert "20270203" not in text
+    assert requests_seen[-1]["to"] == "2099-12-31T23:59:59.000Z"
+
+
 def test_AccountBoundCardCannotReadMarkets(bond_api):
     """Reject account-specific display inputs before any public read or output."""
 
@@ -701,6 +792,41 @@ def test_IncompleteEvidenceCannotYield(bond_api, source, marker, reason):
 
     else:
         assert row["days_to_maturity"] is None, "Malformed maturity became a valid date"
+
+
+@pytest.mark.parametrize(("source", "status", "headers", "reason"), [
+    ("GetOrderBook", 206, {}, "missing_quote"),
+    ("GetBondCoupons", 200, {"Content-Range": "bytes 0-152/500"}, "incomplete_coupon_schedule"),
+])
+def test_PartialHttpEvidenceCannotYield(bond_api, source, status, headers, reason):
+    """HTTP completeness matters even when the JSON contains no continuation fields."""
+
+    broker, responses = bond_api
+    broker._cli_writes = None
+    broker.exclude = []
+    del broker.SendAPIRequest
+
+    def Respond(url, send, body, request_options, throttle_method, operation):
+        """Return ordinary bond JSON with the specified HTTP metadata."""
+
+        method = url.rsplit("/", 1)[-1]
+        listing = json.loads(body)["instrumentId"]
+        partial = (listing, method) == (_SHORT, source)
+        response = requests.Response()
+        response.status_code = status if partial else 200
+        response.headers.update(headers if partial else {})
+        response._content = json.dumps(responses[listing][method]).encode()
+
+        return response
+
+    broker._SendWithRetry = Respond
+    table = broker.ExtendBondsData([_SHORT, _LONG], settlement=_SETTLEMENT, assume_entitled=True)
+    row = table.loc["SU26207RMFS9"]
+    assert row["yield_to_maturity_pct"] is None and row["yield_to_maturity_pct_reason"] == reason
+    assert row["calendar"] and table.loc["SU26232RMFS7", "yield_to_maturity_pct_status"] == "available"
+
+    if source == "GetBondCoupons":
+        assert row["clean_price"] == Decimal("992.20") and row["sumCoupons"] is None
 
 
 @pytest.mark.parametrize("defect", ["conflicting_uid", "cash_as_quote", "invalid_maturity", "missing_principal"])
@@ -959,6 +1085,37 @@ def test_ConflictingCatalogueAliasesKeepIndependentListings():
     assert LoadBondReport(RenderBondReport(report, "json")) == report, "Listing issues did not survive replay"
 
 
+@pytest.mark.parametrize("foreign", [{"provider": "another-broker"}, {"environment": "live"}])
+def test_ForeignBondReportEvidenceDoesNotEnterTheSnapshot(foreign):
+    """Reject foreign scopes before enrichment and keep unrelated selected listings."""
+
+    a = {"figi": "a", "nominal": {"currency": "rub", **_Quote("750")}, "currency": "rub"}
+    b = {**a, "figi": "b"}
+    recorder = Recorder({"instruments": [a], **foreign})
+
+    with pytest.raises(ValueError, match="session"):
+        ReadBondReport(_CONFIG, lambda _: recorder, groups=("market",))
+
+    assert len(recorder.calls) == recorder.closed == 1, "A foreign catalogue triggered enrichment"
+
+    recorder = Recorder({"instruments": [{**a, **foreign}, b]}, {"figi": "b", "lastPrice": _Quote("98")})
+    report = ReadBondReport(_CONFIG, lambda _: recorder, groups=("market",))
+    row, = report.data["rows"]
+    assert row["instrument_id"] == "b" and row["lastPrice"] == Decimal(735)
+    assert [body.get("instrumentId") for _, body in recorder.calls] == [None, "b"]
+    assert report.data["issues"] == ({"index": 0, "reason": "invalid_listing"},)
+
+    recorder = Recorder(
+        {"instruments": [a, b]}, {"figi": "a", "lastPrice": {**_Quote("96"), **foreign}},
+        {"figi": "b", "lastPrice": _Quote("98")},
+    )
+    report = ReadBondReport(_CONFIG, lambda _: recorder, groups=("market",))
+    bad, good = report.data["rows"]
+    assert bad["lastPrice"] is None and bad["errors"]["market"] == "unavailable_market"
+    assert good["lastPrice"] == Decimal(735), "The foreign quote hid an independent market observation"
+    assert len(recorder.calls) == 3 and recorder.closed == 1
+
+
 def test_ExactBondBookAndUnavailableQuotes():
     """No clean cash is inferred for an empty side, a missing quote or a foreign nominal."""
 
@@ -1119,3 +1276,22 @@ def test_BondCommandFailures(arguments, code, symbol, tmp_path, monkeypatch, cap
     output = capsys.readouterr()
     assert result.value.code == code and output.err.startswith(f"{code} {symbol} ")
     assert not output.out and "private-path" not in output.err and "--unknown-option" not in output.err
+
+
+def test_PublicBondPaymentAndAccrualTotals(bond_api):
+    """Preserve both future coupons and the current accrual in the public table and calendar."""
+
+    broker, responses = bond_api
+    data = responses[_LONG]
+    data["listing"]["aciValue"] = {"currency": "rub", **_Quote("0.004")}
+    events = data["GetBondCoupons"]["events"]
+
+    for event, amount in zip(events, ("0.357", "0.345"), strict=True):
+        event["payOneBond"] = {"currency": "rub", **_Quote(amount)}
+
+    table = broker.ExtendBondsData(_LONG, settlement=date(2026, 12, 15), assume_entitled=True)
+    row = table.iloc[0]
+    assert row["sumCoupons"] == row["sumLastCoupons"] == Decimal("0.702")
+    assert row["lastPayments"] == Decimal("0.698")
+    assert row["dirty_price"] == row["clean_price"] + Decimal("0.004")
+    assert sum(broker.CreateBondsCalendar(table)["payOneBond"]) == Decimal("0.702")

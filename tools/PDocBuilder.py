@@ -8,6 +8,7 @@ import re
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, chdir
+from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
 from shutil import copyfile, copytree
@@ -72,6 +73,17 @@ def _BindTypeParameters(stack: ExitStack, *owners: type) -> None:
 def Main() -> None:
     """Render the checked-out package with the repository's pdoc templates."""
 
+    OUTPUT.parent.mkdir(exist_ok=True)
+
+    with TemporaryDirectory(dir=OUTPUT.parent) as work_dir:
+        reference = Path(work_dir) / "docs"
+        RenderReference(reference)
+        _InstallPreview(reference)
+
+
+def RenderReference(reference: Path) -> None:
+    """Build and validate both API editions and stage the Markdown guides."""
+
     import pdoc
 
     sys.path[:0] = [str(ROOT), str(PACKAGE)]
@@ -83,11 +95,8 @@ def Main() -> None:
     )
 
     # The 1.x logger opens a file on import. Keep it outside the source tree.
-    OUTPUT.parent.mkdir(exist_ok=True)
-
-    with TemporaryDirectory(dir=OUTPUT.parent) as work_dir, chdir(work_dir), ExitStack() as stack:
+    with TemporaryDirectory(dir=reference.parent) as work_dir, chdir(work_dir), ExitStack() as stack:
         log_dir = Path.cwd()
-        reference = log_dir / "docs"
 
         try:
             specs = (PACKAGE, r"!tksbrokerapi\._version$")
@@ -105,7 +114,6 @@ def Main() -> None:
             _CheckCoverage(reference)
             _CheckNavigation(reference)
             _CheckLinks(reference)
-            _InstallPreview(reference)
 
         finally:
             pdoc.render.env.globals.pop("reference_language", None)
@@ -118,7 +126,10 @@ def _CopyGuides(reference: Path) -> None:
     """Include the guides and their local assets without copying tracked 1.x API pages or example credentials."""
 
     files = (
-        "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/1.x/README.md", "docs/1.x/README_RU.md",
+        "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/guide.md", "docs/ru/guide.md",
+        "docs/1.x/README.md", "docs/1.x/README_RU.md",
+        "docs/examples/README.md", "docs/ru/reference-examples.md",
+        "docs/examples/PortfolioReport2x.py", "docs/examples/DepthReport2x.py",
         "docs/compatibility-policy.md", "docs/order-prices.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
         "tests/test_connector_contract.py",
     )
@@ -242,17 +253,56 @@ def _NormalizePages(destination: Path, language: str, log_dir: Path) -> None:
         path.write_text(content, encoding="utf-8")
 
 
-def _Symbols(node: ast.AST, prefix: str = "", *, nested: bool = False) -> Iterator[tuple[str, bool, bool]]:
-    """Yield qualified names, local scope and source docstring presence without rebuilding signatures."""
+def _Symbols(node: ast.AST, prefix: str = "", *, nested: bool = False) -> Iterator[tuple[str, bool, str]]:
+    """Yield qualified names, local scope and source documentation without rebuilding signatures."""
 
     for child in ast.iter_child_nodes(node):
         if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             name = prefix + child.name
-            yield name, nested, bool(ast.get_docstring(child))
+            yield name, nested, ast.get_docstring(child) or ""
             yield from _Symbols(child, name + ".", nested=nested or not isinstance(child, ast.ClassDef))
 
         else:
             yield from _Symbols(child, prefix, nested=nested)
+
+
+def _WriteInternals(reference: Path, entries: dict[str, tuple[str, str]]) -> None:
+    """Expose source documentation separately from supported API signatures."""
+
+    for language, directory, alternate in (("en", reference, "ru/"), ("ru", reference / "ru", "../")):
+        russian = language == "ru"
+        title = "Внутренние функции и классы" if russian else "Implementation details"
+        warning = "Эти определения могут меняться без предупреждения." if russian else "These definitions may change without notice."
+        labels = {"private": "Внутренние определения", "dunder": "Специальные методы", "nested": "Вложенные определения"}
+        switch = "English" if russian else "Русский"
+        lines = [
+            f'<!doctype html><html lang="{language}"><meta charset="utf-8"><title>{title}</title>',
+            ('<style>body{max-width:65rem;margin:auto;padding:2rem;font:1rem/1.5 system-ui;overflow-wrap:anywhere}'
+            'p{white-space:pre-wrap}article:target{outline:2px solid currentColor}</style>'),
+            f'<nav><a href="tksbrokerapi.html">Python API</a> · <a href="{alternate}internals.html">{switch}</a></nav>',
+            f"<h1>{title}</h1><p>{warning}</p>",
+        ]
+
+        for group, label in labels.items():
+            lines.append(f"<h2>{label if russian else group.title()}</h2>")
+
+            for symbol, (category, documentation) in sorted(entries.items()):
+                if category == group:
+                    anchor = escape(symbol.replace("#", ":"))
+                    lines.append(
+                        f'<article id="{anchor}"><h3><a href="#{anchor}">{escape(symbol)}</a></h3>'
+                        f'<p>{escape(documentation)}</p></article>'
+                    )
+
+        lines.append("</html>")
+        page = directory / "internals.html"
+        page.write_text("\n".join(lines), encoding="utf-8")
+        parsed = _PageLinks(Path("internals.html"))
+        parsed.feed(page.read_text(encoding="utf-8"))
+        parsed.close()
+
+        if parsed.anchors != {name.replace("#", ":") for name in entries}:
+            raise ValueError(f"Incomplete internal reference in {language}")
 
 
 def _CheckCoverage(reference: Path) -> None:
@@ -261,6 +311,7 @@ def _CheckCoverage(reference: Path) -> None:
     groups: dict[str, set[str]] = {key: set() for key in ("public", "private", "dunder", "nested")}
     covered = set()
     undocumented = []
+    internals = {}
 
     for source in sorted(PACKAGE.rglob("*.py")):
         path = source.relative_to(ROOT)
@@ -272,7 +323,7 @@ def _CheckCoverage(reference: Path) -> None:
         ))
 
         for name, nested, documented in _Symbols(ast.parse(source.read_bytes(), filename=str(path))):
-            symbol = f"{path}#{name}"
+            symbol = f"{path.as_posix()}#{name}"
             *parents, leaf = name.split(".")
 
             if nested:
@@ -289,6 +340,9 @@ def _CheckCoverage(reference: Path) -> None:
 
             groups[group].add(symbol)  # Property accessors share one HTML anchor.
 
+            if group != "public":
+                internals.setdefault(symbol, (group, documented))
+
             if name in anchors:
                 covered.add(symbol)
 
@@ -296,13 +350,16 @@ def _CheckCoverage(reference: Path) -> None:
                 undocumented.append(symbol)
 
     summary = ", ".join(f"{key} {len(names & covered)}/{len(names)}" for key, names in groups.items())
-    sys.stdout.write(f"API anchors in both languages: {summary}. Missing source docstrings: {len(undocumented)}.\n")
+    sys.stdout.write(f"Public reference anchors in both languages: {summary}. Missing source docstrings: {len(undocumented)}.\n")
 
     if undocumented:
         raise ValueError("Missing source docstrings: " + ", ".join(undocumented))
 
     if missing := groups["public"] - covered:
         raise ValueError("Missing public API anchors in English or Russian: " + ", ".join(sorted(missing)))
+
+    _WriteInternals(reference, internals)
+    sys.stdout.write(f"Separate internal reference in both languages: {len(internals)}/{len(internals)}.\n")
 
 
 def _CheckNavigation(reference: Path) -> None:

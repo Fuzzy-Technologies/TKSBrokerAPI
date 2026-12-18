@@ -29,6 +29,7 @@ from tksbrokerapi.depth import (
 )
 from tksbrokerapi.domain.money import Money, Quotation
 from tksbrokerapi.domain.records import InstrumentTerms
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.presentation.renderers import Renderers
 from tksbrokerapi.presentation.serialization import SerializeProjection
 from tksbrokerapi.projections import Projection, QueryRows, View
@@ -86,6 +87,11 @@ def QueryDepth(estimate: DepthEstimate) -> Projection:
 
         return None if value is None else value.amount
 
+    cash = {
+        "gross_cash": Amount(estimate.gross_cash),
+        "spread_impact": Amount(estimate.spread_impact),
+        "depth_slippage": Amount(estimate.depth_slippage),
+    }
     row = {
         "status": estimate.status,
         "side": estimate.side,
@@ -95,13 +101,12 @@ def QueryDepth(estimate: DepthEstimate) -> Projection:
         "requested_units": estimate.requested_units,
         "covered_units": estimate.covered_units,
         "uncovered_units": estimate.uncovered_units,
-        "gross_cash": Amount(estimate.gross_cash),
+        **cash,
+        "rounded": CurrencyRule(estimate.terms.currency).Results(cash),
         "weighted_price": Amount(estimate.weighted_price),
         "reference_price": Amount(estimate.reference_price),
         "currency": estimate.terms.currency,
         "spread_pct": estimate.spread_pct,
-        "spread_impact": Amount(estimate.spread_impact),
-        "depth_slippage": Amount(estimate.depth_slippage),
     }
 
     return QueryRows(

@@ -1,6 +1,6 @@
 """Read-only currency identity and country attribution for portfolio reports."""
 
-from math import isclose
+from fractions import Fraction
 
 from tksbrokerapi.TKSEnums import TKS_TICKER_ALIASES
 
@@ -85,6 +85,76 @@ def _CashAmounts(rows: object, *, reserved: bool = False) -> tuple[dict[str, int
         amounts[code] = amounts.get(code, 0) + nanos
 
     return amounts, complete
+
+
+def _PositionLotLimit(
+    row: dict, lot: int, balance: int | None, blocked: int, pending: int, *, single_position: bool,
+) -> int:
+    """Reconcile signed position units, custody limits and open lots before any display rounding."""
+
+    quantity = _CashNanos(row.get("quantity"))
+
+    if not quantity or type(lot) is not int or lot <= 0:
+        return 0
+
+    # Legacy portfolio rows can omit a zero fractional part on optional lot counts.
+    locked = 0
+
+    for field in ("quantityLots", "blockedLots"):
+        if field not in row:
+            continue
+
+        value = row[field]
+
+        if not isinstance(value, dict):
+            return 0
+
+        nanos = _CashNanos({"nano": 0, **value})
+
+        if nanos is None:
+            return 0
+
+        if field == "quantityLots":
+            if nanos * lot != quantity:
+                return 0
+
+        else:
+            locked = abs(nanos)
+
+    scale = lot * NANOS_PER_UNIT
+    custody = blocked * NANOS_PER_UNIT
+    confirmed = None
+    total = abs(balance) + blocked if balance is not None else None
+
+    if lot > 1:
+        if total is not None and total * NANOS_PER_UNIT == abs(quantity):
+            if single_position and balance is not None and balance * quantity >= 0:
+                confirmed = custody
+
+        else:
+            # A matching total alone cannot promote a stale balance from securities to lots.
+            custody *= lot
+
+            if (
+                single_position and balance is not None and balance * quantity > 0
+                and total is not None and total * scale == abs(quantity)
+                and locked in (0, blocked * NANOS_PER_UNIT, custody) and pending in (0, blocked)
+            ):
+                balance *= lot
+                confirmed = custody
+
+    # Interpret legacy blockedLots as units only if lots cannot fit and another source agrees.
+    portfolio = locked * lot
+
+    if portfolio > abs(quantity) and locked in (confirmed, pending * scale):
+        portfolio = locked
+
+    free = abs(quantity) - max(custody, portfolio, pending * scale)
+
+    if balance is not None:
+        free = min(free, (balance if quantity > 0 else -balance) * NANOS_PER_UNIT)
+
+    return max(0, free) // scale
 
 
 def _CashLotLimit(row: dict, units: int, blocked: int, lot: int, pending: int) -> int:
@@ -225,11 +295,10 @@ def _SpotHeaderTotal(headers: dict) -> int | None:
     return total
 
 
-def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, money_nanos: dict) -> None:
+def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, money_nanos: dict, nav: Fraction) -> None:
     """Group each priced source once per dimension, independently of broker totals."""
 
     stat = view["stat"]
-    nav = stat["portfolioCostRUB"]
     quotes = view["raw"]["currenciesCurrentPrices"]
     analytics = view["analytics"]
     assets = analytics["distrByAssets"]
@@ -240,16 +309,16 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
     country_labels = {"RU": RUBLE_COUNTRY, "": UNKNOWN_COUNTRY}
     cash = "All money cash"
     categories = {
-        "Currencies": "allCurrenciesCostRUB", "Shares": "sharesCostRUB",
-        "Bonds": "bondsCostRUB", "Etfs": "etfsCostRUB", "Futures": "futuresCostRUB",
+        "Currencies": "totalAmountCurrencies", "Shares": "totalAmountShares",
+        "Bonds": "totalAmountBonds", "Etfs": "totalAmountEtf", "Futures": "totalAmountFutures",
     }
 
     def Bucket(groups: dict, key: str, **labels) -> dict:
         """Keep the original display fields alongside the contributing identifiers."""
 
-        return groups.setdefault(key, {"cost": 0., "percent": 0., "sources": [], **labels})
+        return groups.setdefault(key, {"cost": Fraction(), "percent": 0., "sources": [], **labels})
 
-    def Contribute(bucket: dict, source: str, cost: float) -> None:
+    def Contribute(bucket: dict, source: str, cost: Fraction) -> None:
         """Count a single marked position without redistributing any residual."""
 
         bucket["sources"].append(source)
@@ -275,6 +344,7 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
             if cost is None:
                 continue
 
+            row["costRUB"] = float(cost)
             source = row["source"]
             sources.add(source)
             code = row["currency"]
@@ -311,14 +381,14 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
             group["sources"].append("GetPositions:rub")
 
     for group in rub_groups:
-        group["cost"] += rub_nanos / NANOS_PER_UNIT
+        group["cost"] += Fraction(rub_nanos, NANOS_PER_UNIT)
 
     for bucket in assets.values():
         bucket["uniques"] = len(bucket["sources"])
 
     for groups in (assets, sectors, companies, currencies, countries):
         for bucket in groups.values():
-            bucket["percent"] = 100 * bucket["cost"] / nav if nav > 0 else 0.
+            bucket["percent"] = float(100 * bucket["cost"] / nav) if nav > 0 else 0.
 
     analytics["distrByCountries"] = {country_labels[code]: bucket for code, bucket in countries.items()}
     # Equal RUB amounts can conceal one duplicated source and one omitted denomination.
@@ -332,13 +402,18 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
     headers = view["raw"]["headers"]
     rub_only = cash_codes <= {"rub"}
 
+    # Preserve the classic 1e-8 RUB comparison for derived marks, expressed in wire units.
+    # Native cash and the independent spot header check remain exact.
+    legacy_mark_nanos = 10
+
     for category, field in categories.items():
         if category == "Currencies" and rub_only:
             complete = complete and rub_nanos == _CashNanos(headers["totalAmountCurrencies"])
             continue
 
-        amount = assets[category]["cost"] + (assets["Ruble"]["cost"] if category == "Currencies" else 0.)
-        complete = complete and isclose(amount, stat[field], rel_tol=0., abs_tol=1e-8)
+        amount = assets[category]["cost"] + (assets["Ruble"]["cost"] if category == "Currencies" else 0)
+        header = _CashNanos(headers.get(field))
+        complete = complete and header is not None and abs(amount * NANOS_PER_UNIT - header) <= legacy_mark_nanos
 
     # Derived marks (including FX and accrued interest) retain the legacy valuation tolerance.
     if rub_only and source_count == len(stat["Currencies"]):
@@ -347,7 +422,7 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
 
     else:
         total = sum(bucket["cost"] for bucket in assets.values())
-        complete = complete and isclose(total, nav, rel_tol=0., abs_tol=1e-8)
+        complete = complete and abs(total - nav) * NANOS_PER_UNIT <= legacy_mark_nanos
 
     # Only the independently rounded position marks need tolerance. All spot
     # subtotals in a single GetPortfolio response share the NAV's wire unit.
@@ -356,5 +431,9 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
 
         if spot_total is not None:
             complete = spot_total == _CashNanos(headers["totalAmountPortfolio"])
+
+    for groups in (assets, sectors, companies, currencies, countries):
+        for bucket in groups.values():
+            bucket["cost"] = float(bucket["cost"])
 
     analytics["allocationComplete"] = complete

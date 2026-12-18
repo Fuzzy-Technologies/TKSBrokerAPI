@@ -929,6 +929,171 @@ def test_PositionColumns(tmp_path, monkeypatch, details, ticker, figi):
         assert values[f"USD [{USD}]"][0] == "1.00 (1.00) usd", "Lost the blocked balance"
 
 
+def _ActiveOrderReports() -> tuple[str, str]:
+    """Read the rendered Markdown and HTML report contents without measuring stylesheet percentages."""
+
+    page = ElementTree.parse("overview-orders.html")
+    body = page.find("body/main")
+    assert body is not None, "Missing order report"
+
+    return Path("overview-orders.md").read_text(encoding="utf-8"), " ".join(body.itertext())
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    ("ORDER_TYPE_BESTPRICE", "Best price"),
+    ("ORDER_TYPE_FUTURE", "ORDER_TYPE_FUTURE"),
+    ("ORDER_TYPE_BAD|FIELD", "Unknown"),
+    ("ORDER_TYPE_LIMIT", "Limit"),
+    ("ORDER_TYPE_MARKET", "Market"),
+])
+def test_ActiveOrderTypesAcrossReports(tmp_path, monkeypatch, kind, label):
+    """Keep the native type and initial price without reclassifying every active order as a limit."""
+
+    client = Client(tmp_path, monkeypatch, (), shares=100)
+    client.GetCurrentPrices = Mock(return_value={"buy": [{"price": 102}], "sell": [{"price": 99}], "closePrice": None})
+    order = {
+        "figi": "S", "orderId": "active", "direction": "ORDER_DIRECTION_BUY", "orderType": kind,
+        "lotsRequested": "3", "lotsExecuted": "1", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL",
+        "orderDate": "2026-01-01T10:00:00Z", "initialSecurityPrice": Amount(100), "currency": "rub",
+    }
+    original = deepcopy(order)
+    client.RequestPendingOrders = Mock(return_value=[order])
+    client.useHTMLReports = True
+    view = client.Overview(details="orders", onlyFiles=True)
+    row, = view["stat"]["orders"]
+    assert row["type"] == label and row["orderID"] == "active", "The order type or identity changed"
+    assert (row["targetPrice"], row["baseCurrencyName"], row["percentChanges"]) == (100, "rub", 2)
+    assert view["raw"]["orders"] == [original] and original == order, "Reporting changed the native order"
+
+    for report in _ActiveOrderReports():
+        assert label in report and "100.00 rub" in report and "102.00 rub (+2.00%)" in report
+        assert "pending limit-orders" not in report, "The heading classified all orders as limit orders"
+        assert "ORDER_TYPE_BAD|FIELD" not in report, "Invalid wire text split a report cell"
+
+
+@pytest.mark.parametrize(("side", "quote", "initial", "expected"), [
+    ("BUY", 10_000, 10_001, ["0.00001 rub (-0.01%)", "0.000010001 rub"]),
+    ("BUY", 1, 1, ["0.000000001 rub (0.00%)", "0.000000001 rub"]),
+    ("SELL", 10_001, 10_001, ["0.000010001 rub (0.00%)", "0.000010001 rub"]),
+])
+def test_ActiveOrderSmallPricesAcrossReports(tmp_path, monkeypatch, side, quote, initial, expected):
+    """Keep distinct small prices in their own columns without a second quote lookup."""
+
+    client = Client(tmp_path, monkeypatch, (), shares=100)
+    client.SendAPIRequest = Mock(return_value={
+        "asks": [{"price": {"units": "0", "nano": quote if side == "BUY" else 11_000}, "quantity": "2"}],
+        "bids": [{"price": {"units": "0", "nano": quote}, "quantity": "1"}] if side == "SELL" else [],
+    })
+    client.RequestPendingOrders = Mock(return_value=[{
+        "figi": "S", "orderId": "active", "direction": "ORDER_DIRECTION_" + side, "orderType": "ORDER_TYPE_LIMIT",
+        "lotsRequested": "1", "lotsExecuted": "0", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+        "initialSecurityPrice": dict(Amount(0), nano=initial), "currency": "rub",
+    }])
+    client.useHTMLReports = True
+    order, = client.Overview(details="orders", onlyFiles=True)["stat"]["orders"]
+    markdown = Path("overview-orders.md").read_text(encoding="utf-8")
+    line = next(line for line in markdown.splitlines() if "| active " in line)
+    cells = [cell.strip() for cell in line.split("|")[1:-1]]
+    row, = ElementTree.parse("overview-orders.html").findall("body/main/table/tbody/tr")
+    assert order["currentPrice"] == quote / 1_000_000_000, "The order book lost nanounits before rendering"
+    assert cells[3:5] == expected, "Markdown lost the difference of one nanounit"
+    assert [cell.text for cell in row[3:5]] == expected, "HTML lost the difference of one nanounit"
+    client.RequestPendingOrders.assert_called_once_with()
+    client.SendAPIRequest.assert_called_once_with(
+        client.server + "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook", reqType="POST",
+    )
+    assert json.loads(client.body)["instrumentId"] == "S", "Looked up the wrong instrument"
+
+
+def test_ActiveCurrencyOrderWithUnverifiedScale(tmp_path, monkeypatch):
+    """A matching settlement currency cannot establish the nominal scale of a currency pair."""
+
+    client = Client(tmp_path, monkeypatch, ())
+    client.iList["Currencies"]["JPY"] = {
+        "figi": "J", "ticker": "JPY", "currency": "rub", "type": "Currencies", "nominal": Amount(100, "jpy"),
+    }
+    client.GetCurrentPrices = Mock(return_value={"buy": [{"price": 55}], "sell": [], "closePrice": None})
+    client.RequestPendingOrders = Mock(return_value=[{
+        "figi": "J", "orderId": "currency", "direction": "ORDER_DIRECTION_BUY", "orderType": "ORDER_TYPE_LIMIT",
+        "lotsRequested": "1", "lotsExecuted": "0", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+        "initialSecurityPrice": dict(Amount(0), nano=550_000_000), "currency": "rub",
+    }])
+    order, = client.Overview(details="orders", onlyFiles=True)["stat"]["orders"]
+    assert order["percentChanges"] is None, "A currency scale difference became a percentage"
+    report = Path("overview-orders.md").read_text(encoding="utf-8")
+    assert "55.00 (unit unverified)" in report and "9900.00%" not in report, "The raw quote lost its scale caveat"
+
+
+@pytest.mark.parametrize(("section", "initial"), [("Bonds", 97.5), ("Futures", 780)])
+def test_ActiveOrderPointQuotes(tmp_path, monkeypatch, section, initial):
+    """Keep order-state and book units explicit even when the currency fields agree."""
+
+    client = Client(tmp_path, monkeypatch, ())
+    client.iList[section]["X"] = {"figi": "X", "ticker": "X", "type": section, "currency": "rub", "lot": 1}
+    client.GetCurrentPrices = Mock(return_value={"buy": [{"price": 98}], "sell": [{"price": 97.5}], "closePrice": None})
+    client.RequestPendingOrders = Mock(return_value=[{
+        "figi": "X", "orderId": "active", "direction": "ORDER_DIRECTION_SELL", "orderType": "ORDER_TYPE_LIMIT",
+        "lotsRequested": "1", "lotsExecuted": "0", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+        "initialSecurityPrice": dict(Amount(97), nano=500_000_000) if section == "Bonds" else Amount(780),
+        "currency": "rub",
+    }])
+    client.useHTMLReports = True
+    row, = client.Overview(details="orders", onlyFiles=True)["stat"]["orders"]
+    assert row["percentChanges"] is None, "A point quote became a cash comparison"
+    assert row["currentPrice"] == 97.5 and row["currentPriceUnit"] == "points", "Expected the bid in points"
+    assert row["targetPrice"] == initial and row["initialPriceUnit"] is None, "A unit was inferred from the currency"
+    assert row["baseCurrencyName"] == "rub", "The provider's original currency field disappeared"
+
+    for report in _ActiveOrderReports():
+        assert "97.50 points" in report and f"{initial:.2f} (unit unverified)" in report
+        assert "97.50 rub" not in report and not re.search(r"[0-9]%", report)
+
+
+def test_BestPriceOrderWithoutOptionalFields(tmp_path, monkeypatch):
+    """Keep the order and its outstanding lots when neither an initial price nor a quote is available."""
+
+    client = Client(tmp_path, monkeypatch, (), shares=100)
+    client.GetCurrentPrices = Mock(return_value={"buy": [], "sell": [], "closePrice": None})
+    client.RequestPendingOrders = Mock(return_value=[{
+        "figi": "S", "orderId": "active", "direction": "ORDER_DIRECTION_SELL", "orderType": "ORDER_TYPE_BESTPRICE",
+        "lotsRequested": "1", "lotsExecuted": "0", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+    }])
+    view = client.Overview(details="orders", onlyFiles=True)
+    row, = view["stat"]["orders"]
+    assert (row["type"], row["orderID"], row["date"]) == ("Best price", "active", "N/A")
+    assert row["targetPrice"] is None and row["percentChanges"] is None and row["currency"] is None
+    assert view["stat"]["Shares"][0]["availableLots"] == 0, "Display fallback discarded a pending sell"
+    assert "Best price" in Path("overview-orders.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("price", [
+    {}, {"initialSecurityPrice": None}, {"initialSecurityPrice": {}},
+    {"initialSecurityPrice": {"units": "8", "currency": "rub"}},
+    {"initialSecurityPrice": {"nano": 0, "currency": "rub"}},
+    {"initialSecurityPrice": {"units": "8", "nano": 0}}, {"initialSecurityPrice": Amount(0)},
+])
+def test_ActiveOrderWithoutComparablePrice(tmp_path, monkeypatch, price):
+    """Expose an unavailable initial price separately from an explicit zero and suppress unsupported percentages."""
+
+    client = Client(tmp_path, monkeypatch, (), shares=100)
+    client.GetCurrentPrices = Mock(return_value={"buy": [{"price": 102}], "sell": [{"price": 102}], "closePrice": None})
+    client.RequestPendingOrders = Mock(return_value=[{
+        "figi": "S", "orderId": "active", "direction": "ORDER_DIRECTION_BUY", "orderType": "ORDER_TYPE_LIMIT",
+        "lotsRequested": "3", "lotsExecuted": "0", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+        "orderDate": "2026-01-01T10:00:00Z", "currency": "rub", **price,
+    }])
+    client.useHTMLReports = True
+    row, = client.Overview(details="orders", onlyFiles=True)["stat"]["orders"]
+    zero = price.get("initialSecurityPrice") == Amount(0)
+    assert row["targetPrice"] == (0 if zero else None), "The initial price became a fabricated zero"
+    assert row["baseCurrencyName"] == ("rub" if zero else None), "A missing money value acquired a currency"
+    assert row["percentChanges"] is None, "An unavailable comparison was reported as an exact match"
+
+    for report in _ActiveOrderReports():
+        assert "102.00 rub" in report and "0.00%" not in report
+        assert ("0.00 rub" if zero else "N/A") in report, "The report lost the initial price status"
+
+
 def _BondStopClient(tmp_path, monkeypatch):
     """Provide one book and a stop reported in cash, with a different original face amount."""
 
@@ -1030,3 +1195,16 @@ def test_FuturesProfitIndependentOfRendering(tmp_path, monkeypatch, profit):
         exported = client.Overview(onlyFiles=True, details=detail)["stat"]["Futures"][0]
         assert exported == row, "Rendering modified portfolio statistics"
         assert f"{profit:.2f} rub (n/a)" in Path(file).read_text(encoding="utf-8")
+
+
+def test_FxWireProductsAndReservations(tmp_path, monkeypatch):
+    """Keep sub-micro marks and one booked reservation through the legacy float boundary."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 3, 1),))
+    position = client.RequestPortfolio.return_value["positions"][0]
+    position["currentPrice"]["nano"] = 123_456_789
+    client.RequestPositions.return_value["blocked"] = [Amount(1, "usd")]
+    view = client.Overview()
+    assert view["stat"]["funds"]["usd"]["totalCostRUB"] == 3.370370367
+    assert view["stat"]["funds"]["usd"]["freeCostRUB"] == 2.246913578
+    assert view["analytics"]["distrByCurrencies"]["usd"]["cost"] == 3.370370367

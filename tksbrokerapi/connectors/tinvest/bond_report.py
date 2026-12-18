@@ -227,7 +227,7 @@ def ReadBondReport(
             raise TypeError("invalid bond response")
         raw = deepcopy(dict(payload))
         header = {k: v for k, v in raw.items() if k != "instruments"} if route == _LIST else raw
-        _CheckScope(header, config.account.account_id)
+        _CheckScope(header, config.account)
         if not _ValidMessage(header):
             raise ValueError("incomplete bond response")
         return raw

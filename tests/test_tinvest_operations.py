@@ -148,6 +148,25 @@ def test_RawOperationInstrumentRequiresAnInstrumentUidIdentity() -> None:
             ReconcileTInvestOperations("demo", _Page(_Buy()), evidence=[evidence])
 
 
+def test_OperationCannotOverrideAnIndependentlyObservedFigi():
+    """The expected UID alone cannot validate a response with a contradictory FIGI."""
+
+    evidence = replace(FILL, instrument_aliases=(("figi", "held-bond"),))
+    matched = _Buy(figi="held-bond")
+    assert ReconcileTInvestOperations("demo", _Page(matched), evidence=[evidence]).movements[0].posting == evidence
+
+    with pytest.raises(UnresolvedHistory, match="FIGI"):
+        ReconcileTInvestOperations("demo", _Page(_Buy(figi="other-bond")), evidence=[evidence])
+
+
+@pytest.mark.parametrize("figi", [False, " padded "])
+def test_MalformedOperationFigiRaisesUnresolvedHistory(figi):
+    """Malformed aliases surface as a domain error even when the UID matches."""
+
+    with pytest.raises(UnresolvedHistory):
+        ReconcileTInvestOperations("demo", _Page(_Buy(figi=figi)), evidence=[FILL])
+
+
 @pytest.mark.parametrize("patch", [
     {"brokerAccountId": "foreign"}, {"brokerAccountId": None}, {"accountId": "foreign"},
     {"instrumentUid": "different"}, {"id": "revised"}, {"state": "OPERATION_STATE_CANCELED"},
@@ -385,6 +404,43 @@ def test_IncompleteOrUntrustedPageIsNotEmptyHistory(pages):
 
     with pytest.raises(UnresolvedHistory):
         ReconcileTInvestOperations("demo", pages, evidence=())
+
+
+@pytest.mark.parametrize("marker", [
+    {"isPartial": True}, {"partial": None}, {"isConsistent": False},
+    {"nextPageToken": "more"},
+])
+def test_ContradictoryPageCannotValidateAnOperationsWindow(marker):
+    """Even matching execution evidence cannot establish a complete cursor page."""
+
+    page = {"items": [_Buy()], "hasNext": False, **marker}
+
+    with pytest.raises(UnresolvedHistory, match="incomplete"):
+        ReconcileTInvestOperations("demo", [(None, page)], evidence=[FILL])
+
+
+def test_OfflineCursorWindowStopsAtExplicitLastPage():
+    """A terminal cursor value does not reopen a supplied observation window."""
+
+    terminal = {"items": [_Buy(figi="")], "hasNext": False, "nextCursor": "terminal"}
+    ledger = ReconcileTInvestOperations("demo", [(None, terminal)], evidence=[FILL])
+    assert ledger.movements[0].posting == FILL
+
+    with pytest.raises(UnresolvedHistory, match="cursor"):
+        ReconcileTInvestOperations("demo", [(None, terminal), ("terminal", terminal)], evidence=[FILL])
+
+
+@pytest.mark.parametrize("target", ["payment", "trade_price"])
+def test_IncompleteNestedOperationEvidenceRaisesUnresolvedHistory(target):
+    """Numeric amounts that reconcile still require complete nested evidence."""
+
+    trade = {"num": "A", "date": FILL.occurred_at.isoformat(), "quantity": "10", "price": _Money(10)}
+    row = _Buy(tradesInfo={"trades": [trade]})
+    value = row["payment"] if target == "payment" else trade["price"]
+    value["isConsistent"] = False
+
+    with pytest.raises(UnresolvedHistory, match="incomplete"):
+        ReconcileTInvestOperations("demo", _Page(row), evidence=[FILL])
 
 
 def test_EvidenceMustCoverExactlyTheSelectedWindow():

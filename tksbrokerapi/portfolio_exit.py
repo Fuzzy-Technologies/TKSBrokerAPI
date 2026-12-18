@@ -27,6 +27,7 @@ from tksbrokerapi.cost_evidence import (
     TradeSide,
 )
 from tksbrokerapi.domain.money import FxRate, Money, OrderCharges, Quotation
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.exit_profit import (
     BrokerMark,
     EstimateExitProfit,
@@ -150,13 +151,41 @@ class ExitRow:
             ):
                 preview = PreviewIssue.STALE
 
+            else:
+                # Normalize the instant while retaining the civil date used by a fee schedule.
+                scenario = replace(self.selection, sale=replace(result.sale, at=sale_at))
+                context = (snapshot.observed_at, result.sale.at.date(), _PlanValue(scenario))
+                original_context = getattr(preview.request, "_exit_context", None)
+
+                if original_context is None:
+                    bound = replace(preview.request)
+                    object.__setattr__(bound, "_exit_context", context)
+                    preview = replace(preview, request=bound)
+
+                elif type(original_context) is not tuple or original_context != context:
+                    preview = PreviewIssue.INVALID
+
         if isinstance(preview, PreviewIssue):
             return replace(self, preview=preview, reasons=(*self.reasons, preview.value))
 
         if type(preview) is not OrderPricePreview:
             raise TypeError("expected a normalized fee preview")
 
-        charges = replace(result.sale.charges, estimated_fee=preview.estimated_fee)
+        accrued = result.sale.charges.accrued_interest
+
+        if request.limit_price.unit == "percent":
+            try:
+                confirmed = preview._BondAccrual(self.selection.units)
+
+            except (ValueError, ArithmeticError):
+                return self.WithPreview(snapshot, PreviewIssue.INVALID)
+
+            if accrued is not None and accrued != confirmed:
+                return self.WithPreview(snapshot, PreviewIssue.INVALID)
+
+            accrued = confirmed
+
+        charges = replace(result.sale.charges, estimated_fee=preview.estimated_fee, accrued_interest=accrued)
         sale = replace(result.sale, charges=charges)
         priced = EstimateExitProfit(result.basis, sale, broker_mark=self.broker_mark)
 
@@ -176,11 +205,18 @@ class ExitRow:
         sale = result.sale if result else None
         quote = sale.price if sale and isinstance(sale.price, Quotation) else None
 
+        scenario = {
+            "sale_fee": result.sale_fee.amount if result and result.sale_fee else None,
+            "net_proceeds": result.net_proceeds.amount if result and result.net_proceeds else None,
+            "estimated_pretax_profit_loss": (
+                result.exit_performance.profit_loss if result and result.exit_performance else None
+            ),
+        }
+
         return {
             "namespace": item.instrument.namespace, "instrument_id": item.instrument.value,
             "lots": item.lots, "lot_size": item.lot_size, "units": item.units,
             "status": self.status, "reasons": self.reasons,
-            "sale_fee": result.sale_fee.amount if result and result.sale_fee else None,
             "sale_fee_origin": result.sale_fee_origin if result else None,
             "preview_at": self.preview.scope.observed_at if isinstance(self.preview, OrderPricePreview) else None,
             "price_origin": sale.origin if sale else None, "price_at": sale.at.astimezone(UTC) if sale else None,
@@ -188,10 +224,11 @@ class ExitRow:
             "broker_profit_loss": mark.profit_loss.amount if mark else None,
             "broker_currency": mark.profit_loss.currency if mark else None, "broker_at": mark.at if mark else None,
             "currency": result.basis.clean_cost.currency if result else None,
-            "net_proceeds": result.net_proceeds.amount if result and result.net_proceeds else None,
-            "estimated_pretax_profit_loss": (
-                result.exit_performance.profit_loss if result and result.exit_performance else None
-            ),
+            **scenario,
+            "rounded": CurrencyRule(result.basis.clean_cost.currency).Results(scenario) if result else None,
+            "rounded_broker": CurrencyRule(mark.profit_loss.currency).Results({
+                "broker_profit_loss": mark.profit_loss.amount,
+            }) if mark else None,
         }
 
 
@@ -260,7 +297,7 @@ class PortfolioExits:
         return verified
 
     def _CheckOverview(self, overview: Projection, rows: tuple[ExitRow, ...]) -> datetime:
-        """Require one observation and unambiguous primary IDs on both sides of the join."""
+        """Join positions by source and instrument, or by a unique instrument without a source."""
 
         scope = self.snapshot.account
         account = overview.data.get("account") if type(overview) is Projection else None
@@ -289,11 +326,18 @@ class PortfolioExits:
             raise ValueError("expected an unmodified Overview of the same observation")
 
         positions = overview.data.get("positions")
-        expected = {position.instrument.primary.value: position for position in self.snapshot.positions}
+        holdings = self.snapshot.positions
+        instruments = Counter(position.instrument.primary.value for position in holdings)
+        sources = Counter(position.source_id for position in holdings if position.source_id is not None)
+        expected = {
+            (position.source_id, position.instrument.primary.value): position for position in holdings
+            if position.source_id is not None or instruments[position.instrument.primary.value] == 1
+        }
 
         if (
             type(positions) is not tuple or len(positions) != len(expected)
-            or len(expected) != len(self.snapshot.positions)
+            or len(expected) != len(holdings) or len(sources) != sources.total()
+            or len(instruments) != len({position.instrument.primary for position in holdings})
         ):
             raise ValueError("Overview holdings are incomplete or ambiguous")
 
@@ -315,7 +359,9 @@ class PortfolioExits:
 
             instrument_id = row["instrument_id"]
             _ValidateLabel(instrument_id, "Overview instrument ID")
-            holding = expected.pop(instrument_id, None)
+            source_id = row.get("source_id")
+            source = source_id if type(source_id) is str and source_id in sources else None
+            holding = expected.pop((source, instrument_id), None)
             quantity = row.get("quantity")
             asset = row.get("asset")
 
@@ -326,10 +372,6 @@ class PortfolioExits:
                 or (
                     asset != holding.kind.value
                     and not (holding.kind is InstrumentKind.CURRENCY and asset == "cash")
-                )
-                or (
-                    holding.source_id is not None
-                    and (type(row.get("source_id")) is not str or row.get("source_id") != holding.source_id)
                 )
             ):
                 raise ValueError("Overview holding does not match the portfolio")
@@ -421,6 +463,7 @@ def _PreviewSignature(value: OrderPricePreview | PreviewIssue | None) -> object:
             None if value.nominal_conversion_rate is None
             else (value.nominal_conversion_rate.value, value.nominal_conversion_rate.unit)
         ),
+        getattr(request, "_exit_context", None),
     )
 
 

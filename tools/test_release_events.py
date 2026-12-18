@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from fnmatch import fnmatchcase
+from hashlib import sha256
 from itertools import product
 from pathlib import Path
 
@@ -21,7 +22,7 @@ LINUX_RUNNER = pytest.mark.skipif(
 )
 MASTER = "refs/heads/master"
 DEVELOP = "refs/heads/develop"
-WRITE = re.compile(r"twine upload|docker (?:image )?push|development_image\.sh publish")
+WRITE = re.compile(r"twine upload|docker (?:image )?push|development_image\.sh (?:stable-)?publish")
 
 
 # BaseLoader preserves the Actions 'on' key and unquoted expressions as strings.
@@ -34,6 +35,7 @@ QUALITY = WORKFLOWS["quality.yml"]
 MATRIX = WORKFLOWS["rest-compatibility.yml"]
 JOBS = PACKAGE["jobs"]
 INPUTS = PACKAGE["on"]["workflow_dispatch"]["inputs"]
+LIFECYCLE_SHA = "inputs.sandbox_lifecycle_sha"
 SESSION = {
     "github.event_name": "workflow_dispatch", "github.repository": "Fuzzy-Technologies/TKSBrokerAPI",
     "github.run_attempt": "1", "github.actor_id": "7660870", "github.sha": SHA, "github.ref_protected": True,
@@ -47,6 +49,7 @@ def _Evaluate(expression: str, values: dict) -> str | bool:
 
     source = expression.removeprefix("${{").removesuffix("}}").replace("&&", " and ").replace("||", " or ")
     source = re.sub(r"!(?!=)", "not ", source).strip()
+    source = source.replace("needs.build-distributions.", "needs.build_distributions.")
 
     def Read(node):
         """Reject unknown context fields and unsupported syntax in either branch."""
@@ -109,7 +112,7 @@ def test_PublicationRequiresExclusiveDispatch(job, mode, ref):
         "github.ref": [DEVELOP if ref == MASTER else MASTER, "refs/heads/release-2.0", "refs/tags/v2.0"],
         "github.repository": ["fork/TKSBrokerAPI"], "github.run_attempt": ["2"],
         requested: [False], revision: ["", SHA[:7], "b" * 40],
-        "inputs.sandbox_accounts": [True], "inputs.sandbox_trade": [True],
+        "inputs.sandbox_accounts": [True], "inputs.sandbox_trade": [True], LIFECYCLE_SHA: [SHA, SHA[:7]],
     }
 
     if ref == MASTER:
@@ -169,13 +172,36 @@ def test_ValidationAndArtifactHandoff():
             f"{job} does not consume both artifacts from this run"
         )
         scripts = [step.get("run", "") for step in steps]
-        verify, = [index for index, code in enumerate(scripts) if "release_receipt.py verify" in code]
-        assert steps[verify]["env"]["EXPECTED_RECEIPT"] == "${{ needs.build-package.outputs.receipt }}", "Receipt not bound"
+        checks = [index for index, code in enumerate(scripts) if "release_receipt.py verify" in code]
+        assert len(checks) == (2 if job == "publish" else 1), "Missing artifact receipt check"
+        for index in checks:
+            assert steps[index]["env"]["EXPECTED_RECEIPT"] == "${{ needs.build-package.outputs.receipt }}", "Receipt not bound"
         writes = [i for i, code in enumerate(scripts) if WRITE.search(code)]
-        assert writes and verify < min(writes) and "if" not in steps[verify], f"{job} can skip receipt verification"
+        assert writes and checks[0] < min(writes) and "if" not in steps[checks[0]], f"{job} can skip receipt verification"
 
         if job == "publish-development":
             assert scripts.index("bash .github/scripts/development_gate.sh") < min(writes), "Late develop recheck"
+
+
+def test_StableRegistryOrder():
+    """Require both preflights before upload and verify the approved pair before any Docker write."""
+
+    steps = JOBS["publish"]["steps"]
+    scripts = [step.get("run", "") for step in steps]
+    preflight, = [i for i, step in enumerate(steps) if step.get("id") == "stable_preflight"]
+    upload, promote = [i for i, code in enumerate(scripts) if WRITE.search(code)]
+    verify, = [i for i, code in enumerate(scripts) if "check_development_pypi.py stable-verify" in code]
+    assert preflight < upload < verify < promote
+    assert "check_development_pypi.py stable-preflight" in scripts[preflight]
+    assert "development_image.sh stable-preflight" in scripts[preflight]
+    assert "twine upload" in scripts[upload]
+    assert scripts[verify].index("release_receipt.py verify") < scripts[verify].index("check_development_pypi.py")
+    assert scripts[promote] == "bash .github/scripts/development_image.sh stable-publish"
+    assert steps[promote]["env"]["ORIGINAL_LATEST"] == "${{ steps.stable_preflight.outputs.latest }}"
+    for i in (preflight, verify, promote):
+        assert steps[i]["env"]["RELEASE_VERSION"] == "${{ needs.build-package.outputs.version }}"
+    for i in (preflight, upload, verify, promote):
+        assert "if" not in steps[i] and "continue-on-error" not in steps[i]
 
 
 def _Triggered(event: str, branch: str, action: str) -> set[str]:
@@ -295,12 +321,13 @@ def test_ManualFullValidationAndPullRequestIsolation() -> None:
         assert _Enabled(JOBS[job]["if"], context)
 
     # Even synthetic true inputs cannot activate credential-bearing jobs on a PR event.
-    for job in ("publish", "publish-development", "sandbox-candidate", "sandbox-accounts"):
+    for job in ("publish", "publish-development", "sandbox-candidate", "sandbox-accounts", "sandbox-lifecycle"):
         assert not _Enabled(JOBS[job]["if"], context)
         pull_request = {
             **context, "github.event_name": "pull_request",
             "inputs.publish_release": True, "inputs.publish_development": True,
             "inputs.sandbox_accounts": True, "inputs.sandbox_trade": True,
+            LIFECYCLE_SHA: SHA,
         }
         assert not _Enabled(JOBS[job]["if"], pull_request)
 
@@ -345,11 +372,12 @@ def test_SandboxConflictExpression() -> None:
     context = {**SESSION, "github.ref": DEVELOP, "inputs.sandbox_trade": True}
     assert _Enabled(guard["if"], context) and not _Enabled(guard["if"], SESSION), "Trade guard changed scope"
 
-    for values in product((False, True), (False, True), (False, True), ("", SHA), ("", SHA)):
-        accounts, development, release, dev_sha, release_sha = values
+    for values in product((False, True), (False, True), (False, True), ("", SHA), ("", SHA), ("", SHA)):
+        accounts, development, release, dev_sha, release_sha, lifecycle_sha = values
         inputs = {
             **context, "inputs.sandbox_accounts": accounts, "inputs.publish_development": development,
             "inputs.publish_release": release, "inputs.development_sha": dev_sha, "inputs.release_sha": release_sha,
+            LIFECYCLE_SHA: lifecycle_sha,
         }
         assert _Enabled(guard["if"], inputs), f"Trade guard was bypassed for {values}"
         assert _Evaluate(guard["env"]["CONFLICTING_MODE"], inputs) is any(values), (
@@ -375,14 +403,261 @@ def test_HeartbeatStaysIndependent():
 
 
 @pytest.mark.parametrize("job", [
-    JOBS["sandbox-candidate"], JOBS["sandbox-accounts"], WORKFLOWS["sandbox-alive.yml"]["jobs"]["ping"],
-], ids=["candidate", "accounts", "heartbeat"])
+    JOBS["sandbox-candidate"], JOBS["sandbox-accounts"], JOBS["sandbox-lifecycle"],
+    WORKFLOWS["sandbox-alive.yml"]["jobs"]["ping"],
+], ids=["candidate", "accounts", "lifecycle", "heartbeat"])
 def test_SandboxCredentialSource(job: dict) -> None:
     """Keep the sandbox jobs independent of the live variable, including in shell and Python snippets."""
 
     bindings = [step["env"]["TKS_SANDBOX_TOKEN"] for step in job["steps"] if "TKS_SANDBOX_TOKEN" in step.get("env", {})]
     assert bindings == ["${{ secrets.TKS_SANDBOX_TOKEN }}"]
     assert "TKS_API_TOKEN" not in str(job)
+
+
+def test_LifecycleAdmission() -> None:
+    """Admit only a fresh owner dispatch for the reviewed protected develop commit."""
+
+    selection = INPUTS["sandbox_lifecycle_sha"]
+    assert selection["type"] == "string" and selection["default"] == ""
+    valid = {**SESSION, "github.ref": DEVELOP, LIFECYCLE_SHA: SHA}
+    assert _Enabled(JOBS["sandbox-lifecycle"]["if"], valid), "A valid owner dispatch could not start lifecycle acceptance"
+
+    for job in ("build-package", "development-quality"):
+        assert _Enabled(JOBS[job]["if"], valid), f"Lifecycle dispatch skipped prerequisite {job}"
+
+    blocked = {
+        "github.event_name": ["push", "pull_request", "schedule", "workflow_call"],
+        "github.repository": ["fork/TKSBrokerAPI"], "github.actor_id": ["1"], "github.run_attempt": ["2"],
+        "github.ref": [MASTER, "refs/heads/integration/2.0", "refs/tags/develop"], "github.ref_protected": [False],
+        LIFECYCLE_SHA: ["", SHA[:7], "b" * 40], "github.sha": ["b" * 40],
+        **{
+            f"inputs.{name}": [True if item["type"] == "boolean" else SHA]
+            for name, item in INPUTS.items() if f"inputs.{name}" != LIFECYCLE_SHA
+        },
+    }
+
+    for field, variants in blocked.items():
+        for variant in variants:
+            assert not _Enabled(JOBS["sandbox-lifecycle"]["if"], {**valid, field: variant}), (
+                f"The lifecycle job accepted {field}={variant}"
+            )
+
+
+@pytest.mark.parametrize(("job", "ref", "selected"), [
+    ("sandbox-candidate", "refs/heads/integration/2.0", {"inputs.sandbox_accounts": True}),
+    ("sandbox-accounts", DEVELOP, {"inputs.sandbox_accounts": True}),
+    ("sandbox-accounts", DEVELOP, {"inputs.sandbox_trade": True}),
+    ("publish", MASTER, {"inputs.publish_release": True, "inputs.release_sha": SHA}),
+    ("publish-development", DEVELOP, {"inputs.publish_development": True, "inputs.development_sha": SHA}),
+])
+def test_LifecycleSelectionCannotActivateOtherModes(job: str, ref: str, selected: dict) -> None:
+    """Reject every competing job even when the lifecycle revision itself is invalid."""
+
+    normal = {**SESSION, "github.ref": ref, **selected}
+    assert _Enabled(JOBS[job]["if"], normal), f"The base scenario cannot start {job}"
+
+    for revision in (SHA, SHA[:7]):
+        mixed = {**normal, LIFECYCLE_SHA: revision}
+        assert not _Enabled(JOBS[job]["if"], mixed), f"Lifecycle selection allowed {job}"
+        build = JOBS["build-package"]["with"]
+        assert not _Enabled(build["release_candidate"], mixed)
+        assert not _Enabled(build["development_candidate"], mixed)
+
+
+def _LifecycleSteps() -> tuple[dict, dict]:
+    """Locate the current-head guard and the connected harness invocation."""
+
+    steps = JOBS["sandbox-lifecycle"]["steps"]
+    head, = [step for step in steps if "/git/ref/heads/develop" in step.get("run", "")]
+    probe, = [step for step in steps if "--authorized-sandbox" in step.get("run", "")]
+
+    return head, probe
+
+
+def test_LifecycleSecretIsolation() -> None:
+    """Require verified artifacts and a serialized, fail-closed transition to sandbox access."""
+
+    job = JOBS["sandbox-lifecycle"]
+    assert set(job["needs"]) == {"build-package", "development-quality"}
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert "continue-on-error" not in job
+    group = job["concurrency"]["group"]
+    assert group.strip() and "${{" not in group and job["concurrency"]["cancel-in-progress"] == "false"
+    steps = job["steps"]
+    checkout, = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    download, = [step for step in steps if step.get("uses", "").startswith("actions/download-artifact@")]
+    install, = [step for step in steps if "pip install" in step.get("run", "")]
+    head, probe = _LifecycleSteps()
+    assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": "false"}
+    assert download["with"]["artifact-ids"] == "${{ needs.build-package.outputs.package }}"
+    assert install["env"]["EXPECTED_CHECKSUM"] == "${{ needs.build-package.outputs.checksum }}"
+    assert install["run"].index("sha256sum --strict --check") < install["run"].index("pip install")
+    assert steps.index(checkout) < steps.index(download) < steps.index(install) < steps.index(head)
+    assert steps.index(head) + 1 == steps.index(probe), "The current-head guard must immediately precede sandbox access"
+    assert all("if" not in step and "continue-on-error" not in step for step in (checkout, download, install, head, probe))
+    assert head["env"] == {"GH_TOKEN": "${{ github.token }}", "REVIEWED_SHA": "${{ inputs.sandbox_lifecycle_sha }}"}
+    assert probe["env"] == {"TKS_SANDBOX_TOKEN": "${{ secrets.TKS_SANDBOX_TOKEN }}", "SANDBOX_LIFECYCLE": "true"}
+    assert "secrets." not in str({key: value for key, value in job.items() if key != "steps"})
+    assert all("secrets." not in str(step) for step in steps if step is not probe)
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize("case", ["matching", "wrong-manifest", "changed-wheel", "wrong-commit", "wrong-run", "two-wheels"])
+def test_LifecycleWheelInstall(tmp_path: Path, case: str) -> None:
+    """Verify the candidate manifest and provenance before the only pip invocation."""
+
+    step, = [step for step in JOBS["sandbox-lifecycle"]["steps"] if "pip install" in step.get("run", "")]
+    wheel = tmp_path / "dist/candidate.whl"
+    wheel.parent.mkdir()
+    wheel.write_bytes(b"checked wheel")
+    build = tmp_path / "BUILD.txt"
+    build.write_text(f"commit={'b' * 40 if case == 'wrong-commit' else SHA}\nrun_id={5 if case == 'wrong-run' else 42}\n",
+                     encoding="utf-8")
+    manifest = "".join(f"{sha256(path.read_bytes()).hexdigest()}  {path.relative_to(tmp_path)}\n" for path in (wheel, build))
+    (tmp_path / "SHA256SUMS").write_text(manifest, encoding="utf-8")
+
+    if case == "changed-wheel":
+        wheel.write_bytes(b"different wheel")
+
+    elif case == "two-wheels":
+        wheel.with_name("other.whl").write_bytes(b"another wheel")
+
+    env = {
+        "PATH": str(tmp_path), "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "42",
+        "EXPECTED_CHECKSUM": "0" * 64 if case == "wrong-manifest" else sha256(manifest.encode()).hexdigest(),
+    }
+    bash = shutil.which("bash")
+    assert bash is not None
+
+    for binary in ("grep", "sha256sum"):
+        executable = shutil.which(binary)
+        assert executable is not None
+        (tmp_path / binary).symlink_to(executable)
+
+    stub = 'python() { printf "%s\\n" "$*" >> pip-calls; }\n'
+    result = subprocess.run([bash, "-e", "-o", "pipefail", "-c", stub + step["run"]],
+                            env=env, cwd=tmp_path, capture_output=True)
+    calls = tmp_path / "pip-calls"
+
+    if case == "matching":
+        assert (result.returncode, result.stdout, result.stderr) == (0, b"", b"")
+        assert calls.read_text(encoding="utf-8").splitlines() == ["-m pip install dist/candidate.whl", "-m pip check"]
+
+    else:
+        assert (result.returncode, result.stdout, result.stderr) == (1, b"FAIL_BUILD\n", b"")
+        assert not calls.exists(), f"The lifecycle package installer accepted {case}"
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize("case", ["matching", "stale", "denied", "invalid-tip", "different-checkout", "different-request"])
+def test_LifecycleChecksDevelopHead(tmp_path: Path, case: str) -> None:
+    """Use local command stubs to check the revision guard without accessing GitHub."""
+
+    head, _ = _LifecycleSteps()
+    env = {
+        "PATH": str(tmp_path), "GITHUB_REPOSITORY": SESSION["github.repository"], "GITHUB_SHA": SHA,
+        "GH_TOKEN": "fixture-github-token", "REVIEWED_SHA": "b" * 40 if case == "different-request" else SHA,
+        "HEAD": "b" * 40 if case == "different-checkout" else SHA,
+        "TIP": {"stale": "b" * 40, "invalid-tip": "unknown"}.get(case, SHA), "CASE": case,
+    }
+    bash = shutil.which("bash")
+    assert bash is not None
+    stub = r"""
+git() {
+    [[ "$*" == 'rev-parse HEAD' ]] || return 9
+    echo checkout >> calls
+    printf '%s\n' "$HEAD"
+}
+gh() {
+    [[ "$*" == "api repos/$GITHUB_REPOSITORY/git/ref/heads/develop --jq .object.sha" ]] || return 9
+    [[ "$GH_TOKEN" == fixture-github-token && ! -v TKS_SANDBOX_TOKEN ]] || return 9
+    echo develop >> calls
+    printf '%s\n' "$TIP"
+    if [[ "$CASE" == denied ]]; then
+        printf 'fixture auth diagnostic\n' >&2
+        return 3
+    fi
+}
+"""
+    result = subprocess.run([bash, "-e", "-o", "pipefail", "-c", stub + head["run"]],
+                            env=env, cwd=tmp_path, capture_output=True)
+    passed = case == "matching"
+    assert (result.returncode, result.stdout, result.stderr) == (
+        int(not passed), b"" if passed else b"FAIL_REVISION\n", b"",
+    ), f"The lifecycle revision guard returned an unexpected outcome for {case}"
+
+    if case in ("matching", "stale", "denied", "invalid-tip"):
+        assert (tmp_path / "calls").read_text(encoding="utf-8").splitlines().count("develop") == 1, (
+            "The lifecycle guard did not read protected develop exactly once"
+        )
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize(("token", "status", "stdout", "stderr", "code", "expected"), [
+    ("", 0, "PASS_SANDBOX_LIFECYCLE\\n", "", 1, b"FAIL_TOKEN\n"),
+    ("fixture", 0, "PASS_SANDBOX_LIFECYCLE\\n", "", 0, b"PASS_SANDBOX_LIFECYCLE\n"),
+    ("fixture", 1, "", "FAIL_LIFECYCLE_UNRESOLVED_CLEANUP\\n", 1, b"FAIL_LIFECYCLE_UNRESOLVED_CLEANUP\n"),
+    ("fixture", 1, "", "FAIL_LIFECYCLE\\n", 1, b"FAIL_LIFECYCLE\n"),
+    ("fixture", 0, "PASS_SANDBOX_LIFECYCLE\\n", "private payload\\n", 1, b"FAIL_LIFECYCLE\n"),
+    ("fixture", 0, "PASS_SANDBOX_LIFECYCLE\\n\\n", "", 1, b"FAIL_LIFECYCLE\n"),
+    ("fixture", 0, "PASS_SANDBOX_LIFECYCLE\\0\\n", "", 1, b"FAIL_LIFECYCLE\n"),
+    ("fixture", 0, "PASS_SANDBOX_LIFECYCLE", "", 1, b"FAIL_LIFECYCLE\n"),
+    ("fixture", 1, "PASS_SANDBOX_LIFECYCLE\\n", "", 1, b"FAIL_LIFECYCLE\n"),
+    ("fixture", 0, "", "FAIL_LIFECYCLE_UNRESOLVED_CLEANUP\\n", 1, b"FAIL_LIFECYCLE\n"),
+    ("fixture", 2, "private payload\\n", "FAIL_LIFECYCLE_UNRESOLVED_CLEANUP\\n", 1, b"FAIL_LIFECYCLE\n"),
+], ids=["no-token", "passed", "cleanup-uncertain", "failed", "noisy-stderr", "extra-line", "nul", "missing-lf",
+        "failing-pass", "successful-failure", "private-output"])
+def test_LifecycleOnlyReportsFixedOutcomes(
+    tmp_path: Path, token: str, status: int, stdout: str, stderr: str, code: int, expected: bytes,
+) -> None:
+    """Check the credential-bearing shell with a synthetic installed harness and a private PATH."""
+
+    _, probe = _LifecycleSteps()
+    workspace = tmp_path / "source"
+    workspace.mkdir()
+    env = {
+        "PATH": str(tmp_path), "GITHUB_WORKSPACE": str(workspace), "RUNNER_TEMP": str(tmp_path),
+        "TKS_SANDBOX_TOKEN": token, "SANDBOX_LIFECYCLE": "true", "STATUS": str(status),
+        "PROBE_OUT": stdout, "PROBE_ERR": stderr,
+    }
+    bash = shutil.which("bash")
+    assert bash is not None
+
+    binaries = ("cmp", "mkdir", "mktemp", "rm")
+
+    for binary in binaries:
+        executable = shutil.which(binary)
+        assert executable is not None
+        (tmp_path / binary).symlink_to(executable)
+
+    stub = r"""
+python() {
+    printf '%s\n' "$PWD" >> "$RUNNER_TEMP/probe-calls"
+    [[ "$*" == "-I -B $GITHUB_WORKSPACE/tests/installed_lifecycle.py --authorized-sandbox" ]] || return 7
+    [[ "$TKS_SANDBOX_TOKEN" == fixture && "$SANDBOX_LIFECYCLE" == true && ! -v TKS_API_TOKEN ]] || return 7
+    printf '%b' "$PROBE_OUT"
+    printf '%b' "$PROBE_ERR" >&2
+    return "$STATUS"
+}
+"""
+    result = subprocess.run([bash, "-e", "-o", "pipefail", "-c", stub + probe["run"]],
+                            env=env, cwd=workspace, capture_output=True)
+    assert (result.returncode, result.stdout, result.stderr) == (code, expected, b""), (
+        "The lifecycle shell changed a fixed outcome or exposed private harness output"
+    )
+    calls = tmp_path / "probe-calls"
+
+    if token:
+        invocation, = calls.read_text(encoding="utf-8").splitlines()
+        work = Path(invocation)
+        assert work.is_relative_to(tmp_path) and not work.is_relative_to(workspace)
+        assert not work.exists(), "The lifecycle shell left its temporary work directory behind"
+
+    else:
+        assert not calls.exists(), "The sandbox harness started without a token"
+
+    expected_names = {*binaries, workspace.name} | ({calls.name} if token else set())
+    assert {path.name for path in tmp_path.iterdir()} == expected_names, "The shell retained private harness files"
 
 
 def _PreflightSteps() -> tuple[dict, dict]:
@@ -420,6 +695,7 @@ def test_StableWorkflowBindings() -> None:
     ("inputs.release_sha", "", False), ("inputs.release_sha", SHA[:7], False),
     ("inputs.release_sha", "b" * 40, False), ("inputs.release_sha", SHA.upper(), False),
     ("inputs.sandbox_accounts", True, False), ("inputs.sandbox_trade", True, False),
+    (LIFECYCLE_SHA, SHA, False),
     ("inputs.publish_development", True, False), ("inputs.development_sha", SHA, False),
 ])
 def test_StablePreflight(tmp_path: Path, field: str, value: str | bool, expected: bool) -> None:
@@ -544,3 +820,75 @@ def test_OfflineContainerLifecycle() -> None:
     assert "tksbrokerapi:candidate -I -B /tmp/installed_lifecycle.py --offline" in command
     assert 'test "$result" = PASS_OFFLINE_LIFECYCLE' in command
     assert "secrets." not in command and "--authorized-sandbox" not in command
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize(("event", "action", "head", "base", "draft", "foreign", "expected"), [
+    ("pull_request", "opened", "develop", "master", False, "", True),
+    ("pull_request", "reopened", "develop", "master", False, "", True),
+    ("pull_request", "ready_for_review", "develop", "master", False, "", True),
+    ("pull_request", "opened", "feature/1", "develop", False, "", False),
+    ("pull_request", "opened", "integration/2.0", "develop", False, "", False),
+    ("pull_request", "opened", "develop", "release-2.0", False, "", False),
+    ("pull_request", "opened", "release-2.0", "master", False, "", False),
+    ("pull_request", "opened", "Develop", "master", False, "", False),
+    ("pull_request", "opened", "develop", "master", True, "", False),
+    ("pull_request", "opened", "develop", "master", None, "", False),
+    ("pull_request", "opened", "develop", "master", False, "head", False),
+    ("pull_request", "opened", "develop", "master", False, "base", False),
+    ("pull_request", "opened", "develop", "master", False, "repository", False),
+    ("pull_request", "synchronize", "develop", "master", False, "", False),
+    ("push", "opened", "develop", "master", False, "", False),
+    ("schedule", "opened", "develop", "master", False, "", False),
+    ("workflow_dispatch", "opened", "develop", "master", False, "", False),
+])
+def test_PromotionPlatforms(tmp_path, event, action, head, base, draft, foreign, expected):
+    """Run the actual event selector and verify exactly two extra installs on promotion only."""
+
+    repo = SESSION["github.repository"]
+    local = {"full_name": repo}
+    other = {"full_name": "fork/TKSBrokerAPI"}
+    payload = {
+        "action": action, "repository": other if foreign == "repository" else local,
+        "pull_request": {
+            "draft": draft, "head": {"ref": head, "repo": other if foreign == "head" else local},
+            "base": {"ref": base, "repo": other if foreign == "base" else local},
+        },
+    }
+    build = MATRIX["jobs"]["build-distributions"]
+    selector, = [step for step in build["steps"] if step.get("id") == "promotion"]
+    assert build["outputs"]["promotion"] == "${{ steps.promotion.outputs.enabled }}"
+    context = {**SESSION, "github.event_name": event, "github.event.pull_request.draft": draft}
+    enabled = ""
+
+    if _Enabled(selector["if"], context):
+        source, target = tmp_path / "event.json", tmp_path / "output"
+        source.write_text(json.dumps(payload), encoding="utf-8")
+        env = {**os.environ, "GITHUB_EVENT_PATH": str(source), "GITHUB_OUTPUT": str(target), "GITHUB_REPOSITORY": repo}
+        subprocess.run(["bash", "-eo", "pipefail", "-c", selector["run"]], env=env, check=True)
+        enabled = target.read_text(encoding="utf-8").strip().removeprefix("enabled=")
+        assert enabled in ("true", "false")
+
+    context["needs.build_distributions.outputs.promotion"] = enabled
+    mac = MATRIX["jobs"]["review-macos"]
+    assert _Enabled(mac["if"], context) is expected
+    assert mac["needs"] == "build-distributions"
+    assert mac["strategy"]["matrix"] == {"os": ["macos-latest"], "python": ["3.14", "3.15"]}
+    primary = MATRIX["jobs"]["test-installed-client"]
+    assert primary["strategy"]["matrix"] == {"os": ["ubuntu-latest", "windows-latest"], "python": ["3.14", "3.15"]}
+    assert primary["steps"] == mac["steps"] and primary["runs-on"] == mac["runs-on"] == "${{ matrix.os }}"
+    assert not any("continue-on-error" in spec for spec in (primary, mac, *mac["steps"]))
+    assert all("review-macos" not in spec.get("needs", []) for spec in MATRIX["jobs"].values())
+
+
+@pytest.mark.parametrize("selection", ("sandbox_lifecycle_sha", "sandbox_accounts", "sandbox_trade", "publish_release", "publish_development"))
+def test_DispatchNeverSelectsMac(selection):
+    """Even a forged promotion output cannot schedule a manual run on macOS."""
+
+    context = {
+        **SESSION, f"inputs.{selection}": SHA if selection == "sandbox_lifecycle_sha" else True,
+        "needs.build_distributions.outputs.promotion": "true", "github.ref": MASTER,
+    }
+    assert not _Enabled(MATRIX["jobs"]["review-macos"]["if"], context)
+    assert _Enabled(MATRIX["jobs"]["test-installed-client"]["if"], context)
+    assert _Enabled(MATRIX["jobs"]["test-container"]["if"], context)

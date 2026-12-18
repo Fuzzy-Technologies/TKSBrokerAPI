@@ -11,7 +11,10 @@ from tinvest_fixtures import Payload
 from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
 from tksbrokerapi.connectors.tinvest.overview import ReadTInvestOverviewSnapshot
 from tksbrokerapi.overview import QueryOverview, ReadOverview
-from tksbrokerapi.presentation.serialization import SerializeProjection
+from tksbrokerapi.presentation.serialization import (
+    DeserializeProjection,
+    SerializeProjection,
+)
 from tksbrokerapi.projections import Projection
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 
@@ -97,6 +100,12 @@ def test_FourCashRows(missing, blocked, blank):
     assert data == ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data, "wire round trip lost evidence"
     assert data["totals"] == {
         "nav": 990, "known_value": 990, "complete": True, "base_currency": "RUB", "position_count": 4,
+        "data_complete": True, "nav_reconciliation": "exact", "delta": Decimal(0),
+        "rounded_nav": Decimal("990.00"), "rounded_known_value": Decimal("990.00"),
+        "currency_rule": {
+            "currency": "RUB", "version": "ISO4217-2026-09-17/v1", "minor_unit": Decimal("0.01"),
+            "rounding": "ROUND_HALF_EVEN", "status": "known",
+        },
     }, "cash totals disagree with the independently reported NAV"
     assert data["orders"] is None and data["calendar"] is None, "optional queries became observed empty results"
     assert data["conflict"] == "unverified_revision", "sequential REST reads proved a common trading revision"
@@ -213,6 +222,7 @@ def test_SuppliedSnapshotRejectsForeignOrInapplicableEvidence(change):
     {"positionUid": "pool", "instrumentUid": False},
     {"instrumentUid": "uid", "figi": " padded "},
     {"figi": None, "ticker": "RUB"},
+    {"figi": None, "positionUid": "pool"},
     {"positionUid": "BBG0013HGFT4"},
 ])
 def test_InvalidPortfolioIdentityStopsBeforeCustody(identity):
@@ -414,9 +424,60 @@ def test_UnroundedForeignCashPreservesExactNavMismatch(
     assert data["totals"] == {
         "base_currency": "RUB", "nav": Decimal(100) + Decimal(nav_nano).scaleb(-9),
         "known_value": Decimal("100.912345"), "complete": complete, "position_count": 2,
+        "data_complete": True, "nav_reconciliation": "exact" if complete else "below_minor_unit",
+        "delta": Decimal(0) if complete else Decimal("-0.002345"),
+        "rounded_nav": Decimal("100.91"), "rounded_known_value": Decimal("100.91"),
+        "currency_rule": {
+            "currency": "RUB", "version": "ISO4217-2026-09-17/v1", "minor_unit": Decimal("0.01"),
+            "rounding": "ROUND_HALF_EVEN", "status": "known",
+        },
     }, "foreign cash conversion hid the exact independent NAV"
     assert sum(bucket["percent"] for bucket in allocation.values()) == percent
     assert len(requests) == 2, "FX reconciliation added an unrelated provider read"
+
+
+@pytest.mark.parametrize(("quantity_nano", "rate", "rate_nano", "known_value", "delta"), [
+    pytest.param(370000000, 10, 12300000, "3.704551", "-0.004551", id="fractional-cash-control"),
+    pytest.param(500000000, 7, 397136000, "3.698568", "0.001432", id="observed-positive-001432"),
+    pytest.param(500000000, 7, 407280000, "3.703640", "-0.003640", id="observed-delta-003640"),
+    pytest.param(500000000, 7, 411480000, "3.705740", "-0.005740", id="observed-delta-005740"),
+])
+def test_ExactCurrencySubtotalMismatchReplaysUnchanged(
+    quantity_nano: int, rate: int, rate_nano: int, known_value: str, delta: str,
+) -> None:
+    """Keep the exact converted cash and independent broker totals through offline replay."""
+
+    quantity = _Amount(0, "usd", quantity_nano)
+    portfolio = {
+        "accountId": "fixture",
+        "positions": [{
+            "figi": "BBG0013HGFT4", "instrumentType": "currency",
+            "quantity": quantity, "currentPrice": _Amount(rate, nano=rate_nano),
+        }],
+        "totalAmountCurrencies": _Amount(3, nano=700000000),
+        "totalAmountPortfolio": _Amount(3, nano=700000000),
+    }
+    limits = {"money": [quantity.copy()], "blocked": [], "limitsLoadingInProgress": False}
+    snapshot, requests = _Read(portfolio, limits)
+    overview = QueryOverview(snapshot.data, Projection)
+    row, = overview.data["positions"]
+    totals = overview.data["totals"]
+
+    assert row["quantity"] == Decimal(quantity_nano).scaleb(-9), "The native cash quantity was rescaled"
+    assert row["value"] == totals["known_value"] == Decimal(known_value), "The exact RUB value was rounded or rescaled"
+    assert totals["nav"] == Decimal("3.70") and totals["complete"] is False, "The broker NAV mismatch was hidden"
+    assert totals["nav"] - totals["known_value"] == Decimal(delta), "The independent RUB delta changed"
+    assert totals["delta"] == Decimal(delta) and totals["nav_reconciliation"] == "below_minor_unit"
+    assert totals["data_complete"] is True and snapshot.data["currency_policy_version"] == "ISO4217-2026-09-17/v1"
+    assert len(requests) == 2, "The snapshot read fetched unrelated broker evidence"
+
+    wire = SerializeProjection(snapshot.name, snapshot.data)
+    saved = DeserializeProjection(wire)
+    factory = Mock(side_effect=AssertionError("replay attempted broker I/O"))
+    replay = ReadTInvestOverviewSnapshot(_CONFIG, factory, snapshot=Projection(saved["name"], saved["data"]))
+
+    assert QueryOverview(replay.data, Projection) == ReadOverview(wire) == overview, "Replay changed the valuation"
+    factory.assert_not_called()
 
 
 def test_EmptyAndUnrequestedBlocks():
@@ -875,8 +936,8 @@ def test_BondCalendarUsesInstrumentIdentity(figi):
     )
 
     if figi is None:
-        with pytest.raises(ValueError, match="calendar requires"):
-            _Read(portfolio, limits, coupon_period=period)
+        with pytest.raises(ValueError, match="requires an instrument UID or FIGI"):
+            _Read(portfolio, coupon_period=period)
 
         return
 
@@ -969,6 +1030,42 @@ def test_CalendarAndOrderConflicts(change):
 
     with pytest.raises(ValueError):
         _Read(portfolio, limits, orders, {"events": events}, include_orders=True, coupon_period=period)
+
+
+@pytest.mark.parametrize("field", ["orderId", "instrumentUid"])
+def test_UnprojectableOrderIdentityStopsBeforeCalendar(field):
+    """Reject reserved identifiers before collecting more evidence for an unusable snapshot."""
+
+    portfolio, limits, _ = _Fixture()
+    portfolio["positions"].append({"figi": "B", "instrumentType": "bond", "quantity": _Amount(2)})
+    orders = Payload("GetOrders")
+    orders["orders"][0][field] = "$reserved"
+    period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
+    transport = Mock(spec_set=["Post", "Close"])
+    transport.Post.side_effect = [portfolio, limits, orders, {"events": []}]
+
+    with pytest.raises(ValueError, match="identifier"):
+        ReadTInvestOverviewSnapshot(_CONFIG, lambda _: transport, include_orders=True, coupon_period=period)
+
+    assert transport.Post.call_count == 3, "An invalid order allowed a calendar request"
+    transport.Close.assert_called_once_with()
+
+
+def test_CouponTimestampRetainsTheExactWindowBoundary():
+    """A provider nanosecond past the window cannot become an in-range payment."""
+
+    portfolio, limits, _ = _Fixture()
+    portfolio["positions"].append({"figi": "B", "instrumentType": "bond", "quantity": _Amount(2)})
+    period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
+    event = {"figi": "B", "couponNumber": "1", "payOneBond": _Amount(3)}
+    in_range = event | {"couponDate": "2026-01-05T00:00:00.000000000Z"}
+    snapshot, _ = _Read(portfolio, limits, {"events": [in_range]}, coupon_period=period)
+    assert snapshot.data["calendar"][0]["coupon_date"] == period[1], "An exact endpoint was lost"
+
+    out_of_range = event | {"couponDate": "2026-01-05T00:00:00.000000001Z"}
+
+    with pytest.raises(ValueError, match="couponDate"):
+        _Read(portfolio, limits, {"events": [out_of_range]}, coupon_period=period)
 
 
 @pytest.mark.parametrize("input_kind", ["missing", "uid", "rate", "nominal", "money", "custody", "rub"])
@@ -1143,3 +1240,43 @@ def test_CustodyOnlyUidRetainsHeldCouponIdentity() -> None:
     view = ReadOverview(SerializeProjection(replay.name, replay.data))
     assert view.data["calendar"][0]["instrument_id"] == "B", "The payment cannot be joined to the original holding"
     factory.assert_not_called()
+
+
+def test_FractionalQuoteIsNotAResult():
+    """Multiply 300,000 units by 0.00326 RUB before applying the reporting quantum."""
+
+    portfolio = {
+        "accountId": "fixture", "totalAmountPortfolio": _Amount(978),
+        "positions": [{
+            "instrumentUid": "small-price", "instrumentType": "share",
+            "quantity": {"units": "300000", "nano": 0}, "currentPrice": _Amount(0, nano=3260000),
+        }],
+    }
+    snapshot, _ = _Read(portfolio, {"money": [], "blocked": [], "securities": [], "limitsLoadingInProgress": False})
+    view = QueryOverview(snapshot.data, Projection).data
+
+    assert view["positions"][0]["value"] == Decimal(978)
+    assert str(view["totals"]["rounded_known_value"]) == "978.00"
+    assert view["totals"]["nav_reconciliation"] == "exact"
+
+
+def test_FractionalFxAggregation():
+    """Multiply four balances by source FX marks before rounding any reporting-currency value."""
+
+    portfolio, limits, catalogue = _Fixture()
+    portfolio["totalAmountPortfolio"] = _Amount(0, nano=710_000_000)
+    marks = (1_000_000_000, 117_000_000, 115_000_000, 800_000)
+
+    for index, (row, rate) in enumerate(zip(portfolio["positions"], marks, strict=True)):
+        if index == 0:
+            row["quantity"] = _Amount(0, nano=123_000_000)
+            limits["money"][-1] = _Amount(0, nano=123_000_000)
+
+        else:
+            row["currentPrice"] = _Amount(0, nano=rate)
+
+    snapshot, _ = _Read(portfolio, limits, currency_catalogue=catalogue)
+    data = ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data
+    assert sorted(row["value"] for row in data["positions"]) == list(map(Decimal, ("0.004", "0.123", "0.234", "0.345")))
+    assert data["totals"]["known_value"] == Decimal("0.706") and data["totals"]["delta"] == Decimal("0.004")
+    assert str(data["totals"]["rounded_known_value"]) == "0.71"
