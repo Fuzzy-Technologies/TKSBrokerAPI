@@ -3,7 +3,7 @@
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, tzinfo
-from decimal import localcontext
+from decimal import Decimal, localcontext
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -921,6 +921,43 @@ def test_CashPreviewRejectsFuturesEvidence(monkeypatch: pytest.MonkeyPatch) -> N
 
     with pytest.raises(ValueError, match="futures extension"):
         _ReadPreview(monkeypatch, False, {"extraFuture": {}}, unit="RUB")
+
+
+def test_SandboxFuturesPreviewKeepsNotionalSeparateFromMargin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replay the public BRF7 notional with synthetic margin, total and fee evidence."""
+
+    # Apply the cash per tick from the same observation as the public BRF7 bid.
+    # The preview wire contract carries neither tick terms nor their observation time.
+    points = Decimal("88.67")
+    notional = Money(points / Decimal("0.01") * Decimal("8.32852"), "RUB")
+    reply = {
+        "lotsRequested": "1",
+        "initialOrderAmount": _Money("73848", 986_840_000),
+        "totalOrderAmount": _Money("15002", 500_000_000),
+        "executedCommission": _Money("2", 500_000_000),
+        "extraFuture": {"initialMargin": _Money("15000")},
+    }
+    calls = _Responses(monkeypatch, preview_reply=reply)
+    request = PreviewRequest("00000000-0000-4000-8000-000000000001", TradeSide.SELL, 1, Quotation(points, "points"))
+
+    with localcontext(prec=4), TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        result = client.ReadOrderPrice(request)
+
+    route = "SandboxService/GetSandboxOrderPrice"
+    assert len(calls) == 2 and (calls[0].url or "").endswith("UsersService/GetAccounts"), "Unexpected sandbox I/O"
+    assert calls[1].method == "POST" and calls[1].url == (
+        f"https://sandbox-invest-public-api.tbank.ru/rest/tinkoff.public.invest.api.contract.v1.{route}"
+    ), "The preview left the sandbox price route"
+    body = calls[1].body
+    assert isinstance(body, (bytes, str)), "The preview request has no JSON body"
+    assert json.loads(body) == {
+        "accountId": ACCOUNT, "instrumentId": request.instrument_id, "quantity": "1",
+        "direction": "ORDER_DIRECTION_SELL", "price": {"units": "88", "nano": 670_000_000},
+    }, "The requested points or lot count changed on the wire"
+    assert result.request == request and result.scope.source == route, "The preview lost its request scope"
+    assert result.clean_amount == notional == Money("73848.98684", "RUB"), "The contract notional changed"
+    assert result.total_amount == Money("15002.5", "RUB"), "The provider total was reconstructed from the notional"
+    assert result.EstimatedCharge == Money("2.5", "RUB"), "Collateral must stay outside the fee estimate"
 
 
 @pytest.mark.parametrize("unit", ["RUB", "points"])
