@@ -176,6 +176,50 @@ The JSON envelope has its own schema version. Use the decoder for exact decimals
 
 This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
 
+## Bond yields
+
+**Breaking in 2.0** · Keep `client.ExtendBondsData(instruments, xlsx=False)`. Read the new columns by name. For example, replace `row["currentYield"]` with `row["yield_to_maturity_pct"]` when you need the effective annual yield. Check `yield_to_maturity_pct_status` first. If it is `unavailable`, inspect `yield_to_maturity_pct_reason` and leave the value missing. Zero and negative yields are valid results.
+
+Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses the UTC observation date once per request. A settlement date does not retrieve historical prices or infer an exchange settlement cycle. Use `assume_entitled=True` only if you can justify entitlement when an otherwise documented coupon lacks a record date.
+
+For a T-Invest listing, principal-only valuation requires an explicit integer `couponQuantityPerYear` of zero, zero accrued interest in the nominal currency, known future maturity, supported issue flags and a matching complete empty coupon response covering the valuation horizon. A missing frequency or an incomplete response leaves the schedule unavailable. The legacy `Bond` and `GetBondCoupons` inputs omit the contractual annual rate for coupon-bearing issues. When verified terms supply that rate, pass `coupon_rate_pct` to `PriceBond`.
+
+| 1.6 field | Meaning and 2.0 migration |
+| --- | --- |
+| `sumCoupons`, `periodDays` | All returned coupon amounts per bond and their total period days, including past events. Keep for schedule summaries. |
+| `sumLastCoupons`, `lastPayments` | Future coupon cash per bond, then that sum less accrued interest. Both exclude principal. Use dated payments for valuation. |
+| `daysToMaturity` | Previously truncated elapsed time. Both this field and `days_to_maturity` now count calendar days from settlement to documented maturity. |
+| `couponsYield` | Annualized average over returned periods as a percent of par. Use `coupon_rate_pct` only for a documented contractual annual rate. |
+| `currentYield` | Annualized remaining coupon cash less accrual as a percent of clean price. Use `yield_to_maturity_pct` for gross annual effective return including principal. |
+
+**Public data only** · The table and workbook exclude `requiredTests`, `dlongClient`, `dshortClient` and unrecognized provider extensions. The legacy `klong` and `kshort` columns stay blank with `client_terms_reason = "requires_scoped_snapshot"`. These [T-Invest terms](https://developer.tbank.ru/invest/services/instruments/methods) depend on the client. Use an account- and environment-specific [bond snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/382) for them. The generic `dlong`, `dshort`, `dlongMin` and `dshortMin` ratios remain separate from issuer risk.
+
+Read `placementPrice` in `placement_currency` and `aciValue` in `aciCurrency`. Both amounts are per bond. The workbook stores issue counts longer than 15 digits as text to preserve the exact integer. Excel stores decimal metrics such as `clean_price` and `yield_to_maturity_pct` as numbers rounded to 15 significant digits. The same rule applies to coupon amounts in the separate calendar workbook. Missing values stay blank. Values outside Excel’s numeric range are written as text. Use the Python table for full `Decimal` precision.
+
+**Deprecated in 2.0** · `client.ExtendBondsData(instruments, legacy_estimates=True)` requests both old percentage estimates and emits `DeprecationWarning`. Earliest removal is 3.0. The corrected day count can change `currentYield`. Missing inputs or a zero denominator leave an estimate unavailable. An empty calendar leaves the aggregates missing. Mixed currencies prevent coupon totals. A sum of scheduled amounts cannot establish entitlement.
+
+A quote of 90 means 90% of outstanding par. `clean_price` and `dirty_price` are cash per bond in `nominalCurrency`. Dirty price includes accrued interest. A premium makes `discount_to_par_pct` negative. A supplied entry fee affects `acquisition_outlay` only. In the example below, 1.6 returned 0% on a 900 RUB purchase because there were no coupons. The offline calculation includes 1,000 RUB at maturity after 365 days.
+
+```pycon
+>>> from datetime import date
+>>> from tksbrokerapi.bond_pricing import PriceBond
+>>> from tksbrokerapi.domain.money import Money, Quotation
+>>> result = PriceBond(
+...     settlement=date(2026, 1, 1), maturity=date(2027, 1, 1),
+...     nominal=Money(1000, "RUB"), quote=Quotation(90, "percent"),
+...     accrued_interest=Money(0, "RUB"), zero_coupon=True,
+... )
+>>> print(f"{result.yield_to_maturity_pct:.4f}%")
+11.1111%
+
+```
+
+For coupon income, `current_coupon_yield_pct` is the next coupon divided by the clean price, times 100. Read `next_coupon_amount` and `next_coupon_period_days` alongside it. For annual coupon cash divided by clean price in percent, supply `annual_coupon_cash` to `PriceBond` and use `annual_coupon_cash_yield_pct`.
+
+`ShowInstrumentInfo()` (`--info`, `-i`) and the extended workbook (`--bonds-xlsx`, `-b`) use the new measures. `CreateBondsCalendar()`, `ShowBondsCalendar()`, `--calendar` (`-c`) and the calendar in `Overview()` use payment rows. A scheduled coupon does not prove receipt or determine portfolio P&L.
+
+The CLI saves a nonempty calendar as Markdown (`calendar.md` or `--output`). In Python, call `CreateBondsCalendar(extBonds, xlsx=True)` to export the calendar to Excel.
+
 ## Application setup and planned work
 
 - For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.
