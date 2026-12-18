@@ -36,6 +36,11 @@ on:
         type: boolean
         default: false
 
+      sandbox_lifecycle_sha:
+        description: Full protected develop SHA for the installed sandbox account lifecycle only
+        type: string
+        default: ''
+
 permissions:
   contents: read
 
@@ -57,7 +62,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEVELOPMENT_SHA: ${{ inputs.development_sha }}
           PUBLISH_DEVELOPMENT: ${{ inputs.publish_development }}
-          OTHER_MODE: ${{ inputs.publish_release || inputs.sandbox_accounts || inputs.sandbox_trade }}
+          OTHER_MODE: ${{ inputs.publish_release || inputs.sandbox_accounts || inputs.sandbox_trade || inputs.sandbox_lifecycle_sha != '' }}
           RELEASE_SHA: ${{ inputs.release_sha }}
         run: bash .github/scripts/development_gate.sh
       - name: Verify the selected release commit
@@ -65,7 +70,7 @@ jobs:
           REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
           RELEASE_SHA: ${{ inputs.release_sha }}
           REF_PROTECTED: ${{ github.ref_protected }}
-          SANDBOX_REQUESTED: ${{ inputs.sandbox_accounts || inputs.sandbox_trade }}
+          SANDBOX_REQUESTED: ${{ inputs.sandbox_accounts || inputs.sandbox_trade || inputs.sandbox_lifecycle_sha != '' }}
         run: |
           if [[ "$REQUESTED" != true ]]; then
             exit 0
@@ -77,7 +82,7 @@ jobs:
           if [[ "$GITHUB_REPOSITORY" != Fuzzy-Technologies/TKSBrokerAPI ||
                 "$GITHUB_REF" != refs/heads/master || "$REF_PROTECTED" != true ||
                 "$RELEASE_SHA" != "$GITHUB_SHA" || "$SANDBOX_REQUESTED" != false ]]; then
-            echo 'Select the full SHA of protected master and leave both sandbox options off.' >&2
+            echo 'Select the full SHA of protected master and leave the sandbox inputs unset.' >&2
             exit 1
           fi
 
@@ -86,17 +91,19 @@ jobs:
     needs: prepare-package
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release)
+      !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' &&
+        inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release && !inputs.sandbox_lifecycle_sha)
     uses: ./.github/workflows/rest-compatibility.yml
     with:
-      development_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_development }}
-      release_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+      development_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_development && !inputs.sandbox_lifecycle_sha }}
+      release_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.sandbox_lifecycle_sha }}
 
   # The manual integration probe consumes the exact PR wheel after its matrix and Docker pass.
   sandbox-candidate:
     needs: prepare-package
     if: >-
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' && inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/2.0' &&
+      inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.publish_release && !inputs.sandbox_lifecycle_sha
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -199,9 +206,104 @@ jobs:
           fi
           echo PASS
 
+  sandbox-lifecycle:
+    needs: [build-package, development-quality]
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' && github.actor_id == '7660870' &&
+      github.ref == 'refs/heads/develop' && github.ref_protected &&
+      inputs.sandbox_lifecycle_sha != '' && inputs.sandbox_lifecycle_sha == github.sha &&
+      !inputs.publish_development && !inputs.development_sha && !inputs.publish_release &&
+      !inputs.release_sha && !inputs.sandbox_accounts && !inputs.sandbox_trade
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: sandbox-lifecycle
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.build-package.outputs.package }}
+          merge-multiple: true
+      - name: Install the checked lifecycle candidate wheel
+        env:
+          EXPECTED_CHECKSUM: ${{ needs.build-package.outputs.checksum }}
+        run: |
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if ! {
+            printf '%s  SHA256SUMS\n' "$EXPECTED_CHECKSUM" | sha256sum --strict --check &&
+            sha256sum --strict --check SHA256SUMS &&
+            grep -Fxq "commit=$GITHUB_SHA" BUILD.txt &&
+            grep -Fxq "run_id=$GITHUB_RUN_ID" BUILD.txt &&
+            [[ "${#wheels[@]}" == 1 && -f "${wheels[0]}" ]] &&
+            python -m pip install "${wheels[0]}" &&
+            python -m pip check
+          } >/dev/null 2>&1; then
+            echo FAIL_BUILD
+            exit 1
+          fi
+      - name: Require the reviewed develop head before sandbox access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ inputs.sandbox_lifecycle_sha }}
+        run: |
+          if ! [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]] ||
+            ! checkout=$(git rev-parse HEAD 2>/dev/null) ||
+            ! current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq .object.sha 2>/dev/null) ||
+            [[ "$checkout" != "$GITHUB_SHA" || "$current" != "$REVIEWED_SHA" ]]; then
+            echo FAIL_REVISION
+            exit 1
+          fi
+      - name: Exercise the installed sandbox lifecycle
+        env:
+          TKS_SANDBOX_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+          SANDBOX_LIFECYCLE: 'true'
+        run: |
+          test -n "$TKS_SANDBOX_TOKEN" || { echo FAIL_TOKEN; exit 1; }
+          if ! work=$(mktemp -d "$RUNNER_TEMP/sandbox-lifecycle.XXXXXX" 2>/dev/null); then
+            echo FAIL_LIFECYCLE
+            exit 1
+          fi
+          trap 'rm -rf -- "$work" >/dev/null 2>&1' EXIT
+          if ! mkdir "$work/run" 2>/dev/null || ! cd "$work/run" 2>/dev/null; then
+            echo FAIL_LIFECYCLE
+            exit 1
+          fi
+          status=0
+          python -I -B "$GITHUB_WORKSPACE/tests/installed_lifecycle.py" --authorized-sandbox \
+            >"$work/stdout" 2>"$work/stderr" || status=$?
+          if [[ "$status" == 0 && ! -s "$work/stderr" ]] &&
+            cmp -s "$work/stdout" <(printf 'PASS_SANDBOX_LIFECYCLE\n'); then
+            echo PASS_SANDBOX_LIFECYCLE
+            exit 0
+          fi
+          if [[ "$status" == 1 && ! -s "$work/stdout" ]] &&
+            cmp -s "$work/stderr" <(printf 'FAIL_LIFECYCLE_UNRESOLVED_CLEANUP\n'); then
+            echo FAIL_LIFECYCLE_UNRESOLVED_CLEANUP
+          else
+            echo FAIL_LIFECYCLE
+          fi
+          exit 1
+
   sandbox-accounts:
     needs: build-package
-    if: github.event_name == 'workflow_dispatch' && !inputs.publish_release && (inputs.sandbox_accounts || inputs.sandbox_trade)
+    if: >-
+      github.event_name == 'workflow_dispatch' && !inputs.publish_release && !inputs.sandbox_lifecycle_sha &&
+      (inputs.sandbox_accounts || inputs.sandbox_trade)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -213,7 +315,7 @@ jobs:
         env:
           CONFLICTING_MODE: >-
             ${{ inputs.sandbox_accounts || inputs.publish_development || inputs.publish_release ||
-            inputs.development_sha != '' || inputs.release_sha != '' }}
+            inputs.development_sha != '' || inputs.release_sha != '' || inputs.sandbox_lifecycle_sha != '' }}
         run: |
           [[ "$GITHUB_REF" == refs/heads/develop &&
              "$GITHUB_RUN_ATTEMPT" == 1 &&
@@ -292,7 +394,7 @@ jobs:
       github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' &&
       github.ref == 'refs/heads/master' && github.ref_protected &&
       inputs.publish_release && inputs.release_sha == github.sha &&
-      !inputs.sandbox_accounts && !inputs.sandbox_trade
+      !inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.sandbox_lifecycle_sha
     runs-on: ubuntu-latest
     # Configure required reviewers and a master-only deployment policy here.
     environment: production-release
@@ -423,7 +525,8 @@ jobs:
   development-quality:
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      (inputs.publish_development || (!inputs.publish_release && !inputs.sandbox_accounts && !inputs.sandbox_trade))
+      ((inputs.publish_development && !inputs.sandbox_lifecycle_sha) ||
+       (!inputs.publish_development && !inputs.publish_release && !inputs.sandbox_accounts && !inputs.sandbox_trade))
     needs: prepare-package
     uses: ./.github/workflows/quality.yml
 
@@ -435,7 +538,7 @@ jobs:
       github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' && github.actor_id == '7660870' &&
       github.ref == 'refs/heads/develop' && inputs.publish_development &&
       inputs.development_sha == github.sha && !inputs.publish_release && !inputs.release_sha &&
-      !inputs.sandbox_accounts && !inputs.sandbox_trade
+      !inputs.sandbox_accounts && !inputs.sandbox_trade && !inputs.sandbox_lifecycle_sha
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: development-release
@@ -505,7 +608,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEVELOPMENT_SHA: ${{ inputs.development_sha }}
           PUBLISH_DEVELOPMENT: ${{ inputs.publish_development }}
-          OTHER_MODE: ${{ inputs.publish_release || inputs.sandbox_accounts || inputs.sandbox_trade }}
+          OTHER_MODE: ${{ inputs.publish_release || inputs.sandbox_accounts || inputs.sandbox_trade || inputs.sandbox_lifecycle_sha != '' }}
           RELEASE_SHA: ${{ inputs.release_sha }}
         run: bash .github/scripts/development_gate.sh
       - name: Upload the checked wheel and sdist once

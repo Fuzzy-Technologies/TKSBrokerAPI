@@ -127,6 +127,13 @@ SANDBOX_LIFECYCLE=true .venv-python3.14/bin/python -I -B tests/installed_lifecyc
 только `PASS_SANDBOX_LIFECYCLE`. Для [проверки торговых операций](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/104f68babdfec9947af32f5657daa1421c1e365c/tests/sandbox_trade_smoke.py)
 требуется отдельное разрешение.
 
+Для согласованного запуска в CI владелец релиза выбирает **Python Package CI/CD**
+и защищённую ветку `develop`. В поле `sandbox_lifecycle_sha` укажите все 40 символов
+проверенного хеша вершины ветки. Остальные поля оставьте пустыми, флаги выключите.
+Запустите новую проверку. Перед обращением к песочнице она сверит пакет wheel
+и текущую ревизию ветки. Если проверка прервалась после создания счёта, до
+следующего запуска сверьте состояние в закрытом контуре.
+
 ## Покрытие и результаты
 
 Используйте [матрицу 21 метода от 16.12.2026](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/759d3ead9227964a257be89d4dcb6212996acb81/tests/tinvest-sandbox-contract.md#capability-matrix).
