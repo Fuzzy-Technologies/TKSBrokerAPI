@@ -1258,3 +1258,25 @@ def test_FractionalQuoteIsNotAResult():
     assert view["positions"][0]["value"] == Decimal(978)
     assert str(view["totals"]["rounded_known_value"]) == "978.00"
     assert view["totals"]["nav_reconciliation"] == "exact"
+
+
+def test_FractionalFxAggregation():
+    """Multiply four balances by source FX marks before rounding any reporting-currency value."""
+
+    portfolio, limits, catalogue = _Fixture()
+    portfolio["totalAmountPortfolio"] = _Amount(0, nano=710_000_000)
+    marks = (1_000_000_000, 117_000_000, 115_000_000, 800_000)
+
+    for index, (row, rate) in enumerate(zip(portfolio["positions"], marks, strict=True)):
+        if index == 0:
+            row["quantity"] = _Amount(0, nano=123_000_000)
+            limits["money"][-1] = _Amount(0, nano=123_000_000)
+
+        else:
+            row["currentPrice"] = _Amount(0, nano=rate)
+
+    snapshot, _ = _Read(portfolio, limits, currency_catalogue=catalogue)
+    data = ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data
+    assert sorted(row["value"] for row in data["positions"]) == list(map(Decimal, ("0.004", "0.123", "0.234", "0.345")))
+    assert data["totals"]["known_value"] == Decimal("0.706") and data["totals"]["delta"] == Decimal("0.004")
+    assert str(data["totals"]["rounded_known_value"]) == "0.71"

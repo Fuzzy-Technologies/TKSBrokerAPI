@@ -1195,3 +1195,16 @@ def test_FuturesProfitIndependentOfRendering(tmp_path, monkeypatch, profit):
         exported = client.Overview(onlyFiles=True, details=detail)["stat"]["Futures"][0]
         assert exported == row, "Rendering modified portfolio statistics"
         assert f"{profit:.2f} rub (n/a)" in Path(file).read_text(encoding="utf-8")
+
+
+def test_FxWireProductsAndReservations(tmp_path, monkeypatch):
+    """Keep sub-micro marks and one booked reservation through the legacy float boundary."""
+
+    client = Client(tmp_path, monkeypatch, (("usd", USD, 3, 1),))
+    position = client.RequestPortfolio.return_value["positions"][0]
+    position["currentPrice"]["nano"] = 123_456_789
+    client.RequestPositions.return_value["blocked"] = [Amount(1, "usd")]
+    view = client.Overview()
+    assert view["stat"]["funds"]["usd"]["totalCostRUB"] == 3.370370367
+    assert view["stat"]["funds"]["usd"]["freeCostRUB"] == 2.246913578
+    assert view["analytics"]["distrByCurrencies"]["usd"]["cost"] == 3.370370367

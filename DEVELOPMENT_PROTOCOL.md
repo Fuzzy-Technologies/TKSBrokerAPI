@@ -15,6 +15,12 @@ Keep Markdown headings in order. Separate headings, lists and tables with blank 
 
 For a quick check with development dependencies and pytest-socket installed, run `python -m pytest -q --disable-socket tests/test_position_transport.py`. Expect passing reservation checks without a broker connection. Follow [the test policy](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183) for separate sandbox and owner checks.
 
+### Financial changes
+
+Apply [ADR 0015](docs/adr/0015-currency-rounding.md) to each new calculation and report. Review the path from wire values through every subtotal to the public result. Keep quotes, FX, accruals and quantities exact. Test the public calculation with a case that fails on early rounding, including a split across pages or groups when applicable. Check the exact aggregate and its independently rounded display after replay. Never read a displayed amount back into a calculation.
+
+Reconcile booked payments as posted. For an explicit tick, tariff, tax, allocation or settlement quantum, identify its source and test the required stage separately. The NAV comparison rule cannot excuse a cash or component discrepancy.
+
 ## CI for the final candidate
 
 Select tests from the [risk and contract matrix](docs/test-layers.md). Include affected callers, integration boundaries and prior regressions. For changes shared across layers, widen the selection and record the reason. Include elapsed time in the local log. For critical calculations and order state transitions, verify a known fault against independent expectations and retain its regression.

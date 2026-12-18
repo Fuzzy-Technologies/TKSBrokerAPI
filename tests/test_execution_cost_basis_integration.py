@@ -59,3 +59,16 @@ def test_AcquisitionBooksDoNotAggregateEqualRawIdsAcrossNamespaces() -> None:
         assert layer.acquisition_key == f"{order}-trade", "The operation identifier replaced the trade"
         assert layer.source_ids == (f"{order}-source",), "The original execution source was lost"
         assert layer.fee_source_ids == (f"{order}-charge",), "The fee belongs to another order"
+
+
+def test_FractionalExecutionsThroughAcquisitionBook():
+    """Replay separate executions and fees without changing settlement scale at the ledger boundary."""
+
+    rows = [
+        posting for order, amount in enumerate(("-0.123", "-0.234", "-0.345"))
+        for posting in _Purchase("figi", str(order), amount, "-0.01")
+    ]
+    ledger = ReconcileLedger(ACCOUNT.account_id, PostingsForAccount(ACCOUNT, reversed(rows)))
+    book = BuildAcquisitionBook(ledger, "figi:shared", "RUB", quantum=Decimal("0.001"))
+    assert book.totals.clean_cost == Decimal("0.702") and book.totals.fee == Decimal("0.03")
+    assert ledger.totals[0].amount == Decimal("-0.732")

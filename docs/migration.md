@@ -245,3 +245,11 @@ The original values stay exact. Read `rounded` on Overview, exit rows,
 trade series and share audits, `rounded_summary` on deals and
 `rounded_totals` on bond calendars. An unknown minor unit gives null
 display amounts. Posted movements and order validation keep their exact rules.
+
+For [fund forecasts](fund-economics.md), the previous implicit per-unit
+step of one billionth is gone. Supply `FundRate.quantum` only for a
+prescribed settlement convention. Check `settlement_required` before using
+a forecast as an exit. Cost basis uses the currency unit by default.
+Supply the actual allocation quantum when it differs or is unknown.
+Classic float fields remain compatibility outputs. Use the exact 2.x
+fields or original wire postings for further calculations.

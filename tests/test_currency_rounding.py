@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from decimal import ROUND_UP, Decimal, Inexact, localcontext
+from itertools import permutations
 
 import pytest
 
@@ -149,7 +150,6 @@ def test_SettledCashRemainsExact():
     assert report["rounded_summary"]["jpy"]["values"]["divs"] == Decimal(2)
 
 
-
 def test_NoBrokerTotal():
     """A complete set of marks cannot manufacture a missing NAV or percentage."""
 
@@ -187,3 +187,64 @@ def test_FinalMoneyKeepsTheOriginal():
 
     with pytest.raises(ValueError):
         CurrencyRule("RUB").Round(Decimal("1e999999999"))
+
+
+def test_AggregateBeforeRounding():
+    """Detect both a rounded row and a rounded subtotal with Tim's independent RUB controls."""
+
+    rule = CurrencyRule("RUB")
+    parts = ("0.123", "0.234", "0.345")
+
+    for order in permutations(parts):
+        snapshot = _Snapshot("RUB", *order)
+        report = QueryOverview(snapshot, Projection).data
+        subtotal = report["totals"]["known_value"]
+        assert subtotal == Decimal("0.702") and str(report["totals"]["rounded_known_value"]) == "0.70"
+        assert sum(row["value"] for row in report["rounded"]["positions"]) == Decimal("0.69")
+        assert rule.Round(subtotal + Decimal("0.004")) == Decimal("0.71")
+        assert rule.Round(report["totals"]["rounded_known_value"] + Decimal("0.004")) == Decimal("0.70")
+
+        for cut in (1, 2, 3):
+            values = (*order, "0.004")
+            pages = [_Snapshot("RUB", *page) for page in (values[:cut], values[cut:])]
+            groups = [QueryOverview(page, Projection).data["totals"]["known_value"] for page in pages]
+            combined = QueryOverview(_Snapshot("RUB", *map(str, groups)), Projection).data["totals"]
+            assert combined["known_value"] == Decimal("0.706")
+            assert str(combined["rounded_known_value"]) == "0.71"
+
+
+@pytest.mark.parametrize(("kind", "category", "sign"), [
+    (DealKind.SELL, "sellTotal", 1), (DealKind.BUY, "buyTotal", -1),
+    (DealKind.COUPON, "coupons", 1), (DealKind.DIVIDEND, "divs", 1),
+    (DealKind.TAX, "allTaxes", -1), (DealKind.BROKER_FEE, "brokerCom", -1),
+    (DealKind.SERVICE_FEE, "serviceCom", -1), (DealKind.MARGIN_FEE, "marginCom", -1),
+])
+def test_DealCategoriesKeepPostedAmounts(kind, category, sign):
+    """Preserve signed postings independently of the cash-flow summary and its projection."""
+
+    amounts = [sign * Decimal(part) for part in ("0.123", "0.234", "0.345", "0.004")]
+    deals = [Deal(str(index), kind, Money(value, "RUB"), True) for index, value in enumerate(amounts)]
+
+    for rows, total, display in [(deals[:3], "0.702", "0.70"), (deals[::-1], "0.706", "0.71")]:
+        result = QueryDeals(rows).data
+        assert result["summary"][category]["rub"] == sign * Decimal(total)
+        assert result["rounded_summary"]["rub"]["values"][category] == sign * Decimal(display)
+        assert sum(row["amount"] for row in result["operations"]) == sign * Decimal(total)
+
+
+def test_DisplayValuesCannotChangeFinancialEvidence(monkeypatch):
+    """Replace display results with a sentinel and verify exact fields in public projections."""
+
+    snapshot = _Snapshot("RUB", "0.123", "0.234", "0.345", "0.004") | {"nav": Decimal("0.71")}
+    fees = [Deal(str(index), DealKind.BROKER_FEE, Money("-0.01", "RUB"), True) for index in range(3)]
+    sentinel = Decimal("999.99")
+    monkeypatch.setattr(CurrencyRule, "Round", lambda self, value: sentinel)
+    view = QueryOverview(snapshot, Projection).data
+    assert view["totals"]["rounded_known_value"] == sentinel
+    assert view["totals"]["delta"] == Decimal("0.004")
+    assert view["totals"]["nav_reconciliation"] == "below_minor_unit"
+    assert view["allocation"]["asset"]["share"]["value"] == Decimal("0.706")
+    assert sum(row["value"] for row in view["positions"]) == Decimal("0.706")
+    cash = QueryDeals(fees).data
+    assert cash["rounded_summary"]["rub"]["values"]["brokerCom"] == sentinel
+    assert cash["summary"]["brokerCom"]["rub"] == Decimal("-0.03")

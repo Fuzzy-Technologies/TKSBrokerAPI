@@ -1024,3 +1024,19 @@ def test_AmbiguousIdentities() -> None:
     for holdings in (duplicate, collision, shared):
         row = plan.Estimate(replace(SNAPSHOT, positions=holdings)).rows[0]
         assert row.reasons == ("ambiguous_position",), "A second identity could double-count the same holding"
+
+
+def test_SubMinorExitProjection():
+    """Project exact selected units and all three cost components with one rounded profit."""
+
+    basis = replace(FIRST.basis, clean_cost=Money("0.123", "RUB"), charges=OrderCharges(posted_fee=Money("0.234", "RUB")))
+    sale = replace(
+        SALE, price=Quotation("0.02816", "RUB"), tick=Quotation("0.00001", "RUB"),
+        fee_schedule=SaleFee("flat", Money("0.345", "RUB")),
+    )
+    plan = ExitPlan(SCOPE, (replace(FIRST, basis=basis, sale=sale),))
+    report = plan.Estimate(SNAPSHOT).Project()
+    row, = DeserializeProjection(SerializeProjection(report.name, report.data))["data"]["rows"]
+    assert row["assumed_price"] == Decimal("0.02816") and row["net_proceeds"] == Decimal("1.063")
+    assert row["estimated_pretax_profit_loss"] == Decimal("0.706")
+    assert str(row["rounded"]["values"]["estimated_pretax_profit_loss"]) == "0.71"
