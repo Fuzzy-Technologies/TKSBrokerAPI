@@ -130,8 +130,8 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
     # A global set of destinations cannot detect a swap between the two editions.
     prefix = f"{BLOB}/{revision}/"
     editions = [
-        {"README.md", "docs/migration.md", "CHANGELOG.md"},
-        {"docs/1.x/README_RU.md", "docs/ru/migration.md", "docs/ru/CHANGELOG.md"},
+        {"README.md", "docs/guide.md", "docs/migration.md", "CHANGELOG.md"},
+        {"docs/1.x/README_RU.md", "docs/ru/guide.md", "docs/ru/migration.md", "docs/ru/CHANGELOG.md"},
     ]
     routes = set.union(*editions)
     groups = [
@@ -144,14 +144,17 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
 
     links = {
         "README.md": (
+            "docs/guide.md", "docs/ru/guide.md",
             "docs/1.x/README.md", "docs/migration.md", "docs/ru/migration.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md",
         ),
         "docs/1.x/README.md": ("README_RU.md", "../migration.md", "../../CHANGELOG.md"),
         "docs/1.x/README_RU.md": ("README.md", "../ru/migration.md", "../ru/CHANGELOG.md"),
-        "docs/migration.md": ("ru/migration.md", "../CHANGELOG.md", "../tksbrokerapi"),
-        "docs/ru/migration.md": ("../migration.md", "CHANGELOG.md", "../../tksbrokerapi"),
-        "CHANGELOG.md": ("docs/migration.md", "docs/ru/CHANGELOG.md"),
-        "docs/ru/CHANGELOG.md": ("migration.md", "../../CHANGELOG.md"),
+        "docs/guide.md": ("ru/guide.md", "migration.md", "../CHANGELOG.md"),
+        "docs/ru/guide.md": ("../guide.md", "migration.md", "CHANGELOG.md"),
+        "docs/migration.md": ("guide.md", "ru/migration.md", "../CHANGELOG.md", "../tksbrokerapi"),
+        "docs/ru/migration.md": ("guide.md", "../migration.md", "CHANGELOG.md", "../../tksbrokerapi"),
+        "CHANGELOG.md": ("docs/guide.md", "docs/migration.md", "docs/ru/CHANGELOG.md"),
+        "docs/ru/CHANGELOG.md": ("guide.md", "migration.md", "../../CHANGELOG.md"),
     }
     missing: list[str] = []
     headings: dict[str, set[str]] = {}
@@ -163,7 +166,7 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
         documents[path] = document
         missing.extend(f"{path} -> {target}" for target in targets if target not in document)
 
-        if path in ("docs/migration.md", "docs/ru/migration.md"):
+        if path in ("docs/guide.md", "docs/ru/guide.md", "docs/migration.md", "docs/ru/migration.md"):
             diagram = posixpath.relpath(ARCHITECTURE, posixpath.dirname(path))
 
             if diagram not in {src for _, src in images}:

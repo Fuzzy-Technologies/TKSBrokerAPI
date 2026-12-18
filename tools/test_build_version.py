@@ -130,6 +130,7 @@ def test_ReleaseNotesShareTheCompatibilityPolicy(path: str, target: str) -> None
 
 @pytest.mark.parametrize(("english", "russian"), [
     ("CHANGELOG.md", "docs/ru/CHANGELOG.md"),
+    ("docs/guide.md", "docs/ru/guide.md"),
     ("docs/migration.md", "docs/ru/migration.md"),
     ("README.md", "docs/1.x/README_RU.md"),
 ])
@@ -146,7 +147,25 @@ def test_PackageLinksStayWithTheirEdition(english: str, russian: str) -> None:
         docs.CheckLinks(prefix + "README.md", swapped, lambda _, path: (docs.ROOT / path).read_bytes())
 
 
+@pytest.mark.parametrize("guide", ["docs/guide.md", "docs/ru/guide.md"])
+@pytest.mark.parametrize("revision", ["develop", "b" * 40])
+def test_PackageGuideRequiresTheBuildRevision(guide: str, revision: str) -> None:
+    """Reject a guide from a moving branch or another release even if its path matches."""
+
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    redirected = card.replace(f"/{REVISION}/{guide}", f"/{revision}/{guide}")
+
+    with pytest.raises(ValueError, match="package navigation"):
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", redirected, lambda _, path: (docs.ROOT / path).read_bytes())
+
+
 @pytest.mark.parametrize(("path", "target"), [
+    ("CHANGELOG.md", "docs/guide.md"),
+    ("docs/ru/CHANGELOG.md", "guide.md"),
+    ("docs/guide.md", "../CHANGELOG.md"),
+    ("docs/ru/guide.md", "CHANGELOG.md"),
+    ("README.md", "docs/guide.md"),
+    ("README.md", "docs/ru/guide.md"),
     ("CHANGELOG.md", "docs/ru/CHANGELOG.md"),
     ("docs/ru/CHANGELOG.md", "../../CHANGELOG.md"),
     ("README.md", "CHANGELOG.md"),
@@ -193,9 +212,9 @@ def test_PinnedReleaseNotesRejectRenamedSection(path: str) -> None:
         docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
 
 
-@pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
+@pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md", "docs/guide.md", "docs/ru/guide.md"])
 @pytest.mark.parametrize("damage", ["link", "comment", "other"])
-def test_PinnedMigrationGuidesShowTheSharedArchitecture(path: str, damage: str) -> None:
+def test_PinnedGuidesShowTheSharedArchitecture(path: str, damage: str) -> None:
     """A plain link, hidden image or alternative graphic cannot stand in for the shared diagram."""
 
     def Read(revision: str, name: str) -> bytes:
@@ -280,6 +299,18 @@ def test_BuildRendersOneSelectedRevision(checkout):
     assert "@SOURCE_REVISION@" not in card, "The distribution retained the source placeholder"
     assert set(re.findall(r"/[a-f0-9]{40}/", card)) == {f"/{REVISION}/"}, "Package links diverged"
     assert urls["Homepage"].endswith(f"/{REVISION}/README.md"), "Homepage did not use the build revision"
+
+
+@pytest.mark.parametrize("guide", ["docs/guide.md", "docs/ru/guide.md"])
+def test_RejectMissingPackageGuideBeforeBuild(checkout, guide: str) -> None:
+    """Fail before packaging when the template loses a pinned guide."""
+
+    template = Path("PACKAGE_README.md")
+    lines = template.read_text(encoding="utf-8").splitlines(keepends=True)
+    template.write_text("".join(line for line in lines if f"/{guide})" not in line), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="immutable revision placeholders"):
+        checkout()
 
 
 def test_SourceArchivePreservesDocumentationRevision(checkout, monkeypatch):

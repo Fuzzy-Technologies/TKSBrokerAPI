@@ -4,7 +4,9 @@
 
 **Check your portfolio in the terminal. Automate your strategy in Python.**
 
-[English 1.x guide](docs/1.x/README.md) · [Python API 1.x](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Examples](docs/examples) · [Release notes](CHANGELOG.md) | [Руководство 1.x на русском](docs/1.x/README_RU.md) · [История изменений](docs/ru/CHANGELOG.md)
+**2.0 preview** · [User guide](docs/guide.md) · [Release notes](CHANGELOG.md) | [Руководство](docs/ru/guide.md) · [История изменений](docs/ru/CHANGELOG.md)
+
+**Stable 1.6.287** · [English 1.x guide](docs/1.x/README.md) · [Python API 1.x](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Руководство 1.x на русском](docs/1.x/README_RU.md)
 
 TKSBrokerAPI is an open-source Python trading platform and CLI from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.
 
@@ -65,6 +67,6 @@ The preview reads a T-Invest portfolio through a provider-neutral interface. Use
 
 Use Python 3.14 or 3.15 for the 2.0 development preview. Read the [migration guide](docs/migration.md) ([Русский](docs/ru/migration.md)) and the [architecture brief](docs/architecture.md). Contributors changing public behavior should follow the [2.x compatibility policy](docs/compatibility-policy.md) and test the migration path.
 
-Browse the 2.0 user guide in [English](docs/guide.md) or [Russian](docs/ru/guide.md).
+With the preview installed, try the offline portfolio example from the [examples directory](docs/examples). From the root of the matching checkout, run `python docs/examples/portfolio_exits.py --overview --en`. The synthetic portfolio is worth 8,800 RUB. Selling 50 shares in this scenario would earn 495 RUB after commissions and before tax. This example needs no token.
 
 [Follow the roadmap on GitHub Milestones](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones)
