@@ -94,7 +94,7 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
     (["--buy", "1"], {
         "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
-        "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+        "lotsExecuted": "1", "stages": [{"tradeId": "trade-A", "quantity": "1"}],
     }, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
@@ -137,6 +137,36 @@ def test_MainPropagatesInterruptions(monkeypatch, error_type, options):
         broker.Main(**options)
 
     assert result.value is interruption, "Main replaced an interruption raised by the command"
+
+
+@pytest.mark.parametrize(("args", "detail"), [
+    (["--buy", "2", "105", "95"], {}),
+    (["--sell", "2", "95", "105"], {}),
+    (["--buy-limit", "2", "105"], {}),
+    (["--sell-limit", "2", "95"], {"lotsExecuted": "2", "stages": [{"tradeId": "one", "quantity": "1"}]}),
+])
+def test_UnverifiedExecutionStopsAfterOneSubmission(sandbox_cli, args: list[str], detail: dict) -> None:
+    """Preserve the acknowledged order but report incomplete evidence without another write."""
+
+    run, submitted, responses = sandbox_cli
+    responses.extend([
+        {"orderId": "exchange", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", **detail},
+        {"stopOrderId": "unexpected"},
+    ])
+    assert run(*args) == 70, "An incomplete fill was reported as fully verified"
+    assert [route for route, _ in submitted] == ["PostOrder"], "An unverified fill triggered a second submission"
+
+
+def test_MissingPartialCountCannotBeReconstructedFromOneStage(sandbox_cli) -> None:
+    """A partial receipt gives no evidence that the supplied stage covers every execution."""
+
+    run, submitted, responses = sandbox_cli
+    responses.append({
+        "orderId": "exchange", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL",
+        "stages": [{"tradeId": "one", "quantity": "1"}],
+    })
+    assert run("--buy", "3", "105", "95") == 64, "The CLI reported an unverified partial fill as confirmed"
+    assert [route for route, _ in submitted] == ["PostOrder"], "A partial stage authorized protection"
 
 
 def test_PartialFillAndRejectedProtection(sandbox_cli):
@@ -435,7 +465,7 @@ def test_CliMarketLots(sandbox_cli, args, size):
     run, submitted, responses = sandbox_cli
     responses.append({
         "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
-        "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
+        "lotsExecuted": (size or ["1"])[0], "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
     })
     assert run(*args, *size) == 0
     assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
@@ -604,6 +634,37 @@ def test_CloseTradesReportsMissingTargets(sandbox_cli, monkeypatch, capsys, targ
     assert streams.err.startswith(f"{expected} ") and "private-missing" not in streams.err, "Unsafe or missing failure diagnostic"
 
 
+def test_CloseBatchWithReusedRejectionIdIsUnresolved(sandbox_cli, monkeypatch, capsys):
+    """An earlier fill ID on a later refusal does not confirm the close batch's outcome."""
+
+    run, submitted, responses = sandbox_cli
+    instruments = {
+        ticker: {"ticker": ticker, "figi": figi, "lot": 1, "currency": "rub"}
+        for ticker, figi in (("DEMO", "TEST-FIGI"), ("NEXT", "NEXT-FIGI"), ("LAST", "LAST-FIGI"))
+    }
+    Path("dump.sandbox.json").write_text(json.dumps({"Shares": instruments}), encoding="utf-8")
+    by_figi = {item["figi"]: item for item in instruments.values()}
+    stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
+    stats["Shares"] = [
+        {**item, "direction": "Long", "lots": 1, "volume": 1, "lotSize": 1, "availableLots": 1, "blocked": 0}
+        for item in instruments.values()
+    ]
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda client, **_: instruments[client.ticker])
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByFIGI", lambda client, **_: by_figi[client.figi])
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
+    responses.extend([
+        {"orderId": "same-id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
+         "stages": [{"tradeId": "first-fill", "quantity": "1"}]},
+        {"orderId": "same-id", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED", "lotsExecuted": "0"},
+    ])
+
+    assert run("--close-trades", "DEMO", "NEXT", "LAST") == 64
+    assert [(route, body["instrumentId"]) for route, body in submitted] == [("PostOrder", "TEST-FIGI"), ("PostOrder", "NEXT-FIGI")]
+    assert submitted[0][1]["orderId"] != submitted[1][1]["orderId"]
+    streams = capsys.readouterr()
+    assert streams.err.startswith("64 CONNECTOR_WRITE_UNRESOLVED ") and "same-id" not in streams.err
+
+
 @pytest.mark.parametrize(("targets", "expected"), [
     (["DEMO"], 0),
     (["DEMO", "OTHER"], 70),
@@ -635,3 +696,29 @@ def test_CloseBatchCannotReportSuccessForSkippedPositions(sandbox_cli, monkeypat
     responses.append({"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"})
     assert run("--close-trades", *targets) == expected, "The CLI hid an unattempted or blocked close"
     assert len(submitted) == int("DEMO" in targets), "A blocked position caused an extra submission"
+
+
+@pytest.mark.parametrize(("args", "sell", "code", "hint"), [
+    (["--buy-limit", "2", "780.01"], True, 2, "tick"),
+    (["--buy", "3", "101", "90"], False, 6, "SELL"),
+    (["--buy-limit", "2", "780"], True, 6, "BUY"),
+])
+def test_TradePreflightDiagnostics(sandbox_cli, monkeypatch, capsys, args, sell, code, hint):
+    """Distinguish a converted bond tick from a disabled primary or protective side."""
+
+    run, submitted, _ = sandbox_cli
+    row = {
+        "ticker": "DEMO", "figi": "TEST-FIGI", "uid": "private-uid", "lot": 1, "currency": "rub",
+        "type": "Bonds", "nominal": {"units": "800", "nano": 0, "currency": "rub"},
+        "minPriceIncrement": {"units": "0", "nano": 10_000_000}, "step": 0.01,
+        "sellAvailableFlag": sell, "buyAvailableFlag": code == 2 or not sell, "apiTradeAvailableFlag": True,
+    }
+    catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
+    catalog["Bonds"]["DEMO"] = row
+    monkeypatch.setattr(broker.InstrumentCache, "Load", Mock(return_value=catalog))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Mock(return_value=row))
+
+    assert run(*args) == code
+    diagnostic = capsys.readouterr().err
+    assert hint in diagnostic and "private-uid" not in diagnostic
+    assert not submitted

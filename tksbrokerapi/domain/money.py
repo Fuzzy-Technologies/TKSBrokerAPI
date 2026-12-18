@@ -104,6 +104,10 @@ class Money:
         object.__setattr__(self, "currency", _CurrencyCode(currency))
 
 
+class _OffTickGrid(ValueError):
+    """The exact tick policy rejected an otherwise valid quotation."""
+
+
 class TickRounding(StrEnum):
     """Order-price policies on the grid of integer multiples of the tick."""
 
@@ -144,7 +148,7 @@ class Quotation:
 
         if rounding is TickRounding.EXACT:
             if ticks.denominator != 1:
-                raise ValueError("quotation is off the tick grid")
+                raise _OffTickGrid("quotation is off the tick grid")
 
             return self
 

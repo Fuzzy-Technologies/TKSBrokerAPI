@@ -193,6 +193,7 @@ class WriteEvidence:
         """Start without any dispatched operation or account data."""
 
         self.steps: list[ExitCode] = []
+        self.preflight_notice = ""
 
     def Begin(self) -> None:
         """Treat every outbound mutation as unresolved until the receipt is checked."""
@@ -225,7 +226,7 @@ class WriteEvidence:
         self.steps.append(ExitCode.PLATFORM_CONTEXT_INVALID)
 
     def IncompleteSequence(self) -> None:
-        """Record a required close skipped after a previous submission halted the batch."""
+        """Record a partially filled close or a remaining close skipped after a confirmed write."""
 
         if self.steps and self.steps[-1] == ExitCode.OK:
             self.steps.append(ExitCode.CONNECTOR_PARTIAL)

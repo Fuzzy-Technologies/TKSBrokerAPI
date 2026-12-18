@@ -22,6 +22,7 @@ def CloseCli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         ticker: {"ticker": ticker, "figi": f"TEST-{ticker}", "lot": 1, "currency": "rub"}
         for ticker in ("FREE", "BLOCKED")
     }
+    catalogue["Futures"] = {"FUTURE": {"ticker": "FUTURE", "figi": "TEST-FUTURE", "lot": 1, "currency": "rub", "type": "Futures"}}
     (tmp_path / "dump.sandbox.json").write_text(json.dumps(catalogue), encoding="utf-8")
     stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
     stats.update(orders=[], stopOrders=[])
@@ -163,12 +164,45 @@ _FILLED = {
 }
 
 
+@pytest.mark.parametrize("command", [
+    ("--close-trades", "FREE", "FUTURE"),
+    ("--close-all", "shares", "futures"),
+])
+@pytest.mark.parametrize("executed", ["2", "1"], ids=["full", "partial"])
+def test_CloseReportsPartialWhenFollowUpBuyCannotProceed(
+    CloseCli, capsys: pytest.CaptureFixture[str], command: tuple[str, ...], executed: str,
+) -> None:
+    """Keep the first close's result when a pending purchase cannot be dispatched."""
+
+    run, calls, replies, stats = CloseCli
+    stats["Shares"] = [Position("FREE", 2)]
+    stats["Futures"] = [Position("FUTURE", 2) | {"direction": "Short", "lots": -2, "volume": -2}]
+    status = "FILL" if executed == "2" else "PARTIALLYFILL"
+    first = _FILLED | {
+        "executionReportStatus": f"EXECUTION_REPORT_STATUS_{status}",
+        "lotsExecuted": executed,
+        "stages": [_FILLED["stages"][0] | {"quantity": executed}],
+    }
+    second = _FILLED | {"orderId": "unsubmitted", "stages": [_FILLED["stages"][0] | {"tradeId": "trade-B"}]}
+    replies.extend((first, second))
+
+    assert run(*command) == ExitCode.CONNECTOR_PARTIAL, "The CLI hid an incomplete close sequence"
+    assert [(method, payload["instrumentId"], payload["direction"]) for method, payload in calls] == [
+        ("PostOrder", "TEST-FREE", "ORDER_DIRECTION_SELL"),
+    ], "The CLI sent a new buy after a close with unreconciled settlement"
+    assert replies == [second], "The synthetic broker handled the purchase that should have been skipped"
+    stderr = capsys.readouterr().err
+    assert stderr.startswith("70 CONNECTOR_PARTIAL "), "The published partial exit code changed"
+    assert "[OK, CONNECTOR_PARTIAL]" in stderr, "The CLI lost the first confirmed write or the incomplete close"
+
+
 @pytest.mark.parametrize(("changes", "receipt", "expected", "ordered"), [
     ({}, _FILLED, ExitCode.PLATFORM_PARTIAL, "OK, PLATFORM_CONTEXT_INVALID"),
     ({"availableLots": 3}, _FILLED, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_INVALID_RESPONSE"),
     ({}, {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
      ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
     ({}, {key: value for key, value in _FILLED.items() if key != "stages"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
+    ({}, {key: value for key, value in _FILLED.items() if key != "lotsExecuted"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
     ({}, {}, ExitCode.CONNECTOR_WRITE_UNRESOLVED, ""),
 ])
 def test_ExplicitCloseKeepsMixedOutcomes(

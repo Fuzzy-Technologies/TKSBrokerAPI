@@ -14,13 +14,14 @@ _PENDING = "OrdersService/GetOrders"
 _STOPS = "StopOrdersService/GetStopOrders"
 _CANCEL_PENDING = "OrdersService/CancelOrder"
 _CANCEL_STOP = "StopOrdersService/CancelStopOrder"
+_BOOK = "MarketDataService/GetOrderBook"
 _MARKET = "OrdersService/PostOrder"
 _TICKERS = {
     "Currencies": ("FX",),
     "Shares": ("SHARE", "BLOCKED"),
     "Bonds": ("BOND",),
     "Etfs": ("FUND",),
-    "Futures": ("FUTURE",),
+    "Futures": ("FUTURE", "FUTURE-B"),
 }
 
 
@@ -31,7 +32,7 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.chdir(tmp_path)
     catalogue = {
         kind: {
-            ticker: {"ticker": ticker, "figi": f"TEST-{ticker}", "lot": 1, "currency": "rub"}
+            ticker: {"ticker": ticker, "figi": f"TEST-{ticker}", "lot": 1, "currency": "rub", "type": kind}
             for ticker in tickers
         }
         for kind, tickers in _TICKERS.items()
@@ -44,6 +45,7 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _STOPS: {"stopOrders": [{"stopOrderId": "STOP-A"}]},
         _CANCEL_PENDING: {"time": "2026-01-01T10:00:00Z"},
         _CANCEL_STOP: {"time": "2026-01-01T10:00:00Z"},
+        _BOOK: {"asks": [], "bids": [], "lastPrice": {"units": "100", "nano": 0}},
     }
 
     def Send(adapter, request: requests.PreparedRequest, **kwargs: object) -> requests.Response:
@@ -53,7 +55,10 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         route = request.url.rsplit(".", 1)[-1]
         assert route in replies, f"Unexpected broker operation {route}"
         payload = json.loads(request.body)
-        assert payload["accountId"] == _ACCOUNT, f"{route} targeted a different account"
+
+        if route != _BOOK:
+            assert payload["accountId"] == _ACCOUNT, f"{route} targeted a different account"
+
         events.append((route, payload))
         response = requests.Response()
         response.status_code = 200
@@ -69,8 +74,6 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     client = broker.TinkoffBrokerServer(
         token="synthetic", accountId=_ACCOUNT, defaultCache=str(cache), sandbox=True, environ={},
     )
-    monkeypatch.setattr(client, "GetCurrentPrices", Mock(return_value={"lastPrice": 100, "closePrice": 100}))
-
     return client, events, replies
 
 
@@ -84,37 +87,45 @@ def Position(ticker: str, lots: int, available_lots: int) -> dict:
     }
 
 
-@pytest.mark.parametrize(("selectors", "cancel_orders", "expected"), [
+def Fill(figi: str, direction: str, lots: str, *, executed: str | None = None) -> dict:
+    """Return one execution with the aggregate quantity reported by the broker."""
+
+    executed = lots if executed is None else executed
+    status = "FILL" if executed == lots else "PARTIALLYFILL"
+
+    return {
+        "orderId": f"close-{figi}", "figi": figi, "direction": direction,
+        "executionReportStatus": f"EXECUTION_REPORT_STATUS_{status}", "lotsRequested": lots, "lotsExecuted": executed,
+        "stages": [{
+            "tradeId": f"fill-{figi}", "quantity": executed, "price": {"currency": "rub", "units": "100", "nano": 0},
+        }],
+    }
+
+
+@pytest.mark.parametrize(("selectors", "cancel_orders", "expected", "paused"), [
     pytest.param((), True, [
         ("TEST-SHARE", "ORDER_DIRECTION_SELL", "2"),
         ("TEST-BOND", "ORDER_DIRECTION_SELL", "1"),
         ("TEST-FUND", "ORDER_DIRECTION_SELL", "1"),
-        ("TEST-FUTURE", "ORDER_DIRECTION_BUY", "1"),
-    ], id="all"),
+    ], True, id="all"),
     pytest.param(("sHaReS",), False, [
         ("TEST-SHARE", "ORDER_DIRECTION_SELL", "1"),
-    ], id="one-type"),
+    ], False, id="one-type"),
     pytest.param(("fUtUrEs", "cUrReNcIeS", "OrDeRs", "sHaReS"), True, [
         ("TEST-SHARE", "ORDER_DIRECTION_SELL", "2"),
+    ], True, id="selected-types-and-orders"),
+    pytest.param(("fUtUrEs", "OrDeRs"), True, [
         ("TEST-FUTURE", "ORDER_DIRECTION_BUY", "1"),
-    ], id="selected-types-and-orders"),
+    ], False, id="short-after-cancellation-only"),
 ])
 def test_CloseAllRespectsPositionScope(
-    CloseBroker, monkeypatch: pytest.MonkeyPatch, selectors: tuple, cancel_orders: bool, expected: list,
+    CloseBroker, monkeypatch: pytest.MonkeyPatch, selectors: tuple, cancel_orders: bool, expected: list, paused: bool,
 ) -> None:
-    """Use one post-cancellation snapshot and trade only eligible positions in asset order."""
+    """Keep the original asset scope and pause before a buy after any prior close fill."""
 
     client, events, replies = CloseBroker
-    replies[_MARKET] = {
-        figi: {
-            "orderId": f"close-{figi}", "figi": figi, "direction": direction,
-            "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": lots, "lotsExecuted": lots,
-            "stages": [{
-                "tradeId": f"fill-{figi}", "quantity": lots, "price": {"currency": "rub", "units": "100", "nano": 0},
-            }],
-        }
-        for figi, direction, lots in expected
-    }
+    replies[_MARKET] = {figi: Fill(figi, direction, lots) for figi, direction, lots in expected}
+    replies[_MARKET]["TEST-FUTURE"] = Fill("TEST-FUTURE", "ORDER_DIRECTION_BUY", "1")
 
     def Overview(*, show: bool) -> dict:
         """Release reserved lots in the snapshot only after the cancel request."""
@@ -149,16 +160,86 @@ def test_CloseAllRespectsPositionScope(
     assert sorted(before_overview[2:], key=lambda event: event[0]) == expected_cancellations, (
         "Each discovered order must be cancelled once before the snapshot"
     )
-    submissions = events[overview_index + 1:]
+    actions = events[overview_index + 1:]
+    assert [(route, payload["instrumentId"]) for route, payload in actions] == [
+        (route, figi) for figi, _, _ in expected for route in (_BOOK, _MARKET)
+    ], "Bulk close started an out-of-scope order or quoted a short close that required reconciliation"
+    submissions = [(route, payload) for route, payload in actions if route == _MARKET]
     assert all(
-        route == _MARKET and payload["orderType"] == "ORDER_TYPE_MARKET" for route, payload in submissions
-    ), "Bulk close sent an unexpected request after reading the portfolio"
+        payload["orderType"] == "ORDER_TYPE_MARKET" for _, payload in submissions
+    ), "Bulk close sent an unexpected order type"
     closed = [
         (payload["instrumentId"], payload["direction"], payload["quantity"])
         for _, payload in submissions
     ]
     assert closed == expected, "A selected close was missed, misplaced or oversized, or an unrelated position was touched"
-    assert not client.Paused and not client._order_submission_failed, "Detailed full fills must complete the batch"
+    assert client.Paused is paused, "Bulk close did not preserve the buying-power pause state"
+    assert client._order_submission_failed is paused, "Bulk close lost the incomplete result"
+
+
+@pytest.mark.parametrize(("first_lots", "executed"), [
+    pytest.param(-2, "2", id="full-buy"),
+    pytest.param(-2, "1", id="partial-buy"),
+    pytest.param(2, "2", id="full-sell"),
+])
+def test_CloseTradesHaltsBeforeAnotherPurchase(
+    CloseBroker, caplog: pytest.LogCaptureFixture, first_lots: int, executed: str,
+) -> None:
+    """A close fill cannot authorize another purchase from a pre-trade snapshot."""
+
+    client, events, replies = CloseBroker
+    direction = "ORDER_DIRECTION_BUY" if first_lots < 0 else "ORDER_DIRECTION_SELL"
+    replies[_MARKET] = {
+        "TEST-FUTURE": Fill("TEST-FUTURE", direction, "2", executed=executed),
+        "TEST-FUTURE-B": Fill("TEST-FUTURE-B", "ORDER_DIRECTION_BUY", "2"),
+    }
+    stat = {section: [] for section in broker.TKS_INSTRUMENTS}
+    stat["Futures"] = [Position("FUTURE", first_lots, 2), Position("FUTURE-B", -2, 2)]
+    portfolio = {
+        "stat": stat, "raw": {"positions": {"money": [{"currency": "rub", "units": "1000", "nano": 0}], "blocked": []}},
+    }
+
+    assert client.CloseTrades(["FUTURE", "FUTURE-B"], portfolio) is None, "CloseTrades changed its SDK return value"
+    assert [(route, payload["instrumentId"]) for route, payload in events] == [
+        (_BOOK, "TEST-FUTURE"), (_MARKET, "TEST-FUTURE"),
+    ], "CloseTrades read the second order book or placed a second buy after the first fill"
+    assert events[1][1]["direction"] == direction, "CloseTrades sent the wrong side for the first close"
+    assert client._order_submission_failed, "CloseTrades lost the incomplete result"
+
+    if executed == "2":
+        assert client.Paused, "CloseTrades did not pause for missing settlement evidence"
+        assert any(
+            "Reconcile available and blocked funds against confirmed fills" in message and "collateral for futures" in message
+            for message in caplog.messages
+        ), "The pause did not identify the missing reconciliation and collateral evidence"
+
+        with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+            client.Buy()
+
+        assert len(events) == 2, "A paused client attempted another quote or order"
+
+
+def test_SuccessfulCloseAllEndsBatch(CloseBroker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scope past fills to the command that dispatched them."""
+
+    client, events, replies = CloseBroker
+    replies[_MARKET] = {
+        "TEST-SHARE": Fill("TEST-SHARE", "ORDER_DIRECTION_SELL", "1"),
+        "TEST-FUTURE": Fill("TEST-FUTURE", "ORDER_DIRECTION_BUY", "1"),
+    }
+    stats = {section: [] for section in broker.TKS_INSTRUMENTS}
+    stats["Shares"] = [Position("SHARE", 1, 1)]
+    stats["Futures"] = [Position("FUTURE", -1, 1)]
+    portfolio = {"stat": stats}
+    monkeypatch.setattr(client, "Overview", Mock(return_value=portfolio))
+
+    client.CloseAll("shares")
+    client.CloseAllTrades("Futures", portfolio)
+
+    assert [(payload["instrumentId"], payload["direction"]) for route, payload in events if route == _MARKET] == [
+        ("TEST-SHARE", "ORDER_DIRECTION_SELL"), ("TEST-FUTURE", "ORDER_DIRECTION_BUY"),
+    ], "A fill from a completed batch prevented the first buy in an independent close"
+    assert not client.Paused, "A completed batch left the client paused"
 
 
 @pytest.mark.parametrize(("pending", "stops"), [
