@@ -387,6 +387,22 @@ def CheckCancellation(receipt: dict, field: str, order_id: str) -> None:
         raise RuntimeError("Unconfirmed sandbox cancellation")
 
 
+def _NoCashReservation(rows: object) -> bool:
+    """Match the isolated lifecycle probe's explicit empty or single zero RUB evidence."""
+
+    if type(rows) is not list:
+        return False
+
+    if not rows:
+        return True
+
+    return (
+        len(rows) == 1 and type(rows[0]) is dict
+        and rows[0] == {"currency": "rub", "units": "0", "nano": 0}
+        and type(rows[0]["nano"]) is int
+    )
+
+
 def CheckCashOnly(client, account: str, portfolio: dict) -> None:
     """Require usable account snapshots without noncash holdings or reservations."""
 
@@ -395,7 +411,8 @@ def CheckCashOnly(client, account: str, portfolio: dict) -> None:
     if (
         not {"positions", "totalAmountPortfolio"}.intersection(portfolio)
         or positions.get("limitsLoadingInProgress", False) is not False
-        or any(positions.get(key, []) != [] for key in ("blocked", "securities", "futures", "options"))
+        or not _NoCashReservation(positions.get("blocked"))
+        or any(positions.get(key, []) != [] for key in ("securities", "futures", "options"))
         or portfolio.get("virtualPositions", []) != []
         or any(
             row.get("instrumentType") != "currency" or row.get("blocked", False) is not False

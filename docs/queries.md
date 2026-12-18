@@ -71,7 +71,7 @@ Use `QueryLedgerDeals` for [reconciled executions and charges](../tksbrokerapi/l
 The connector must resolve stable order and event keys first. The same
 event key may occur in multiple orders or identify both a fill and a fee.
 Each `source_id` encodes the order key, posting kind and event key within
-one account. The separate `source_ids` list retains every observed operation ID.
+one account. The separate `source_ids` list retains the original source references.
 
 ```python
 from dataclasses import replace
@@ -120,11 +120,11 @@ from tksbrokerapi.ledger import Posting, PostingKind
 from tksbrokerapi.projections import QueryLedgerDeals
 
 fill = Posting(
-    "demo", "order", "fill", "observed", "share-uid", datetime(2026, 3, 1, tzinfo=UTC),
-    PostingKind.BUY, "RUB", Decimal(-100), units=2,
+    "demo", "order", "fill", "observed", "instrument_uid:fund-uid", datetime(2026, 3, 1, tzinfo=UTC),
+    PostingKind.BUY, "RUB", Decimal(-100), units=2, instrument_namespace="instrument_uid",
 )
 row = {
-    "brokerAccountId": "demo", "instrumentUid": "share-uid", "instrumentType": "share",
+    "brokerAccountId": "demo", "instrumentUid": "fund-uid", "instrumentType": "etf",
     "id": "observed", "type": "OPERATION_TYPE_BUY", "state": "OPERATION_STATE_EXECUTED",
     "quantityDone": "2", "payment": {"currency": "rub", "units": "-100", "nano": 0},
 }
@@ -154,9 +154,54 @@ trade prices or uses a quote to replace a posted payment.
 
 Bonds require explicit `accrued_in_payment` and independently verified accrued
 interest totals. Provide `lot_history` only for documented effective intervals.
-Only a separate posted broker fee can confirm zero or a charge. If the fee
+Within the cursor window, only a separate posted broker fee can confirm zero or a charge. If the fee
 names a parent purchase or sale in this window, both must refer to the same
 order. A missing parent cannot establish a link to an order. An embedded
 `commission` field cannot verify a fee. The ledger cannot establish that the
 upstream source was complete or that the journal is independent. Verify the
 requested period and filters separately before passing pages to the adapter.
+
+### Reconcile an independently confirmed statement fee
+
+A complete broker statement can explicitly report zero `brokerCommission`
+for an execution whose cursor window has only the purchase row. Verify each
+source for the same account, period and filters. Bind the statement row to
+one independently identified execution using the order ID and confirmed
+instrument, side, executed units, currency and signed cash components. Keep
+the fee unknown when the statement field is absent. Treat ambiguous order-to-fill
+allocations or inconsistent scope or cash as unresolved. Trade IDs from
+different services use separate namespaces.
+
+First verify the cursor with `ReconcileTInvestOperations` as above. Then use
+`ReconcileLedger` to build a separate statement view of this independently
+matched execution. Use the statement's observed timestamp and a source
+reference to its immutable report and row. Keep that reference out of the
+cursor matcher and keep the original cursor pages intact. Reconcile any
+overlapping charges between sources before choosing which evidence to count.
+
+```python
+from dataclasses import replace
+
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
+from tksbrokerapi.ledger import ReconcileLedger, UnresolvedHistory
+
+# Synthetic statement evidence already verified for the single fund fill above.
+commission = DecodeMoney({"currency": "rub", "units": "0", "nano": 0})
+statement_ref = "statement:demo-report:row-7"
+statement_time = datetime(2026, 3, 1, microsecond=125000, tzinfo=UTC)
+if commission.currency != fill.currency or not commission.amount.is_zero():
+    raise UnresolvedHistory("expected an explicit statement zero in the execution currency")
+
+statement_fee = replace(
+    fill, kind=PostingKind.FEE, event_key="statement-broker-fee", operation_id=statement_ref,
+    occurred_at=statement_time, payment=commission.amount, units=0,
+)
+statement_ledger = ReconcileLedger(fill.account_id, [fill, statement_fee])
+statement_ledger.CheckCash()
+statement_view = QueryLedgerDeals(statement_ledger).data
+assert statement_ledger.totals[0].amount == Decimal(-100), "The confirmed zero changed net cash"
+assert statement_view["summary"]["brokerCom"] == {"rub": Decimal(0)}, "The reported zero was lost"
+matches = [row for row in statement_view["operations"] if row["source_ids"] == (statement_ref,)]
+assert len(matches) == 1 and matches[0]["kind"] == "broker_fee", "Expected one statement fee"
+assert QueryLedgerDeals(ledger).data["summary"]["brokerCom"] == {}, "The cursor acquired a charge"
+```

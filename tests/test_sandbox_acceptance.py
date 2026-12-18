@@ -276,7 +276,7 @@ def sandbox(monkeypatch):
         "OpenSandboxAccount": [{"accountId": "temporary"}],
         "SandboxPayIn": [{"balance": cash}],
         "GetPortfolio": [{"accountId": "temporary", "totalAmountPortfolio": deepcopy(cash)} for _ in range(2)],
-        "GetPositions": [{"securities": []} for _ in range(2)],
+        "GetPositions": [{"securities": [], "blocked": []} for _ in range(2)],
         "GetOrders": [{"orders": []} for _ in range(3)],
         "GetStopOrders": [{"stopOrders": []} for _ in range(3)],
         "CancelOrder": [{"time": "2026-01-02T03:04:05Z"}],
@@ -1488,3 +1488,39 @@ def test_MarketRoundTripStopsOnOmittedStages(monkeypatch, actual_order_builder):
 
     rpc.assert_called_once_with(client, "MarketDataService/GetTradingStatus", instrumentId="SYNTHETIC")
     assert sent == [("PostOrder", "SYNTHETIC", "ORDER_DIRECTION_BUY")]
+
+
+def test_ExplicitZeroRubBeforeTradingAndClosure(sandbox):
+    """Accept the observed zero reservation twice while retaining all ownership checks."""
+
+    for snapshot in sandbox.replies["GetPositions"]:
+        snapshot["blocked"] = [{"currency": "rub", "units": "0", "nano": 0}]
+
+    smoke.RunAcceptance(sandbox)
+    smoke.exercise_order.assert_called_once()
+    assert [body for name, body in sandbox.history if name == "CloseSandboxAccount"] == [{"accountId": "temporary"}]
+
+
+@pytest.mark.parametrize("stage", [0, 1])
+@pytest.mark.parametrize("change", ["absent", "null", "duplicate", "foreign", "bool", "nano", "extra", "partial"])
+def test_UnverifiedReservationStopsTemporaryAccount(sandbox, stage, change):
+    """No mutation may follow missing, ambiguous or nonzero reservation evidence."""
+
+    snapshot = sandbox.replies["GetPositions"][stage]
+    row = {"currency": "rub", "units": "0", "nano": 0}
+
+    if change == "absent":
+        del snapshot["blocked"]
+
+    else:
+        snapshot["blocked"] = {
+            "null": None, "duplicate": [row, row], "foreign": [dict(row, currency="usd")],
+            "bool": [dict(row, nano=False)], "nano": [dict(row, nano=1)],
+            "extra": [dict(row, accountId="foreign")], "partial": [{"currency": "rub", "units": "0"}],
+        }[change]
+
+    with pytest.raises(RuntimeError, match="ownership unverified|Unverified sandbox holdings"):
+        smoke.RunAcceptance(sandbox)
+
+    assert smoke.exercise_order.call_count == stage
+    assert not any(name.startswith(("Cancel", "CloseSandboxAccount")) for name, _ in sandbox.history)
