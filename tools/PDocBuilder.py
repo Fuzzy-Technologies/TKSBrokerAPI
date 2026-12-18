@@ -72,6 +72,17 @@ def _BindTypeParameters(stack: ExitStack, *owners: type) -> None:
 def Main() -> None:
     """Render the checked-out package with the repository's pdoc templates."""
 
+    OUTPUT.parent.mkdir(exist_ok=True)
+
+    with TemporaryDirectory(dir=OUTPUT.parent) as work_dir:
+        reference = Path(work_dir) / "docs"
+        RenderReference(reference)
+        _InstallPreview(reference)
+
+
+def RenderReference(reference: Path) -> None:
+    """Build and validate both API editions and stage the Markdown guides."""
+
     import pdoc
 
     sys.path[:0] = [str(ROOT), str(PACKAGE)]
@@ -83,11 +94,8 @@ def Main() -> None:
     )
 
     # The 1.x logger opens a file on import. Keep it outside the source tree.
-    OUTPUT.parent.mkdir(exist_ok=True)
-
-    with TemporaryDirectory(dir=OUTPUT.parent) as work_dir, chdir(work_dir), ExitStack() as stack:
+    with TemporaryDirectory(dir=reference.parent) as work_dir, chdir(work_dir), ExitStack() as stack:
         log_dir = Path.cwd()
-        reference = log_dir / "docs"
 
         try:
             specs = (PACKAGE, r"!tksbrokerapi\._version$")
@@ -105,7 +113,6 @@ def Main() -> None:
             _CheckCoverage(reference)
             _CheckNavigation(reference)
             _CheckLinks(reference)
-            _InstallPreview(reference)
 
         finally:
             pdoc.render.env.globals.pop("reference_language", None)
@@ -118,7 +125,8 @@ def _CopyGuides(reference: Path) -> None:
     """Include the guides and their local assets without copying tracked 1.x API pages or example credentials."""
 
     files = (
-        "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/1.x/README.md", "docs/1.x/README_RU.md",
+        "README.md", "CHANGELOG.md", "docs/ru/CHANGELOG.md", "docs/guide.md", "docs/ru/guide.md",
+        "docs/1.x/README.md", "docs/1.x/README_RU.md",
         "docs/compatibility-policy.md", "docs/order-prices.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
         "tests/test_connector_contract.py",
     )
