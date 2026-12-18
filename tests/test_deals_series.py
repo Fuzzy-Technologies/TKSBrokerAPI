@@ -184,6 +184,8 @@ def test_IncludedAccrualAndIndependentFees() -> None:
     assert (fill["clean"], fill["accrued"], fill["amount"]) == (-40, -2, -42), "Lost accrued component"
     assert len(fill["order_fee_ids"]) == 2, "Split charge was collapsed"
     assert report["summary"]["current_profit_loss"] == 9, "Expected 54 - 1 - 42 - 2"
+    assert str(report["rounded"]["values"]["current_profit_loss"]) == "9.00"
+    assert "return_percent" not in report["rounded"]["values"]
 
 
 def test_ExplicitOffsetsAndIndexPreservation() -> None:
@@ -367,3 +369,14 @@ def test_RejectInvalidLedger() -> None:
 
     with pytest.raises(UnresolvedHistory, match="totals"):
         QueryDealsSeries(replace(ReconcileLedger("0001", (BUY,)), totals=()), REQUEST)
+
+
+def test_RealizedProfitAcrossBars():
+    """A partial sale across candle boundaries retains the exact proceeds and acquisition debit."""
+
+    opening = _Fill("A", "1", 0, 3, "-3")
+    sales = [_Fill(str(i), "1", i * 60, -1, f"1.{amount}") for i, amount in enumerate(("123", "234", "345"), 1)]
+    rows = [opening, *sales, *[_Fee(fill, "0") for fill in (opening, *sales)]]
+    report = QueryDealsSeries(ReconcileLedger("0001", reversed(rows)), FLAT).data
+    assert report["summary"]["current_profit_loss"] == Decimal("0.702")
+    assert str(report["rounded"]["values"]["current_profit_loss"]) == "0.70"

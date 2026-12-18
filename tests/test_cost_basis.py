@@ -607,3 +607,39 @@ def test_InputsAndResultsAreImmutable() -> None:
     assert book.totals.units == 5 and allocation.remaining.totals.units == 4
     with pytest.raises(FrozenInstanceError):
         cast(Any, allocation).currency = "USD"
+
+
+def test_SettlementScaleBeforeAllocatingBasis():
+    """Keep booked milliruble amounts and allocate each acquisition fee exactly once."""
+
+    rows = []
+
+    for index, value in enumerate(("0.123", "0.234", "0.345", "0.004")):
+        at = AT + timedelta(seconds=index)
+        rows.extend([Buy(str(index), f"buy-{index}", 1, value, at=at), Fee(str(index), f"fee-{index}", "0.01", at=at)])
+
+    book = BuildAcquisitionBook(ReconcileLedger("demo", reversed(rows)), "bond", "RUB", quantum=Decimal("0.001"))
+    selected = AllocateCostBasis(book, 3)
+    assert selected.totals.clean_cost == Decimal("0.702") and selected.totals.fee == Decimal("0.03")
+    assert selected.remaining.totals.clean_cost == Decimal("0.004")
+    assert book.totals.clean_cost == Decimal("0.706")
+
+
+def test_CurrencyAllocationQuantum():
+    """Choose the allocation unit from the settlement currency and reject unsupported defaults."""
+
+    for code, unit in [("JPY", "1"), ("KWD", "0.001"), ("XAU", None)]:
+        rows = [replace(row, currency=code) for row in [Buy("order", "fill", 3, "100"), Fee("order", "fee", "1")]]
+        ledger = ReconcileLedger("demo", rows)
+
+        if unit is None:
+            with pytest.raises(UnresolvedBasis, match="explicit settlement"):
+                BuildAcquisitionBook(ledger, "bond", code)
+
+            assert BuildAcquisitionBook(ledger, "bond", code, quantum=Decimal("0.1")).totals.fee == 1
+
+        else:
+            book = BuildAcquisitionBook(ledger, "bond", code)
+            assert book.quantum == Decimal(unit)
+            split = AllocateCostBasis(book, 1)
+            assert split.totals.fee + split.remaining.totals.fee == 1

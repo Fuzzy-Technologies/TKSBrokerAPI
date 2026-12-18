@@ -20,6 +20,8 @@ Maintain user guides in English first. A localized guide can adapt the explanati
 
 For the [1.x guide migration](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/198#issuecomment-7682080646), keep the two originals together until the owner reviews the topic map. Reuse the author's terminology. Where only the Russian original exists, use it to prepare the English edition.
 
+With the development dependencies installed, build the bilingual HTML preview with `python -B tools/BuildDocsPreview.py /tmp/tksbrokerapi-docs`. Choose a new directory outside the checkout. Open `index.html` for English or `ru/index.html` for Russian. The builder checks links across both editions before writing the preview.
+
 Before a delivery, install each candidate archive in a clean environment. Install the documentation checker dependency with `python -I -m pip install "markdown-it-py>=3"` in the same environment. From a clone containing the pinned documentation commit, run `python -I tools/CheckPackageDocs.py` with that environment's interpreter. This offline check follows the installed package links through both migration guides, the API source and the release notes. The ordinary PR checks use the working tree instead. Verify the hosted pages separately after publication.
 
 ### Examples

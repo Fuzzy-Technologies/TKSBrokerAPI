@@ -3,7 +3,7 @@
 The engine consumes a reconciled :class:`~tksbrokerapi.ledger.Ledger` and
 never reads a broker.  Instrument quantities are individual units, not lots;
 the historical lot size is retained only as evidence.  All monetary splits
-use a caller-supplied native-currency quantum and retain every remainder in a
+use a declared settlement quantum or the versioned currency unit and retain every remainder in a
 deterministic slice instead of rounding it away.
 """
 
@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime
 from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow
 from enum import StrEnum
 
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.ledger import Ledger, Movement, PostingKind
 
 
@@ -531,7 +532,7 @@ def BuildAcquisitionBook(
     currency: str,
     *,
     method: BasisMethod = BasisMethod.FIFO,
-    quantum: Decimal = Decimal("0.01"),
+    quantum: Decimal | None = None,
     receipts: Iterable[CashReceipt] = (),
     as_of: datetime | None = None,
     expected_units: int | None = None,
@@ -539,6 +540,9 @@ def BuildAcquisitionBook(
     instrument_namespace: str | None = None,
 ) -> AcquisitionBook:
     """Replay confirmed buys, sells and receipts into current acquisition layers.
+
+    Pass the settlement quantum when it differs from the currency minor unit.
+    A split must conserve posted amounts. Unrepresentable evidence is rejected.
 
     ``expected_units`` is an independent custody observation.  A mismatch
     exposes transfers without basis, unmatched corrections or incomplete
@@ -558,6 +562,12 @@ def BuildAcquisitionBook(
         raise ValueError("instrument identity must retain its native namespace")
     if not isinstance(method, BasisMethod):
         raise TypeError("expected a basis method")
+    if quantum is None:
+        quantum = CurrencyRule(currency).MinorUnit
+
+        if quantum is None:
+            raise UnresolvedBasis("unknown currency unit requires an explicit settlement quantum")
+
     _CheckQuantum(quantum)
     if not history_complete:
         raise UnresolvedBasis("cost-basis history is explicitly incomplete")

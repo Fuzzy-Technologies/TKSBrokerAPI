@@ -38,6 +38,7 @@ from tksbrokerapi.connectors.contract import (
     PortfolioSnapshot,
 )
 from tksbrokerapi.domain.money import Money
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.ledger import LEDGER_PRECISION
 from tksbrokerapi.projections import Projection
 
@@ -594,6 +595,7 @@ def QueryBondCalendar(
             "record_observed_at": record_observed_at,
             "currency": event.currency, "amount_per_bond": per_bond,
             "Volume": volume, "record_volume": record_volume, **amounts,
+            "rounded": CurrencyRule(event.currency).Results(amounts),
             "entitlement_status": status, "credit_status": "posted" if receipts else "unknown",
             "posting_ids": tuple(credit.posting_id for credit in receipts),
             "credits": tuple({
@@ -605,4 +607,5 @@ def QueryBondCalendar(
     return Projection("bond_calendar", {
         "provider": portfolio.account.provider, "environment": portfolio.account.environment,
         "observed_at": portfolio.observed_at, "rows": rows, "totals": totals,
+        "rounded_totals": {code: CurrencyRule(code).Results(values) for code, values in totals.items()},
     })

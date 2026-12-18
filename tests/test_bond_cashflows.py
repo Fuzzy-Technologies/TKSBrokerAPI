@@ -187,3 +187,13 @@ def test_OneFigiCannotJoinTwoCouponUids(reverse):
 
     assert result.reason == "invalid_coupon_schedule", "One FIGI overrode conflicting instrument UIDs"
     assert not result.calendar and not result.complete, "A mixed calendar supplied cash flows"
+
+
+def test_CouponWirePrecision():
+    """Keep per-security payments at source precision through provider normalization."""
+
+    first = dict(_FIRST, payOneBond={"currency": "rub", "units": "0", "nano": 123_000_001})
+    last = dict(_LAST, payOneBond={"currency": "rub", "units": "0", "nano": 345_000_002})
+    assert [row.amount for row in _Decode({"events": [last, first]}).coupons] == [
+        Money("0.123000001", "RUB"), Money("0.345000002", "RUB"),
+    ]

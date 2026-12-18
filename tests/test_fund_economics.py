@@ -3,6 +3,7 @@
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
+from fractions import Fraction
 from typing import Any, cast
 
 import pytest
@@ -456,3 +457,28 @@ def test_RejectInvalidScenarios(changes: dict[str, Any]) -> None:
 
     with pytest.raises((ValueError, TypeError)):
         EstimateFundPath(replace(SCENARIO, **changes))
+
+
+def test_SubMinorPerUnitGrowth():
+    """Aggregate daily growth over all three units before determining a monetary result."""
+
+    path = replace(RATE, annual_rate=Decimal("0.42705"), annual_expense=Decimal(0))
+    point = replace(POINT, path=path)
+    result = _One(point)
+    assert result.gross_value == _Rub("300.702")
+    assert result.holding.profit_loss == Decimal("0.702")
+
+
+def test_FractionalGrowthBeforeMultiplyingUnits():
+    """Three identical one-third unit returns must give one exact ruble before exit fees."""
+
+    path = replace(RATE, annual_rate=Decimal("0.6"), days_per_year=360)
+    point = replace(POINT, path=path, expenses=FundExpenses.INCLUDED)
+    result = _One(point)
+    assert result.net_value == _Rub(301) and result.holding.profit_loss == Decimal(1)
+    tiny = replace(path, annual_rate=Decimal("0.0000000009"))
+    assert _One(replace(point, path=tiny)).net_value == _Rub("300.0000000015")
+
+    recurring = _One(point, basis=replace(BASIS, units=1, clean_cost=_Rub(100)))
+    assert recurring.reason is FundReason.SETTLEMENT_REQUIRED and recurring.exit is None
+    assert recurring.exact_rate_change == Fraction(1, 3) and recurring.rounded_rate_change == _Rub("0.33")

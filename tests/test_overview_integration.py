@@ -16,7 +16,7 @@ from xml.etree import ElementTree
 
 import pytest
 from openpyxl import load_workbook
-from test_overview import CashSnapshot, OffsetSnapshot
+from test_overview import CashSnapshot, OffsetSnapshot, Position, Snapshot
 
 from tksbrokerapi._version import __version__
 from tksbrokerapi.overview import ReadOverview
@@ -74,6 +74,12 @@ def test_OneSnapshotAcrossOutputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert data["allocation"]["country"]["unknown"]["value"] == Decimal(430), "unresolved value was lost"
     totals = {
         "base_currency": "RUB", "nav": Decimal(990), "known_value": Decimal(990), "complete": True, "position_count": 4,
+        "data_complete": True, "nav_reconciliation": "exact", "delta": Decimal(0),
+        "rounded_nav": Decimal("990.00"), "rounded_known_value": Decimal("990.00"),
+        "currency_rule": {
+            "currency": "RUB", "version": "ISO4217-2026-09-17/v1", "minor_unit": Decimal("0.01"),
+            "rounding": "ROUND_HALF_EVEN", "status": "known",
+        },
     }
     assert data["totals"] == totals, "account totals changed"
 
@@ -263,7 +269,15 @@ def test_OffsettingErrorsAcrossExports(tmp_path: Path, monkeypatch: pytest.Monke
     source.write_text(wire, encoding="utf-8")
     expected = _Fields({
         "positions": snapshot["positions"],
-        "totals": {"nav": 1000, "known_value": 1000, "base_currency": "RUB", "position_count": 4, "complete": True},
+        "totals": {
+            "nav": 1000, "known_value": 1000, "base_currency": "RUB", "position_count": 4, "complete": True,
+            "data_complete": True, "nav_reconciliation": "exact", "delta": 0,
+            "rounded_nav": "1000.00", "rounded_known_value": "1000.00",
+            "currency_rule": {
+                "currency": "RUB", "version": "ISO4217-2026-09-17/v1", "minor_unit": Decimal("0.01"),
+                "rounding": "ROUND_HALF_EVEN", "status": "known",
+            },
+        },
     })
     buckets = {
         "currency": {"RUB": (900, 90, "SR"), "USD": (60, 6, "U"), "EUR": (40, 4, "E")},
@@ -304,3 +318,52 @@ def test_OffsettingErrorsAcrossExports(tmp_path: Path, monkeypatch: pytest.Monke
         Check(_ReadFields(target, name), f"{entry} {name}")
 
     assert source.read_text(encoding="utf-8") == wire, "an exporter changed its original snapshot"
+
+
+@pytest.mark.parametrize("kind", ["console", "markdown", "html", "csv", "xlsx", "json", "xml", "yaml"])
+def test_SubMinorDeltaAcrossOfflineOutputs(tmp_path, monkeypatch, kind):
+    """The exported one-kopeck display difference must not change the exact comparison."""
+
+    snapshot = CashSnapshot()
+    snapshot["positions"][0]["value"] += Decimal("0.005740")
+    source = tmp_path / "input.json"
+    target = tmp_path / f"output.{kind}"
+    wire = SerializeProjection("overview_snapshot", snapshot)
+    source.write_text(wire, encoding="utf-8")
+
+    assert Command(monkeypatch, source, "--format", kind, "--output", str(target)) == 0
+    fields = _ReadFields(target, kind)
+    assert fields["totals.data_complete"] == "True" and fields["totals.complete"] == "False"
+    assert fields["totals.nav_reconciliation"] == "below_minor_unit"
+    assert fields["totals.delta"] == "-0.005740"
+    assert fields["totals.rounded_nav"] == "990.00" and fields["totals.rounded_known_value"] == "990.01"
+    assert fields["totals.currency_rule.minor_unit"] == "0.01"
+    assert source.read_text(encoding="utf-8") == wire
+
+
+@pytest.mark.parametrize("kind", ["console", "markdown", "html", "csv", "xlsx", "json", "xml", "yaml"])
+def test_GroupedValuationAcrossOutputs(tmp_path, monkeypatch, kind):
+    """Reorder the same holdings and verify both aggregate levels across the CLI and offline replay."""
+
+    rows = [
+        Position(str(index), "RUB", 1, Decimal(value), "RU", asset="share" if index < 3 else "bond")
+        for index, value in enumerate(("0.123", "0.234", "0.345", "0.004"))
+    ]
+    source = tmp_path / "input.json"
+
+    for index, order in enumerate((rows, rows[::-1])):
+        snapshot = Snapshot(Decimal("0.71"), *order)
+        wire = SerializeProjection("overview_snapshot", snapshot)
+        source.write_text(wire, encoding="utf-8")
+        replay = ReadOverview(wire).data
+        assert replay["totals"]["known_value"] == Decimal("0.706")
+        assert replay["allocation"]["asset"]["share"]["value"] == Decimal("0.702")
+        assert sum(replay["rounded"]["allocation"]["asset"].values()) == Decimal("0.70")
+        target = tmp_path / f"report-{index}.{kind}"
+        assert Command(monkeypatch, source, "--format", kind, "--output", str(target)) == 0
+        fields = _ReadFields(target, kind)
+        assert fields["allocation.asset.share.value"] == "0.702"
+        assert fields["rounded.allocation.asset.share"] == "0.70"
+        assert fields["totals.known_value"] == "0.706" and fields["totals.rounded_known_value"] == "0.71"
+        assert fields["totals.delta"] == "0.004" and fields["totals.nav_reconciliation"] == "below_minor_unit"
+        assert source.read_text(encoding="utf-8") == wire

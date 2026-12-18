@@ -98,6 +98,9 @@ def _Amounts(*amounts: Money | None) -> None:
 def _AddCash(price: Money, cost: Money) -> Money:
     """Preserve both decimal scales even when a supplied accrual has many digits."""
 
+    if price.amount.is_zero():
+        return cost
+
     if cost.amount.is_zero():
         return price
 
@@ -140,7 +143,7 @@ def RepriceBond(
     with localcontext(Context(prec=60)):
         # Preserve the distance to -100% before division rounds the negative yield.
         factor = (100 + yield_pct) / 100 if yield_pct < 0 else 1 + yield_pct / 100
-        present = Decimal(0)
+        present = Money(0, cash_flows[0].amount.currency)
 
         for flow in cash_flows:
             key = flow.payment_date, flow.kind
@@ -152,10 +155,16 @@ def RepriceBond(
                 raise ValueError("expected unique, positive future coupons or principal payments")
 
             seen.add(key)
-            years = Decimal((flow.payment_date - settlement).days) / day_basis
-            present += flow.amount.amount / factor ** years
+            payment = flow.amount
 
-        return Money(present, cash_flows[0].amount.currency)
+            if yield_pct:
+                years = Decimal((flow.payment_date - settlement).days) / day_basis
+                payment = Money(payment.amount / factor ** years, payment.currency)
+
+            # The yield solver is numerical. Its working precision must never truncate the sum.
+            present = _AddCash(present, payment)
+
+        return present
 
 
 def _EffectiveYield(
@@ -174,7 +183,12 @@ def _EffectiveYield(
     high = max(Decimal(1), (dirty.amount / principal) ** (Decimal(1) / days)).next_plus()
     tolerance = min(Decimal("1e-14"), dirty.amount * Decimal("1e-30"))
 
-    if sum(amount for _, amount in amounts) == dirty.amount:
+    undiscounted = Money(0, dirty.currency)
+
+    for flow in flows:
+        undiscounted = _AddCash(undiscounted, flow.amount)
+
+    if undiscounted == dirty:
         rate = Decimal(0)
 
     else:

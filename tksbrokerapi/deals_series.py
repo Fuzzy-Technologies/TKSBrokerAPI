@@ -11,6 +11,7 @@ from typing import cast
 from tksbrokerapi.connectors.contract import InstrumentRef
 from tksbrokerapi.cost_evidence import Evidence, EvidenceScope
 from tksbrokerapi.domain.money import Money
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.execution_evidence import _InstrumentEvidence
 from tksbrokerapi.ledger import (
     LEDGER_PRECISION,
@@ -386,6 +387,11 @@ def QueryDealsSeries(ledger: Ledger, request: DealsSeriesInput) -> Projection:
             "confidence": mark.confidence,
         } if mark is not None else None,
         "summary": summary,
+        "rounded": CurrencyRule(request.currency).Results({
+            key: summary[key] for key in (
+                "purchase_cash", "sale_cash", "acquisition_outlay", "net_sale_cash", "current_value", "current_profit_loss",
+            )
+        }),
         "executions": executions,
         "fees": charges,
         "bar_source": request.bar_source,

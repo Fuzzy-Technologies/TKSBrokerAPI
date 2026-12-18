@@ -145,6 +145,7 @@ from tksbrokerapi.connectors.tinvest.reads import _SignedCount
 from tksbrokerapi.connectors.tinvest.quotations import (
     DecodeMoney, DecodeMoneyRows, DecodeQuotation, EncodeOrderPrice, EncodeQuotation,
 )
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding, _CurrencyCode as _OrderCurrencyCode
 from tksbrokerapi.execution import FillProtectionPolicy, _FillProtectionPolicy, _FillProtectionPolicyType
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
@@ -407,6 +408,28 @@ def _BondStopMark(instrument: dict, order: dict) -> tuple[float | str, float | N
     change = 100 * (Fraction(mark.amount) / Fraction(target.amount) - 1)
 
     return float(mark.amount), float(change)
+
+
+def _PaymentNanos(payment: dict) -> int:
+    """Reject malformed wire payments before aggregating booked cash."""
+
+    nanos = _CashNanos(payment)
+
+    if nanos is None:
+        raise IncompleteQuery("The broker returned an invalid payment")
+
+    return nanos
+
+
+def _PostingText(nanos: int, code: str) -> str:
+    """Retain all posted digits and pad only to the currency's known display scale."""
+
+    unit = CurrencyRule(code).MinorUnit
+    digits = -int(unit.as_tuple().exponent) if unit is not None else 0
+    whole, fraction = format(Decimal(f"{nanos}e-9"), "+f").split(".")
+    fraction = fraction.rstrip("0").ljust(digits, "0")
+
+    return f"{whole}.{fraction}" if fraction else whole
 
 
 def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
@@ -2617,17 +2640,11 @@ class TinkoffBrokerServer:
                         for item in pricesResponse[field]
                     ]
 
-                # max price of instrument at this time:
-                prices["limitUp"] = round(NanoToFloat(pricesResponse["limitUp"]["units"], pricesResponse["limitUp"]["nano"]), 6) if "limitUp" in pricesResponse.keys() else None
-
-                # min price of instrument at this time:
-                prices["limitDown"] = round(NanoToFloat(pricesResponse["limitDown"]["units"], pricesResponse["limitDown"]["nano"]), 6) if "limitDown" in pricesResponse.keys() else None
-
-                # last price of deal with instrument:
-                prices["lastPrice"] = round(NanoToFloat(pricesResponse["lastPrice"]["units"], pricesResponse["lastPrice"]["nano"]), 6) if "lastPrice" in pricesResponse.keys() else 0
-
-                # last close price of instrument:
-                prices["closePrice"] = round(NanoToFloat(pricesResponse["closePrice"]["units"], pricesResponse["closePrice"]["nano"]), 6) if "closePrice" in pricesResponse.keys() else 0
+                for field in ("limitUp", "limitDown", "lastPrice", "closePrice"):
+                    if field in pricesResponse:
+                        prices[field] = float(DecodeQuotation(pricesResponse[field], unit="native").value)
+                    elif field in ("limitUp", "limitDown"):
+                        prices[field] = None
 
             else:
                 if self.moreDebug:
@@ -3323,7 +3340,7 @@ class TinkoffBrokerServer:
                 mark = item.get("currentPrice")
                 price_nanos = _CashNanos(mark)
                 quote_currency = _CurrencyCode(mark.get("currency")) if isinstance(mark, dict) else ""
-                price = price_nanos / NANOS_PER_UNIT if price_nanos is not None and quote_currency else None
+                price = Fraction(price_nanos, NANOS_PER_UNIT) if price_nanos is not None and quote_currency else None
                 cash_instruments[index] = (instrument, quantity, price, quote_currency)
 
                 if code not in ("rub", UNKNOWN_CURRENCY) and price is not None and price > 0 and quote_currency == "rub":
@@ -3344,10 +3361,13 @@ class TinkoffBrokerServer:
             else:
                 continue
 
+        rates = {"rub": Fraction(1)}
+
         for code, candidates in cash_rates.items():
             if len({price for price, _ in candidates}) == 1:
                 price, name = min(candidates)
-                view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": price}
+                rates[code] = price
+                view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": float(price)}
 
         # Keep conflicting observations visible without exposing either as spendable.
         disputed_cash.update(code for code in cash_codes & cash_nanos.keys() if money_nanos[code] != cash_nanos[code])
@@ -3436,19 +3456,25 @@ class TinkoffBrokerServer:
         if "totalAmountPortfolio" in portfolioResponse and reported_nav is None:
             cash_complete = False
 
-        extra_totals = [_OptionalQuotation(portfolioResponse, field) or 0. for field in ("totalAmountSp", "totalAmountOptions")]
-        view["stat"]["portfolioCostRUB"] = reported_nav / NANOS_PER_UNIT if reported_nav is not None else (
-            view["stat"]["allCurrenciesCostRUB"] +
-            view["stat"]["sharesCostRUB"] +
-            view["stat"]["bondsCostRUB"] +
-            view["stat"]["etfsCostRUB"] +
-            view["stat"]["futuresCostRUB"] +
-            sum(extra_totals)
-        )
+        extra_totals = [_CashNanos(portfolioResponse.get(field)) for field in ("totalAmountSp", "totalAmountOptions")]
 
-        # --- calculating some portfolio statistics:
-        cash_costs = defaultdict(float)
-        nav = view["stat"]["portfolioCostRUB"]
+        if reported_nav is None:
+            components = ("Shares", "Bonds", "Etf", "Futures", "Sp", "Options")
+            reported_nav = subtotal
+
+            for key in components:
+                field = f"totalAmount{key}"
+                nanos = _CashNanos(portfolioResponse.get(field))
+
+                if nanos is None and field in portfolioResponse:
+                    cash_complete = False
+
+                reported_nav += nanos or 0
+
+        # Keep wire-scale quantities, accruals and FX exact through all allocations.
+        nav = Fraction(reported_nav, NANOS_PER_UNIT)
+        view["stat"]["portfolioCostRUB"] = float(nav)
+        cash_costs = defaultdict(Fraction)
         held_uids = defaultdict(set)
         held_figis = defaultdict(set)
         folded_figis = set()
@@ -3530,21 +3556,26 @@ class TinkoffBrokerServer:
                     )
 
                 if is_cash:
-                    curPrice = 1. if currency == "rub" else cash_price
+                    curPrice = Fraction(1) if currency == "rub" else cash_price
                     baseCurrencyName = "rub" if currency == "rub" else quote_currency
 
                 else:
-                    curPrice = _OptionalQuotation(item, "currentPrice")
+                    mark_nanos = _CashNanos(item.get("currentPrice"))
+                    curPrice = Fraction(mark_nanos, NANOS_PER_UNIT) if mark_nanos is not None else None
                     baseCurrencyName = (item.get("currentPrice") or {}).get("currency", "").lower()
 
                 average = _OptionalQuotation(item, "averagePositionPriceFifo")
                 profit = _OptionalQuotation(item, "expectedYield")
-                accrued = _OptionalQuotation(item, "currentNkd") or 0.
-                cost = (curPrice + accrued) * volume if curPrice is not None else None
+                quantity_nanos = _CashNanos(item["quantity"])
+                accrued_nanos = _CashNanos(item.get("currentNkd"))
+                cost = None
 
-                quotes = view["raw"]["currenciesCurrentPrices"]
+                if curPrice is not None and quantity_nanos is not None and (accrued_nanos is not None or not item.get("currentNkd")):
+                    unit_price = curPrice + Fraction(accrued_nanos or 0, NANOS_PER_UNIT)
+                    cost = unit_price * Fraction(quantity_nanos, NANOS_PER_UNIT)
+
                 quote_code = baseCurrencyName or ("" if is_cash else currency)
-                rate = quotes.get(quote_code, {}).get("currentPrice")
+                rate = rates.get(quote_code)
                 costRUB = cost * rate if cost is not None and rate is not None else None
                 percentCostRUB = (100 * costRUB / nav if nav > 0 else 0.) if costRUB is not None else None
                 country_code, countryName = _PortfolioCountry(instrument)
@@ -3567,12 +3598,12 @@ class TinkoffBrokerServer:
                     "availableLots": availableLots,  # whole lots available to close in this snapshot
                     "direction": direction,  # direction of an instrument's position: short or long
                     "blocked": None if is_cash and currency == UNKNOWN_CURRENCY else blocked,
-                    "currentPrice": curPrice,  # current instrument's price in basic asset
+                    "currentPrice": float(curPrice) if curPrice is not None else None,  # current instrument's price in basic asset
                     "average": average,  # current average position price
-                    "cost": cost,  # current cost of all volume of instrument in basic asset
+                    "cost": float(cost) if cost is not None else None,  # current cost of all volume of instrument in basic asset
                     "baseCurrencyName": baseCurrencyName,  # name of base currency (rub)
                     "costRUB": costRUB,  # cost of instrument in ruble
-                    "percentCostRUB": percentCostRUB,  # instrument's part in percent of full portfolio cost in RUB
+                    "percentCostRUB": float(percentCostRUB) if percentCostRUB is not None else None,  # instrument's part in percent of full portfolio cost in RUB
                     "profit": profit,  # expected profit at current moment
                     "percentProfit": percent_profit,  # expected percents of profit at current moment for this instrument
                     "sector": instrument["sector"] if "sector" in instrument.keys() and instrument["sector"] else "other",
@@ -3624,14 +3655,14 @@ class TinkoffBrokerServer:
                 total_cost, free_cost = volume, available
 
             elif blocked and free is not None:
-                rate = view["raw"]["currenciesCurrentPrices"].get(code, {}).get("currentPrice")
-                free_cost = total_cost - blocked / NANOS_PER_UNIT * rate if total_cost is not None and rate is not None else None
+                rate = rates.get(code)
+                free_cost = total_cost - Fraction(blocked, NANOS_PER_UNIT) * rate if total_cost is not None and rate is not None else None
 
             view["stat"]["funds"][code] = {
                 "total": volume,
-                "totalCostRUB": round(total_cost, 6) if code != "rub" and total_cost is not None else total_cost,
+                "totalCostRUB": float(total_cost) if total_cost is not None else None,
                 "free": available,
-                "freeCostRUB": round(free_cost, 6) if code != "rub" and free_cost is not None else free_cost,
+                "freeCostRUB": float(free_cost) if free_cost is not None else None,
             }
 
         # --- total changes in Russian Ruble:
@@ -3640,8 +3671,9 @@ class TinkoffBrokerServer:
         view["stat"]["totalChangesPercentRUB"] = NanoToFloat(view["raw"]["headers"]["expectedYield"]["units"], view["raw"]["headers"]["expectedYield"]["nano"]) if "expectedYield" in view["raw"]["headers"] else 0.
         change_percent = view["stat"]["totalChangesPercentRUB"]
         # A loss of 100% leaves the original capital indeterminate.
-        factor = 1 + change_percent / 100
-        change = nav - nav / factor if factor else None
+        yield_nanos = _CashNanos(view["raw"]["headers"].get("expectedYield"))
+        factor = 1 + Fraction(yield_nanos or 0, 100 * NANOS_PER_UNIT)
+        change = float(nav - nav / factor) if factor else None
         view["stat"]["totalChangesRUB"] = change
 
         # Request the order book only once per active instrument.
@@ -3770,7 +3802,7 @@ class TinkoffBrokerServer:
                     "expDate": expDate,  # string with expiration order date and time from UTC format (without nanoseconds part)
                 })
 
-        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_nanos)
+        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_nanos, nav)
 
         if not cash_complete or not reservations_known or any(extra_totals):
             view["analytics"]["allocationComplete"] = False
@@ -4164,22 +4196,22 @@ class TinkoffBrokerServer:
                     "opsCount": 0,  # total operations count
                     "buyCount": 0,  # buy operations
                     "sellCount": 0,  # sell operations
-                    "buyTotal": {"rub": 0.},  # Buy sums in different currencies
-                    "sellTotal": {"rub": 0.},  # Sell sums in different currencies
-                    "payIn": {"rub": 0.},  # Deposit brokerage account
-                    "payOut": {"rub": 0.},  # Withdrawals
-                    "divs": {"rub": 0.},  # Dividends income
-                    "coupons": {"rub": 0.},  # Coupon's income
-                    "brokerCom": {"rub": 0.},  # Broker commissions
-                    "serviceCom": {"rub": 0.},  # Service commissions
-                    "marginCom": {"rub": 0.},  # Margin commissions
-                    "allTaxes": {"rub": 0.},  # Sum of withholding taxes and corrections
+                    "buyTotal": {"rub": 0},  # Buy sums in different currencies
+                    "sellTotal": {"rub": 0},  # Sell sums in different currencies
+                    "payIn": {"rub": 0},  # Deposit brokerage account
+                    "payOut": {"rub": 0},  # Withdrawals
+                    "divs": {"rub": 0},  # Dividends income
+                    "coupons": {"rub": 0},  # Coupon's income
+                    "brokerCom": {"rub": 0},  # Broker commissions
+                    "serviceCom": {"rub": 0},  # Service commissions
+                    "marginCom": {"rub": 0},  # Margin commissions
+                    "allTaxes": {"rub": 0},  # Sum of withholding taxes and corrections
                 }
 
                 # --- calculating statistics depends on operations type in TKS_OPERATION_TYPES:
                 for item in ops:
                     if item["state"] == "OPERATION_STATE_EXECUTED":
-                        payment = NanoToFloat(item["payment"]["units"], item["payment"]["nano"])
+                        payment = _PaymentNanos(item["payment"])
 
                         # count buy operations:
                         if "_BUY" in item["operationType"]:
@@ -4270,6 +4302,15 @@ class TinkoffBrokerServer:
 
                 customStat["opsCount"] += customStat["buyCount"] + customStat["sellCount"]
 
+                # Only summary cells use the currency rule. Each row remains the actual posting.
+                def _Summary(nanos: int, code: str) -> str:
+                    """Format one exact signed aggregate, retaining unknown units verbatim."""
+
+                    amount = Decimal(f"{nanos}e-9")
+                    result = CurrencyRule(code).Round(amount)
+
+                    return format(amount if result is None else result, "f")
+
                 # --- view "Actions" lines:
                 info.extend([
                     "| Report sections            |                               |                              |                      |                        |\n",
@@ -4277,11 +4318,11 @@ class TinkoffBrokerServer:
                     "| 🛒 **Actions:**            | Trades: {:<21} | Trading volumes              |                      |                        |\n".format(customStat["opsCount"]),
                     "|                            |   Buy: {:<22} | {:<28} |                      |                        |\n".format(
                         "{} ({:.1f}%)".format(customStat["buyCount"], 100 * customStat["buyCount"] / customStat["opsCount"]) if customStat["opsCount"] != 0 else 0,
-                        "  rub, buy: {:<16}".format("{:.2f}".format(customStat["buyTotal"]["rub"])) if customStat["buyTotal"]["rub"] != 0 else "  —",
+                        "  rub, buy: {:<16}".format(_Summary(customStat["buyTotal"]["rub"], "rub")) if customStat["buyTotal"]["rub"] != 0 else "  —",
                     ),
                     "|                            |   Sell: {:<21} | {:<28} |                      |                        |\n".format(
                         "{} ({:.1f}%)".format(customStat["sellCount"], 100 * customStat["sellCount"] / customStat["opsCount"]) if customStat["opsCount"] != 0 else 0,
-                        "  rub, sell: {:<13}".format("+{:.2f}".format(customStat["sellTotal"]["rub"])) if customStat["sellTotal"]["rub"] != 0 else "  —",
+                        "  rub, sell: {:<13}".format("+" + _Summary(customStat["sellTotal"]["rub"], "rub")) if customStat["sellTotal"]["rub"] != 0 else "  —",
                     ),
                 ])
 
@@ -4292,10 +4333,10 @@ class TinkoffBrokerServer:
 
                     info.extend([
                         "|                            |                               | {:<28} |                      |                        |\n".format(
-                            "  {}, buy: {:<16}".format(key, "{:.2f}".format(customStat["buyTotal"][key]) if key and key in customStat["buyTotal"].keys() and customStat["buyTotal"][key] != 0 else 0)
+                            "  {}, buy: {:<16}".format(key, _Summary(customStat["buyTotal"][key], key) if key and key in customStat["buyTotal"].keys() and customStat["buyTotal"][key] != 0 else 0)
                         ),
                         "|                            |                               | {:<28} |                      |                        |\n".format(
-                            "  {}, sell: {:<13}".format(key, "+{:.2f}".format(customStat["sellTotal"][key]) if key and key in customStat["sellTotal"].keys() and customStat["sellTotal"][key] != 0 else 0)
+                            "  {}, sell: {:<13}".format(key, "+" + _Summary(customStat["sellTotal"][key], key) if key and key in customStat["sellTotal"].keys() and customStat["sellTotal"][key] != 0 else 0)
                         ),
                     ])
 
@@ -4305,10 +4346,10 @@ class TinkoffBrokerServer:
                     """Format four cash flow totals for one currency, showing a dash for zero or missing amounts."""
 
                     return "|                            | {:<29} | {:<28} | {:<20} | {:<22} |\n".format(
-                            "  {}: {}{:.2f}".format(cur, "+" if data1[cur] > 0 else "", data1[cur]) if cur and cur in data1.keys() and data1[cur] != 0 else "  —",
-                            "  {}: {}{:.2f}".format(cur, "+" if data2[cur] > 0 else "", data2[cur]) if cur and cur in data2.keys() and data2[cur] != 0 else "  —",
-                            "  {}: {}{:.2f}".format(cur, "+" if data3[cur] > 0 else "", data3[cur]) if cur and cur in data3.keys() and data3[cur] != 0 else "  —",
-                            "  {}: {}{:.2f}".format(cur, "+" if data4[cur] > 0 else "", data4[cur]) if cur and cur in data4.keys() and data4[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data1[cur] > 0 else "", _Summary(data1[cur], cur)) if cur and cur in data1.keys() and data1[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data2[cur] > 0 else "", _Summary(data2[cur], cur)) if cur and cur in data2.keys() and data2[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data3[cur] > 0 else "", _Summary(data3[cur], cur)) if cur and cur in data3.keys() and data3[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data4[cur] > 0 else "", _Summary(data4[cur], cur)) if cur and cur in data4.keys() and data4[cur] != 0 else "  —",
                     )
 
                 # --- view "Payments" lines:
@@ -4343,7 +4384,7 @@ class TinkoffBrokerServer:
 
                 else:
                     self._figi = item["figi"]
-                    payment = NanoToFloat(item["payment"]["units"], item["payment"]["nano"])
+                    payment = _PaymentNanos(item["payment"])
                     instrument = self.SearchByFIGI(requestPrice=False) if self._figi else {}
 
                     # group of deals during one day:
@@ -4360,7 +4401,7 @@ class TinkoffBrokerServer:
                         instrument["ticker"] if instrument else "—",
                         instrument["type"] if instrument else "—",
                         item["quantity"] if int(item["quantity"]) > 0 else "—",
-                        "{}{:.2f} {}".format("+" if payment > 0 else "", payment, item["payment"]["currency"]) if payment != 0 else "—",
+                        "{} {}".format(_PostingText(payment, item["payment"]["currency"]), item["payment"]["currency"]) if payment != 0 else "—",
                         TKS_OPERATION_STATES[item["state"]],
                         TKS_OPERATION_TYPES[item["operationType"]],
                     ))
@@ -4385,6 +4426,12 @@ class TinkoffBrokerServer:
                         fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Client's operations", commonCSS=COMMON_CSS, markdown=infoText))
 
                     uLogger.info(f"🌐 The report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
+
+        # Classic API values are floats. Convert once, after all reporting and aggregation.
+        for amounts in customStat.values():
+            if isinstance(amounts, dict):
+                for code, nanos in amounts.items():
+                    amounts[code] = nanos / NANOS_PER_UNIT
 
         return ops, customStat
 

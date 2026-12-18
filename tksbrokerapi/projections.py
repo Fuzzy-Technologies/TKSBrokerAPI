@@ -16,6 +16,7 @@ from enum import Enum, StrEnum
 from types import MappingProxyType
 from typing import Protocol
 
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.ledger import LEDGER_PRECISION, Ledger, UnresolvedHistory
 
 
@@ -275,4 +276,13 @@ def _QueryDeals(rows: Iterable[tuple[Deal, Mapping[str, object]]]) -> Projection
         "opsCount": sum(counts.values()),
     }
 
-    return Projection("deals", {"operations": operations, "summary": summary})
+    by_currency: dict[str, dict[str, Decimal]] = {}
+
+    for name, bucket in totals.items():
+        for code, value in bucket.items():
+            by_currency.setdefault(code, {})[name] = value
+
+    return Projection("deals", {
+        "operations": operations, "summary": summary,
+        "rounded_summary": {code: CurrencyRule(code).Results(values) for code, values in by_currency.items()},
+    })

@@ -13,6 +13,7 @@ The [design brief](../architecture.md) describes the system. Each architecture d
 | [0007](0007-public-contracts.md) | Version public behavior and document replacements | Accepted |
 | [0008](0008-broker-facade.md) | Open a T-Invest session and read a portfolio through a public facade | Accepted |
 | [0010](0010-critical-risk-evidence.md) | Withhold fuzzy risk scores when critical evidence is unreliable | Accepted |
+| [0015](0015-currency-rounding.md) | Round monetary results by currency and reconcile NAV independently | Accepted |
 
 The [architecture issue](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) records acceptance of 0001 and 0002. Their links and the [original brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/architecture.md) preserve the reviewed versions from [PR #277](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/277).
 

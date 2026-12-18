@@ -405,3 +405,32 @@ def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, 
     assert ("+999.99 rub" in detail) == show_cancelled, "The cancellation filter did not control the detailed rows"
     assert ("-777.77 rub" in detail) == show_cancelled, "The cancellation filter did not control cancelled Advice charges"
     assert "-888.88 usd" in detail, "The cancellation filter removed a pending operation"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_BookedFeesAndTaxCorrections(client, reverse):
+    """A large reversed payment must leave every small posting intact in either order."""
+
+    postings = [
+        ("INPUT", "rub", 10 ** 16, 0), ("INPUT", "rub", 0, 123_000_000),
+        ("INPUT", "rub", 0, 234_000_000), ("INPUT", "rub", 0, 345_000_000),
+        ("INPUT", "rub", -(10 ** 16), 0), ("INPUT", "rub", 0, 4_000_000),
+        ("DIVIDEND_TAX", "kwd", 0, -123_500_000), ("TAX_CORRECTION", "kwd", 0, 1_000_000),
+        ("COUPON", "jpy", 123, 500_000_000), ("COUPON", "xxx", 0, 12_345_678),
+    ] + [("BROKER_FEE", "rub", 0, -10_000_000)] * 3
+    rows = [
+        {
+            "id": str(index), "figi": "", "quantity": "0", "date": "2026-01-05T12:00:00Z",
+            "state": "OPERATION_STATE_EXECUTED", "operationType": f"OPERATION_TYPE_{kind}",
+            "payment": {"currency": code, "units": str(units), "nano": nano},
+        }
+        for index, (kind, code, units, nano) in enumerate(postings)
+    ]
+    client.SendAPIRequest = Mock(return_value={"operations": rows[::-1] if reverse else rows})
+    _, totals = client.Deals("2026-01-05", "2026-01-05", onlyFiles=True)
+    assert totals["payIn"]["rub"] == 0.706 and totals["brokerCom"]["rub"] == -0.03
+    assert totals["allTaxes"]["kwd"] == -0.1225
+    summary, _, detail = Path(client.reportFile).read_text(encoding="utf-8").partition("All operations")
+    assert "rub: +0.71" in summary and "kwd: -0.122" in summary
+    assert "jpy: +124" in summary and "xxx: +0.012345678" in summary
+    assert "-0.1235 kwd" in detail and "+0.004 rub" in detail

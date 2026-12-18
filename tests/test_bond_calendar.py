@@ -859,3 +859,36 @@ def test_NonUtcTimezoneIsRejectedBeforeSnapshotValidation() -> None:
 
     with pytest.raises(ValueError, match="datetime.UTC"):
         QueryBondCalendar(portfolio, [_COUPON])
+
+
+def test_FractionalAccrualsAggregateBeforeRounding() -> None:
+    """Preserve each sub-cent coupon and only round the resulting gross amounts."""
+
+    tiny = replace(_COUPON, amount=Money("0.0008", "RUB"))
+    data = QueryBondCalendar(_CURRENT, [tiny, replace(tiny, event_id="c2")]).data
+
+    assert data["rows"][0]["amount_per_bond"] == Decimal("0.0008")
+    assert data["rows"][0]["rounded"]["values"]["Payments"] == Decimal("0.00")
+    assert data["totals"]["RUB"]["Payments"] == Decimal("0.008")
+    assert data["rounded_totals"]["RUB"]["values"]["Payments"] == Decimal("0.01")
+
+
+def test_FractionalCouponsAndBookedCredits():
+    """Aggregate contractual amounts separately from three actual transfers and one replay."""
+
+    current = replace(_CURRENT, positions=(replace(_POSITION, quantity=Decimal(1)),))
+    obligations = [
+        replace(_COUPON, event_id=f"c{index}", amount=Money(value, "RUB"))
+        for index, value in enumerate(("0.123", "0.234", "0.345", "0.004"), 1)
+    ]
+    credits = [replace(_CREDIT, posting_id=f"p{i}", amount=Money("0.01", "RUB")) for i in range(3)]
+
+    for group, exact, final in [(obligations[:3], "0.702", "0.70"), (obligations[::-1], "0.706", "0.71")]:
+        view = QueryBondCalendar(current, group, record_snapshots=[_RECORD], credits=[*credits, credits[0]])
+        assert view.data["totals"]["RUB"]["Payments"] == Decimal(exact)
+        assert view.data["totals"]["RUB"]["gross_entitlement"] == 2 * Decimal(exact)
+        assert view.data["totals"]["RUB"]["credited"] is None
+        assert str(view.data["rounded_totals"]["RUB"]["values"]["Payments"]) == final
+
+    credited = QueryBondCalendar(current, obligations[:1], credits=[*credits, credits[0]])
+    assert credited.data["totals"]["RUB"]["credited"] == Decimal("0.03")

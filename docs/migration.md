@@ -1,12 +1,19 @@
 # Migrate from TKSBrokerAPI 1.6 to 2.0
 
-[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
+[Русский](ru/migration.md) · [2.0 user guide](guide.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
 
 ![Target 2.x architecture. Strategies request data through connectors and reports use a snapshot.](media/TKSBrokerAPI-architecture.svg)
 
 The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
 
-Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build the reference locally, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
+Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build both editions of the reference, run these commands from the repository root in a Python 3.14 or 3.15 virtual environment.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python tools/PDocBuilder.py
+```
+
+Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
 
 Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
 
@@ -228,3 +235,28 @@ The CLI saves a nonempty calendar as Markdown (`calendar.md` or `--output`). In 
 
 - For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.
 - For another provider, bind the same operation on its session and check `Supports` first. The T-Invest portfolio adapter currently binds only `READ_PORTFOLIO`. Account discovery and order submission are separate capabilities in the [connector plan](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169).
+
+## Monetary results and NAV
+
+In 2.0 Overview, read `totals.data_complete` for valuation coverage and
+`totals.nav_reconciliation` for agreement with broker NAV. The legacy
+`totals.complete` still requires coverage and exact equality. Compare the
+signed `totals.delta` before using `rounded_nav` and `rounded_known_value`
+for display. With complete comparable data, −0.005740 RUB is
+`below_minor_unit`, while ±0.01 RUB is a `mismatch`. Missing evidence or
+a missing currency rule gives `unverifiable`. Check individual positions
+even when the outcome is `exact`.
+
+The versioned `CurrencyRule` uses half-even for final display amounts.
+The original values stay exact. Read `rounded` on Overview, exit rows,
+trade series and share audits, `rounded_summary` on deals and
+`rounded_totals` on bond calendars. An unknown minor unit gives null
+display amounts. Posted movements and order validation keep their exact rules.
+
+For [fund forecasts](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/382103bb9ebbd0584eb6c932752277b9b7ccfa56/docs/fund-economics.md), the previous implicit per-unit
+step of one billionth is gone. Supply `FundRate.quantum` only for a
+prescribed settlement convention. Check `settlement_required` before using
+a forecast as an exit. Cost basis uses the currency unit by default.
+Supply the actual allocation quantum when it differs or is unknown.
+Classic float fields remain compatibility outputs. Use the exact 2.x
+fields or original wire postings for further calculations.
