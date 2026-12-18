@@ -1,4 +1,4 @@
-"""Check the development release on public PyPI without making any registry writes."""
+"""Check a development or stable release on public PyPI without registry writes."""
 
 import argparse
 import hashlib
@@ -114,11 +114,17 @@ def Main() -> None:
     """Reject occupied versions before publication or verify the exact uploaded pair."""
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("preflight", "verify"))
+    parser.add_argument("action", choices=("preflight", "verify", "stable-preflight", "stable-verify"))
     args = parser.parse_args()
     version = os.environ["RELEASE_VERSION"]
+    stable = args.action.startswith("stable-")
+    channel = "stable" if stable else "development"
 
-    if not re.fullmatch(r"2\.0\.dev[1-9][0-9]*", version):
+    if stable:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            raise ValueError("Expected a stable, numeric release version")
+
+    elif not re.fullmatch(r"2\.0\.dev[1-9][0-9]*", version):
         raise ValueError("Expected a 2.0 development version")
 
     dist = Path("dist")
@@ -127,11 +133,11 @@ def Main() -> None:
 
     if (dist.is_symlink() or set(dist.iterdir()) != files
             or any(path.is_symlink() or not path.is_file() or not path.stat().st_size for path in files)):
-        raise ValueError("Expected exactly the checked development wheel and sdist")
+        raise ValueError(f"Expected exactly the checked {channel} wheel and sdist")
 
-    if args.action == "preflight":
+    if args.action in ("preflight", "stable-preflight"):
         if ReadRelease(version) is not None:
-            raise ValueError("The development version already exists on PyPI")
+            raise ValueError(f"The {channel} version already exists on PyPI")
 
         print(f"Confirmed PyPI has no release for {version}")
 
@@ -139,7 +145,9 @@ def Main() -> None:
 
     expected = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
     WaitForFiles(version, expected)
-    CheckInstallation(version, wheel, expected[wheel])
+
+    if not stable:
+        CheckInstallation(version, wheel, expected[wheel])
 
 
 if __name__ == "__main__":

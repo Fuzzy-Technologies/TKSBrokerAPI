@@ -11,6 +11,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github" / "scripts"
 SHA = "a" * 40
 VERSION = "2.0.dev321"
+STABLE = "2.0.321"
 DIGEST = "sha256:" + "d" * 64
 LATEST = "sha256:" + "c" * 64
 IDENTITY = "sha256:" + "b" * 64
@@ -26,17 +27,48 @@ def runner(tmp_path, monkeypatch):
         "gh": 'echo "$DEVELOP_TIP"',
         "curl": """
 case "${!#}" in
-    *auth.docker.io*) echo '{"token":"fixture"}' ;;
-    */latest) printf 'HTTP/2 200\\r\\nDocker-Content-Digest: %s\\r\\n' "$PUBLIC_LATEST" ;;
-    */2.0.dev321) printf 'HTTP/2 %s\\r\\nDocker-Content-Digest: %s\\r\\n' "$STATUS" "$DIGEST" ;;
+    *auth.docker.io*) echo '{"token":"fixture"}'; exit 0 ;;
+    */latest)
+        digest=$PUBLIC_LATEST
+        if [[ -f smoked ]]; then digest=$AFTER_SMOKE_LATEST; fi
+        if [[ -f promoted ]]; then digest=$PROMOTED_LATEST; fi
+        status=200 ;;
+    */2.0.dev321|*/2.0.321)
+        status=$STATUS
+        digest=$DIGEST
+        if [[ -f pushed ]]; then status=200; digest=$AFTER_PUSH_DIGEST; fi
+        if [[ -f smoked ]]; then digest=$AFTER_SMOKE_DIGEST; fi
+        if [[ -f promoted ]]; then digest=$PROMOTED_DIGEST; fi ;;
     *) exit 1 ;;
 esac
+url=${!#}
+selector=${url##*/}
+echo "manifest $selector $status $digest" >> events
+printf 'HTTP/2 %s\\r\\nDocker-Content-Digest: %s\\r\\n' "$status" "$digest"
+if [[ "$CURL_FAILURE" == "$selector" ]]; then exit 28; fi
 """,
         "docker": """
 echo "$*" >> calls
+echo "docker $*" >> events
 case "$1" in
-    image) echo "$ACTUAL_ID" ;;
-    push) test "$2" = "tim55667757/tksbrokerapi:2.0.dev321" && touch pushed ;;
+    image) if [[ "${!#}" == tksbrokerapi:candidate ]]; then
+               echo "$IDENTITY"
+           else
+               echo "$ACTUAL_ID"
+               test "$INSPECT_STATUS" = 0
+           fi ;;
+    push) case "$2" in
+              "tim55667757/tksbrokerapi:$RELEASE_VERSION")
+                  test "$PUSH_STATUS" = 0
+                  touch pushed
+                  printf '%s: digest: %s size: 1573\\n' "$RELEASE_VERSION" "$PUSH_DIGEST" ;;
+              tim55667757/tksbrokerapi:latest)
+                  test "$RELEASE_VERSION" = 2.0.321 && test "$LATEST_PUSH_STATUS" = 0
+                  touch promoted ;;
+              *) exit 1 ;;
+          esac ;;
+    pull) test "$PULL_STATUS" = 0 ;;
+    tag) test "$#" = 3 ;;
     run) if [[ "${!#}" == --version ]]; then
              printf '⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v%s\\n\\nTechnologies · Knowledge · Science\\n' "$RELEASE_VERSION"
          elif [[ "${!#}" == --help ]]; then
@@ -45,6 +77,7 @@ case "$1" in
              echo "2 PLATFORM_USAGE Check the command." >&2
              exit 2
          elif [[ "${!#}" == --accounts ]]; then
+             touch smoked
              echo "5 PLATFORM_CREDENTIALS_MISSING Check the token." >&2
              exit 5
          elif [[ "${!#}" == /missing-snapshot.json ]]; then
@@ -54,10 +87,11 @@ case "$1" in
          else
              exit 1
          fi ;;
+    *) exit 1 ;;
 esac
 """,
+        "sleep": 'exit 0',
     }
-    commands["curl"] = 'if [[ -f pushed ]]; then STATUS=200; fi\n' + commands["curl"]
 
     for command, body in commands.items():
         path = tmp_path / command
@@ -74,7 +108,9 @@ esac
             DEVELOPMENT_SHA=SHA, GITHUB_SHA=SHA, DEVELOP_TIP=SHA, PUBLISH_DEVELOPMENT="true",
             OTHER_MODE="false", RELEASE_SHA="", RELEASE_VERSION=VERSION, GITHUB_OUTPUT="out",
             ORIGINAL_LATEST=LATEST, PUBLIC_LATEST=LATEST, IDENTITY=IDENTITY, ACTUAL_ID=IDENTITY, DIGEST=DIGEST,
-            STATUS="404",
+            STATUS="404", PUSH_DIGEST=DIGEST, AFTER_PUSH_DIGEST=DIGEST, AFTER_SMOKE_DIGEST=DIGEST,
+            AFTER_SMOKE_LATEST=LATEST, PROMOTED_DIGEST=DIGEST, PROMOTED_LATEST=DIGEST, CURL_FAILURE="",
+            PUSH_STATUS="0", PULL_STATUS="0", INSPECT_STATUS="0", LATEST_PUSH_STATUS="0",
         )
         env.update(changes)
 
@@ -151,6 +187,76 @@ def test_ChangedImageIdentity(runner, tmp_path):
 
     result = runner("development_image", "verify", STATUS="200", ACTUAL_ID=DIGEST)
     assert result.returncode != 0 and "run --rm" not in (tmp_path / "calls").read_text(), "Unexpected image executed"
+
+
+def test_StableImageRoundTrip(runner, tmp_path):
+    """Promote the digest pulled and smoke-tested, after checking both public tags again."""
+
+    preflight = runner("development_image", "stable-preflight", RELEASE_VERSION=STABLE)
+    assert preflight.returncode == 0, preflight.stderr
+    assert (tmp_path / "out").read_text() == f"latest={LATEST}\n"
+    assert not (tmp_path / "calls").exists(), "Preflight used the local Docker cache"
+
+    result = runner("development_image", "stable-publish", RELEASE_VERSION=STABLE, ORIGINAL_LATEST=LATEST)
+    assert result.returncode == 0, result.stderr
+    events = (tmp_path / "events").read_text().splitlines()
+    tagged = f"{IMAGE}:{STABLE}"
+    pinned = f"{IMAGE}@{DIGEST}"
+    assert events[:9] == [
+        f"manifest {STABLE} 404 {DIGEST}", f"manifest latest 200 {LATEST}",
+        "docker image inspect --format {{.Id}} tksbrokerapi:candidate",
+        f"manifest latest 200 {LATEST}", f"manifest {STABLE} 404 {DIGEST}",
+        f"docker tag tksbrokerapi:candidate {tagged}", f"docker push {tagged}",
+        f"manifest {STABLE} 200 {DIGEST}", f"docker pull {pinned}",
+    ]
+    assert events[-7:] == [
+        f"docker run --rm --network none {pinned} --sandbox --accounts",
+        f"manifest {STABLE} 200 {DIGEST}", f"manifest latest 200 {LATEST}",
+        f"docker tag {pinned} {IMAGE}:latest", f"docker push {IMAGE}:latest",
+        f"manifest {STABLE} 200 {DIGEST}", f"manifest latest 200 {DIGEST}",
+    ]
+
+
+@pytest.mark.parametrize(("mode", "version"), [
+    ("stable-preflight", VERSION), ("stable-publish", VERSION),
+    ("preflight", STABLE), ("publish", STABLE), ("verify", STABLE),
+])
+def test_RegistryModesRequireMatchingVersions(runner, tmp_path, mode, version):
+    result = runner("development_image", mode, RELEASE_VERSION=version)
+    assert result.returncode != 0 and not (tmp_path / "events").exists()
+
+
+def test_StablePreflightRefusesAnExistingVersion(runner, tmp_path):
+    result = runner("development_image", "stable-preflight", RELEASE_VERSION=STABLE, STATUS="200")
+    assert result.returncode != 0 and not (tmp_path / "out").exists() and not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("changes", [
+    {"STATUS": "200"}, {"STATUS": "429"}, {"CURL_FAILURE": STABLE},
+    {"PUBLIC_LATEST": DIGEST}, {"ORIGINAL_LATEST": "invalid"},
+])
+def test_StableRefusesUnverifiedDestinations(runner, tmp_path, changes):
+    result = runner("development_image", "stable-publish", RELEASE_VERSION=STABLE, **changes)
+    assert result.returncode != 0
+    assert not (tmp_path / "pushed").exists() and not (tmp_path / "promoted").exists()
+
+
+@pytest.mark.parametrize("changes", [
+    {"PUSH_STATUS": "1"}, {"PUSH_DIGEST": "invalid"}, {"AFTER_PUSH_DIGEST": LATEST}, {"PULL_STATUS": "1"},
+    {"INSPECT_STATUS": "1"}, {"ACTUAL_ID": LATEST}, {"REPORT_CODE": "0"},
+    {"AFTER_SMOKE_DIGEST": LATEST}, {"AFTER_SMOKE_LATEST": DIGEST},
+    {"LATEST_PUSH_STATUS": "1"},
+])
+def test_StablePromotionStopsOnFailedVerification(runner, tmp_path, changes):
+    result = runner("development_image", "stable-publish", RELEASE_VERSION=STABLE, **changes)
+    assert result.returncode != 0
+    assert not (tmp_path / "promoted").exists(), "A failure still wrote latest"
+
+
+@pytest.mark.parametrize("changes", [{"PROMOTED_DIGEST": LATEST}, {"PROMOTED_LATEST": LATEST}])
+def test_StableVerifiesBothPublishedTags(runner, tmp_path, changes):
+    result = runner("development_image", "stable-publish", RELEASE_VERSION=STABLE, **changes)
+    assert (tmp_path / "promoted").is_file() and result.returncode != 0
 
 
 def test_DevelopmentReceipt(tmp_path, monkeypatch):
