@@ -376,6 +376,14 @@ jobs:
           docker image load --input "$RUNNER_TEMP/release-image/release-image.tar"
           bash .github/scripts/check_docker_cli.sh tksbrokerapi:candidate "$RELEASE_VERSION"
 
+      - name: Check that the stable version is unused in both registries
+        id: stable_preflight
+        env:
+          RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
+        run: |
+          python -I .github/scripts/check_development_pypi.py stable-preflight
+          bash .github/scripts/development_image.sh stable-preflight
+
       - name: Verify release credentials and log in to Docker Hub
         env:
           PYPI_TOKEN: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
@@ -394,21 +402,23 @@ jobs:
           TWINE_PASSWORD: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
         run: python -m twine upload --non-interactive dist/*
 
-      - name: Publish the checked image and promote it to latest
+      - name: Match both public PyPI hashes to the approved distributions
         env:
           RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
+          EXPECTED_RECEIPT: ${{ needs.build-package.outputs.receipt }}
         run: |
-          image=tim55667757/tksbrokerapi
-          versioned_image="$image:$RELEASE_VERSION"
-          docker tag tksbrokerapi:candidate "$versioned_image"
-          docker push "$versioned_image"
-          docker image rm "$versioned_image"
-          docker pull "$versioned_image"
-          test "$(docker image inspect --format '{{.Id}}' "$versioned_image")" = \
-               "$(docker image inspect --format '{{.Id}}' tksbrokerapi:candidate)"
-          bash .github/scripts/check_docker_cli.sh "$versioned_image" "$RELEASE_VERSION"
-          docker tag "$versioned_image" "$image:latest"
-          docker push "$image:latest"
+          python -I .github/scripts/release_receipt.py verify "$RUNNER_TEMP/release-image/release-image.tar"
+          python -I .github/scripts/check_development_pypi.py stable-verify
+
+      - name: Publish the versioned image and verify it before updating latest
+        env:
+          RELEASE_VERSION: ${{ needs.build-package.outputs.version }}
+          ORIGINAL_LATEST: ${{ steps.stable_preflight.outputs.latest }}
+        run: bash .github/scripts/development_image.sh stable-publish
+
+      - name: Clear Docker credentials
+        if: always()
+        run: docker logout
 
   development-quality:
     if: >-
