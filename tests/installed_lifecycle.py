@@ -157,6 +157,10 @@ class Scope:
         rows = self.fixture
         Require(rows is not None)
 
+        if route in CATALOGUE:
+            # A cache refresh can fall on either side of midnight UTC.
+            return {"instruments": [{"ticker": "DEMO"}] if route == "InstrumentsService/Shares" else []}
+
         if route == LIST:
             return {"accounts": list(rows.values())}
 
@@ -597,7 +601,7 @@ def Offline() -> None:
 
         if result.returncode or result.stdout.strip() != b"PASS_FIXTURE" or result.stderr:
             # Only the selected synthetic case and local runner line numbers may reach CI logs.
-            locations = re.search(rb"^PROBE ([0-9,]+)$", result.stderr, re.MULTILINE)
+            locations = re.search(rb"^PROBE ([0-9,]+)\r?$", result.stderr, re.MULTILINE)
             detail = locations[1].decode("ascii") if locations else "unavailable"
             print(f"Offline case {mode} failed at runner lines {detail}", file=sys.stderr)
 
@@ -631,8 +635,13 @@ def Main(mode: str, scope: Scope) -> str:
         TemporaryDirectory() as work, chdir(work), open(os.devnull, "w") as sink,
         redirect_stdout(sink), redirect_stderr(sink), scope.Transport(),
     ):
-        if scope.fixture is not None:
-            Path("dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+        if scope.fixture is not None and mode != "--reverse":
+            catalogue = Path("dump.sandbox.json")
+            catalogue.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+
+            if mode == "--mismatch":
+                # Exercise a stale UTC snapshot as well as a cold start in --reverse.
+                os.utime(catalogue, (0, 0))
 
         client = Installed(scope)
 
