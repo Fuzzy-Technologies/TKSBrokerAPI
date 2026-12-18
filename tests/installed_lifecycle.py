@@ -115,10 +115,19 @@ class Scope:
                 Require(own["status"] == "ACCOUNT_STATUS_CLOSED")
 
             else:
+                from tksbrokerapi.connectors.tinvest.accounts import _UNSET_CLOSE, _Instant
+
                 Require(self.owned is not None and own == self.owned)
                 Require(own["status"] == "ACCOUNT_STATUS_OPEN")
                 Require(own.get("accessLevel") == "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS")
-                Require(own.get("closedDate") in (None, "1970-01-01T00:00:00Z"))
+
+                try:
+                    closed_at = _Instant(own.get("closedDate"))
+
+                except (TypeError, ValueError):
+                    raise RuntimeError("Sandbox evidence incomplete") from None
+
+                Require(closed_at in (None, _UNSET_CLOSE))
 
     def Bind(self, current: dict) -> None:
         """Pin the complete row for the receipt ID so later checks also detect replacement."""
@@ -165,7 +174,7 @@ class Scope:
             return {"accounts": list(rows.values())}
 
         if route == OPEN:
-            rows["fresh-480"] = Row("fresh-480", self.name)
+            rows["fresh-480"] = {**Row("fresh-480", self.name), "closedDate": "1970-01-01T00:00:00.000000000+00:00"}
 
             return {"accountId": "fresh-480"}
 
@@ -196,7 +205,7 @@ class Scope:
 
         Require(route in ("OrdersService/GetOrders", "StopOrdersService/GetStopOrders"))
 
-        return {"stopOrders" if route.endswith("StopOrders") else "orders": []}
+        return {}
 
     @contextmanager
     def Transport(self) -> Iterator[None]:
@@ -250,7 +259,9 @@ class Scope:
             if route in ("OrdersService/GetOrders", "StopOrdersService/GetStopOrders"):
                 key = "stopOrders" if route.endswith("StopOrders") else "orders"
                 payload = response.json()
-                Require(set(payload) <= {key, "accountId"} and payload.get(key) == [])
+                # An empty ProtoJSON message can omit its only repeated field.
+                Require(type(payload) is dict)
+                Require(not payload or (set(payload) <= {key, "accountId"} and payload.get(key) == []))
                 Require(payload.get("accountId", self.target) == self.target)
 
             return response

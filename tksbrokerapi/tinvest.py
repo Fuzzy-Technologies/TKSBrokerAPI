@@ -674,7 +674,11 @@ class TInvest:
         return cast(MaxLots, self._client.Invoke(_READ_MAX_LOTS, request))
 
     def PreviewOrderCost(self, request: PreviewRequest) -> OrderPricePreview:
-        """Read a provisional limit-order cost for either side. Never place an order."""
+        """Read a provisional limit-order cost for either side.
+
+        For a bond percentage, verify current terms before sending the cash
+        price per bond. The result retains the original percentage.
+        """
 
         request = PreparePreviewRequest(request)
         value = self._client.Invoke(PREVIEW_ORDER_COST, request)
@@ -702,7 +706,8 @@ class TInvest:
 
         Reject a foreign scope before dispatch. Reuse the returned snapshot
         with plan.Estimate(snapshot) for further offline calculations.
-        Opt in to one limit preview per eligible missing fee. A preview
+        Opt in to one limit preview per eligible missing fee. Bond previews
+        first verify current nominal, currency and lot size. A preview
         applies only to its original price and quantity on the UTC valuation
         date. Future dates require explicit fee assumptions. It does not imply
         free lots, settlement or buying power. Use the retained result to
@@ -760,6 +765,10 @@ class TInvest:
 
             else:
                 try:
+                    if request.limit_price.unit == "percent":
+                        object.__setattr__(request, "_bond_selection", (
+                            row.selection.instrument.namespace, row.selection.lot_size, row.result.sale.nominal,
+                        ))
                     outcome = self.PreviewOrderCost(request)
 
                 except UnsupportedOperation:

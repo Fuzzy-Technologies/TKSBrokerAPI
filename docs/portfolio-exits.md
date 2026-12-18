@@ -48,9 +48,21 @@ charge to this observation and scenario. Inspect `row.preview` for the
 original evidence or a failure reason. Missing or contradictory responses
 leave the fee unknown. As a conservative reconciliation rule, the adapter
 withholds a net sale estimate if independently priced proceeds differ from the
-reported total. It never infers the fee by subtraction. A fresh percentage quote requires explicit
-`extraBond.aciValue`, including zero. The unscaled bond accrual is diagnostic. Supply the
-order-wide accrual separately. Project the retained result again offline
+reported total. The aggregate commission is applied once.
+
+A fresh bond preview reads `BondBy` on the selected endpoint to verify identity, current
+nominal, currency, and lot size. The scenario and returned request keep the
+percent quote. The preview sends the clean cash price per bond to `GetOrderPrice`
+or `GetSandboxOrderPrice`. For example, 98% of a 1,000 RUB nominal sends 980 RUB.
+The response's clean amount must cover every bond in the requested lots. A preview
+requires explicit `extraBond.aciValue`, including zero. It applies the amount
+once, using the broker total to establish whether the response is per bond or order-wide.
+Any scenario accrual must agree with the confirmed order-wide amount. A zero
+conversion field is unused for a bond whose nominal currency matches settlement.
+Automatic preview is unavailable when these currencies differ because the
+preview response supplies the conversion rate after dispatch.
+
+Project the retained result again offline
 with `exits.Project()`. A fresh `plan.Estimate(snapshot)` uses only the
 original plan and snapshot, without copying a prior preview into a new scenario.
 
@@ -93,4 +105,8 @@ python docs/examples/portfolio_exits.py --overview --ru
 
 Для предварительной оценки комиссии вызывай `trader.EstimateExits(plan, preview_fees=True)`. Если комиссия уже задана, включая явный ноль, дополнительный запрос не нужен. Для покупки или продажи по лимитной цене отдельно доступен `trader.PreviewOrderCost(request)`. Оба метода оставляют заявки без изменений.
 
-Предварительная комиссия действует для указанных цены и количества в день оценки по UTC. После применения она привязана к снимку и сценарию. Для будущих дат задай тариф явно. Поле `row.preview` содержит ответ или причину отказа. Для облигации с ценой в процентах ответ должен содержать `extraBond.aciValue` даже при нулевом НКД. Значение сохраняется в исходном виде. В сценарии укажи НКД на весь объём один раз. Для повторного вывода без сети используй `exits.Project()`.
+Предварительная комиссия действует для указанных цены и количества в день оценки по UTC. После применения она привязана к снимку и сценарию. Для будущих дат задай тариф явно. Поле `row.preview` содержит ответ или причину отказа.
+
+Для предварительной оценки по облигации клиент проверяет через `BondBy` идентификатор, текущий номинал, валюту и число бумаг в лоте. В сценарии и сохранённом запросе остаётся цена в процентах. В `GetOrderPrice` или `GetSandboxOrderPrice` передаётся чистая цена одной бумаги в деньгах. Например, при 98% и номинале 1 000 ₽ отправляется цена 980 ₽. Чистая стоимость в ответе должна соответствовать всему числу бумаг. Ответ должен содержать `extraBond.aciValue` даже при нулевом НКД. Итог брокера позволяет проверить, указан ли НКД на бумагу или на всю заявку. НКД и общая комиссия учитываются по одному разу. Если НКД задан в сценарии, он должен совпасть с подтверждённым НКД на весь объём. Нулевой курс конвертации допустим при совпадении валюты номинала и расчётов. При разных валютах автоматическая оценка недоступна, поскольку курс приходит только в ответе на запрос.
+
+Для повторного вывода без сети используй `exits.Project()`.

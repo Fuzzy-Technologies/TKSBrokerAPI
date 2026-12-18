@@ -145,6 +145,10 @@ transport.Close.assert_called_once()
 
 The connector returns a `PortfolioSnapshot` with a UTC observation time and an immutable tuple of positions. Quantities are exact instrument units. Missing lots remain unknown. A portfolio alone cannot establish how much is available to sell.
 
+## Advice service charges in Deals
+
+`Deals()` reports `OPERATION_TYPE_ADVICE_FEE` in `serviceCom`. Move lookups for this charge from `brokerCom` to `serviceCom`. In the Markdown and HTML reports, read the **Service commissions** column.
+
 ## Export the same observation
 
 Replace code that parses a formatted report with a selection of named fields. Render the result twice after closing the session.
