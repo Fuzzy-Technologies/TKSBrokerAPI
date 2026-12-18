@@ -183,7 +183,11 @@ The JSON envelope has its own schema version. Use the decoder for exact decimals
 
 This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
 
+To combine Overview and an exit estimate from one observation, run `python docs/examples/portfolio_exits.py --overview --en` from a checkout with the candidate installed. The example replays a serialized synthetic snapshot and prints a NAV of 8,800 RUB and an estimated pre-tax exit P&L of 495 RUB.
+
 ## Bond yields
+
+For offline reports, run `python docs/examples/bond_report.py` and `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` in a clean checkout with the package installed. See the [bond report guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/bond-reports.md).
 
 **Breaking in 2.0** · Keep `client.ExtendBondsData(instruments, xlsx=False)`. Read the new columns by name. For example, replace `row["currentYield"]` with `row["yield_to_maturity_pct"]` when you need the effective annual yield. Check `yield_to_maturity_pct_status` first. If it is `unavailable`, inspect `yield_to_maturity_pct_reason` and leave the value missing. Zero and negative yields are valid results.
 

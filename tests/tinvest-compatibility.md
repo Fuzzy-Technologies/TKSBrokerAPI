@@ -14,6 +14,8 @@ The [pay-in adapter](../tksbrokerapi/connectors/tinvest/sandbox_pay_in.py) adds 
 The [close adapter](../tksbrokerapi/connectors/tinvest/sandbox_close.py) adds CloseSandboxAccount.
 The shared reads in [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477) reuse the positions route and add eight routes.
 [Order controls](test_sandbox_orders.py) add seven routes for a total of 48 package RPCs.
+The [exit estimator](../docs/portfolio-exits.md) reuses both price preview routes.
+It checks the echoed lots and applies the provisional aggregate fee once.
 A configured rate entry, an example or a user-supplied URL passed to `SendAPIRequest` does not establish support.
 
 Use the method links below and the [provider release notes](https://developer.tbank.ru/invest/release/latest)
@@ -286,10 +288,22 @@ scripts, so only that inventory check skips there. The runtime and wire tests st
 
 For a local snapshot, run
 `python tests/check_tinvest_proto.py /path/to/investAPI/src/docs/contracts`.
-This optional name check requires only the standard library. It does not validate field
-semantics or use the network. Update the reviewed revision, release, limits, statuses,
-linked issues and wire fixtures
-when changing the connector. Confirm deprecations, enums and field semantics against the
+The name check requires only the standard library. For changes to order adapters,
+also run the following check on the supplied provider contracts and Google API
+import roots. Use the same positive request and response fixtures in the HTTP tests.
+Keep legacy formats and deliberately invalid messages in separate negative controls.
+
+```bash
+python tests/check_tinvest_proto.py /path/to/contracts --protoc protoc -I /path/to/googleapis
+```
+
+The compiler checks message structure, nested fields, oneof branches, scalar
+types and enum names. It cannot verify that an acknowledgement corresponds to
+the request. Check that relationship independently, including account scope,
+lot counts, identifiers, price units and missing versus explicit zero fees.
+Use redacted provider captures where available and identify synthetic cases.
+Update the reviewed revision, release, limits, statuses, linked issues and wire
+fixtures when changing the connector. Confirm deprecations, enums and field semantics against the
 current REST pages even if an older proto still declares the RPC.
 
 [#169]: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169

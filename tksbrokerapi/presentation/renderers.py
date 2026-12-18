@@ -248,6 +248,11 @@ class Renderers:
         if format not in self._adapters:
             raise ValueError(f"unknown output format: {format}")
 
+        if projection.name in ("scoped_bonds", "bond_report"):
+            from tksbrokerapi.presentation._bond_fields import PublicBondRows
+
+            PublicBondRows(projection.name, projection.data)
+
         result = self._adapters[format](projection)
 
         if not isinstance(result, (str, bytes)):

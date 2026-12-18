@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Protocol, cast
 
 from tksbrokerapi.connectors.bonds import LIST_BONDS, READ_BOND, READ_BOND_ASSET, BondCatalogue, BondSnapshot
-from tksbrokerapi.connectors.contract import ConnectorSession, InstrumentRef, SessionConfig
+from tksbrokerapi.connectors.contract import AccountRef, ConnectorSession, InstrumentRef, SessionConfig
 from tksbrokerapi.connectors.tinvest.mapping import (
     BindTInvest,
     Row,
@@ -50,6 +50,7 @@ _MESSAGES = frozenset({
     "nominal", "initialNominal", "currentNominal", "placementPrice", "aciValue", "issueSize", "issueSizePlan",
     "minPriceIncrement", "rateSpreadPct", "klong", "kshort", "dlong", "dshort",
     "dlongMin", "dshortMin", "dlongClient", "dshortClient",
+    "bids", "asks", "price", "lastPrice", "closePrice", "limitDown", "limitUp", "events", "payOneBond",
 })
 
 
@@ -299,22 +300,31 @@ def _Asset(asset_id: str, row: Row) -> BondAsset:
     )
 
 
-def _CheckScope(value: object, account_id: str, *, message: bool = True) -> None:
-    """Check all retained account aliases and reject errors in consumed messages."""
+def _CheckScope(value: object, account: AccountRef, *, message: bool = True) -> None:
+    """Check retained account aliases and explicit scope on consumed messages."""
 
     if isinstance(value, (list, tuple)):
         for item in value:
-            _CheckScope(item, account_id, message=message)
+            _CheckScope(item, account, message=message)
 
         return
 
     if not isinstance(value, Mapping):
         return
 
-    if value.get("accountId", account_id) != account_id or value.get("brokerAccountId", account_id) != account_id:
+    if (
+        value.get("accountId", account.account_id) != account.account_id
+        or value.get("brokerAccountId", account.account_id) != account.account_id
+    ):
         raise ValueError("T-Invest read does not match the session")
 
     if message:
+        if (
+            value.get("provider", account.provider) != account.provider
+            or value.get("environment", account.environment) != account.environment
+        ):
+            raise ValueError("T-Invest read does not match the session provider or environment")
+
         if "code" in value or "error" in value:
             raise RuntimeError("T-Invest returned a bond read error")
 
@@ -326,7 +336,7 @@ def _CheckScope(value: object, account_id: str, *, message: bool = True) -> None
 
     for key, child in value.items():
         if isinstance(child, (dict, list, tuple)):
-            _CheckScope(child, account_id, message=message and key in _MESSAGES)
+            _CheckScope(child, account, message=message and key in _MESSAGES)
 
 
 def _Evidence(config: SessionConfig, payload: Row) -> tuple[tuple[str, str], ...]:
@@ -335,7 +345,7 @@ def _Evidence(config: SessionConfig, payload: Row) -> tuple[tuple[str, str], ...
     if config.account.provider != "t-invest":
         raise ValueError("expected a T-Invest session")
 
-    _CheckScope(payload, config.account.account_id)
+    _CheckScope(payload, config.account)
 
     return (("t-invest.bonds.v1", json.dumps(dict(payload), separators=(",", ":"), allow_nan=False)),)
 
