@@ -738,13 +738,15 @@ def test_ContradictoryStopDoesNotConfirmProtection(trader, monkeypatch, caplog, 
     {"executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"},
     {"executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
     {"executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL"},
+    {"stages": [{"tradeId": "fill-A", "quantity": "2"}]},
+    {"stages": [{"tradeId": _KEY, "quantity": "1"}]},
 ])
 def test_InconsistentRecoveryDoesNotConfirmFill(trader, monkeypatch, change):
-    """A matching order key is insufficient when the broker state has inconsistent lot counts."""
+    """A matching order key is insufficient when the broker state has inconsistent fills."""
 
     sent = Record(monkeypatch, (200, {**_FILL, "lotsRequested": "1", **change}))
 
-    with pytest.raises(broker.UnresolvedOrder):
+    with pytest.raises(broker.UnresolvedOrder, match="matching order state"):
         trader.ReconcileOrder(_KEY)
 
     assert [method for method, _ in sent] == ["GetOrderState"], "Recovery triggered another order"
@@ -762,6 +764,7 @@ def test_RecoverConsistentOrderState(trader, monkeypatch, status, filled):
 
     if filled:
         state["lotsExecuted"] = str(filled)
+        state["stages"] = [{"tradeId": "fill-A", "quantity": str(filled)}]
 
     sent = Record(monkeypatch, (200, state))
     assert trader.ReconcileOrder(_KEY) == state, "The confirmed order state was lost"

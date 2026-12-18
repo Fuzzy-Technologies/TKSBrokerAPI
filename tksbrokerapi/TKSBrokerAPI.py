@@ -471,11 +471,11 @@ def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = 
     )
 
 
-def _ActiveStagesMatch(row: dict) -> bool:
+def _OrderStateStagesMatch(row: dict, *, request_id: str = "") -> bool:
     """Compare optional OrderState stages to lotsExecuted in lots, independent of the instrument lot size."""
 
     stages = row.get("stages", [])
-    request_id = row.get("orderRequestId", "")
+    request_id = row.get("orderRequestId", request_id)
 
     if type(request_id) is not str or request_id.strip() != request_id:
         return False
@@ -522,7 +522,7 @@ def _PendingReservation(order: dict) -> tuple[dict, int | None]:
 
     if (
         status not in ("EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_PARTIALLYFILL")
-        or "lotsRequested" not in row or not _OrderLotsMatch(row) or not _ActiveStagesMatch(row)
+        or "lotsRequested" not in row or not _OrderLotsMatch(row) or not _OrderStateStagesMatch(row)
     ):
         row["lotsRequested"] = row["lotsExecuted"] = "N/A"
 
@@ -1778,6 +1778,7 @@ class TinkoffBrokerServer:
                 fields = ("figi", "ticker", "uid", "isin", "step", "lot", "minPriceIncrement", "currency")
 
                 terms = {field: row.get(field) for field in fields}
+                terms.update({field: row[field] for field in (*_ORDER_KINDS, "classCode") if field in row})
                 terms["section"] = section
 
                 if section == "Bonds":
@@ -4598,7 +4599,7 @@ class TinkoffBrokerServer:
         """Read a market or limit order by its original request key, including after a restart.
 
         Use the same account and environment as the original submission. A lookup miss,
-        ambiguous ID or inconsistent lot counts raise UnresolvedOrder. Only repeat this read to check
+        ambiguous ID or inconsistent execution evidence raise UnresolvedOrder. Only repeat this read to check
         again. A successful lookup returns the broker state, including its exchange ID,
         without placing any orders or inferring the final commission.
         """
@@ -4629,6 +4630,7 @@ class TinkoffBrokerServer:
             or status == "EXECUTION_REPORT_STATUS_UNSPECIFIED"
             or state.get("orderRequestId", request_id) != request_id
             or not _OrderLotsMatch(state)
+            or not _OrderStateStagesMatch(state, request_id=request_id)
         ):
             raise UnresolvedOrder("Order outcome unresolved. The broker did not confirm a matching order state.")
 
