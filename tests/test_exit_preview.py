@@ -61,6 +61,7 @@ def _Cash(units: str, currency: str = "rub") -> dict[str, object]:
 def _Record(
     monkeypatch: pytest.MonkeyPatch, *, patch: dict[str, object] | None = None,
     at: datetime = _NOW, kind: str = "share", preview_wire: tuple[int, bytes] | None = None,
+    bond_terms: dict[str, object] | None = None,
 ) -> list[requests.PreparedRequest]:
     """Return independent responses for each read. Reject every other operation."""
 
@@ -89,6 +90,10 @@ def _Record(
                 "instrumentUid": "A", "instrumentType": kind, "quantity": {"units": "20", "nano": 0},
                 "quantityLots": {"units": "2", "nano": 0},
             }]}
+        elif route == "InstrumentsService/BondBy":
+            body = {"instrument": bond_terms if bond_terms is not None else {
+                "uid": "A", "figi": "A", "lot": 10, "currency": "rub", "nominal": _Cash("125"),
+            }}
         else:
             assert route in {"OrdersService/GetOrderPrice", "SandboxService/GetSandboxOrderPrice"}
             body = {
@@ -199,7 +204,7 @@ def test_BondPreviewRequiresObservedAccrual(monkeypatch: pytest.MonkeyPatch, bon
     with TInvest(token="fixture-token", sandbox=True) as client, pytest.raises(ValueError, match="extraBond"):
         client.PreviewOrderCost(request)
 
-    assert len(calls) == 2, "Incomplete evidence led to additional reads"
+    assert len(calls) == 3, "Incomplete evidence led to additional reads"
 
 
 def test_PreviewSnapshotsRequestAndAccountBeforeTransport() -> None:
@@ -264,7 +269,9 @@ def test_OfficialLimitMessages(monkeypatch: pytest.MonkeyPatch) -> None:
 
     path = Path(__file__).with_name("fixtures") / "orders_GetOrderPrice.json"
     contract = json.loads(path.read_text(encoding="utf-8"))
-    calls = _Record(monkeypatch, patch=contract["GetOrderPriceResponse"])
+    calls = _Record(monkeypatch, patch=contract["GetOrderPriceResponse"], bond_terms={
+        "figi": "A", "lot": 1, "currency": "rub", "nominal": {"units": "1000", "currency": "rub"},
+    })
     request = PreviewRequest("A", TradeSide.BUY, 2, Quotation("99.22", "percent"))
 
     with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
@@ -273,6 +280,7 @@ def test_OfficialLimitMessages(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(calls[-1].body, (bytes, str))
     assert json.loads(calls[-1].body) == contract["GetOrderPriceRequest"]
     assert value.accrued_interest == Money(1, "RUB") and value.estimated_fee == Money("5.96", "RUB")
+    assert value.request == request and value.request.limit_price == Quotation("99.22", "percent")
 
 
 def test_OneEstimateAndOfflineProjection(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -557,22 +565,135 @@ def test_MemoryPreview(monkeypatch: pytest.MonkeyPatch, reply: str) -> None:
     assert exits.Project() == exits.Project()
 
 
-def test_BondUsesOneAccrual(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the supplied order-level accrual and preserve raw broker evidence separately."""
+_BOND_SALE = replace(_SALE, nominal=Money(125, "RUB"), price=Quotation("88.2", "percent"))
+_BOND_ITEM = replace(
+    _ITEM,
+    basis=replace(_BASIS, kind=InstrumentKind.BOND, charges=replace(_BASIS.charges, accrued_interest=Money(5, "RUB"))),
+    sale=_BOND_SALE,
+)
 
-    _Record(monkeypatch, kind="bond", patch={
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("aci", ["1", "20"])
+@pytest.mark.parametrize("supplied", [False, True])
+def test_BondUsesOneAccrual(monkeypatch: pytest.MonkeyPatch, sandbox: bool, aci: str, supplied: bool) -> None:
+    """Reconcile either per-bond or aggregate ACI against one clean total and commission."""
+
+    calls = _Record(monkeypatch, kind="bond", patch={
+        "extraBond": {"aciValue": {"currency": "rub", "units": aci}, "nominalConversionRate": {}},
+        "totalOrderAmount": _Cash("2222"),
+        "price": {"units": "110", "nano": 250_000_000},
+    })
+    sale = replace(_BOND_SALE, charges=OrderCharges(accrued_interest=Money(20, "RUB") if supplied else None))
+    item = replace(_BOND_ITEM, sale=sale)
+    scope = replace(_SCOPE, environment=Environment.SANDBOX if sandbox else Environment.LIVE)
+    plan = ExitPlan(scope, (item, item))
+
+    with TInvest(token="fixture-token", accountId=scope.account_id, sandbox=sandbox) as client:
+        exits = client.EstimateExits(plan, preview_fees=True)
+
+    row, = exits.rows
+    before = len(calls)
+    assert isinstance(row.preview, OrderPricePreview) and row.preview.accrued_interest == Money(aci, "RUB")
+    assert row.preview.nominal_conversion_rate is None
+    assert row.preview.request.limit_price == Quotation("88.2", "percent")
+    assert row.result is not None and row.result.net_proceeds == Money(2222, "RUB")
+    assert row.result.sale.charges.accrued_interest == Money(20, "RUB")
+    assert row.result.sale_fee == Money(3, "RUB")
+    assert exits.Project() == exits.Project()
+    assert plan.Estimate(exits.snapshot).rows[0].preview is None and len(calls) == before
+    assert [call.url.rsplit("/", 1)[-1] for call in calls if call.url] == [
+        "GetAccounts", "GetSandboxPortfolio" if sandbox else "GetPortfolio", "BondBy",
+        "GetSandboxOrderPrice" if sandbox else "GetOrderPrice",
+    ]
+    assert json.loads(calls[-2].body) == {"idType": "INSTRUMENT_ID_TYPE_UID", "id": "A"}
+    assert json.loads(calls[-1].body) == {
+        "accountId": scope.account_id, "instrumentId": "A", "quantity": "2",
+        "direction": "ORDER_DIRECTION_SELL", "price": {"units": "110", "nano": 250_000_000},
+    }
+
+
+@pytest.mark.parametrize("drift", [
+    {"uid": "foreign"}, {"instrumentUid": "foreign"}, {"instrumentId": "foreign"}, {"currency": "usd"},
+    {"lot": 2}, {"lot": True}, {"nominal": _Cash("100")}, {"nominal": _Cash("125", "usd")},
+    {"nominal": {"currency": "rub", "units": True}}, {"accountId": "foreign"},
+    {"provider": "foreign"}, {"environment": "live"}, {"partial": True},
+    {"instrumentType": "share"}, {"instrumentKind": 3}, {"instrumentKind": True},
+])
+def test_BondTermsDriftStopsBeforeOrderPrice(monkeypatch: pytest.MonkeyPatch, drift: dict[str, object]) -> None:
+    """Reject current terms that fail to identify and price the selected holdings."""
+
+    calls = _Record(monkeypatch, kind="bond", bond_terms={
+        "uid": "A", "lot": 10, "currency": "rub", "nominal": _Cash("125"), **drift,
+    })
+
+    with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+        row, = client.EstimateExits(ExitPlan(_SCOPE, (_BOND_ITEM,)), preview_fees=True).rows
+
+    assert row.preview is PreviewIssue.INVALID and row.result is not None and row.result.net_proceeds is None
+    assert [call.url.rsplit("/", 1)[-1] for call in calls if call.url] == ["GetAccounts", "GetSandboxPortfolio", "BondBy"]
+
+
+@pytest.mark.parametrize("invalid", [
+    {"initialOrderAmount": {"currency": "rub", "units": "220", "nano": 500_000_000}},
+    {"instrumentId": "foreign"},
+    {"totalOrderAmount": _Cash("2223")},
+    {"extraBond": {"nominalConversionRate": {}}},
+    {"extraBond": {"aciValue": _Cash("20"), "nominalConversionRate": {"nano": -1}}},
+    {"extraBond": {"aciValue": _Cash("20"), "nominalConversionRate": {"nano": False}}},
+    {"serviceCommission": _Cash("4")},
+])
+def test_BondPreviewWithholdsContradictoryEvidence(monkeypatch: pytest.MonkeyPatch, invalid: dict[str, object]) -> None:
+    """An echoed foreign instrument, wrong unit basis or inconsistent cash cannot establish a fee."""
+
+    calls = _Record(monkeypatch, kind="bond", patch={
+        "extraBond": {"aciValue": _Cash("20"), "nominalConversionRate": {"units": "0", "nano": 0}},
+        "totalOrderAmount": _Cash("2222"), **invalid,
+    })
+
+    with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+        row, = client.EstimateExits(ExitPlan(_SCOPE, (_BOND_ITEM,)), preview_fees=True).rows
+
+    assert row.preview is PreviewIssue.INVALID and row.result is not None and row.result.net_proceeds is None
+    assert row.result.clean_sale == Money(2205, "RUB")
+    assert len(calls) == 4
+
+
+def test_BondNoTermsReadWithoutPreview(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default, explicit fee and offline replay need only the existing portfolio evidence."""
+
+    calls = _Record(monkeypatch, kind="bond")
+    supplied = replace(_BOND_ITEM, sale=replace(
+        _BOND_SALE, charges=OrderCharges(estimated_fee=Money(0, "RUB"), accrued_interest=Money(20, "RUB")),
+    ))
+    plan = ExitPlan(_SCOPE, (supplied,))
+
+    with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+        default = client.EstimateExits(ExitPlan(_SCOPE, (_BOND_ITEM,)))
+        priced = client.EstimateExits(plan, preview_fees=True)
+
+    assert default.rows[0].preview is None
+    assert priced.rows[0].result is not None and priced.rows[0].result.net_proceeds == Money(2225, "RUB")
+    assert plan.Estimate(priced.snapshot).Project() == priced.Project()
+    assert [call.url.rsplit("/", 1)[-1] for call in calls if call.url] == [
+        "GetAccounts", "GetSandboxPortfolio", "GetSandboxPortfolio",
+    ]
+
+
+def test_BondPreviewRejectsConflictingScenarioAccrual(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the original accrual and withhold the fee when the corroborated order ACI differs."""
+
+    calls = _Record(monkeypatch, kind="bond", patch={
         "extraBond": {"aciValue": _Cash("1")}, "totalOrderAmount": _Cash("2222"),
     })
-    charges = OrderCharges(accrued_interest=Money(20, "RUB"))
-    basis = replace(_BASIS, kind=InstrumentKind.BOND, charges=replace(_BASIS.charges, accrued_interest=Money(5, "RUB")))
-    sale = replace(_SALE, nominal=Money(125, "RUB"), price=Quotation("88.2", "percent"), charges=charges)
-    item = replace(_ITEM, basis=basis, sale=sale)
+    item = replace(_BOND_ITEM, sale=replace(_BOND_SALE, charges=OrderCharges(accrued_interest=Money(19, "RUB"))))
 
     with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
         row, = client.EstimateExits(ExitPlan(_SCOPE, (item,)), preview_fees=True).rows
 
-    assert isinstance(row.preview, OrderPricePreview) and row.preview.accrued_interest == Money(1, "RUB")
-    assert row.result is not None and row.result.net_proceeds == Money(2222, "RUB")
+    assert row.preview is PreviewIssue.INVALID and row.result is not None and row.result.net_proceeds is None
+    assert row.result.sale.charges.accrued_interest == Money(19, "RUB") and row.result.sale_fee is None
+    assert len(calls) == 4
 
 
 def test_UnboundAndInvalidOperationsDoNotRead(monkeypatch: pytest.MonkeyPatch) -> None:

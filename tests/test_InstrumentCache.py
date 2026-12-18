@@ -558,13 +558,18 @@ def test_RejectInconsistentSelection(tmp_path):
     {"nominal": {"units": "750", "nano": 0, "currency": "rub"}},
     {"minPriceIncrement": {"units": "0", "nano": 20_000_000}},
     {"currency": "usd"},
+    {"classCode": "OTHER"},
+    {"type": "Futures"},
+    {"instrumentType": "future"},
+    {"instrumentKind": "INSTRUMENT_TYPE_FUTURES"},
+    {"instrumentKind": None},
 ])
 def test_BondPriceTermsChangeDuringQuote(tmp_path, change):
-    """Stop when a bond's cash tick changes while its legacy step and lot stay constant."""
+    """Stop when a bond's order terms change while its legacy step and lot stay constant."""
 
     path = tmp_path / "catalog.json"
     bond = dict(
-        Catalogue(1)["Shares"]["DEMO"], type="Bonds",
+        Catalogue(1)["Shares"]["DEMO"], type="Bonds", classCode="BOND",
         nominal={"units": "800", "nano": 0, "currency": "rub"},
         minPriceIncrement={"units": "0", "nano": 10_000_000},
     )

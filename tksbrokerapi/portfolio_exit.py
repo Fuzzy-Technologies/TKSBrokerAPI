@@ -170,7 +170,21 @@ class ExitRow:
         if type(preview) is not OrderPricePreview:
             raise TypeError("expected a normalized fee preview")
 
-        charges = replace(result.sale.charges, estimated_fee=preview.estimated_fee)
+        accrued = result.sale.charges.accrued_interest
+
+        if request.limit_price.unit == "percent":
+            try:
+                confirmed = preview._BondAccrual(self.selection.units)
+
+            except (ValueError, ArithmeticError):
+                return self.WithPreview(snapshot, PreviewIssue.INVALID)
+
+            if accrued is not None and accrued != confirmed:
+                return self.WithPreview(snapshot, PreviewIssue.INVALID)
+
+            accrued = confirmed
+
+        charges = replace(result.sale.charges, estimated_fee=preview.estimated_fee, accrued_interest=accrued)
         sale = replace(result.sale, charges=charges)
         priced = EstimateExitProfit(result.basis, sale, broker_mark=self.broker_mark)
 

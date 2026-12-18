@@ -3,7 +3,7 @@
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, tzinfo
-from decimal import localcontext
+from decimal import Decimal, localcontext
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -124,6 +124,11 @@ def _Responses(
                 "blocked": [_Money("0")],
                 "blockedGuarantee": [],
             }
+        elif route == "InstrumentsService/BondBy":
+            payload = {"instrument": {
+                "figi": body["id"], "lot": 1, "currency": "rub",
+                "nominal": {"units": "100" if body["id"] == "instrument-A" else "1000", "currency": "rub"},
+            }}
         elif route.endswith("OrderPrice"):
             payload = preview_reply if preview_reply is not None else {
                 "accountId": scope,
@@ -247,7 +252,7 @@ def test_PublicReadsHaveLiveSandboxParityAndNoWrites(
         for request in calls
     )
     if expected_service:
-        assert all(expected_service in (request.url or "") for request in rpc)
+        assert all(expected_service in (request.url or "") or (request.url or "").endswith("BondBy") for request in rpc)
     else:
         assert not any("SandboxService" in (request.url or "") for request in rpc)
 
@@ -741,7 +746,7 @@ def test_InvalidOrderPreviewFailsClosed(
         pytest.raises((TypeError, ValueError, RuntimeError)),
     ):
         client.ReadOrderPrice(request)
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 def test_PreviewRejectsBooleanQuantity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -771,25 +776,25 @@ def test_PreviewMoneyIgnoresCallerDecimalContext(monkeypatch: pytest.MonkeyPatch
     """Decode the exact int64/nano pair for each returned MoneyValue."""
 
     reply = {
-        "initialOrderAmount": _Money("2000", 1),
-        "totalOrderAmount": _Money("2003", 3),
+        "initialOrderAmount": _Money("2000", 2),
+        "totalOrderAmount": _Money("2003", 5),
         "executedCommission": _Money("3", 1),
         "serviceCommission": _Money("1", 1),
         "extraBond": {"aciValue": _Money("0", 1)},
         "lotsRequested": "2",
     }
     calls = _Responses(monkeypatch, preview_reply=reply)
-    request = PreviewRequest("instrument-A", TradeSide.BUY, 2, Quotation("10", "percent"))
+    request = PreviewRequest("instrument-A", TradeSide.BUY, 2, Quotation("1000.000000001", "percent"))
 
     with localcontext(prec=4), TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
         result = client.ReadOrderPrice(request)
 
-    assert result.clean_amount == Money("2000.000000001", "RUB"), "The clean amount lost a nanounit"
-    assert result.total_amount == Money("2003.000000003", "RUB"), "The total amount lost precision"
+    assert result.clean_amount == Money("2000.000000002", "RUB"), "The clean amount lost a nanounit"
+    assert result.total_amount == Money("2003.000000005", "RUB"), "The total amount lost precision"
     assert result.estimated_fee == Money("3.000000001", "RUB"), "The aggregate fee lost a nanounit"
     assert result.components[0].amount == Money("1.000000001", "RUB"), "A fee component lost a nanounit"
     assert result.accrued_interest == Money("0.000000001", "RUB"), "The bond accrual lost a nanounit"
-    assert len(calls) == 2, "A single preview dispatched an extra request"
+    assert len(calls) == 3, "A single bond preview dispatched an extra request"
 
 
 @pytest.mark.parametrize(("instrument", "lots", "unit"), [
@@ -824,6 +829,7 @@ def _ReadPreview(
     """Capture both actual routes and request fields against a synthetic two-lot response."""
 
     route = "SandboxService/GetSandboxOrderPrice" if sandbox else "OrdersService/GetOrderPrice"
+    percent = unit == "percent"
     reply = {
         "initialOrderAmount": _Money("2000"),
         "totalOrderAmount": _Money(total),
@@ -840,14 +846,17 @@ def _ReadPreview(
             result = client.ReadOrderPrice(request)
 
     finally:
-        assert len(calls) == 2 and (calls[0].url or "").endswith("UsersService/GetAccounts"), "unexpected I/O"
-        assert (calls[1].url or "").endswith(route), "incorrect price service"
-        body = calls[1].body
+        assert len(calls) == (3 if percent else 2), "unexpected I/O"
+        assert (calls[0].url or "").endswith("UsersService/GetAccounts"), "incorrect account service"
+        if percent:
+            assert (calls[1].url or "").endswith("InstrumentsService/BondBy"), "missing bond terms"
+        assert (calls[-1].url or "").endswith(route), "incorrect price service"
+        body = calls[-1].body
         assert isinstance(body, (bytes, str)), "missing JSON body"
         assert json.loads(body) == {
             "accountId": ACCOUNT,
             "instrumentId": "BOND",
-            "price": {"units": "100", "nano": 0},
+            "price": {"units": "1000" if percent else "100", "nano": 0},
             "direction": "ORDER_DIRECTION_BUY" if side is TradeSide.BUY else "ORDER_DIRECTION_SELL",
             "quantity": "2",
         }, "the submitted preview differs from the requested limit"
@@ -889,7 +898,7 @@ def test_BondPreviewRequiresNestedAccrual(
 def test_BondPreviewPreservesExplicitZero(monkeypatch: pytest.MonkeyPatch, sandbox: bool, side: TradeSide) -> None:
     """A zero accrual is an observation on either side of the book."""
 
-    details = {"extraBond": {"aciValue": _Money("0")}}
+    details = {"extraBond": {"aciValue": {"currency": "rub"}, "nominalConversionRate": {"units": "0", "nano": 0}}}
     total = "2003" if side is TradeSide.BUY else "1997"
     assert _ReadPreview(monkeypatch, sandbox, details, side=side, total=total) == Money(0, "RUB"), "zero ACI was lost"
 
@@ -898,8 +907,38 @@ def test_BondPreviewPreservesExplicitZero(monkeypatch: pytest.MonkeyPatch, sandb
 def test_BondPreviewKeepsAccrualOnce(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> None:
     """The provider value survives exactly once with a consistent optional extension."""
 
-    details = {"extraBond": {"aciValue": _Money("2")}, "price": {"units": "100", "nano": 0}}
+    details = {"extraBond": {"aciValue": _Money("2")}, "price": {"units": "1000"}}
     assert _ReadPreview(monkeypatch, sandbox, details, total="2005") == Money(2, "RUB"), "ACI changed with lot count"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("clean", ["98", "980"])
+def test_BondAtNinetyEightPercent(monkeypatch: pytest.MonkeyPatch, sandbox: bool, clean: str) -> None:
+    """Replay the reported scale error and the corrected 1,000 RUB nominal on both preview routes."""
+
+    calls = _Responses(monkeypatch, preview_reply={
+        "initialOrderAmount": {"currency": "rub", "units": clean},
+        "totalOrderAmount": _Money("987"),
+        "executedCommission": _Money("3"), "lotsRequested": "1",
+        "extraBond": {"aciValue": _Money("10"), "nominalConversionRate": {"units": "0", "nano": 0}},
+    })
+    request = PreviewRequest("SYNTHFIGI001", TradeSide.SELL, 1, Quotation(98, "percent"))
+
+    with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
+        if clean == "980":
+            result = client.ReadOrderPrice(request)
+            assert result.request == request and result.clean_amount == Money(980, "RUB")
+            assert result.total_amount == Money(987, "RUB") and result.estimated_fee == Money(3, "RUB")
+            assert result.accrued_interest == Money(10, "RUB") and result.nominal_conversion_rate is None
+        else:
+            with pytest.raises(ValueError, match="clean amount"):
+                client.ReadOrderPrice(request)
+
+    assert [call.url.rsplit("/", 1)[-1] for call in calls if call.url] == [
+        "GetAccounts", "BondBy", "GetSandboxOrderPrice" if sandbox else "GetOrderPrice",
+    ]
+    assert json.loads(calls[-2].body) == {"idType": "INSTRUMENT_ID_TYPE_FIGI", "id": request.instrument_id}
+    assert json.loads(calls[-1].body)["price"] == {"units": "980", "nano": 0}
 
 
 @pytest.mark.parametrize("echo", [None, {}, {"units": "77", "nano": 0}, {"units": "100", "nano": 1},
@@ -922,6 +961,43 @@ def test_CashPreviewRejectsFuturesEvidence(monkeypatch: pytest.MonkeyPatch) -> N
 
     with pytest.raises(ValueError, match="futures extension"):
         _ReadPreview(monkeypatch, False, {"extraFuture": {}}, unit="RUB")
+
+
+def test_SandboxFuturesPreviewKeepsNotionalSeparateFromMargin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replay the public BRF7 notional with synthetic margin, total and fee evidence."""
+
+    # Apply the cash per tick from the same observation as the public BRF7 bid.
+    # The preview wire contract carries neither tick terms nor their observation time.
+    points = Decimal("88.67")
+    notional = Money(points / Decimal("0.01") * Decimal("8.32852"), "RUB")
+    reply = {
+        "lotsRequested": "1",
+        "initialOrderAmount": _Money("73848", 986_840_000),
+        "totalOrderAmount": _Money("15002", 500_000_000),
+        "executedCommission": _Money("2", 500_000_000),
+        "extraFuture": {"initialMargin": _Money("15000")},
+    }
+    calls = _Responses(monkeypatch, preview_reply=reply)
+    request = PreviewRequest("00000000-0000-4000-8000-000000000001", TradeSide.SELL, 1, Quotation(points, "points"))
+
+    with localcontext(prec=4), TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        result = client.ReadOrderPrice(request)
+
+    route = "SandboxService/GetSandboxOrderPrice"
+    assert len(calls) == 2 and (calls[0].url or "").endswith("UsersService/GetAccounts"), "Unexpected sandbox I/O"
+    assert calls[1].method == "POST" and calls[1].url == (
+        f"https://sandbox-invest-public-api.tbank.ru/rest/tinkoff.public.invest.api.contract.v1.{route}"
+    ), "The preview left the sandbox price route"
+    body = calls[1].body
+    assert isinstance(body, (bytes, str)), "The preview request has no JSON body"
+    assert json.loads(body) == {
+        "accountId": ACCOUNT, "instrumentId": request.instrument_id, "quantity": "1",
+        "direction": "ORDER_DIRECTION_SELL", "price": {"units": "88", "nano": 670_000_000},
+    }, "The requested points or lot count changed on the wire"
+    assert result.request == request and result.scope.source == route, "The preview lost its request scope"
+    assert result.clean_amount == notional == Money("73848.98684", "RUB"), "The contract notional changed"
+    assert result.total_amount == Money("15002.5", "RUB"), "The provider total was reconstructed from the notional"
+    assert result.EstimatedCharge == Money("2.5", "RUB"), "Collateral must stay outside the fee estimate"
 
 
 @pytest.mark.parametrize("unit", ["RUB", "points"])

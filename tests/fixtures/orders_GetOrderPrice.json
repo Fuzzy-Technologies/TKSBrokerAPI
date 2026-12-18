@@ -5,8 +5,8 @@
     "quantity": "2",
     "direction": "ORDER_DIRECTION_BUY",
     "price": {
-      "units": "99",
-      "nano": 220000000
+      "units": "992",
+      "nano": 200000000
     }
   },
   "GetOrderPriceResponse": {

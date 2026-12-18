@@ -109,6 +109,29 @@ affected order before issuing another command.
 
 ## Check buying power before each purchase
 
+### Classic close commands
+
+`CloseTrades`, `CloseAllTrades` and `CloseAll` stop before a buy to cover a short
+after a fill on either side in the same batch. They have no independent settlement
+source for reconciling available and blocked funds against fills and checking
+current futures collateral. With a later buy pending after a full fill, the client
+sets `Paused` and the CLI returns `70` (`CONNECTOR_PARTIAL`). A partial fill
+ends the close sequence and the CLI also returns `70`. Reconcile completed fills,
+funds and collateral before starting a fresh close for the remaining lots.
+
+### Классические команды закрытия
+
+`CloseTrades`, `CloseAllTrades` и `CloseAll` останавливаются перед покупкой для
+закрытия шорта, если в том же пакете уже была исполнена покупка или продажа.
+Для продолжения нужны независимая сверка доступных и заблокированных средств
+с исполнениями и проверка текущего гарантийного обеспечения по фьючерсам.
+После полного исполнения перед следующей покупкой клиент устанавливает `Paused`,
+а CLI возвращает `70` (`CONNECTOR_PARTIAL`). Частичное исполнение завершает пакет
+с тем же кодом CLI. Перед новой командой сверьте исполнения, средства и обеспечение,
+затем укажите оставшиеся позиции.
+
+### ExecutionBatch
+
 The 2.x `ExecutionBatch` accepts a shared `BuyingPowerGate` per provider, environment
 and account. Enable `require_funding=True` to check even the first buy. This example
 records a synthetic two-lot fill without reading an account or sending an order.

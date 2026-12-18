@@ -72,4 +72,8 @@ Registry writes are independent. If an upload or verification fails, stop and in
 
 Before stable 2.0, complete the sandbox trading matrix and separately authorized owner-side live acceptance. Review the `develop` to `master` PR against the full runtime matrix, installed distributions and container. Verify the migration from 1.6 and switch package links to the promoted sources.
 
-Once the 2.0 workflow is on protected `master`, the release owner selects the full master SHA in a fresh manual dispatch with sandbox and development options off. Require independent environment approval for `production-release`. Promote only verified artifacts. Reconcile package hashes and image digests before any retry.
+Once the 2.0 workflow is on protected `master`, the release owner selects the full master SHA in a fresh manual dispatch with sandbox and development options off. Restrict `production-release` to `master` and require an independent reviewer with **Prevent self-review** enabled. The workflow checks for a human approval and relies on the environment to keep it independent.
+
+The stable job checks both registries for an unused version and records the original `latest` digest. It compares both public PyPI hashes with the approved files before pushing the versioned image. It then pulls the image by digest, checks its identity and CLI, and rechecks both tags before moving `latest`.
+
+These checks cannot reserve a tag or make the two registries atomic. Keep other publishers paused during delivery. If a step fails after an upload, stop and compare the public files and both tags with the approved receipt and run log. Record any partial publication for the release owner. Never overwrite an occupied version or retry a partial release automatically.

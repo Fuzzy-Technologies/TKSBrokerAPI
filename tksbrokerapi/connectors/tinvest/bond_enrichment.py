@@ -40,6 +40,7 @@ _DETAIL_FIELDS = {
     "rateSpreadPct": {"units", "nano"},
 }
 _RATING_FIELDS = {"agencyName", "ratingLevel", "ratingDate", "forecast", "isUnderWatch", "pressReleaseLink"}
+_CASH_FLOW_FLAGS = ("floatingCouponFlag", "indexedNominalFlag", "amortizationFlag", "perpetualFlag")
 
 type RawBond = dict[str, Any]
 
@@ -241,6 +242,33 @@ def _CouponTotals(row: RawBond, settlement: date, nominal: Money | None, accrued
         )
 
 
+def _ConfirmedZeroCoupon(
+    instrument: RawBond, schedule: RawBond, settlement: date, maturity: date | None,
+    nominal: Money | None, accrued: Money | None,
+) -> bool:
+    """Require listing terms and an explicit, complete empty response covering the valuation horizon."""
+
+    frequency = instrument.get("couponQuantityPerYear")
+
+    if (
+        type(frequency) is not int or frequency != 0 or maturity is None or maturity <= settlement
+        or nominal is None or nominal.amount <= 0 or accrued is None
+        or accrued.currency != nominal.currency or accrued.amount != 0
+        or any(instrument.get(flag) is not False for flag in _CASH_FLOW_FLAGS) or instrument.get("callDate")
+        or not _ValidMessage(schedule) or schedule.get("events") != [] or not MatchesBond(instrument, schedule)
+    ):
+        return False
+
+    try:
+        # Match the coupon request's start boundary when the listing provides it.
+        start = _Instant(instrument, "placementDate").date() if "placementDate" in instrument else date(1970, 1, 1)
+
+    except (ValueError, OverflowError):
+        return False
+
+    return start <= settlement
+
+
 def EnrichBond(
     instrument: RawBond, book: RawBond, schedule: RawBond, *, settlement: date,
     legacy_estimates: bool = False, assume_entitled: bool = False,
@@ -248,8 +276,8 @@ def EnrichBond(
     """Value one collected listing on an explicit date, retaining unavailable metrics and reasons.
 
     The legacy table uses display floats for market columns. Only the original
-    wire observations enter the pricing service. No fee, contractual coupon
-    rate or confirmed zero-coupon status is inferred from a missing response.
+    wire observations enter the pricing service. Principal-only pricing requires
+    explicit zero-coupon terms as well as a matching empty coupon response.
     """
 
     CheckBondSource((instrument, book, schedule))
@@ -313,6 +341,13 @@ def EnrichBond(
             settlement=settlement, maturity=maturity, assume_entitled=assume_entitled,
         )
 
+    zero_coupon = coupons.reason == "missing_coupon_schedule" and _ConfirmedZeroCoupon(
+        instrument, schedule, settlement, maturity, nominal, accrued,
+    )
+
+    if zero_coupon:
+        coupons = CouponSchedule((), None, [])
+
     row["calendar"] = coupons.calendar
     row["schedule_reason"] = coupons.reason
     currency = nominal.currency if nominal else None
@@ -323,8 +358,7 @@ def EnrichBond(
     foreign_coupon = reference_currency and coupons.coupons and any(
         item.amount.currency != reference_currency for item in coupons.coupons
     )
-    flags = ("floatingCouponFlag", "indexedNominalFlag", "amortizationFlag", "perpetualFlag")
-    unknown_terms = any(type(instrument.get(key)) is not bool for key in flags)
+    unknown_terms = any(type(instrument.get(key)) is not bool for key in _CASH_FLOW_FLAGS)
 
     with localcontext(Context(prec=60)):
         quote = _PriceFields(row, {} if mismatch else book, nominal)
@@ -332,6 +366,7 @@ def EnrichBond(
             settlement=settlement, maturity=maturity, nominal=nominal, quote=quote,
             accrued_interest=None if foreign_accrual else accrued,
             coupons=None if foreign_coupon or not coupons.complete else coupons.coupons,
+            zero_coupon=zero_coupon,
             perpetual=instrument.get("perpetualFlag") is True,
             amortizing=instrument.get("amortizationFlag") is True,
             unresolved_option=bool(instrument.get("callDate")),

@@ -1,12 +1,19 @@
 # Migrate from TKSBrokerAPI 1.6 to 2.0
 
-[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
+[Русский](ru/migration.md) · [2.0 user guide](guide.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
 
 ![Target 2.x architecture. Strategies request data through connectors and reports use a snapshot.](media/TKSBrokerAPI-architecture.svg)
 
 The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
 
-Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build the reference locally, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
+Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build both editions of the reference, run these commands from the repository root in a Python 3.14 or 3.15 virtual environment.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python tools/PDocBuilder.py
+```
+
+Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
 
 Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
 
@@ -145,6 +152,10 @@ transport.Close.assert_called_once()
 
 The connector returns a `PortfolioSnapshot` with a UTC observation time and an immutable tuple of positions. Quantities are exact instrument units. Missing lots remain unknown. A portfolio alone cannot establish how much is available to sell.
 
+## Advice service charges in Deals
+
+`Deals()` reports `OPERATION_TYPE_ADVICE_FEE` in `serviceCom`. Move lookups for this charge from `brokerCom` to `serviceCom`. In the Markdown and HTML reports, read the **Service commissions** column.
+
 ## Export the same observation
 
 Replace code that parses a formatted report with a selection of named fields. Render the result twice after closing the session.
@@ -181,6 +192,8 @@ For offline reports, run `python docs/examples/bond_report.py` and `tksbrokerapi
 **Breaking in 2.0** · Keep `client.ExtendBondsData(instruments, xlsx=False)`. Read the new columns by name. For example, replace `row["currentYield"]` with `row["yield_to_maturity_pct"]` when you need the effective annual yield. Check `yield_to_maturity_pct_status` first. If it is `unavailable`, inspect `yield_to_maturity_pct_reason` and leave the value missing. Zero and negative yields are valid results.
 
 Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses the UTC observation date once per request. A settlement date does not retrieve historical prices or infer an exchange settlement cycle. Use `assume_entitled=True` only if you can justify entitlement when an otherwise documented coupon lacks a record date.
+
+For a T-Invest listing, principal-only valuation requires an explicit integer `couponQuantityPerYear` of zero, zero accrued interest in the nominal currency, known future maturity, supported issue flags and a matching complete empty coupon response covering the valuation horizon. A missing frequency or an incomplete response leaves the schedule unavailable. The legacy `Bond` and `GetBondCoupons` inputs omit the contractual annual rate for coupon-bearing issues. When verified terms supply that rate, pass `coupon_rate_pct` to `PriceBond`.
 
 | 1.6 field | Meaning and 2.0 migration |
 | --- | --- |
