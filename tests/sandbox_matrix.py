@@ -52,7 +52,19 @@ def RejectInvalidLots(cli, positions) -> None:
     assert positions() == before, "invalid size changed the position"
 
 
-def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool:
+def MultiLotCandidates(catalogue: dict, allowed_instruments: frozenset[tuple[str, str]] | None) -> list[dict]:
+    """Select eligible RUB listings before their prices or trading status are requested."""
+
+    return [
+        row for group in ("Shares", "Etfs") for row in catalogue[group].values()
+        if row.get("currency") == "rub" and row.get("lot", 0) > 1
+        and row.get("apiTradeAvailableFlag") and row.get("buyAvailableFlag") and row.get("sellAvailableFlag")
+        and row.get("uid") and row.get("figi") and row.get("minPriceIncrement")
+        and (allowed_instruments is None or (row["figi"], row["uid"]) in allowed_instruments)
+    ]
+
+
+def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed_instruments=None) -> bool:
     """Stop on first failure. Skip only --user-info when it would query other accounts.
 
     Return whether user info was exercised. The smoke command and CI emit
@@ -160,10 +172,13 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
         """Read a complete active order list from the selected account."""
 
         method, key, field = ("StopOrdersService/GetStopOrders", "stopOrders", "stopOrderId") if stop else ("OrdersService/GetOrders", "orders", "orderId")
-        response = rpc(client, method, accountId=account)
-        rows = response[key]
+        response = rpc(client, method, accountId=account, **({"status": "STOP_ORDER_STATUS_ACTIVE"} if stop else {}))
+        rows = response.get(key, [])
 
-        if not isinstance(rows, list) or response.get("hasNext", False) is not False or response.get("nextPageToken", "") != "":
+        if (
+            (response and key not in response) or not isinstance(rows, list)
+            or response.get("hasNext", False) is not False or response.get("nextPageToken", "") != ""
+        ):
             raise RuntimeError("Incomplete order list")
 
         keys = {row[field] for row in rows}
@@ -309,12 +324,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext) -> bool
 
         preferred = ("GAZP", "MTSS", "MOEX", "ALRS", "NLMK", "AFKS", "SNGS", "VTBR")
         rank = {ticker: index for index, ticker in enumerate(preferred)}
-        candidates = [
-            row for group in ("Shares", "Etfs") for row in client.iList[group].values()
-            if row.get("currency") == "rub" and row.get("lot", 0) > 1
-            and row.get("apiTradeAvailableFlag") and row.get("buyAvailableFlag") and row.get("sellAvailableFlag")
-            and row.get("uid") and row.get("figi") and row.get("minPriceIncrement")
-        ]
+        candidates = MultiLotCandidates(client.iList, allowed_instruments)
         candidates.sort(key=lambda row: rank.get(row["ticker"], len(rank)))
         for start in range(0, len(candidates), 100):
             group = candidates[start:start + 100]

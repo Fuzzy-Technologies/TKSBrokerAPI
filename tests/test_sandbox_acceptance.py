@@ -254,6 +254,14 @@ def sandbox(monkeypatch):
     monkeypatch.setattr(smoke.runpy, "run_path", Mock(return_value={"RunMatrix": Mock(return_value=True)}))
     client = Mock(server=smoke.SANDBOX)
     client.history = []
+    client.iList = {"Shares": {
+        "SBER": {"figi": smoke.SMOKE_FIGI, "uid": "uid-primary"},
+        "ANOTHER": {"figi": "OTHER-FIGI", "uid": "uid-other"},
+    }}
+    client.existing_replies = {
+        "GetPortfolio": {"positions": []}, "GetPositions": {"securities": []},
+        "GetOrders": {"orders": []}, "GetStopOrders": {"stopOrders": []},
+    }
     previous = {"id": "previous", "status": "ACCOUNT_STATUS_OPEN", "accessLevel": smoke.FULL_ACCESS}
     new = {
         "id": "temporary", "status": "ACCOUNT_STATUS_OPEN",
@@ -263,11 +271,12 @@ def sandbox(monkeypatch):
     verified = {"accounts": [previous, new]}
     client.replies = {
         "GetAccounts": [
-            {"accounts": [previous]}, verified, deepcopy(verified), deepcopy(verified), {"accounts": [previous]},
+            {"accounts": [previous]}, verified, deepcopy(verified), deepcopy(verified), deepcopy(verified), {"accounts": [previous]},
         ],
         "OpenSandboxAccount": [{"accountId": "temporary"}],
         "SandboxPayIn": [{"balance": cash}],
-        "GetPortfolio": [{"accountId": "temporary", "totalAmountPortfolio": cash}],
+        "GetPortfolio": [{"accountId": "temporary", "totalAmountPortfolio": deepcopy(cash)} for _ in range(2)],
+        "GetPositions": [{"securities": []} for _ in range(2)],
         "GetOrders": [{"orders": []} for _ in range(3)],
         "GetStopOrders": [{"stopOrders": []} for _ in range(3)],
         "CancelOrder": [{"time": "2026-01-02T03:04:05Z"}],
@@ -285,6 +294,13 @@ def sandbox(monkeypatch):
         if method == "GetAccounts":
             assert _internalBody == {"status": "ACCOUNT_STATUS_ALL"}
 
+        elif _internalBody.get("accountId") == "previous":
+            assert _internalBody == {"accountId": "previous", **(
+                {"status": "STOP_ORDER_STATUS_ACTIVE"} if method == "GetStopOrders" else {}
+            )}
+
+            return client.existing_replies[method]
+
         elif method != "OpenSandboxAccount":
             assert _internalBody["accountId"] == "temporary"
 
@@ -300,6 +316,16 @@ def sandbox(monkeypatch):
     return client
 
 
+@pytest.fixture
+def owned_orders(monkeypatch):
+    """Provide already verified write identities to isolate cleanup behavior."""
+
+    evidence = smoke.TradeEvidence()
+    monkeypatch.setattr(smoke, "TradeEvidence", Mock(return_value=evidence))
+
+    return evidence.owned
+
+
 def test_DisposableAccountRoundTrip(sandbox, monkeypatch, tmp_path, capsys):
     """Verify closure despite delayed account snapshots and remove reports after the job."""
 
@@ -307,7 +333,9 @@ def test_DisposableAccountRoundTrip(sandbox, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(smoke, "import_module", Mock())
     monkeypatch.setattr(smoke, "TinkoffBrokerServer", Mock(return_value=sandbox))
     accounts = sandbox.replies["GetAccounts"]
-    accounts[1]["accounts"][1].update(accountId="temporary", brokerAccountId="temporary")
+    accounts[1]["accounts"][1].update(
+        accountId="temporary", brokerAccountId="temporary", closedDate="1970-01-01T00:00:00.000000000+00:00",
+    )
     sandbox.replies["SandboxPayIn"][0]["balance"].update(brokerAccountId="temporary")
     sandbox.replies["GetOrders"][0].update(nextCursor="")
     accounts.insert(1, accounts[0])
@@ -316,10 +344,11 @@ def test_DisposableAccountRoundTrip(sandbox, monkeypatch, tmp_path, capsys):
     accounts[-1] = {"accounts": [*accounts[-1]["accounts"], closed]}
     folders = []
 
-    def Report(client, rpc, *, expected_rejection):
+    def Report(client, rpc, *, expected_rejection, allowed_instruments):
         """Exercise private outputs and check the account and working directory boundary."""
 
         assert client.accountId == os.environ["TKS_ACCOUNT_ID"] == "temporary"
+        assert allowed_instruments == {(smoke.SMOKE_FIGI, "uid-primary"), ("OTHER-FIGI", "uid-other")}
         folders.append(Path.cwd())
         Path("report.md").write_text("private", encoding="utf-8")
         print("private")
@@ -331,8 +360,226 @@ def test_DisposableAccountRoundTrip(sandbox, monkeypatch, tmp_path, capsys):
     assert len(folders) == 1 and not folders[0].exists()
     assert os.environ["TKS_ACCOUNT_ID"] == "ambient" and Path.cwd() == tmp_path
     assert "private" not in capsys.readouterr().out
+    assert [name for name, _ in sandbox.history][:6] == [
+        "GetAccounts", "GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders", "OpenSandboxAccount",
+    ]
     assert [name for name, _ in sandbox.history][-3:] == ["CloseSandboxAccount", "GetAccounts", "GetAccounts"]
-    smoke.exercise_order.assert_called_once_with(sandbox)
+    smoke.exercise_order.assert_called_once_with(sandbox, frozenset({(smoke.SMOKE_FIGI, "uid-primary"), ("OTHER-FIGI", "uid-other")}))
+
+
+@pytest.mark.parametrize(("method", "key", "row"), [
+    ("GetPortfolio", "positions", {"figi": smoke.SMOKE_FIGI}),
+    ("GetPositions", "securities", {"instrumentUid": "uid-primary"}),
+    ("GetOrders", "orders", {"orderId": "held-order", "figi": smoke.SMOKE_FIGI}),
+    ("GetStopOrders", "stopOrders", {"stopOrderId": "held-stop", "instrumentUid": "uid-primary"}),
+])
+def test_ExistingInstrumentPreventsEveryMutation(sandbox, method, key, row, capsys):
+    """Block the required instrument using either stable identity before account creation."""
+
+    sandbox.existing_replies[method][key] = [row]
+
+    with pytest.raises(RuntimeError, match="test instrument overlaps an existing account"):
+        smoke.RunAcceptance(sandbox)
+
+    assert {name for name, _ in sandbox.history} == {"GetAccounts", *sandbox.existing_replies}
+    smoke.exercise_order.assert_not_called()
+    assert capsys.readouterr() == ("", ""), "Preflight printed private account or instrument data"
+
+
+@pytest.mark.parametrize(("method", "reply"), [
+    ("GetPortfolio", {}), ("GetPortfolio", {"positions": [{"ticker": "SBER"}]}),
+    ("GetPortfolio", {"positions": [], "isConsistent": False}),
+    ("GetPortfolio", {"positions": [{"figi": "OTHER-FIGI", "partial": True}]}),
+    ("GetPortfolio", {"positions": [{"figi": "OTHER-FIGI", "instrumentUid": "foreign"}]}),
+    ("GetPositions", {"securities": [], "limitsLoadingInProgress": True}),
+    ("GetPositions", {"securities": [], "options": [{"figi": "figi", "brokerAccountId": "foreign"}]}),
+    ("GetOrders", {"orders": [{"orderId": "held", "figi": "OTHER-FIGI"}] * 2}),
+    ("GetStopOrders", {"stopOrders": [], "nextCursor": "more"}),
+])
+def test_IncompleteExistingInventoryPreventsEveryMutation(sandbox, method, reply):
+    """Treat ambiguous scope, identity and pagination as failed preflight evidence."""
+
+    sandbox.existing_replies[method] = reply
+
+    with pytest.raises(RuntimeError, match="sandbox"):
+        smoke.RunAcceptance(sandbox)
+
+    assert all(name in {"GetAccounts", *sandbox.existing_replies} for name, _ in sandbox.history)
+    smoke.exercise_order.assert_not_called()
+
+
+@pytest.mark.parametrize("route", ["OrdersService/PostOrder", "StopOrdersService/PostStopOrder"])
+def test_SecondaryInstrumentIsBlockedByEitherIdentity(sandbox, monkeypatch, route):
+    """Keep a selector or strategy from sending a second instrument held in an existing account."""
+
+    sandbox.existing_replies["GetPortfolio"]["positions"] = [{"instrumentUid": "uid-other"}]
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+
+    def Submit(client, allowed_instruments):
+        """Attempt a trade by FIGI on the verified temporary account."""
+
+        assert allowed_instruments == {(smoke.SMOKE_FIGI, "uid-primary")}
+        requests.post(smoke.PREFIX + route, json={"accountId": client.accountId, "instrumentId": "OTHER-FIGI"})
+
+    smoke.exercise_order.side_effect = Submit
+
+    with pytest.raises(RuntimeError, match="instrument scope violation"):
+        smoke.RunAcceptance(sandbox)
+
+    transport.assert_not_called()
+    assert [body for name, body in sandbox.history if name == "CloseSandboxAccount"] == [{"accountId": "temporary"}]
+
+
+def test_EmptyOrderMessagesCompleteTheLifecycle(sandbox):
+    """Protobuf JSON can omit repeated active-order fields when no orders exist."""
+
+    for method in ("GetOrders", "GetStopOrders"):
+        sandbox.existing_replies[method] = {}
+        sandbox.replies[method] = [{} for _ in range(3)]
+
+    assert smoke.RunAcceptance(sandbox) == "PASS_SANDBOX"
+
+
+@pytest.mark.parametrize("key, field", [("orders", "orderId"), ("stopOrders", "stopOrderId")])
+@pytest.mark.parametrize("metadata", [{"accountId": "temporary"}, {"isConsistent": True}])
+def test_OrderListMetadataAloneCannotConfirmAbsence(key, field, metadata):
+    """Accept omitted repeated fields only in an empty protobuf object."""
+
+    with pytest.raises(RuntimeError, match="Incomplete sandbox active order inventory"):
+        smoke.OrderRows(metadata, key, field, "temporary")
+
+    assert smoke.OrderRows({}, key, field, "temporary") == {}
+    assert smoke.OrderRows({key: [], **metadata}, key, field, "temporary") == {}
+
+
+def test_MatrixFiltersCandidatesBeforeRequestingMarketData():
+    """Require both pinned identities and retain the existing multiple-unit lot rules."""
+
+    valid = {
+        "figi": "allowed-figi", "uid": "allowed-uid", "currency": "rub", "lot": 10,
+        "apiTradeAvailableFlag": True, "buyAvailableFlag": True, "sellAvailableFlag": True,
+        "minPriceIncrement": {"units": "0", "nano": 10_000_000},
+    }
+    other = {**valid, "figi": "excluded-figi", "uid": "excluded-uid"}
+    changed = {**valid, "uid": "foreign-uid"}
+    small = {**valid, "figi": "small-figi", "uid": "small-uid", "lot": 1}
+    catalogue = {"Shares": {"OTHER": other, "CHANGED": changed, "VALID": valid}, "Etfs": {"SMALL": small}}
+    allowed = frozenset({("allowed-figi", "allowed-uid"), ("small-figi", "small-uid")})
+
+    assert matrix.MultiLotCandidates(catalogue, allowed) == [valid]
+
+
+def test_NewOverlapAfterFundingPreventsTrading(sandbox):
+    """Recheck the original accounts after funding and before every scenario starts."""
+
+    send = sandbox.SendAPIRequest.side_effect
+
+    def Fund(url, **kwargs):
+        """Insert a position between the first and second read-only observations."""
+
+        if url.endswith("/SandboxPayIn"):
+            sandbox.existing_replies["GetPortfolio"]["positions"] = [{"instrumentUid": "uid-primary"}]
+
+        return send(url, **kwargs)
+
+    sandbox.SendAPIRequest.side_effect = Fund
+
+    with pytest.raises(RuntimeError, match="test instrument overlaps an existing account"):
+        smoke.RunAcceptance(sandbox)
+
+    smoke.exercise_order.assert_not_called()
+    assert [body for name, body in sandbox.history if name == "CloseSandboxAccount"] == [{"accountId": "temporary"}]
+
+
+@pytest.mark.parametrize("method, key, row", [
+    ("GetPortfolio", "positions", {"instrumentType": "share", "figi": "unexpected"}),
+    ("GetPositions", "securities", {"figi": "unexpected", "blocked": "1"}),
+])
+def test_NewHoldingsPreventTradingAndClosure(sandbox, method, key, row):
+    """A matching funded NAV cannot authorize trading or closure over foreign holdings."""
+
+    sandbox.replies[method][0][key] = [row]
+
+    with pytest.raises(RuntimeError, match="ownership unverified"):
+        smoke.RunAcceptance(sandbox)
+
+    smoke.exercise_order.assert_not_called()
+    assert not any(name.startswith(("Cancel", "CloseSandboxAccount")) for name, _ in sandbox.history)
+
+
+@pytest.mark.parametrize("method, key, row", [
+    ("GetPortfolio", "positions", {"instrumentType": "share", "figi": "late"}),
+    ("GetPortfolio", "positions", {"instrumentType": "currency", "blockedLots": {"units": "1", "nano": 0}}),
+    ("GetPositions", "blocked", {"currency": "rub", "units": "1", "nano": 0}),
+    ("GetPositions", "futures", {"instrumentUid": "late", "blocked": "1"}),
+])
+def test_LateHoldingsPreventClosingAnOtherwiseIdleAccount(sandbox, method, key, row):
+    """Closing requires fresh proof that there are no holdings or reservations beyond cash."""
+
+    sandbox.replies[method][1][key] = [row]
+
+    with pytest.raises(RuntimeError, match="Unverified sandbox holdings or reservations"):
+        smoke.RunAcceptance(sandbox)
+
+    smoke.exercise_order.assert_called_once()
+    assert [name for name, _ in sandbox.history][-2:] == ["GetPortfolio", "GetPositions"]
+    assert not any(name.startswith(("Cancel", "CloseSandboxAccount")) for name, _ in sandbox.history)
+
+
+@pytest.mark.parametrize("method, key, field", [
+    ("GetOrders", "orders", "orderId"), ("GetStopOrders", "stopOrders", "stopOrderId"),
+])
+def test_ForeignOrderPreventsCancellationAndClosure(sandbox, method, key, field):
+    """A disposable account does not establish ownership of an unknown order on it."""
+
+    sandbox.replies[method][1] = {key: [{field: "foreign"}]}
+
+    with pytest.raises(RuntimeError, match="ownership unverified"):
+        smoke.RunAcceptance(sandbox)
+
+    assert not any(name.startswith(("Cancel", "CloseSandboxAccount")) for name, _ in sandbox.history)
+
+
+def test_ConflictingRequestIdentityPreventsCleanup(sandbox, owned_orders):
+    """Matching exchange IDs do not authorize cancellation of a contradictory active row."""
+
+    owned_orders["orderId", "same"] = "expected-request"
+    sandbox.replies["GetOrders"][1] = {"orders": [{"orderId": "same", "orderRequestId": "other-request"}]}
+
+    with pytest.raises(RuntimeError, match="ownership unverified"):
+        smoke.RunAcceptance(sandbox)
+
+    assert not any(name.startswith(("Cancel", "CloseSandboxAccount")) for name, _ in sandbox.history)
+
+
+@pytest.mark.parametrize("route", ["OrdersService/PostOrder", "StopOrdersService/PostStopOrder"])
+@pytest.mark.parametrize("lost", [True, False])
+def test_UnboundSubmissionPreventsClosureEvenWithEmptyLists(sandbox, monkeypatch, route, lost):
+    """Empty active lists cannot resolve a submission without a receipt bound to this run."""
+
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps({
+        smoke.SUBMISSIONS[route]: "exchange", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+    }).encode()
+    transport = Mock(side_effect=requests.Timeout()) if lost else Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+
+    def Submit(client, allowed_instruments):
+        """Submit once and allow the transaction receipt to be lost."""
+
+        requests.post(smoke.PREFIX + route, json={
+            "accountId": client.accountId, "instrumentId": smoke.SMOKE_FIGI, "orderId": "request", "quantity": "1",
+        })
+
+    smoke.exercise_order.side_effect = Submit
+
+    with pytest.raises(RuntimeError, match="ownership unverified"):
+        smoke.RunAcceptance(sandbox)
+
+    transport.assert_called_once()
+    assert not any(name.startswith(("Cancel", "CloseSandboxAccount")) for name, _ in sandbox.history)
 
 
 @pytest.mark.parametrize("row", [
@@ -348,7 +595,7 @@ def test_UnverifiedAccountNeverMutated(sandbox, row):
     with pytest.raises(RuntimeError):
         smoke.RunAcceptance(sandbox)
 
-    assert [name for name, _ in sandbox.history] == ["GetAccounts", "OpenSandboxAccount", "GetAccounts"]
+    assert [name for name, _ in sandbox.history][-2:] == ["OpenSandboxAccount", "GetAccounts"]
 
 
 @pytest.mark.parametrize("reply", [
@@ -363,20 +610,22 @@ def test_UnknownOpenCannotBeReplayed(sandbox, reply):
     with pytest.raises((RuntimeError, TimeoutError)):
         smoke.RunAcceptance(sandbox)
 
-    assert [name for name, _ in sandbox.history] == ["GetAccounts", "OpenSandboxAccount"]
+    assert [name for name, _ in sandbox.history].count("OpenSandboxAccount") == 1
+    assert sandbox.history[-1][0] == "OpenSandboxAccount"
 
 
-def test_InterruptedTradeCancelsBothNamespacesAndVerifiesClosure(sandbox):
+def test_InterruptedTradeCancelsBothNamespacesAndVerifiesClosure(sandbox, owned_orders):
     """The cleanup target stays pinned even if the trading client selects a different account."""
 
-    def Interrupted(client):
-        """Lose the submission response while the account changes."""
+    def Interrupted(client, allowed_instruments):
+        """Interrupt the scenario after two confirmed submissions and an account change."""
 
         client.accountId = "previous"
 
         raise TimeoutError("lost ack")
 
     smoke.exercise_order.side_effect = Interrupted
+    owned_orders.update({("orderId", "same"): "entry-request", ("stopOrderId", "same"): "stop-request"})
     sandbox.replies["GetOrders"][1] = {"orders": [{"orderId": "same"}]}
     sandbox.replies["GetStopOrders"][1] = {"stopOrders": [{"stopOrderId": "same"}]}
 
@@ -388,13 +637,13 @@ def test_InterruptedTradeCancelsBothNamespacesAndVerifiesClosure(sandbox):
         ("CancelStopOrder", {"accountId": "temporary", "stopOrderId": "same"}),
         ("CancelOrder", {"accountId": "temporary", "orderId": "same"}),
     ]
-    assert [name for name, _ in sandbox.history][-5:] == [
-        "GetOrders", "GetStopOrders", "GetAccounts", "CloseSandboxAccount", "GetAccounts",
+    assert [name for name, _ in sandbox.history][-7:] == [
+        "GetAccounts", "GetOrders", "GetStopOrders", "GetPortfolio", "GetPositions", "CloseSandboxAccount", "GetAccounts",
     ]
 
 
 @pytest.mark.parametrize("orders", [
-    {}, {"orders": {}}, {"orders": [], "hasNext": True}, {"orders": [{"orderId": " "}]},
+    {"unexpected": []}, {"orders": {}}, {"orders": [], "hasNext": True}, {"orders": [{"orderId": " "}]},
     {"orders": [], "hasNext": 0}, {"orders": [], "nextPageToken": False},
     {"orders": [{"orderId": "a", "accountId": "previous"}]}, {"orders": [{"orderId": "a"}] * 2},
     {"orders": [{"orderId": "a", "brokerAccountId": "previous"}]}, {"orders": [], "nextCursor": "more"},
@@ -407,31 +656,32 @@ def test_FailClosedOnIncompleteOrderInventory(sandbox, orders):
     with pytest.raises(RuntimeError):
         smoke.RunAcceptance(sandbox)
 
-    assert [name for name, _ in sandbox.history][-2:] == ["CloseSandboxAccount", "GetAccounts"]
-    assert not any(name.startswith("Cancel") for name, _ in sandbox.history)
+    assert not any(name.startswith(("Cancel", "CloseSandboxAccount")) for name, _ in sandbox.history)
 
 
 @pytest.mark.parametrize("reply", [
     TimeoutError(), {}, {"time": "yesterday"}, {"code": 3},
     {"time": "2026-01-02T03:04:05Z", "orderId": "another"},
 ])
-def test_UnknownCancelCannotBeReplayed(sandbox, reply):
-    """The cleanup path must still attempt account closure after losing a cancellation receipt."""
+def test_UnknownCancelCannotBeReplayed(sandbox, owned_orders, reply):
+    """Allow closure only after a read proves the cancelled order is gone."""
 
+    owned_orders["orderId", "pending"] = "entry-request"
     sandbox.replies["GetOrders"][1] = {"orders": [{"orderId": "pending"}]}
     sandbox.replies["CancelOrder"] = [reply]
 
     with pytest.raises((RuntimeError, TimeoutError)):
         smoke.RunAcceptance(sandbox)
 
-    assert [name for name, _ in sandbox.history][-4:] == [
-        "CancelOrder", "GetAccounts", "CloseSandboxAccount", "GetAccounts",
+    assert [name for name, _ in sandbox.history][-8:] == [
+        "CancelOrder", "GetAccounts", "GetOrders", "GetStopOrders", "GetPortfolio", "GetPositions", "CloseSandboxAccount", "GetAccounts",
     ]
 
 
-def test_StuckStopFailsEvenAfterAccountClosure(sandbox):
+def test_StuckStopPreventsAccountClosure(sandbox, owned_orders):
     """Use bounded reads and no repeated mutations for an apparently successful cancellation."""
 
+    owned_orders["stopOrderId", "pending"] = "stop-request"
     sandbox.replies["GetStopOrders"][1:] = [{"stopOrders": [{"stopOrderId": "pending"}]}] * 6
     sandbox.replies["GetOrders"].extend([{"orders": []}] * 4)
 
@@ -439,8 +689,9 @@ def test_StuckStopFailsEvenAfterAccountClosure(sandbox):
         smoke.RunAcceptance(sandbox)
 
     names = [name for name, _ in sandbox.history]
-    assert names.count("CancelStopOrder") == 1 and names.count("GetStopOrders") == 7
-    assert names[-2:] == ["CloseSandboxAccount", "GetAccounts"]
+    assert names.count("CancelStopOrder") == 1
+    assert sum(name == "GetStopOrders" and body["accountId"] == "temporary" for name, body in sandbox.history) == 7
+    assert "CloseSandboxAccount" not in names
 
 
 @pytest.mark.parametrize("attempt", range(1, 7))
@@ -493,9 +744,9 @@ def test_UnconfirmedAccountClosureCannotPass(sandbox, failure):
     assert names.count("CloseSandboxAccount") == 1 and names[-1] == "GetAccounts"
 
 
-@pytest.mark.parametrize("index", [2, 3])
+@pytest.mark.parametrize("index", [3, 4])
 @pytest.mark.parametrize("change", ["lost-access", "wrong-name", "duplicate-name", "partial"])
-def test_CleanupRequiresFreshOwnership(sandbox, index, change):
+def test_CleanupRequiresFreshOwnership(sandbox, owned_orders, index, change):
     """Neither stale ownership nor earlier permissions authorize cancellation or closure."""
 
     inventory = sandbox.replies["GetAccounts"][index]
@@ -514,13 +765,14 @@ def test_CleanupRequiresFreshOwnership(sandbox, index, change):
         inventory["partial"] = True
 
     sandbox.replies["GetOrders"][1] = {"orders": [{"orderId": "pending"}]}
+    owned_orders["orderId", "pending"] = "entry-request"
 
     with pytest.raises(RuntimeError):
         smoke.RunAcceptance(sandbox)
 
     names = [name for name, _ in sandbox.history]
     assert "CloseSandboxAccount" not in names and names[-1] == "GetAccounts"
-    assert names.count("CancelOrder") == index - 2
+    assert names.count("CancelOrder") == index - 3
 
 
 @pytest.mark.parametrize(("route", "status", "partial", "raw"), [
@@ -620,14 +872,105 @@ def test_ScopeViolationDisablesFollowingOrder(monkeypatch, endpoint, body):
     transport.assert_not_called()
 
 
-def test_LostCancelFollowedByStaleListNeverReplaysTheRequest(sandbox, monkeypatch):
+@pytest.mark.parametrize("stop", [False, True])
+def test_TradeScopeCannotCancelForeignOrderWithSameId(monkeypatch, stop):
+    """The same ID from an acknowledgement in the other namespace gives no cancellation authority."""
+
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+    method = "StopOrdersService/CancelStopOrder" if stop else "OrdersService/CancelOrder"
+    field = "stopOrderId" if stop else "orderId"
+    other_field = "orderId" if stop else "stopOrderId"
+    evidence = smoke.TradeEvidence(owned={(other_field, "same"): "confirmed-request"})
+
+    with pytest.raises(RuntimeError, match="ownership unverified"), smoke.TradeScope("temporary", set(), evidence=evidence):
+        requests.post(smoke.PREFIX + method, json={"accountId": "temporary", field: "same"})
+
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [
+    {"orderIdType": "ORDER_ID_TYPE_REQUEST"}, {"orderIdType": None}, {"orderIdType": "ORDER_ID_TYPE_UNSPECIFIED"},
+    {"order_id_type": "ORDER_ID_TYPE_REQUEST"}, {"account_id": "foreign"}, {"order_id": "foreign"},
+])
+def test_CancellationCannotSwitchExchangeIdNamespace(monkeypatch, extra):
+    """An exchange ID grants no authority when the wire message selects another identity."""
+
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+    evidence = smoke.TradeEvidence(owned={("orderId", "owned"): "known-request"})
+    attempts = set()
+
+    with pytest.raises(RuntimeError, match="Invalid sandbox cancellation scope"), smoke.TradeScope(
+        "temporary", attempts, evidence=evidence,
+    ):
+        requests.post(smoke.PREFIX + "OrdersService/CancelOrder", json={"accountId": "temporary", "orderId": "owned", **extra})
+
+    transport.assert_not_called()
+    assert not attempts, "An invalid payload was recorded as a cancellation attempt"
+
+
+def test_DuplicateAccountCannotReachCancellationTransport(monkeypatch):
+    """Reject ambiguity before a JSON member can override the account checked by the guard."""
+
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+    evidence = smoke.TradeEvidence(owned={("orderId", "owned"): "known-request"})
+
+    with pytest.raises(RuntimeError, match="Invalid sandbox request body"), smoke.TradeScope("temporary", set(), evidence=evidence):
+        requests.post(smoke.PREFIX + "OrdersService/CancelOrder", data='{"accountId":"other","accountId":"temporary","orderId":"owned"}')
+
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("alias", ["account_id", "order_id", "order_id_type", "instrument_id"])
+def test_SubmissionRejectsCriticalProtoJsonAliases(monkeypatch, alias):
+    """The provider must receive exactly the account and instrument seen by the local guard."""
+
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+    evidence = smoke.TradeEvidence()
+    body = {"accountId": "temporary", "instrumentId": "figi", "orderId": "request", "quantity": "1", alias: "different"}
+
+    with pytest.raises(RuntimeError, match="Invalid sandbox request body"), smoke.TradeScope(
+        "temporary", set(), {"figi": ("figi", "uid")}, evidence=evidence,
+    ):
+        requests.post(smoke.PREFIX + "OrdersService/PostOrder", json=body)
+
+    transport.assert_not_called()
+    assert not evidence.unresolved and not evidence.request_ids
+
+
+def test_TradeScopeLatchesConflictingActiveOrder(monkeypatch):
+    """A conflicting request key in GetOrders blocks the following cancellation at transport."""
+
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"orders":[{"orderId":"same","orderRequestId":"foreign-request"}]}'
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+    evidence = smoke.TradeEvidence(owned={("orderId", "same"): "confirmed-request"})
+
+    with pytest.raises(RuntimeError, match="request failed"), smoke.TradeScope("temporary", set(), evidence=evidence):
+        with pytest.raises(RuntimeError, match="ownership unverified"):
+            requests.post(smoke.PREFIX + "OrdersService/GetOrders", json={"accountId": "temporary"})
+
+        with pytest.raises(RuntimeError, match="account scope violation"):
+            requests.post(smoke.PREFIX + "OrdersService/CancelOrder", json={"accountId": "temporary", "orderId": "same"})
+
+    assert evidence.unresolved
+    transport.assert_called_once()
+
+
+def test_LostCancelFollowedByStaleListNeverReplaysTheRequest(sandbox, monkeypatch, owned_orders):
     """Observe the original order once more, then its disappearance, without cancelling twice."""
 
     transport = Mock(side_effect=requests.Timeout())
     monkeypatch.setattr(requests.Session, "send", transport)
+    owned_orders["stopOrderId", "pending"] = "stop-request"
     sandbox.replies["GetStopOrders"][1] = {"stopOrders": [{"stopOrderId": "pending"}]}
 
-    def Cancel(client):
+    def Cancel(client, allowed_instruments):
         """Start the one cancellation that later loses its acknowledgement."""
 
         requests.post(smoke.PREFIX + "StopOrdersService/CancelStopOrder",
@@ -640,8 +983,8 @@ def test_LostCancelFollowedByStaleListNeverReplaysTheRequest(sandbox, monkeypatc
 
     transport.assert_called_once()
     assert not any(name.startswith("Cancel") for name, _ in sandbox.history)
-    assert [name for name, _ in sandbox.history][-5:] == [
-        "GetOrders", "GetStopOrders", "GetAccounts", "CloseSandboxAccount", "GetAccounts",
+    assert [name for name, _ in sandbox.history][-6:] == [
+        "GetOrders", "GetStopOrders", "GetPortfolio", "GetPositions", "CloseSandboxAccount", "GetAccounts",
     ]
 
 
@@ -723,7 +1066,7 @@ def test_AmbiguousPaginationStopsBeforeFirstTrade(sandbox, method, change):
 
     sandbox.replies[method][0].update(change)
 
-    with pytest.raises(RuntimeError, match="Incomplete sandbox response"):
+    with pytest.raises(RuntimeError, match="Incomplete sandbox response|ownership unverified"):
         smoke.RunAcceptance(sandbox)
 
     smoke.exercise_order.assert_not_called()
@@ -743,13 +1086,13 @@ def test_RejectConflictingFundingEvidence(sandbox, method, field, conflict):
     reply = sandbox.replies[method][0]
     (reply[field] if field else reply).update(conflict)
 
-    with pytest.raises(RuntimeError, match="sandbox"):
+    with pytest.raises(RuntimeError, match="ownership unverified"):
         smoke.RunAcceptance(sandbox)
 
     smoke.exercise_order.assert_not_called()
     calls = [name for name, _ in sandbox.history]
     assert calls.count("SandboxPayIn") == 1, "The runner retried a funding request"
-    assert calls[-2:] == ["CloseSandboxAccount", "GetAccounts"], "The verified account was not cleaned up"
+    assert "CloseSandboxAccount" not in calls, "Contradictory funding evidence authorized closure"
 
 
 def test_AmbiguousFundingStopsBeforeFirstTrade(sandbox):
@@ -757,7 +1100,7 @@ def test_AmbiguousFundingStopsBeforeFirstTrade(sandbox):
 
     sandbox.replies["SandboxPayIn"][0]["balance"]["nano"] = False
 
-    with pytest.raises(RuntimeError, match="funding"):
+    with pytest.raises(RuntimeError, match="ownership unverified"):
         smoke.RunAcceptance(sandbox)
 
     smoke.exercise_order.assert_not_called()
@@ -952,12 +1295,37 @@ def test_AmbiguousMarketableStopRefusalHaltsTrading(monkeypatch, payload):
     transport.assert_called_once()
 
 
-def test_MarketableStopRejectionIsSingleUse(monkeypatch):
+@pytest.mark.parametrize("extra", [{"error": {"stopOrderId": "uncertain"}}, {"details": [{"orderId": "uncertain"}]}])
+def test_NestedOrderEvidenceKeepsStopUnresolved(monkeypatch, extra):
+    """A 400/3 outside the reviewed simple envelope cannot resolve a submission."""
+
+    response = requests.Response()
+    response.status_code = 400
+    response._content = json.dumps({"code": 3, **extra}).encode()
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+    evidence = smoke.TradeEvidence()
+    body = {
+        "accountId": "temporary", "direction": "STOP_ORDER_DIRECTION_BUY", "orderId": "this-request",
+        "quantity": "1", "stopOrderType": "STOP_ORDER_TYPE_STOP_LOSS",
+    }
+
+    with pytest.raises(RuntimeError, match="Ambiguous sandbox rejection"), smoke.TradeScope(
+        "temporary", set(), evidence=evidence,
+    ) as allow, allow():
+        requests.post(smoke.PREFIX + "StopOrdersService/PostStopOrder", json=body)
+
+    transport.assert_called_once()
+    assert evidence.unresolved and not evidence.owned
+
+
+@pytest.mark.parametrize("payload", [{"code": 3}, {"code": 3, "message": "invalid argument", "details": []}])
+def test_MarketableStopRejectionIsSingleUse(monkeypatch, payload):
     """The specific 400/3 reply is fatal outside the one authorized matrix case."""
 
     response = requests.Response()
     response.status_code = 400
-    response._content = b'{"code":3}'
+    response._content = json.dumps(payload).encode()
     transport = Mock(return_value=response)
     monkeypatch.setattr(requests.Session, "send", transport)
     url = smoke.PREFIX + "StopOrdersService/PostStopOrder"
@@ -1034,14 +1402,69 @@ def test_ActualOrderBuilderUsesFigiAndCorrectDirection(actual_order_builder, sid
             stages=[{"tradeId": "execution", "quantity": "1", "price": {"currency": "rub", "units": "1", "nano": 0}}],
         )
 
-    client, _, sent = actual_order_builder(receipt)
+    client, instrument, sent = actual_order_builder(receipt)
 
-    with smoke.TradeScope("temporary", set()):
+    evidence = smoke.TradeEvidence()
+
+    with smoke.TradeScope("temporary", set(), {instrument["figi"]: (instrument["figi"], instrument["uid"])}, evidence=evidence):
         result = getattr(client, side + kind)(lots=1, **({"targetPrice": 1} if kind else {}))
 
     assert result[identifier] == "exchange"
+    assert evidence.owned == {(identifier, "exchange"): result["orderRequestId"]} and not evidence.unresolved
     assert not client.Paused and not client._order_submission_failed
     assert sent == [("PostStopOrder" if stop else "PostOrder", "SYNTHETIC", expected)]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_ActualCancellationSendsOnlyConfirmedExchangeId(monkeypatch, actual_order_builder, stop):
+    """Run the classic client's real cancellation path under the exact wire guard."""
+
+    client, _, _ = actual_order_builder({})
+    field = "stopOrderId" if stop else "orderId"
+    route = "StopOrdersService/CancelStopOrder" if stop else "OrdersService/CancelOrder"
+    body = {"accountId": "temporary", field: "owned"}
+    sent = []
+
+    def Send(adapter, request, **kwargs):
+        """Record the prepared request one layer below TradeScope."""
+
+        sent.append((request.url, json.loads(request.body)))
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = 200
+        response._content = json.dumps({"time": "2026-01-02T03:04:05Z", field: "owned"}).encode()
+        response._content_consumed = True
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    evidence = smoke.TradeEvidence(owned={(field, "owned"): "known-request"})
+    attempts = set()
+
+    with smoke.TradeScope("temporary", attempts, evidence=evidence):
+        client.CloseOrders(["owned"], allOrdersIDs=[] if stop else ["owned"], allStopOrdersIDs=["owned"] if stop else [])
+
+    assert sent == [(smoke.PREFIX + route, body)] and attempts == {(field, "owned")}
+    assert not client._order_submission_failed
+
+
+def test_ExplicitExchangeIdTypeIsAllowed(monkeypatch):
+    """Allow the explicit exchange selector and preserve it in the prepared request."""
+
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"time":"2026-01-02T03:04:05Z","orderId":"owned"}'
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "send", transport)
+    evidence = smoke.TradeEvidence(owned={("orderId", "owned"): "known-request"})
+    body = {"accountId": "temporary", "orderId": "owned", "orderIdType": "ORDER_ID_TYPE_EXCHANGE"}
+
+    with smoke.TradeScope("temporary", set(), evidence=evidence):
+        assert requests.post(smoke.PREFIX + "OrdersService/CancelOrder", json=body) is response
+
+    transport.assert_called_once()
+    assert json.loads(transport.call_args.args[1].body) == body
 
 
 def test_MarketRoundTripStopsOnOmittedStages(monkeypatch, actual_order_builder):
