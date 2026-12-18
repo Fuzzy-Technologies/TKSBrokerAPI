@@ -352,3 +352,15 @@ def test_TerminatingWeightedPricePreservesEveryDigit():
     price = "100." + "123456789" * 10
     result = _Estimate(_Book(bids=((price, 5),)))
     assert result.weighted_price == Money(price, "RUB"), "A constant-price level must average to itself"
+
+
+def test_OrderCostFromExactLevels():
+    """The cost of sweeping the book must include every sub-kopeck price difference."""
+
+    listing = replace(_LISTING, lot_size=1, tick=Quotation("0.001", "RUB"))
+    terms = replace(_TERMS, listing=listing)
+    asks = (("0.345", 1), ("0.123", 1), ("0.234", 1))
+    book = _Book(bids=(("0.001", 1),), asks=asks, terms=terms)
+    assert _Estimate(book, side="buy", terms=terms).gross_cash == Money("0.702", "RUB")
+    larger = _Book(bids=(("0.001", 1),), asks=(*asks, ("0.004", 1)), terms=terms)
+    assert _Estimate(larger, side="buy", terms=terms, lots=4).gross_cash == Money("0.706", "RUB")

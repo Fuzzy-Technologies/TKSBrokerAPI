@@ -1276,3 +1276,22 @@ def test_BondCommandFailures(arguments, code, symbol, tmp_path, monkeypatch, cap
     output = capsys.readouterr()
     assert result.value.code == code and output.err.startswith(f"{code} {symbol} ")
     assert not output.out and "private-path" not in output.err and "--unknown-option" not in output.err
+
+
+def test_PublicBondPaymentAndAccrualTotals(bond_api):
+    """Preserve both future coupons and the current accrual in the public table and calendar."""
+
+    broker, responses = bond_api
+    data = responses[_LONG]
+    data["listing"]["aciValue"] = {"currency": "rub", **_Quote("0.004")}
+    events = data["GetBondCoupons"]["events"]
+
+    for event, amount in zip(events, ("0.357", "0.345"), strict=True):
+        event["payOneBond"] = {"currency": "rub", **_Quote(amount)}
+
+    table = broker.ExtendBondsData(_LONG, settlement=date(2026, 12, 15), assume_entitled=True)
+    row = table.iloc[0]
+    assert row["sumCoupons"] == row["sumLastCoupons"] == Decimal("0.702")
+    assert row["lastPayments"] == Decimal("0.698")
+    assert row["dirty_price"] == row["clean_price"] + Decimal("0.004")
+    assert sum(broker.CreateBondsCalendar(table)["payOneBond"]) == Decimal("0.702")

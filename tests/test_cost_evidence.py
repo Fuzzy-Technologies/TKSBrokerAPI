@@ -574,3 +574,17 @@ def test_InvalidCostEvidenceIsRejected(operation: Callable[[], object]) -> None:
 
     with pytest.raises((TypeError, ValueError)):
         operation()
+
+
+def test_UnroundedScenarioAndPostedCommission():
+    """Keep an exact scenario rate calculation separate from a final statement charge."""
+
+    empty = ReplayCommissionHistory(_ACCOUNT, (CommissionPage(None, None, False, ()),))
+    charges = [
+        ResolveCommission(empty, "order", scenario_rate=Decimal("0.001"), notional=Money(value, "RUB"))
+        for value in (123, 234, 345, 4)
+    ]
+    assert sum(charge.amount for charge in charges) == Decimal("0.706")
+    posted = _Fee("posted", 2, "0.01", FeeFinality.POSTED)
+    history = ReplayCommissionHistory(_ACCOUNT, (CommissionPage(None, None, False, (posted,)),))
+    assert ResolveCommission(history, "order", estimate=charges[0]) is posted

@@ -36,6 +36,7 @@ class ExitOrigin(StrEnum):
     """The evidence behind the supplied sale consideration."""
 
     SCENARIO = "scenario"
+    FUND_FORECAST = "fund_forecast"
     DEPTH = "depth"
     POSTED = "posted"
 
@@ -354,7 +355,10 @@ def _CheckCharges(basis: ExitBasis, sale: ExitSale, currency: str) -> None:
 
 
 def _CheckPrice(basis: ExitBasis, sale: ExitSale, currency: str) -> None:
-    """Depth and postings supply total clean cash, scenarios supply a per-unit quotation."""
+    """Per-unit scenarios carry a quote. Depth, rate forecasts and postings supply total cash."""
+
+    if sale.origin is ExitOrigin.FUND_FORECAST and basis.kind is not InstrumentKind.FUND:
+        raise ValueError("a rate forecast must refer to a fund")
 
     if sale.origin is ExitOrigin.SCENARIO:
         if not isinstance(sale.price, Quotation):

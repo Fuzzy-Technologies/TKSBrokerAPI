@@ -325,3 +325,14 @@ def test_InvalidCharges():
 
     with pytest.raises(ValueError, match="non-negative"):
         OrderCharges(posted_fee=Money("-0.12", "rub"))
+
+
+def test_NativeWireToReportingCurrency():
+    """A fractional quote and an FX multiplier must retain all nine input decimals."""
+
+    fx = FxRate("USD", "RUB", "0.001000001")
+    wires = [{"units": str(value), "nano": 0, "currency": "usd"} for value in (123, 234, 345, 4)]
+    converted = [fx.Convert(DecodeMoney(wire)) for wire in wires]
+    assert sum(value.amount for value in converted) == Decimal("0.706000706")
+    assert [DecodeMoney(EncodeMoney(value)) for value in converted] == converted
+    assert CleanBondValue(Quotation("0.326", "percent"), Money(1, "RUB"), units=300_000) == Money(978, "RUB")

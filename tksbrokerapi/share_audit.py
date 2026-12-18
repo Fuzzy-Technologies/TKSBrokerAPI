@@ -15,6 +15,7 @@ from typing import TypedDict
 
 from tksbrokerapi.connectors.contract import AccountRef, Environment
 from tksbrokerapi.cost_evidence import EvidenceScope
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.ledger import (
     LEDGER_PRECISION,
     CurrencyTotal,
@@ -499,6 +500,9 @@ def QueryShareAudit(ledger: Ledger, request: ShareAuditInput) -> Projection:
 
     scope = request.scope
 
+    currency_rule = CurrencyRule(request.currency)
+    mean_profit = mean.divide(total, Decimal(count)) if total is not None else None
+
     return Projection("share.audit", {
         "schema_version": 1,
         "provider": scope.account.provider,
@@ -523,12 +527,20 @@ def QueryShareAudit(ledger: Ledger, request: ShareAuditInput) -> Projection:
             "amount": row.amount,
         } for row in rows),
         "trades": trades,
+        "rounded": {
+            "rule": currency_rule.Fields(),
+            "values": {
+                "total_profit": currency_rule.Round(total),
+                "mean_profit": currency_rule.RoundMean(total, count) if total is not None else None,
+            },
+            "trade_profits": tuple(currency_rule.Round(trade["profit"]) for trade in trades),
+        },
         "summary": {
             "status": "ok" if rule == "closed_cycles" else "incomplete",
             "rule": rule,
             "closed_count": None if isinstance(episodes, str) else count,
             "mean_holding_seconds": mean.divide(Decimal(sum(durations)), Decimal(count * 1_000_000)) if count else None,
             "total_profit": total,
-            "mean_profit": mean.divide(total, Decimal(count)) if total is not None else None,
+            "mean_profit": mean_profit,
         },
     })
