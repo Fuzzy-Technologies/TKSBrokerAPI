@@ -95,6 +95,11 @@ of two increasing timezone-aware datetimes requests a coupon schedule for
 each held bond. Coupon amounts are per bond. The adapter leaves unrequested
 blocks null and does not request stop orders.
 
+Set `include_exit_holdings=True` to keep native aliases and reported lots for
+[an optional exit estimate](portfolio-exits.md#use-the-same-observation-for-overview-and-exit-estimates)
+([пример на русском](portfolio-exits.md#тот-же-снимок-для-обзора-и-оценки-продажи)).
+The flag adds no reads. Pass the same flag when replaying an opt-in snapshot.
+
 Replay a previously collected immutable snapshot by passing it back through
 `snapshot`. The account, environment, order switch and normalized coupon
 window must match exactly. Replay performs no connector call and returns the

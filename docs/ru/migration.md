@@ -209,7 +209,11 @@ transport.Post.assert_called_once()
 
 Этот пример экспортирует проекцию `portfolio`. Для автономного обзора нужен отдельный снимок `overview_snapshot` с исходными идентификаторами, данными о резервах, оценками позиций и независимо полученной стоимостью чистых активов (NAV). Одного `PortfolioSnapshot` для этого недостаточно. Запустите пример с сохранённым снимком из таблицы выше в пустом каталоге. Ключи для этого не нужны.
 
+Чтобы получить обзор и оценку продажи из одного снимка, запустите `python docs/examples/portfolio_exits.py --overview --ru` из рабочей копии с установленным кандидатом. Пример восстанавливает сериализованный снимок с учебными данными и выводит СЧА 8 800 ₽ и оценку результата продажи до налога 495 ₽.
+
 ## Доходность облигаций
+
+Для автономного отчёта запустите `python docs/examples/bond_report.py`, затем `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` в чистой рабочей копии с установленным пакетом. См. [отчёт по облигациям](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/ru/bond-reports.md).
 
 **Breaking в 2.0** · Сохраните вызов `client.ExtendBondsData(instruments, xlsx=False)`. Выбирайте показатели по именам столбцов. Например, для эффективной годовой доходности к погашению вместо `row["currentYield"]` читайте `row["yield_to_maturity_pct"]`. Сначала проверьте `yield_to_maturity_pct_status`. При статусе `unavailable` оставьте пропуск и проверьте причину в `yield_to_maturity_pct_reason`. Нулевая и отрицательная доходности допустимы.
 
