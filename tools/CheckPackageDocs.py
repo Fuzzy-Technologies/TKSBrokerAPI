@@ -37,7 +37,7 @@ def ReadPinned(revision: str, path: str) -> bytes:
     return result.stdout
 
 
-def _AddHeading(title: str, headings: set[str]) -> None:
+def _AddHeading(title: str, headings: set[str]) -> str:
     """Keep the guides' GitHub-style punctuation, spacing and repeated-heading conventions."""
 
     stem = "".join(
@@ -51,6 +51,8 @@ def _AddHeading(title: str, headings: set[str]) -> None:
         anchor = f"{stem}-{suffix}"
 
     headings.add(anchor)
+
+    return anchor
 
 
 def ParseMarkdownNavigation(

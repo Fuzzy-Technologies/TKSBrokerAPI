@@ -99,6 +99,7 @@ def test_OrderBookTickReachesTheLimitBuilder(recorded_orders, monkeypatch):
     ask = {"units": "0", "nano": 20_002}
     bid = {"units": "0", "nano": 10_001}
     reply = {"asks": [{"price": ask, "quantity": "3"}], "bids": [{"price": bid, "quantity": "2"}]}
+    reply.update(limitUp=ask, limitDown=bid, lastPrice=ask, closePrice=bid)
 
     with monkeypatch.context() as quote:
         quote.setattr(client, "SendAPIRequest", lambda url, **kwargs: reply)
@@ -106,6 +107,8 @@ def test_OrderBookTickReachesTheLimitBuilder(recorded_orders, monkeypatch):
 
     assert book["buy"] == [{"price": 0.000020002, "quantity": 3}], "The ask left the tick grid"
     assert book["sell"] == [{"price": 0.000010001, "quantity": 2}], "The bid left the tick grid"
+    assert book["limitUp"] == book["lastPrice"] == 0.000020002
+    assert book["limitDown"] == book["closePrice"] == 0.000010001
 
     with pytest.raises(ValueError, match="tick grid"):
         client.BuyLimit(1, "0.000020003")

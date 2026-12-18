@@ -38,6 +38,7 @@ from tksbrokerapi.connectors.tinvest.portfolio import (
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
 from tksbrokerapi.domain.market import Conflict
 from tksbrokerapi.domain.money import Money
+from tksbrokerapi.domain.rounding import POLICY_VERSION
 from tksbrokerapi.overview import Positions, QueryOverview, ValuedHolding, _Identity, _SnapshotTime
 from tksbrokerapi.projections import Projection
 
@@ -750,6 +751,7 @@ def ReadTInvestOverviewSnapshot(
         calendar = _Calendar(Read, listings, *coupon_period) if coupon_period is not None else None
 
         return Projection("overview_snapshot", {
+            "currency_policy_version": POLICY_VERSION,
             "provider": account.provider, "environment": account.environment.value, "account_id": account.account_id,
             "observed_at": observed_at, "conflict": Conflict.UNVERIFIED, "nav": nav.amount, "base_currency": nav.currency,
             "include_orders": include_orders, "coupon_period": coupon_period,

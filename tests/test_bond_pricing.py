@@ -383,3 +383,28 @@ def test_FractionalAccrualRetainsInputPrecision():
 
     with pytest.raises(ValueError, match="cash scales"):
         _Price(fee=Money("1e-999999", "RUB"))
+
+
+def test_ExactPrincipalAccrualAndCharge():
+    """A fractional clean price, accrued coupon and fee stay exact through outlay."""
+
+    result = _Price(
+        nominal=Money(1, "RUB"), quote=Quotation("12.3", "percent"),
+        accrued_interest=Money("0.234", "RUB"), fee=Money("0.345", "RUB"),
+    )
+    assert result.clean_price == Money("0.123", "RUB") and result.dirty_price == Money("0.357", "RUB")
+    assert result.acquisition_outlay == Money("0.702", "RUB")
+
+
+def test_UndiscountedPaymentsKeepEveryDigit():
+    """Repricing at zero must preserve even the digits beyond the numerical yield solver's precision."""
+
+    amounts = ("0.123", "0.234", "0.345", "0.004", "1e-70")
+    flows = tuple(
+        BondCashFlow(_SETTLEMENT + timedelta(days=index), Money(value, "RUB"), "coupon")
+        for index, value in enumerate(amounts, 1)
+    )
+    expected = Money("0.706" + "0" * 66 + "1", "RUB")
+
+    for order in (flows, flows[::-1]):
+        assert RepriceBond(settlement=_SETTLEMENT, cash_flows=order, yield_pct=Decimal(0)) == expected

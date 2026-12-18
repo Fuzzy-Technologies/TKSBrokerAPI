@@ -16,7 +16,7 @@ position before this step.
 | Field | Contract |
 | --- | --- |
 | `provider`, `environment`, `account_id`, `observed_at` | One account scope and a timezone-aware observation time. |
-| `base_currency`, `nav` | Account currency and independently observed total as a finite Decimal. |
+| `base_currency`, `nav` | Account currency and independently observed total as a finite Decimal. Explicit null denotes unavailable NAV. This leaves coverage independent and disables reconciliation and weights. |
 | `source_ids` | One stable ID per original holding, captured before enrichment. |
 | `positions` | One normalized valuation per source ID. Omitted, duplicate and foreign IDs fail the query. |
 | `orders`, `calendar` | Optional normalized order and bond-payment rows. Use an empty array for an observed empty result and null for unavailable data. |
@@ -202,3 +202,54 @@ Use any [registered output format](renderers.md). Without `--output` the
 command writes text to stdout. Binary formats require an explicit path.
 Exports can replace an existing report but cannot overwrite the input.
 No credentials are needed.
+
+## Monetary results and NAV
+
+[ADR 0015](adr/0015-currency-rounding.md) distinguishes coverage from agreement with the broker.
+Check these fields under `totals` in Python or in the output of `tksbrokerapi overview snapshot.json`.
+
+| Field | Meaning |
+| --- | --- |
+| `data_complete` | Every source holding has a value. Missing optional catalogue labels have no effect. |
+| `nav`, `known_value` | Exact independent NAV and sum of valued holdings in `base_currency`. |
+| `delta` | Exact NAV minus known value, or null if coverage or scope prevents comparison. |
+| `nav_reconciliation` | `exact` for zero, `below_minor_unit` for a nonzero magnitude strictly below one unit, `mismatch` at or above the unit, `unverifiable` for missing evidence, incompatible observations or an unknown currency rule. |
+| `complete` | Legacy flag. All positions are valued and the exact totals are equal. |
+| `rounded_nav`, `rounded_known_value` | Final display amounts. Null when the rule is missing. |
+| `currency_rule` | Reporting currency, minor unit, rounding mode, status and policy version. |
+
+For a complete RUB portfolio, NAV 100.00 minus holdings 100.005740 gives
+−0.005740 RUB. This is `below_minor_unit` even though the displayed amounts
+are 100.00 and 100.01. A difference of either sign at 0.01 RUB is a mismatch.
+A small difference alone does not block release. Still verify each position,
+cash movement, fee and reservation independently. An exact sum can hide offsetting errors.
+Sequential custody reads with `unverified_revision` do not prove buying power.
+The NAV comparison uses the marks and NAV from the same portfolio observation.
+
+Use the `rounded` block for position and allocation display copies. Totals
+derive from exact components. Currency rules never change quantities, ticks,
+rates, percentages, per-unit interest or settled entries. Apply contractual
+fee, settlement and tax rules at their required stage. The default for final
+display values is decimal half-even.
+
+```python
+from decimal import Decimal
+from tksbrokerapi.domain.money import Money
+from tksbrokerapi.domain.rounding import CurrencyRule, MonetaryResult
+
+rub = CurrencyRule("RUB")
+value = Decimal("0.00326") * 300_000
+assert str(rub.Round(value)) == "978.00"
+assert CurrencyRule("JPY").Round(Decimal("2.5")) == Decimal("2")
+assert CurrencyRule("KWD").Round(Decimal("1.2345")) == Decimal("1.234")
+assert CurrencyRule("XAU").Round(value) is None
+assert MonetaryResult(Money("10.00051", "KWD"))["rounded"] == Decimal("10.001")
+```
+
+Policy `ISO4217-2026-09-17/v1` uses the 165 numeric entries by distinct
+currency code from [SIX List One](https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml),
+published 2026-09-17 (SHA-256 `33139b438657d1cee116ba737807ea71d19d6de4b90f799a09c56f0cc6a1b0ff`).
+The table is local. Codes with no numeric unit and unknown codes retain
+their exact amounts and report `unknown_minor_unit`. New T-Invest snapshots
+pin `currency_policy_version`. Older snapshots without this field use v1.
+Unsupported versions fail replay instead of silently adopting a different rule.

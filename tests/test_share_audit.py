@@ -80,6 +80,8 @@ def test_HandCheckedLedgerAndExport(format: str) -> None:
         "total_profit": Decimal("8.00"), "mean_profit": Decimal("4.00"),
     }, "closed trades must exclude open inventory, unrelated shares and duplicate revisions"
     first, second, current = data["trades"]
+    assert str(data["rounded"]["values"]["mean_profit"]) == "4.00"
+    assert data["rounded"]["trade_profits"] == [Decimal("28.50"), Decimal("-20.50"), None]
     assert [first["profit"], second["profit"]] == [Decimal("28.50"), Decimal("-20.50")], "signed posted cash changed"
     assert first["rule"] == second["rule"] == "flat_to_flat", "partial exits or orders became separate trades"
     assert first["holding_microseconds"] == 18_000_000_000, "a late fee moved the close"
@@ -350,3 +352,23 @@ def test_ConflictingAliasesAndUnscopedKeysCannotPool() -> None:
 
     with pytest.raises(UnresolvedHistory, match="namespace"):
         QueryShareAudit(ReconcileLedger("0001", (NATIVE, SELL)), REQUEST)
+
+
+def test_UnroundedClosedCycles():
+    """Never add the individually displayed gains when computing total profit."""
+
+    rows = []
+
+    for index, gain in enumerate(("123", "234", "345", "004")):
+        buy, sale = f"entry{index}", f"exit{index}"
+        hour = index * 2
+        rows.extend((
+            _Row(buy, hour, 1, "-1"), _Row(buy, hour, 0, "0"),
+            _Row(sale, hour + 1, -1, f"1.{gain}"), _Row(sale, hour + 1, 0, "0"),
+        ))
+
+    for orders, total, shown in [(rows[:12], "0.702", "0.70"), (rows[::-1], "0.706", "0.71")]:
+        data = QueryShareAudit(ReconcileLedger("0001", orders), REQUEST).data
+        assert data["summary"]["total_profit"] == Decimal(total)
+        assert str(data["rounded"]["values"]["total_profit"]) == shown
+        assert sum(data["rounded"]["trade_profits"]) == Decimal("0.69")

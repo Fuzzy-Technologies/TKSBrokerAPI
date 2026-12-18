@@ -708,3 +708,16 @@ def test_NonemptyExecutionsContradictAZeroFill(leg):
 
     else:
         assert result.protection is ProtectionStatus.UNKNOWN and result.ExposedLots == 1
+
+
+def test_CashSettlementBeforeAvailability():
+    """A one-nano mismatch remains blocking even when NAV display rules would hide it."""
+
+    movements = (("a", 123_000_000), ("b", 234_000_000), ("c", 345_000_000), ("d", 4_000_000))
+    ledger = replace(_LEDGER, revision=4, opening_nanos=0, movements=movements, fees=(), blocked_nanos=0)
+    payload = {"money": [{"currency": "rub", "units": "0", "nano": 706_000_000}], "blocked": [], "limitsLoadingInProgress": False}
+    observation = PositionsEvidence(_ACCOUNT, 4, ("d", "b", "c", "a"), payload)
+    reader = TInvestPositionsReader(_ACCOUNT, "RUB", lambda: ledger, lambda account, remaining: observation)
+    assert reader(_ACCOUNT, 4, 1).available == Decimal("0.706")
+    payload["money"][0]["nano"] -= 1
+    assert not reader(_ACCOUNT, 4, 1).reconciled
