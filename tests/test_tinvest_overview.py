@@ -11,7 +11,10 @@ from tinvest_fixtures import Payload
 from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
 from tksbrokerapi.connectors.tinvest.overview import ReadTInvestOverviewSnapshot
 from tksbrokerapi.overview import QueryOverview, ReadOverview
-from tksbrokerapi.presentation.serialization import SerializeProjection
+from tksbrokerapi.presentation.serialization import (
+    DeserializeProjection,
+    SerializeProjection,
+)
 from tksbrokerapi.projections import Projection
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 
@@ -418,6 +421,47 @@ def test_UnroundedForeignCashPreservesExactNavMismatch(
     }, "foreign cash conversion hid the exact independent NAV"
     assert sum(bucket["percent"] for bucket in allocation.values()) == percent
     assert len(requests) == 2, "FX reconciliation added an unrelated provider read"
+
+
+@pytest.mark.parametrize(("quantity_nano", "rate", "rate_nano", "known_value", "delta"), [
+    pytest.param(370000000, 10, 12300000, "3.704551", "-0.004551", id="fractional-cash-control"),
+    pytest.param(500000000, 7, 407280000, "3.703640", "-0.003640", id="observed-delta-003640"),
+    pytest.param(500000000, 7, 411480000, "3.705740", "-0.005740", id="observed-delta-005740"),
+])
+def test_ExactCurrencySubtotalMismatchReplaysUnchanged(
+    quantity_nano: int, rate: int, rate_nano: int, known_value: str, delta: str,
+) -> None:
+    """Keep the exact converted cash and independent broker totals through offline replay."""
+
+    quantity = _Amount(0, "usd", quantity_nano)
+    portfolio = {
+        "accountId": "fixture",
+        "positions": [{
+            "figi": "BBG0013HGFT4", "instrumentType": "currency",
+            "quantity": quantity, "currentPrice": _Amount(rate, nano=rate_nano),
+        }],
+        "totalAmountCurrencies": _Amount(3, nano=700000000),
+        "totalAmountPortfolio": _Amount(3, nano=700000000),
+    }
+    limits = {"money": [quantity.copy()], "blocked": [], "limitsLoadingInProgress": False}
+    snapshot, requests = _Read(portfolio, limits)
+    overview = QueryOverview(snapshot.data, Projection)
+    row, = overview.data["positions"]
+    totals = overview.data["totals"]
+
+    assert row["quantity"] == Decimal(quantity_nano).scaleb(-9), "The native cash quantity was rescaled"
+    assert row["value"] == totals["known_value"] == Decimal(known_value), "The exact RUB value was rounded or rescaled"
+    assert totals["nav"] == Decimal("3.70") and totals["complete"] is False, "The broker NAV mismatch was hidden"
+    assert totals["nav"] - totals["known_value"] == Decimal(delta), "The independent RUB delta changed"
+    assert len(requests) == 2, "The snapshot read fetched unrelated broker evidence"
+
+    wire = SerializeProjection(snapshot.name, snapshot.data)
+    saved = DeserializeProjection(wire)
+    factory = Mock(side_effect=AssertionError("replay attempted broker I/O"))
+    replay = ReadTInvestOverviewSnapshot(_CONFIG, factory, snapshot=Projection(saved["name"], saved["data"]))
+
+    assert QueryOverview(replay.data, Projection) == ReadOverview(wire) == overview, "Replay changed the valuation"
+    factory.assert_not_called()
 
 
 def test_EmptyAndUnrequestedBlocks():
