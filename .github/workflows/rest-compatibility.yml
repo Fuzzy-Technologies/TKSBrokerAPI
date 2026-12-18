@@ -35,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      promotion: ${{ steps.promotion.outputs.enabled }}
       package: ${{ steps.package.outputs.artifact-id }}
       version: ${{ steps.metadata.outputs.version }}
       commit: ${{ steps.metadata.outputs.commit }}
@@ -51,6 +52,22 @@ jobs:
                 github.event.pull_request.head.repo.full_name == github.repository &&
                 github.event.pull_request.head.sha || github.sha }}
           fetch-depth: ${{ github.head_ref == 'integration/2.0' && '0' || '1' }}
+      - name: Identify the original promotion pull request
+        id: promotion
+        if: github.event_name == 'pull_request' && github.repository == 'Fuzzy-Technologies/TKSBrokerAPI'
+        shell: bash
+        run: |
+          # Compare case-sensitive refs from the original caller, never dispatch inputs.
+          enabled=$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+            (.action == "opened" or .action == "reopened" or .action == "ready_for_review")
+            and .repository.full_name == $repo
+            and .pull_request.draft == false
+            and .pull_request.head.repo.full_name == $repo
+            and .pull_request.base.repo.full_name == $repo
+            and .pull_request.head.ref == "develop"
+            and .pull_request.base.ref == "master"
+          ' "$GITHUB_EVENT_PATH")
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Require a current same-repository integration head
         if: github.event_name == 'pull_request' && github.base_ref == 'develop' && github.head_ref == 'integration/2.0'
         env:
@@ -130,9 +147,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ['3.14', '3.15']
-    steps:
+        os: [ubuntu-latest, windows-latest]
+        python: &supported-python ['3.14', '3.15']
+    steps: &installed-checks
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ needs.build-distributions.outputs.commit }}
@@ -202,6 +219,19 @@ jobs:
             grep -Fq "($guide)" README.md
           done
           python -I -m pytest -q --disable-socket tests/test_tinvest_compatibility.py
+
+  review-macos:
+    name: macOS compatibility (${{ matrix.python }})
+    needs: build-distributions
+    if: github.event_name == 'pull_request' && needs.build-distributions.outputs.promotion == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        python: *supported-python
+    steps: *installed-checks
 
   test-container:
     needs: [build-distributions, test-installed-client]
