@@ -310,8 +310,10 @@ def InstrumentKeys(row: dict, uid_field: str = "instrumentUid") -> tuple[str, st
     return figi, uid
 
 
-def ProtectedInstrumentScope(client, existing: dict) -> dict[str, tuple[str, str]]:
-    """Read existing accounts and pin the tradeable catalogue identities before creating an account."""
+def ProtectedInstrumentScope(
+    client, existing: dict, *, smoke_only: bool = False,
+) -> dict[str, tuple[str, str]]:
+    """Exclude occupied pairs for focused acceptance. The routine smoke run uses only shares and ETFs."""
 
     allowed = {}
     bindings = {}
@@ -328,11 +330,17 @@ def ProtectedInstrumentScope(client, existing: dict) -> dict[str, tuple[str, str
 
         return keys
 
-    for group in ("Shares", "Etfs"):
+    classes = {}
+    for group in ("Shares", "Etfs", "Bonds", "Futures"):
         for row in client.iList.get(group, {}).values():
             if row.get("figi") and row.get("uid"):
                 figi, uid = Observe(row, "uid")
-                allowed[figi] = allowed[uid] = (figi, uid)
+
+                if classes.setdefault(figi, group) != group:
+                    raise RuntimeError("Ambiguous sandbox instrument class")
+
+                if group in ("Shares", "Etfs") or smoke_only is False:
+                    allowed[figi] = allowed[uid] = (figi, uid)
 
     primary = InstrumentKeys(client.iList.get("Shares", {}).get("SBER", {}), "uid")
     reserved = set()
@@ -926,7 +934,7 @@ def RunAcceptance(client) -> str:
     client.retry = 0
     client._strict_order_receipts = True
     existing = Accounts(client)
-    instrument_scope = ProtectedInstrumentScope(client, existing)
+    instrument_scope = ProtectedInstrumentScope(client, existing, smoke_only=True)
     name = f"TKSBrokerAPI test {uuid4().hex[:12]}"
     created = rpc(client, "SandboxService/OpenSandboxAccount", name=name)
     account = Identifier(created.get("accountId"))
@@ -980,7 +988,7 @@ def RunAcceptance(client) -> str:
         if set(current) != {*existing, account}:
             raise RuntimeError("Sandbox account inventory changed during acceptance")
 
-        current_scope = ProtectedInstrumentScope(client, existing)
+        current_scope = ProtectedInstrumentScope(client, existing, smoke_only=True)
         instrument_scope = {key: pair for key, pair in instrument_scope.items() if current_scope.get(key) == pair}
 
         if SMOKE_FIGI not in instrument_scope:

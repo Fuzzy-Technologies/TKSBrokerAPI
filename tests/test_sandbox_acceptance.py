@@ -431,6 +431,55 @@ def test_SecondaryInstrumentIsBlockedByEitherIdentity(sandbox, monkeypatch, rout
     assert [body for name, body in sandbox.history if name == "CloseSandboxAccount"] == [{"accountId": "temporary"}]
 
 
+@pytest.mark.parametrize(("group", "field"), [("Bonds", "securities"), ("Futures", "futures")])
+@pytest.mark.parametrize("source", ["GetPositions", "GetPortfolio", "GetOrders", "GetStopOrders"])
+@pytest.mark.parametrize("by_figi", [True, False])
+def test_ExcludeBondAndFutureByBothAliases(sandbox, group, field, source, by_figi):
+    """Keep only the unoccupied listing, even when both instruments share a ticker."""
+
+    sandbox.iList[group] = {
+        "first": {"ticker": "SAME", "figi": "reserved", "uid": "uid-held"},
+        "second": {"ticker": "SAME", "figi": "available", "uid": "uid-free"},
+        "unknown": {"ticker": "SAME", "figi": "no-uid"},
+    }
+    key, extra = {
+        "GetPositions": (field, {}),
+        "GetPortfolio": ("positions", {}),
+        "GetOrders": ("orders", {"orderId": "regular"}),
+        "GetStopOrders": ("stopOrders", {"stopOrderId": "stop"}),
+    }[source]
+    identity = {"figi": "reserved"} if by_figi else {"instrumentUid": "uid-held"}
+    sandbox.existing_replies[source][key] = [{**identity, **extra}]
+    scope = smoke.ProtectedInstrumentScope(sandbox, smoke.Accounts(sandbox))
+
+    assert scope["available"] == scope["uid-free"] == ("available", "uid-free")
+    assert not scope.keys() & {"reserved", "uid-held", "no-uid", "SAME"}
+    assert [name for name, _ in sandbox.history] == [
+        "GetAccounts", "GetPortfolio", "GetPositions", "GetOrders", "GetStopOrders",
+    ]
+
+
+@pytest.mark.parametrize("uid", ["uid-other", "uid-new"])
+def test_RejectCrossClassInstrumentAliases(sandbox, uid):
+    """An existing share pair cannot also identify a bond, even with a different UID."""
+
+    sandbox.iList["Bonds"] = {"BD": {"figi": "OTHER-FIGI", "uid": uid}}
+    with pytest.raises(RuntimeError, match="Ambiguous sandbox instrument"):
+        smoke.ProtectedInstrumentScope(sandbox, smoke.Accounts(sandbox))
+
+    assert [name for name, _ in sandbox.history] == ["GetAccounts"]
+
+
+def test_FocusedCandidatesDoNotWidenTheSmokeRun(sandbox):
+    """The ordinary smoke runner must still restrict submissions to shares and ETFs."""
+
+    sandbox.iList["Bonds"] = {"BD": {"figi": "bond", "uid": "uid-bond"}}
+    sandbox.iList["Futures"] = {"FT": {"figi": "future", "uid": "uid-future"}}
+    assert smoke.RunAcceptance(sandbox) == "PASS_SANDBOX"
+    expected = frozenset({(smoke.SMOKE_FIGI, "uid-primary"), ("OTHER-FIGI", "uid-other")})
+    smoke.exercise_order.assert_called_once_with(sandbox, expected)
+
+
 def test_EmptyOrderMessagesCompleteTheLifecycle(sandbox):
     """Protobuf JSON can omit repeated active-order fields when no orders exist."""
 
