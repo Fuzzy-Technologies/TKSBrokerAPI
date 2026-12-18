@@ -235,3 +235,28 @@ The CLI saves a nonempty calendar as Markdown (`calendar.md` or `--output`). In 
 
 - For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.
 - For another provider, bind the same operation on its session and check `Supports` first. The T-Invest portfolio adapter currently binds only `READ_PORTFOLIO`. Account discovery and order submission are separate capabilities in the [connector plan](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169).
+
+## Monetary results and NAV
+
+In 2.0 Overview, read `totals.data_complete` for valuation coverage and
+`totals.nav_reconciliation` for agreement with broker NAV. The legacy
+`totals.complete` still requires coverage and exact equality. Compare the
+signed `totals.delta` before using `rounded_nav` and `rounded_known_value`
+for display. With complete comparable data, −0.005740 RUB is
+`below_minor_unit`, while ±0.01 RUB is a `mismatch`. Missing evidence or
+a missing currency rule gives `unverifiable`. Check individual positions
+even when the outcome is `exact`.
+
+The versioned `CurrencyRule` uses half-even for final display amounts.
+The original values stay exact. Read `rounded` on Overview, exit rows,
+trade series and share audits, `rounded_summary` on deals and
+`rounded_totals` on bond calendars. An unknown minor unit gives null
+display amounts. Posted movements and order validation keep their exact rules.
+
+For [fund forecasts](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/382103bb9ebbd0584eb6c932752277b9b7ccfa56/docs/fund-economics.md), the previous implicit per-unit
+step of one billionth is gone. Supply `FundRate.quantum` only for a
+prescribed settlement convention. Check `settlement_required` before using
+a forecast as an exit. Cost basis uses the currency unit by default.
+Supply the actual allocation quantum when it differs or is unknown.
+Classic float fields remain compatibility outputs. Use the exact 2.x
+fields or original wire postings for further calculations.

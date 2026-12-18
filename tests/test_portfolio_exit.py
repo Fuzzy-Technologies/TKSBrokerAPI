@@ -175,6 +175,9 @@ def test_OneObservationForOverviewAndSelectedExits(monkeypatch: pytest.MonkeyPat
     assert exits.rows[0].Fields()["broker_profit_loss"] == Decimal(500)
     assert exits.rows[0].Fields()["estimated_pretax_profit_loss"] == Decimal(495)
     assert exits.rows[1].reasons == ("missing_lots",)
+    first = combined.data["exit_estimates"][0]
+    assert str(first["rounded"]["values"]["estimated_pretax_profit_loss"]) == "495.00"
+    assert str(first["rounded_broker"]["values"]["broker_profit_loss"]) == "500.00"
 
     with pytest.raises(ValueError, match="requires opt-in"):
         overview_connector.PortfolioFromTInvestOverview(original)
@@ -1021,3 +1024,19 @@ def test_AmbiguousIdentities() -> None:
     for holdings in (duplicate, collision, shared):
         row = plan.Estimate(replace(SNAPSHOT, positions=holdings)).rows[0]
         assert row.reasons == ("ambiguous_position",), "A second identity could double-count the same holding"
+
+
+def test_SubMinorExitProjection():
+    """Project exact selected units and all three cost components with one rounded profit."""
+
+    basis = replace(FIRST.basis, clean_cost=Money("0.123", "RUB"), charges=OrderCharges(posted_fee=Money("0.234", "RUB")))
+    sale = replace(
+        SALE, price=Quotation("0.02816", "RUB"), tick=Quotation("0.00001", "RUB"),
+        fee_schedule=SaleFee("flat", Money("0.345", "RUB")),
+    )
+    plan = ExitPlan(SCOPE, (replace(FIRST, basis=basis, sale=sale),))
+    report = plan.Estimate(SNAPSHOT).Project()
+    row, = DeserializeProjection(SerializeProjection(report.name, report.data))["data"]["rows"]
+    assert row["assumed_price"] == Decimal("0.02816") and row["net_proceeds"] == Decimal("1.063")
+    assert row["estimated_pretax_profit_loss"] == Decimal("0.706")
+    assert str(row["rounded"]["values"]["estimated_pretax_profit_loss"]) == "0.71"

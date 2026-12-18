@@ -5,6 +5,7 @@ import tracemalloc
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from time import perf_counter_ns
 from typing import Any
@@ -785,3 +786,22 @@ def test_ExitReadTrace(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFi
 
     with capsys.disabled():
         print("\nExitReadTrace " + json.dumps({"holdings": 200, "selected": 2, "runs": results}))
+
+
+def test_NativeCommissionComponents(monkeypatch):
+    """The broker's full-precision aggregate stays distinct from the service and deal components."""
+
+    charge = dict(_Cash("0"), nano=702_000_000)
+    _Record(monkeypatch, patch={
+        "executedCommission": charge, "executedCommissionRub": charge,
+        "dealCommission": dict(_Cash("0"), nano=345_000_000),
+        "serviceCommission": dict(_Cash("0"), nano=357_000_000),
+        "totalOrderAmount": dict(_Cash("2204"), nano=298_000_000),
+    })
+
+    with TInvest(token="fixture-token", accountId=_SCOPE.account_id, sandbox=True) as client:
+        value = client.PreviewOrderCost(_REQUEST)
+
+    assert value.estimated_fee == Money("0.702", "RUB")
+    assert value.total_amount == Money("2204.298", "RUB")
+    assert sum(row.amount.amount for row in value.components) == Decimal("0.702")

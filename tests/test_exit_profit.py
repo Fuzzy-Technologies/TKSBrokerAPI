@@ -413,3 +413,25 @@ def test_InvalidEvidence(basis: Any, sale: Any, mark: Any, fragment: str) -> Non
 
     with pytest.raises((TypeError, ValueError), match=fragment):
         EstimateExitProfit(basis, sale, broker_mark=mark, report_currency="USD")
+
+
+def test_SubMinorExitComponents():
+    """Compute exit P&L from an exact entry, actual fee and a separate scenario charge."""
+
+    basis = replace(BASIS, clean_cost=Cash("0.123"), charges=OrderCharges(posted_fee=Cash("0.234")))
+    scenario = replace(
+        SALE, price=Quotation("1.408", "RUB"), tick=Quotation("0.001", "RUB"),
+        fee_schedule=SaleFee("flat", Cash("0.345")),
+    )
+    result = EstimateExitProfit(basis, scenario)
+    assert result.acquisition_outlay == Cash("0.357") and result.net_proceeds == Cash("1.063")
+    assert result.exit_performance.profit_loss == Decimal("0.706")
+
+
+def test_ForecastCashCannotReplaceShareQuotes():
+    """Only a fund rate forecast may supply hypothetical aggregate cash without a quote."""
+
+    scenario = replace(SALE, origin=ExitOrigin.FUND_FORECAST, price=Cash(10))
+
+    with pytest.raises(ValueError, match="refer to a fund"):
+        EstimateExitProfit(replace(BASIS, kind=InstrumentKind.SHARE), scenario)

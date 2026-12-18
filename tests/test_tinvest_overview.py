@@ -100,6 +100,12 @@ def test_FourCashRows(missing, blocked, blank):
     assert data == ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data, "wire round trip lost evidence"
     assert data["totals"] == {
         "nav": 990, "known_value": 990, "complete": True, "base_currency": "RUB", "position_count": 4,
+        "data_complete": True, "nav_reconciliation": "exact", "delta": Decimal(0),
+        "rounded_nav": Decimal("990.00"), "rounded_known_value": Decimal("990.00"),
+        "currency_rule": {
+            "currency": "RUB", "version": "ISO4217-2026-09-17/v1", "minor_unit": Decimal("0.01"),
+            "rounding": "ROUND_HALF_EVEN", "status": "known",
+        },
     }, "cash totals disagree with the independently reported NAV"
     assert data["orders"] is None and data["calendar"] is None, "optional queries became observed empty results"
     assert data["conflict"] == "unverified_revision", "sequential REST reads proved a common trading revision"
@@ -418,6 +424,13 @@ def test_UnroundedForeignCashPreservesExactNavMismatch(
     assert data["totals"] == {
         "base_currency": "RUB", "nav": Decimal(100) + Decimal(nav_nano).scaleb(-9),
         "known_value": Decimal("100.912345"), "complete": complete, "position_count": 2,
+        "data_complete": True, "nav_reconciliation": "exact" if complete else "below_minor_unit",
+        "delta": Decimal(0) if complete else Decimal("-0.002345"),
+        "rounded_nav": Decimal("100.91"), "rounded_known_value": Decimal("100.91"),
+        "currency_rule": {
+            "currency": "RUB", "version": "ISO4217-2026-09-17/v1", "minor_unit": Decimal("0.01"),
+            "rounding": "ROUND_HALF_EVEN", "status": "known",
+        },
     }, "foreign cash conversion hid the exact independent NAV"
     assert sum(bucket["percent"] for bucket in allocation.values()) == percent
     assert len(requests) == 2, "FX reconciliation added an unrelated provider read"
@@ -425,6 +438,7 @@ def test_UnroundedForeignCashPreservesExactNavMismatch(
 
 @pytest.mark.parametrize(("quantity_nano", "rate", "rate_nano", "known_value", "delta"), [
     pytest.param(370000000, 10, 12300000, "3.704551", "-0.004551", id="fractional-cash-control"),
+    pytest.param(500000000, 7, 397136000, "3.698568", "0.001432", id="observed-positive-001432"),
     pytest.param(500000000, 7, 407280000, "3.703640", "-0.003640", id="observed-delta-003640"),
     pytest.param(500000000, 7, 411480000, "3.705740", "-0.005740", id="observed-delta-005740"),
 ])
@@ -453,6 +467,8 @@ def test_ExactCurrencySubtotalMismatchReplaysUnchanged(
     assert row["value"] == totals["known_value"] == Decimal(known_value), "The exact RUB value was rounded or rescaled"
     assert totals["nav"] == Decimal("3.70") and totals["complete"] is False, "The broker NAV mismatch was hidden"
     assert totals["nav"] - totals["known_value"] == Decimal(delta), "The independent RUB delta changed"
+    assert totals["delta"] == Decimal(delta) and totals["nav_reconciliation"] == "below_minor_unit"
+    assert totals["data_complete"] is True and snapshot.data["currency_policy_version"] == "ISO4217-2026-09-17/v1"
     assert len(requests) == 2, "The snapshot read fetched unrelated broker evidence"
 
     wire = SerializeProjection(snapshot.name, snapshot.data)
@@ -1224,3 +1240,43 @@ def test_CustodyOnlyUidRetainsHeldCouponIdentity() -> None:
     view = ReadOverview(SerializeProjection(replay.name, replay.data))
     assert view.data["calendar"][0]["instrument_id"] == "B", "The payment cannot be joined to the original holding"
     factory.assert_not_called()
+
+
+def test_FractionalQuoteIsNotAResult():
+    """Multiply 300,000 units by 0.00326 RUB before applying the reporting quantum."""
+
+    portfolio = {
+        "accountId": "fixture", "totalAmountPortfolio": _Amount(978),
+        "positions": [{
+            "instrumentUid": "small-price", "instrumentType": "share",
+            "quantity": {"units": "300000", "nano": 0}, "currentPrice": _Amount(0, nano=3260000),
+        }],
+    }
+    snapshot, _ = _Read(portfolio, {"money": [], "blocked": [], "securities": [], "limitsLoadingInProgress": False})
+    view = QueryOverview(snapshot.data, Projection).data
+
+    assert view["positions"][0]["value"] == Decimal(978)
+    assert str(view["totals"]["rounded_known_value"]) == "978.00"
+    assert view["totals"]["nav_reconciliation"] == "exact"
+
+
+def test_FractionalFxAggregation():
+    """Multiply four balances by source FX marks before rounding any reporting-currency value."""
+
+    portfolio, limits, catalogue = _Fixture()
+    portfolio["totalAmountPortfolio"] = _Amount(0, nano=710_000_000)
+    marks = (1_000_000_000, 117_000_000, 115_000_000, 800_000)
+
+    for index, (row, rate) in enumerate(zip(portfolio["positions"], marks, strict=True)):
+        if index == 0:
+            row["quantity"] = _Amount(0, nano=123_000_000)
+            limits["money"][-1] = _Amount(0, nano=123_000_000)
+
+        else:
+            row["currentPrice"] = _Amount(0, nano=rate)
+
+    snapshot, _ = _Read(portfolio, limits, currency_catalogue=catalogue)
+    data = ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data
+    assert sorted(row["value"] for row in data["positions"]) == list(map(Decimal, ("0.004", "0.123", "0.234", "0.345")))
+    assert data["totals"]["known_value"] == Decimal("0.706") and data["totals"]["delta"] == Decimal("0.004")
+    assert str(data["totals"]["rounded_known_value"]) == "0.71"

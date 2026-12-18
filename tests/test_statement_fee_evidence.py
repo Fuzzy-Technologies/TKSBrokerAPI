@@ -123,3 +123,18 @@ def test_StatementLedgerRejectsConflictingRevision(fund_window, verified_stateme
 
     with pytest.raises(UnresolvedHistory, match="inconsistent evidence"):
         ReconcileLedger(fill.account_id, [fill, verified_statement_fee, revised])
+
+
+def test_ThreeSeparateBookedFees(fund_window, verified_statement_fee):
+    """Retain three statement identities, deduplicate a replay and never recalculate posted cash."""
+
+    fill, _ = fund_window
+    fees = [
+        replace(verified_statement_fee, payment=Decimal("-0.01"), event_key=f"fee-{i}", operation_id=f"statement:{i}")
+        for i in range(3)
+    ]
+    ledger = ReconcileLedger(fill.account_id, [*fees, fill, fees[1]])
+    data = QueryLedgerDeals(ledger).data
+    assert len(data["operations"]) == 4 and ledger.totals[0].amount == Decimal("-100.03")
+    assert data["summary"]["brokerCom"]["rub"] == Decimal("-0.03")
+    assert str(data["rounded_summary"]["rub"]["values"]["brokerCom"]) == "-0.03"
