@@ -107,7 +107,22 @@ Missing lifecycle methods block qualification even if source tests skip them.
 After independent authorization only, use the reviewed wheel with only the sandbox
 credential present and no `TKS_ACCOUNT_ID`. Run from the checkout.
 
+Use a new receipt file outside the checkout in a directory accessible only to
+the operator. On Windows, check that directory's inherited permissions first.
+The local probe exclusively reserves the path before any broker call and saves
+the acknowledged account ID, generated name and UTC time for private recovery.
+Keep the receipt out of logs and version control. The protected CI job keeps
+its receipt only in memory.
+
+An explicitly empty money list is accepted only for the new account after two
+complete positions reads, a separate zero portfolio valuation and confirmation
+of no holdings, reservations or orders. The first deposit must then match the
+receipt and both fresh balances. If an initial check or cleanup fails, stop and
+reconcile privately using read-only access. A name or time alone cannot authorize closure.
+
 ```bash
+receipt_dir=$(mktemp -d) || exit 1
+export SANDBOX_LIFECYCLE_RECEIPT="$receipt_dir/open.json"
 SANDBOX_LIFECYCLE=true .venv-python3.14/bin/python -I -B tests/installed_lifecycle.py --authorized-sandbox
 ```
 
