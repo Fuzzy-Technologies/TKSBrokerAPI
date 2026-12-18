@@ -19,6 +19,8 @@ _SETTLEMENT = date(2026, 12, 15)
 _PAR = Money(1000, "RUB")
 _ZERO = Money(0, "RUB")
 _TOLERANCE = Decimal("1e-8")
+# The published comparison uses four decimals in percentage points and RUB.
+_MOEX_HALF_UNIT = Decimal("0.00005")
 _FIRST = BondCoupon(date(2027, 4, 7), Money("29.92", "RUB"), 182)
 _LAST = BondCoupon(date(2027, 10, 6), Money("29.92", "RUB"), 182)
 
@@ -113,24 +115,32 @@ def test_ZeroCouponFeeIsSeparateFromAccrual():
         _Price(**inputs, accrued_interest=_ZERO, fee=Money(1, "USD"))
 
 
-@pytest.mark.parametrize(("coupon_dates", "cash", "rate", "quote", "accrual", "later", "fee",
-                          "dirty", "outlay", "first_days", "last_days", "gross", "shifted", "unrounded"), [
+# MOEX ISS captures for SU26207RMFS9 and SU26232RMFS7, checked 2026-12-18 08:58:46–47 UTC.
+# Results and both raw requests per issue: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/383#issuecomment-7835695710
+# Methodology: https://www.moex.com/ru/documents/6908 (effective 2026-06-22).
+# Both tradedate and settledate are 2026-12-15 (T0). Target maturity and gross effective yield.
+# Forward: displayed clean par %, clean RUB, effective yield %. Reverse: displayed clean par %,
+# clean RUB, dirty RUB, change in clean RUB from re-entering the displayed yield. All cash is per bond.
+@pytest.mark.parametrize(("coupon_dates", "cash", "rate", "quote", "accrual", "later", "fee", "dirty", "outlay",
+                          "first_days", "last_days", "gross", "shifted", "unrounded", "moex_forward", "moex_reverse"), [
     pytest.param(
         (date(2027, 2, 3),), "40.64", "8.15", "99.220", "29.48", "29.70", "2.98",
         "1021.68", "1024.66", 50, 50, "14.3655045950", "14.4954456101", "14.3694557388",
+        ("99.22", "992.2", "14.3655"), ("99.22", "992.2", "1021.68", "0"),
         id="OFZ-26207-RU000A0JS3W6",
     ),
     pytest.param(
         (_FIRST.payment_date, _LAST.payment_date), "29.92", "6.00", "94.277", "11.34", "11.51", "2.83",
         "954.11", "956.94", 113, 295, "14.1580453087", "14.1847103559", "14.1575480325",
+        ("94.277", "942.77", "14.158"), ("94.277", "942.7703", "954.1103", "0.0003"),
         id="OFZ-26232-RU000A1014N4",
     ),
 ])
 def test_DatedOfzSchedules(
     coupon_dates, cash, rate, quote, accrual, later, fee,
-    dirty, outlay, first_days, last_days, gross, shifted, unrounded,
+    dirty, outlay, first_days, last_days, gross, shifted, unrounded, moex_forward, moex_reverse,
 ):
-    """Reproduce independent yields for two dates and cent-rounded versus precise accrual."""
+    """Reproduce dated controls, accrual variants and both published MOEX round trips offline."""
 
     coupon = Money(cash, "RUB")
     maturity = coupon_dates[-1]
@@ -158,6 +168,26 @@ def test_DatedOfzSchedules(
     assert result.current_coupon_yield_pct != result.coupon_rate_pct
     price = RepriceBond(settlement=_SETTLEMENT, cash_flows=result.cash_flows, yield_pct=Decimal(gross))
     assert abs(price.amount - Decimal(dirty)) <= _TOLERANCE and price.currency == "RUB"
+
+    forward_clean_pct, forward_clean_rub, moex_yield_pct = map(Decimal, moex_forward)
+    reverse_clean_pct, reverse_clean_rub, reverse_dirty_rub, clean_shift_rub = map(Decimal, moex_reverse)
+    assert result.settlement == _SETTLEMENT and result.day_basis == 365, "MOEX settlement basis drifted"
+    assert Decimal(quote) == forward_clean_pct and result.clean_price == Money(forward_clean_rub, "RUB")
+    assert abs(result.yield_to_maturity_pct - moex_yield_pct) <= _MOEX_HALF_UNIT, "MOEX forward yield differs"
+
+    repriced_dirty = RepriceBond(settlement=_SETTLEMENT, cash_flows=result.cash_flows, yield_pct=moex_yield_pct)
+    repriced_clean_rub = repriced_dirty.amount - Decimal(accrual)
+    repriced_clean_pct = 100 * repriced_clean_rub / _PAR.amount
+    assert repriced_dirty.currency == "RUB" and abs(repriced_dirty.amount - reverse_dirty_rub) <= _MOEX_HALF_UNIT
+    assert abs(repriced_clean_rub - reverse_clean_rub) <= _MOEX_HALF_UNIT, "MOEX reverse cash differs"
+    assert abs(repriced_clean_pct - reverse_clean_pct) <= _MOEX_HALF_UNIT, "MOEX reverse quote differs"
+    assert abs(repriced_clean_rub - forward_clean_rub - clean_shift_rub) <= _MOEX_HALF_UNIT, (
+        "Re-entering the displayed yield changed clean cash by an unexpected amount"
+    )
+
+    round_trip_inputs = inputs | {"quote": Quotation(reverse_clean_pct, "percent"), "fee": _ZERO}
+    round_trip = _Price(accrued_interest=Money(accrual, "RUB"), **round_trip_inputs)
+    assert abs(round_trip.yield_to_maturity_pct - moex_yield_pct) <= _MOEX_HALF_UNIT, "MOEX round trip differs"
 
     tomorrow = _Price(settlement=date(2026, 12, 16), accrued_interest=Money(later, "RUB"), **inputs)
     assert tomorrow.days_to_next_coupon == first_days - 1 and tomorrow.days_to_maturity == last_days - 1

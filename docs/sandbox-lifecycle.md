@@ -119,6 +119,12 @@ still permits cleanup after rechecking ownership and inactivity. On uncertainty,
 Only `PASS_SANDBOX_LIFECYCLE` confirms the sequence. Run the separate
 [trading checks](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/104f68babdfec9947af32f5657daa1421c1e365c/tests/sandbox_trade_smoke.py) under their own approval.
 
+For an authorized CI run, the release owner selects **Python Package CI/CD** on
+protected `develop`. Set only `sandbox_lifecycle_sha` to the reviewed 40-character
+commit at the branch tip. Use a fresh dispatch. The job verifies the wheel and
+checks the branch again before using the sandbox credential. If the run stops
+after account creation, reconcile privately before starting another run.
+
 ## Coverage and evidence
 
 Use the [21-method matrix dated 2026-12-16](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/759d3ead9227964a257be89d4dcb6212996acb81/tests/tinvest-sandbox-contract.md#capability-matrix).
