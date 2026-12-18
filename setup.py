@@ -245,7 +245,8 @@ def BuildDocumentation(version: str) -> tuple[str, dict[str, str]]:
     revision = _GitRevision(version)
     template = (ROOT / "PACKAGE_README.md").read_text(encoding="utf-8")
 
-    if template.count(REVISION_TOKEN) != 7:
+    # One logo and four links per language. CheckPackageDocs verifies each destination.
+    if template.count(REVISION_TOKEN) != 9:
         raise ValueError("Package card must contain the expected immutable revision placeholders")
 
     description = template.replace(REVISION_TOKEN, revision)
