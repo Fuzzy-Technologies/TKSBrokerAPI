@@ -201,6 +201,7 @@ statement_ledger.CheckCash()
 statement_view = QueryLedgerDeals(statement_ledger).data
 assert statement_ledger.totals[0].amount == Decimal(-100), "The confirmed zero changed net cash"
 assert statement_view["summary"]["brokerCom"] == {"rub": Decimal(0)}, "The reported zero was lost"
-assert statement_view["operations"][-1]["source_ids"] == (statement_ref,), "Statement provenance was lost"
+matches = [row for row in statement_view["operations"] if row["source_ids"] == (statement_ref,)]
+assert len(matches) == 1 and matches[0]["kind"] == "broker_fee", "Expected one statement fee"
 assert QueryLedgerDeals(ledger).data["summary"]["brokerCom"] == {}, "The cursor acquired a charge"
 ```

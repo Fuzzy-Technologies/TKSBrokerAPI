@@ -67,12 +67,16 @@ def test_MissingStatementKeepsFeeUnknown(fund_window, embedded_zero):
     assert pages == original, "The cursor replay changed its input pages"
 
 
-def test_StatementZeroKeepsItsOwnSourceWithoutChangingCursor(fund_window, verified_statement_fee):
+@pytest.mark.parametrize("offset_us", [-500_000, 125_000])
+def test_StatementZeroKeepsItsOwnSourceWithoutChangingCursor(fund_window, verified_statement_fee, offset_us):
     """Reconcile a statement fee independently and retain its original provenance."""
 
     fill, pages = fund_window
     original = deepcopy(pages)
     cursor_ledger = ReconcileTInvestOperations(fill.account_id, pages, evidence=[fill])
+    verified_statement_fee = replace(
+        verified_statement_fee, occurred_at=fill.occurred_at + timedelta(microseconds=offset_us),
+    )
     before = QueryLedgerDeals(cursor_ledger).data
 
     with pytest.raises(UnresolvedHistory, match="posting evidence is absent from the operations window"):
@@ -82,7 +86,9 @@ def test_StatementZeroKeepsItsOwnSourceWithoutChangingCursor(fund_window, verifi
     statement_ledger.CheckCash()
     total, = statement_ledger.totals
     report = QueryLedgerDeals(statement_ledger).data
-    buy, fee = report["operations"]
+    assert len(report["operations"]) == 2, "Expected exactly one execution and one fee"
+    buy, = (row for row in report["operations"] if row["kind"] == "buy")
+    fee, = (row for row in report["operations"] if row["source_ids"] == (verified_statement_fee.operation_id,))
 
     assert statement_ledger.account_id == cursor_ledger.account_id == "demo", "Statement scope was lost"
     assert (total.amount, total.posted_fees) == (Decimal(-100), Decimal(0)), "The signed debit or explicit zero changed"
