@@ -246,7 +246,7 @@ trade series and share audits, `rounded_summary` on deals and
 `rounded_totals` on bond calendars. An unknown minor unit gives null
 display amounts. Posted movements and order validation keep their exact rules.
 
-For [fund forecasts](fund-economics.md), the previous implicit per-unit
+For [fund forecasts](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/382103bb9ebbd0584eb6c932752277b9b7ccfa56/docs/fund-economics.md), the previous implicit per-unit
 step of one billionth is gone. Supply `FundRate.quantum` only for a
 prescribed settlement convention. Check `settlement_required` before using
 a forecast as an exit. Cost basis uses the currency unit by default.
