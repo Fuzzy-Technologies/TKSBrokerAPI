@@ -125,15 +125,16 @@ def test_CompatibilityInventory():
     if (package / "connectors/tinvest/sandbox_accounts.py").is_file():
         expected.add("SandboxService/OpenSandboxAccount")
 
+    if (package / "connectors/tinvest/preview.py").is_file():
+        expected.update({"OrdersService/GetOrderPrice", "SandboxService/GetSandboxOrderPrice"})
+
     if (package / "connectors/tinvest/reads.py").is_file():
         expected.update({
             "OperationsService/GetOperationsByCursor",
             "OrdersService/GetMaxLots",
-            "OrdersService/GetOrderPrice",
             "SandboxService/GetSandboxMaxLots",
             "SandboxService/GetSandboxOperations",
             "SandboxService/GetSandboxOperationsByCursor",
-            "SandboxService/GetSandboxOrderPrice",
             "SandboxService/GetSandboxPositions",
             "SandboxService/GetSandboxWithdrawLimits",
         })
