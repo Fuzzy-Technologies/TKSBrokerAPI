@@ -24,6 +24,7 @@ from installed_lifecycle import (
     Index,
     Installed,
     Main,
+    Offline,
     Row,
     Rub,
     Scope,
@@ -214,6 +215,32 @@ def test_RejectAmbiguousDirectory(payload: dict) -> None:
 
     with pytest.raises(RuntimeError):
         Index(payload)
+
+
+def test_OfflineCatalogueRefresh() -> None:
+    """A new UTC day can trigger catalogue reads without authorizing any account operation."""
+
+    scope = Scope(fixture={})
+    for kind in ("Shares", "Bonds", "Currencies", "Etfs", "Futures"):
+        route = f"InstrumentsService/{kind}"
+        scope.Authorize(route, {})
+        assert scope.Simulate(route, {}) == {"instruments": [{"ticker": "DEMO"}] if kind == "Shares" else []}
+        with pytest.raises(RuntimeError):
+            scope.Authorize(route, {"accountId": "unexpected"})
+
+    assert scope.fixture == {} and scope.permit is None
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"])
+def test_OfflineDiagnosticLines(ending, monkeypatch, capsys) -> None:
+    """Keep only the runner line numbers from a failing child on Windows and POSIX."""
+
+    failure = subprocess.CompletedProcess([], 1, b"", b"private fixture" + ending + b"PROBE 31,12" + ending)
+    monkeypatch.setattr(subprocess, "run", MagicMock(return_value=failure))
+    with pytest.raises(RuntimeError, match="Offline case failed"):
+        Offline()
+
+    assert capsys.readouterr().err == "Offline case --forward failed at runner lines 31,12\n"
 
 
 def test_LastBoundaryBlocksReplay() -> None:
