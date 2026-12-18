@@ -145,7 +145,7 @@ from tksbrokerapi.connectors.tinvest.reads import _SignedCount
 from tksbrokerapi.connectors.tinvest.quotations import (
     DecodeMoney, DecodeMoneyRows, DecodeQuotation, EncodeOrderPrice, EncodeQuotation,
 )
-from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding, _CurrencyCode as _OrderCurrencyCode
+from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding, _CurrencyCode as _OrderCurrencyCode, _OffTickGrid
 from tksbrokerapi.execution import FillProtectionPolicy, _FillProtectionPolicy, _FillProtectionPolicyType
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
 from tksbrokerapi.TKSEnums import *  # A lot of constants from enums sections: https://tinkoff.github.io/investAPI/swagger-ui/
@@ -715,6 +715,16 @@ def _OrderInstrumentMatches(receipt: dict, instrument: dict) -> bool:
     )
 
 
+class _OrderUnavailable(ValueError):
+    """Identify a catalogue refusal without exposing instrument or account data."""
+
+    def __init__(self, operation: str, order_type: str, flag: str) -> None:
+        """Keep the original Python diagnostic and a safe direction for the CLI."""
+
+        super().__init__(f"{operation} {order_type} order unavailable because {flag} is false.")
+        self.side = "BUY" if operation == "Buy" else "SELL"
+
+
 class _OrderScopeChanged(ValueError):
     """The command's active account or endpoint changed before a remaining order action."""
 
@@ -873,7 +883,7 @@ def _RequireOrderAvailability(instrument: dict, operation: str, order_type: str)
                 raise ValueError(f"Invalid order availability in {flag}. Expected a Boolean.")
 
             if flag in flags and not allowed:
-                raise ValueError(f"{operation} {order_type} order unavailable because {flag} is false.")
+                raise _OrderUnavailable(operation, order_type, flag)
 
 
 def _ValidateRequestId(request_id: str) -> None:
@@ -7905,7 +7915,10 @@ def DebugWrapper(args: Args | Namespace) -> int:
             with _cli_status.COMMAND_WRITES.set(writes):
                 exit_code = _ExitCode(_RunLegacyCommand(args))
 
-            if exit_code != _ExitCode.OK and writes.steps and writes.steps != [exit_code]:
+            if not writes.steps:
+                notice = writes.preflight_notice
+
+            elif exit_code != _ExitCode.OK and writes.steps and writes.steps != [exit_code]:
                 notice = writes.Describe()
 
             if exit_code == _ExitCode.BROKER_ACCESS_DENIED:
@@ -8445,6 +8458,19 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     except UnresolvedOrder:
         return _ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+    except _OffTickGrid:
+        writes.preflight_notice = (
+            "Check the price tick and units. Bond limits use clean cash per bond. "
+            "Bond stops and futures prices use points."
+        )
+
+        return writes.Result(_ExitCode.PLATFORM_USAGE)
+
+    except _OrderUnavailable as error:
+        writes.preflight_notice = f"Check {error.side} availability for this instrument and order type, including protection."
+
+        return writes.Result(_ExitCode.PLATFORM_CONTEXT_INVALID)
 
     except _OrderScopeChanged:
         return writes.Result(_ExitCode.PLATFORM_CONTEXT_INVALID)

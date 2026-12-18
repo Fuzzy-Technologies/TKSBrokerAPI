@@ -4,6 +4,8 @@
 
 Capture the integer immediately after the command. A failure diagnostic on stderr starts with the number and symbol shown here. Only `0` means success. Local errors use `1–59`, integrations use `60–119`. Only the entries below are assigned. Keep `120–255` available for the runtime, shell and container launcher. Handle unknown statuses separately.
 
+Before dispatch, an off-grid price returns `2`. Check the tick in the request units. Bond limits use clean money per bond. Bond stops and futures prices use points. A disabled side or order type returns `6`. Check BUY or SELL availability for the primary and protective orders. An unresolved write still returns `64`. Never replay it.
+
 | Code | Symbol | Source | Command | Example | Next action | Retry |
 | --- | --- | --- | --- | --- | --- | --- |
 | 0 | `OK` | Command | `--buy` | Accepted, unfilled | Check execution separately | No replay |

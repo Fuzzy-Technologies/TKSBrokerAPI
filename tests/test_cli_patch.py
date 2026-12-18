@@ -696,3 +696,29 @@ def test_CloseBatchCannotReportSuccessForSkippedPositions(sandbox_cli, monkeypat
     responses.append({"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"})
     assert run("--close-trades", *targets) == expected, "The CLI hid an unattempted or blocked close"
     assert len(submitted) == int("DEMO" in targets), "A blocked position caused an extra submission"
+
+
+@pytest.mark.parametrize(("args", "sell", "code", "hint"), [
+    (["--buy-limit", "2", "780.01"], True, 2, "tick"),
+    (["--buy", "3", "101", "90"], False, 6, "SELL"),
+    (["--buy-limit", "2", "780"], True, 6, "BUY"),
+])
+def test_TradePreflightDiagnostics(sandbox_cli, monkeypatch, capsys, args, sell, code, hint):
+    """Distinguish a converted bond tick from a disabled primary or protective side."""
+
+    run, submitted, _ = sandbox_cli
+    row = {
+        "ticker": "DEMO", "figi": "TEST-FIGI", "uid": "private-uid", "lot": 1, "currency": "rub",
+        "type": "Bonds", "nominal": {"units": "800", "nano": 0, "currency": "rub"},
+        "minPriceIncrement": {"units": "0", "nano": 10_000_000}, "step": 0.01,
+        "sellAvailableFlag": sell, "buyAvailableFlag": code == 2 or not sell, "apiTradeAvailableFlag": True,
+    }
+    catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
+    catalog["Bonds"]["DEMO"] = row
+    monkeypatch.setattr(broker.InstrumentCache, "Load", Mock(return_value=catalog))
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Mock(return_value=row))
+
+    assert run(*args) == code
+    diagnostic = capsys.readouterr().err
+    assert hint in diagnostic and "private-uid" not in diagnostic
+    assert not submitted

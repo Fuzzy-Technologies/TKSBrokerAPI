@@ -193,6 +193,7 @@ class WriteEvidence:
         """Start without any dispatched operation or account data."""
 
         self.steps: list[ExitCode] = []
+        self.preflight_notice = ""
 
     def Begin(self) -> None:
         """Treat every outbound mutation as unresolved until the receipt is checked."""
