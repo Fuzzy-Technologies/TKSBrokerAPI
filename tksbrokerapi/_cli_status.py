@@ -225,7 +225,7 @@ class WriteEvidence:
         self.steps.append(ExitCode.PLATFORM_CONTEXT_INVALID)
 
     def IncompleteSequence(self) -> None:
-        """Record a required close skipped after a previous submission halted the batch."""
+        """Record a partially filled close or a remaining close skipped after a confirmed write."""
 
         if self.steps and self.steps[-1] == ExitCode.OK:
             self.steps.append(ExitCode.CONNECTOR_PARTIAL)

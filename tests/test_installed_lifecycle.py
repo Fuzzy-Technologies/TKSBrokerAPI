@@ -206,6 +206,54 @@ def test_ExplicitClosedRow() -> None:
     assert not scenario.scope.pending and scenario.rows["created"]["status"] == "ACCOUNT_STATUS_CLOSED"
 
 
+@pytest.mark.parametrize("stamp", ["1970-01-01T00:00:00.000000000+00:00", "1970-01-01T00:00:00.000Z"])
+def test_AlternateEpochStillProvesAnOpenAccount(stamp: str) -> None:
+    """Use the provider's unset close time with either valid UTC encoding."""
+
+    scope = Scope(initial={}, target="new", name="run")
+    current = {"new": {**Row("new", scope.name), "closedDate": stamp}}
+    scope.Bind(current)
+    scope.Verify(current)
+    assert scope.owned == current["new"]
+
+
+@pytest.mark.parametrize("stamp", ["1970-01-01T00:00:00.000000001Z", "1970-01-01T00:00:00+01:00", "invalid"])
+def test_RejectInconsistentOpenAccountCloseDate(stamp: str) -> None:
+    """A different instant or malformed date cannot verify the close target."""
+
+    scope = Scope(initial={}, target="new", name="run")
+    current = {"new": {**Row("new", scope.name), "closedDate": stamp}}
+
+    with pytest.raises(RuntimeError, match="Sandbox evidence incomplete"):
+        scope.Bind(current)
+
+
+@pytest.mark.parametrize(("route", "field"), [
+    ("OrdersService/GetOrders", "orders"), ("StopOrdersService/GetStopOrders", "stopOrders"),
+])
+def test_ProbeAcceptsOnlyCompleteEmptyOrderShapes(route: str, field: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept omitted repeated fields only as an empty provider message for this target."""
+
+    scope = Scope(target="new", fixture={})
+    post = {"accountId": scope.target}
+    headers = {"Authorization": f"Bearer {SYNTHETIC}"}
+
+    with scope.Transport(), requests.Session() as session:
+        session.trust_env = False
+
+        for empty in ({}, {field: []}, {field: [], "accountId": scope.target}):
+            monkeypatch.setattr(scope, "Simulate", MagicMock(return_value=empty))
+            assert session.post(PREFIX + route, json=post, headers=headers).json() == empty
+
+        for bad in (
+            [], {"accountId": scope.target}, {field: None}, {field: [{}]}, {field: [], "accountId": "other"},
+            {field: [], "hasNext": True}, {field: [], "error": "failed"},
+        ):
+            monkeypatch.setattr(scope, "Simulate", MagicMock(return_value=bad))
+            with pytest.raises(RuntimeError, match="Sandbox evidence incomplete"):
+                session.post(PREFIX + route, json=post, headers=headers)
+
+
 @pytest.mark.parametrize("payload", [
     {}, {"accounts": [], "hasNext": True}, {"accounts": [{"id": " "}]},
     {"accounts": [Row("same", "one"), Row("same", "two")]},

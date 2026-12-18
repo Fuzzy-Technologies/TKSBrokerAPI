@@ -14,8 +14,8 @@ from tksbrokerapi.connectors.options import READ_OPTION
 from tksbrokerapi.connectors.tinvest.mapping import (
     Row,
     _Count,
+    _ExactTimestamp,
     _Required,
-    _SessionTime,
     _Text,
 )
 from tksbrokerapi.connectors.tinvest.portfolio import (
@@ -102,7 +102,7 @@ def _Option(row: Row, instrument: InstrumentRef, account_id: str) -> OptionTerms
         raise ValueError("inconsistent OptionBy position identifiers")
 
     side = _Enum(row, "direction", _DIRECTION, "OPTION_DIRECTION_UNSPECIFIED")
-    expiry = _SessionTime(row, "expirationDate")
+    expiry = _ExactTimestamp(row, "expirationDate")
 
     if side is None or expiry is None:
         raise ValueError("OptionBy requires a known direction and expirationDate")
