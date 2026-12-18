@@ -104,6 +104,34 @@ def test_StrictSuccessPayload(client, monkeypatch, status_code, body, expected):
         assert failure.value.status_code == status_code, "The payload error lost its HTTP status."
 
 
+@pytest.mark.parametrize("rpc_path", [
+    _ORDER_BOOK_PATH,
+    "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetTradingStatus",
+    "/tinkoff.public.invest.api.contract.v1.InstrumentsService/GetBondCoupons",
+])
+@pytest.mark.parametrize(("status", "headers", "complete"), [
+    (200, {}, True),
+    (200, {"Content-Range": "bytes 0-19/120"}, False),
+    (206, {}, False),
+])
+def test_StrictMarketReadRequiresCompleteHttpResponse(client, monkeypatch, rpc_path, status, headers, complete):
+    """Strict market reads reject incomplete HTTP metadata independently of the JSON body."""
+
+    response = _Response(status, b'{"figi":"fixture"}', headers)
+    monkeypatch.setattr(requests.Session, "send", Mock(return_value=response))
+    url = client.server + rpc_path
+
+    if complete:
+        assert client.SendAPIRequest(url, reqType="POST", strict=True) == {"figi": "fixture"}
+
+    else:
+        with pytest.raises(TransportError) as failure:
+            client.SendAPIRequest(url, reqType="POST", strict=True)
+
+        assert failure.value.kind is TransportErrorKind.INVALID_PAYLOAD
+        assert failure.value.status_code == status
+
+
 @pytest.mark.parametrize("with_response", [False, True])
 def test_StrictRequestException(client, monkeypatch, with_response):
     """Preserve an attached HTTP response even when Requests considers it falsey."""

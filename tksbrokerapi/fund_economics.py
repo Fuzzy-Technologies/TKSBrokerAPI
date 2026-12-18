@@ -10,6 +10,7 @@ from tksbrokerapi.connectors.contract import InstrumentKind
 from tksbrokerapi.cost_evidence import Evidence, EvidenceScope
 from tksbrokerapi.depth import DepthEstimate, DepthStatus, EstimateDepth
 from tksbrokerapi.domain.money import Money, OrderCharges, Quotation
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.exit_profit import (
     EstimateExitProfit,
     ExitBasis,
@@ -48,6 +49,7 @@ class FundReason(StrEnum):
 
     MISSING_BASIS = "missing_basis"
     MISSING_RATE = "missing_rate"
+    SETTLEMENT_REQUIRED = "settlement_required"
     MISSING_QUOTE = "missing_quote"
     MISSING_EXPENSE_TREATMENT = "missing_expense_treatment"
     MISSING_EXPENSE = "missing_expense"
@@ -61,7 +63,8 @@ class FundRate:
     """A constant nominal annual fraction from the valuation date to one endpoint.
 
     Opening sell quotes are per unit. Count actual UTC calendar days on a fixed
-    360 or 365 basis. Round only the terminal change per unit, half even.
+    360 or 365 basis. Supply a quantum only for an explicit per-unit
+    settlement convention. The default has no per-unit rounding.
     """
 
     instrument_id: str
@@ -70,7 +73,7 @@ class FundRate:
     annual_expense: Decimal | None
     days_per_year: int
     compounding: FundCompounding
-    quantum: Decimal = Decimal("0.000000001")
+    quantum: Decimal | None = None
 
     def __post_init__(self) -> None:
         """Reject inexact input types or ambiguous forecast conventions."""
@@ -93,7 +96,7 @@ class FundRate:
         if self.annual_expense is not None and self.annual_expense < 0:
             raise ValueError("annual expense must be nonnegative")
 
-        if not isinstance(self.quantum, Decimal) or not 0 < self.quantum <= 1 or self.quantum.as_tuple().digits != (1,):
+        if self.quantum is not None and (not 0 < self.quantum <= 1 or self.quantum.as_tuple().digits != (1,)):
             raise ValueError("use a decimal power of ten for per-unit precision")
 
 
@@ -157,6 +160,8 @@ class FundResult:
     net_value: Money | None = None
     forecast_payout: Money | None = None
     holding: Performance | None = None
+    exact_rate_change: Fraction | None = None
+    rounded_rate_change: Money | None = None
 
     @property
     def recovered(self) -> bool | None:
@@ -175,7 +180,7 @@ class FundProjection:
 
 @dataclass(frozen=True, slots=True)
 class _Cash:
-    """Keep the sale and the per-unit forecast cash components independently available."""
+    """Keep the sale and forecast cash components independent. Rate paths already cover the holding."""
 
     price: Quotation | Money | None
     payout: Decimal | None = Decimal(0)
@@ -247,11 +252,11 @@ def _Entry(scenario: FundScenario) -> ExitBasis | None:
     return basis
 
 
-def _Change(path: FundRate, opening: Decimal, rate: Decimal, days: int) -> Decimal:
+def _Change(path: FundRate, opening: Decimal, rate: Decimal, days: int) -> Fraction:
     """Keep the rational growth factor exact through the terminal half-even tie."""
 
     # Bound integer expansion before converting decimal exponents or raising powers.
-    for amount in (opening, rate, path.quantum):
+    for amount in (opening, rate, path.quantum or Decimal(1)):
         parts = amount.as_tuple()
 
         if len(parts.digits) > LEDGER_PRECISION or abs(int(parts.exponent)) > 1000:
@@ -273,12 +278,26 @@ def _Change(path: FundRate, opening: Decimal, rate: Decimal, days: int) -> Decim
 
         growth = factor ** days - 1
 
-    increments = round(Fraction(opening) * growth / Fraction(path.quantum))
+    change = Fraction(opening) * growth
 
-    return Decimal(increments) * path.quantum
+    if path.quantum is None:
+        return change
+
+    # Only a declared settlement convention may fix the amount paid for each unit.
+    quantum = Fraction(path.quantum)
+
+    return round(change / quantum) * quantum
 
 
-def _RateCash(path: FundRate, scope: EvidenceScope, point: FundPoint, currency: str) -> _Cash | FundReason:
+def _ExactCash(value: Fraction) -> Decimal:
+    """Require a lossless transition from a rate assumption to the decimal exit engine."""
+
+    return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def _RateCash(
+    path: FundRate, scope: EvidenceScope, point: FundPoint, currency: str, units: int,
+) -> _Cash | FundReason | FundResult:
     """Apply an annual expense to a gross rate before compounding."""
 
     observed = path.opening.scope
@@ -312,15 +331,37 @@ def _RateCash(path: FundRate, scope: EvidenceScope, point: FundPoint, currency: 
         gross_change = _Change(path, quote.value, rate, days)
         rate -= path.annual_expense
 
-    change = _Change(path, quote.value, rate, days)
-    drag = gross_change - change if gross_change is not None else None
-    payout = max(Decimal(0), change) if point.income is FundIncome.CASH else Decimal(0)
-    price = quote.value + change - payout
+    change = _Change(path, quote.value, rate, days) * units
+    distribution = max(Fraction(), change) if point.income is FundIncome.CASH else Fraction()
+    sale = Fraction(quote.value) * units + change - distribution
 
-    if price <= 0:
+    if sale <= 0:
         raise ValueError("projected fund price must be positive")
 
-    return _Cash(Quotation(price, currency), payout, drag)
+    try:
+        # A repeating unit return can have an exact decimal total for the selected holding.
+        price = Money(_ExactCash(sale), currency)
+        payout = _ExactCash(distribution)
+        drag = _ExactCash(gross_change * units - change) if gross_change is not None else None
+
+    except Inexact:
+        # Retain the rational forecast. A display copy cannot authorize an exit or fee.
+        rule = CurrencyRule(currency)
+        display = rule.RoundMean(Decimal(change.numerator), change.denominator)
+
+        return FundResult(
+            point, FundReason.SETTLEMENT_REQUIRED, exact_rate_change=change,
+            rounded_rate_change=Money(display, currency) if display is not None else None,
+        )
+
+    try:
+        # Keep a per-unit quotation when it is itself exactly representable.
+        quote_price = Quotation(_ExactCash(sale / units), currency)
+
+    except Inexact:
+        return _Cash(price, payout, drag)
+
+    return _Cash(quote_price, payout, drag)
 
 
 def _PriceCash(path: FundPrice, point: FundPoint, currency: str) -> _Cash:
@@ -408,7 +449,10 @@ def _Result(scenario: FundScenario, basis: ExitBasis | None, point: FundPoint) -
         if path.instrument_id != basis.instrument_id:
             raise ValueError("opening quote refers to another fund")
 
-        cash = _RateCash(path, scenario.scope, point, currency)
+        cash = _RateCash(path, scenario.scope, point, currency, basis.units)
+
+        if isinstance(cash, FundResult):
+            return cash
 
     elif isinstance(path, FundPrice):
         cash = _PriceCash(path, point, currency)
@@ -427,8 +471,9 @@ def _Result(scenario: FundScenario, basis: ExitBasis | None, point: FundPoint) -
     if point.at == scenario.scope.observed_at and cash.payout:
         raise ValueError("payouts through valuation belong only to historical receipts")
 
-    payout = Money(cash.payout * basis.units, currency) if cash.payout is not None else None
-    drag = Money(cash.drag * basis.units, currency) if cash.drag is not None else None
+    multiplier = 1 if isinstance(path, FundRate) else basis.units
+    payout = Money(cash.payout * multiplier, currency) if cash.payout is not None else None
+    drag = Money(cash.drag * multiplier, currency) if cash.drag is not None else None
 
     if cash.price is None:
         gross = None
@@ -456,9 +501,10 @@ def _Result(scenario: FundScenario, basis: ExitBasis | None, point: FundPoint) -
 
         tick = path.terms.listing.tick
 
+    origin = ExitOrigin.FUND_FORECAST if isinstance(cash.price, Money) else ExitOrigin.SCENARIO
     sale = ExitSale(
         basis.instrument_id, basis.units, point.at, point.source, cash.price, OrderCharges(),
-        origin=ExitOrigin.DEPTH if isinstance(path, DepthEstimate) else ExitOrigin.SCENARIO,
+        origin=ExitOrigin.DEPTH if isinstance(path, DepthEstimate) else origin,
         tick=tick, fee_schedule=schedule or _Active(scenario.sale_fees, day),
     )
     exit_result = EstimateExitProfit(basis, sale)

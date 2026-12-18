@@ -102,11 +102,13 @@ from typing import cast
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentError, ArgumentTypeError, Namespace
+from datetime import date as CalendarDate
+from warnings import warn
 from collections.abc import Mapping, Sequence
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from collections import Counter, defaultdict
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from fractions import Fraction
 from math import ulp
 from importlib.metadata import version
@@ -127,6 +129,9 @@ if packageDir not in sys.path:
     sys.path.insert(0, packageDir)
 
 # Local application imports:
+from tksbrokerapi.connectors.tinvest.bond_enrichment import (
+    BondTradingFlags, CheckBondSource, DecodeBondMaturity, DecodeBondMoney, EnrichBond,
+)
 from tksbrokerapi import _cli_status, _sandbox_cli
 from tksbrokerapi._cli_status import ExitCode as _ExitCode
 from tksbrokerapi.instrument_cache import InstrumentCache
@@ -140,6 +145,7 @@ from tksbrokerapi.connectors.tinvest.reads import _SignedCount
 from tksbrokerapi.connectors.tinvest.quotations import (
     DecodeMoney, DecodeMoneyRows, DecodeQuotation, EncodeOrderPrice, EncodeQuotation,
 )
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.domain.money import CleanBondValue, Quotation, TickRounding, _CurrencyCode as _OrderCurrencyCode
 from tksbrokerapi.execution import FillProtectionPolicy, _FillProtectionPolicy, _FillProtectionPolicyType
 from tksbrokerapi.Templates import *  # Some html-templates used by reporting methods in TKSBrokerAPI Platform
@@ -148,6 +154,8 @@ from tksbrokerapi.TradeRoutines import *  # This library contains some methods u
 import tksbrokerapi.UniLogger as uLog  # Logger for TKSBrokerAPI Platform
 
 from tksbrokerapi._version import __version__
+from tksbrokerapi.domain.money import _OffTickGrid
+from tksbrokerapi.projections import Projection as _Projection
 from tksbrokerapi._bank_trust import BankTrustDirectory as _BankTrustDirectory
 from tksbrokerapi.http_transport import _CaptureLegacyResponse, _CompleteClientDenial
 from tksbrokerapi.retry import IsRetryableTransportError, MAX_RETRY_DELAY, READ_URLS, RETRYABLE_STATUSES, RetryPolicy
@@ -180,6 +188,87 @@ CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
 
 
+def _PreserveBondContext(method):
+    """Keep transient legacy lookups local to the bond operation, including on failure."""
+
+    @wraps(method)
+    def Wrapped(self, *args, **kwargs):
+        """Restore the selected listing and the caller's pending request."""
+
+        if method.__name__ == "ShowInstrumentInfo":
+            source = args[0] if args else kwargs.get("iJSON")
+            if not isinstance(source, dict) or source.get("type") != "Bonds":
+                return method(self, *args, **kwargs)
+
+        missing = object()
+        original = {key: vars(self).get(key, missing) for key in ("_figi", "_ticker", "body")}
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            for key, value in original.items():
+                if value is missing:
+                    vars(self).pop(key, None)
+                else:
+                    vars(self)[key] = value
+
+    return Wrapped
+
+
+def _BondExcelValue(column: str, value: object) -> object:
+    """Give pandas explicit cell types without changing the exact SDK data."""
+
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            return None
+
+        # Preserve out-of-range observations as text instead of silently emitting infinity or zero.
+        if value and not Decimal("2.2250738585072e-308") <= value.copy_abs() <= Decimal("9.99999999999999e307"):
+            return str(value)
+
+        with localcontext(rounding=ROUND_HALF_EVEN):
+            return float(format(value, ".15g"))
+
+    if column in ("issueSize", "issueSizePlan") and type(value) is int and value >= 10**15:
+        return str(value)
+
+    return value
+
+
+def _BondQuoteLabel(points, nominal, *, describe: bool = False) -> str:
+    """Format one percentage and its matching clean cash amount per bond."""
+
+    try:
+        quote = Quotation(str(points), "percent")
+
+    except ValueError:
+        return "N/A"
+
+    if quote.value <= 0:
+        return "N/A"
+
+    text = format(quote.value, "f")
+
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+
+    label = f"{text}% of nominal price" if describe else f"{text}%"
+
+    if nominal is not None and nominal.amount > 0:
+        cash = CleanBondValue(quote, nominal)
+        label += f" ({cash.amount:.2f} {cash.currency.lower()})"
+
+    return label
+
+
+def _FlagLabel(value: object) -> str:
+    """Keep unknown instrument flags distinct from explicit permissions or restrictions."""
+
+    if type(value) is not bool:
+        return "N/A"
+
+    return "Yes" if value else "No"
+
+
 def _NativePrice(value: float | Decimal | int | str) -> Quotation:
     """Preserve decimal text and use the shortest round-trip text for legacy floats."""
 
@@ -192,16 +281,66 @@ def _IsBond(instrument: dict) -> bool:
     return instrument.get("type") == "Bonds" or instrument.get("instrumentType") == "bond"
 
 
+_ORDER_KINDS = {
+    "type": {"Bonds": "bond", "Futures": "future", "Shares": "share", "Etfs": "etf", "Currencies": "currency"},
+    "instrumentType": {
+        "bond": "bond", "future": "future", "futures": "future", "share": "share", "etf": "etf", "currency": "currency",
+    },
+    "instrumentKind": {
+        "INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future", "INSTRUMENT_TYPE_SHARE": "share",
+        "INSTRUMENT_TYPE_ETF": "etf", "INSTRUMENT_TYPE_CURRENCY": "currency",
+    },
+}
+
+
+def _OrderKinds(instrument: dict) -> set[str | None]:
+    """Normalize each supplied instrument discriminator and keep unknown values explicit."""
+
+    kinds = set()
+
+    for field, aliases in _ORDER_KINDS.items():
+        if field in instrument:
+            value = instrument[field]
+            kinds.add(aliases.get(value) if type(value) is str else None)
+
+    return kinds
+
+
+def _OrderPriceClass(instrument: dict) -> str:
+    """Reject disputed price units while retaining old catalogues with no discriminators."""
+
+    kinds = _OrderKinds(instrument)
+    kind = next(iter(kinds), "other")
+
+    if kind is None or len(kinds) > 1:
+        raise ValueError("Unknown or conflicting instrument metadata for order price units")
+
+    return kind
+
+
+def _StopType(value: object) -> str:
+    """Keep the CLI expiry placeholder but never substitute another order for an unknown stop."""
+
+    if value is None or (type(value) is str and value == ""):
+        return "Limit"
+
+    if type(value) is not str or value not in ("Limit", "SL", "TP"):
+        raise ValueError("Invalid stop type. Specify Limit, SL or TP.")
+
+    return value
+
+
 def _OrderPrice(
     value: float | Decimal | int | str, instrument: dict, *, limit_order: bool = False,
 ) -> dict[str, str | int]:
     """Validate a caller-supplied price in the units of the destination RPC.
 
     A bond limit uses clean cash per bond. Its raw tick is in percentage
-    points. Both fields of a bond stop use the original points instead.
+    points. Bond stops and both priced futures operations use points.
     """
 
     price = _NativePrice(value)
+    price_class = _OrderPriceClass(instrument)
 
     if price.value <= 0:
         raise ValueError("order price must be positive")
@@ -212,14 +351,14 @@ def _OrderPrice(
     elif "step" in instrument:
         tick = _NativePrice(instrument["step"])
 
-    elif _IsBond(instrument):
-        raise ValueError("bond price validation requires a point tick")
+    elif price_class in ("bond", "future"):
+        raise ValueError(f"{price_class} price validation requires a point tick")
 
     else:
         # Legacy catalogs without tick metadata can only enforce wire precision.
         tick = _NativePrice("1e-9")
 
-    if limit_order and _IsBond(instrument):
+    if limit_order and price_class == "bond":
         if instrument.get("nominal") is None:
             raise ValueError("bond limit price validation requires the current nominal")
 
@@ -271,6 +410,28 @@ def _BondStopMark(instrument: dict, order: dict) -> tuple[float | str, float | N
     return float(mark.amount), float(change)
 
 
+def _PaymentNanos(payment: dict) -> int:
+    """Reject malformed wire payments before aggregating booked cash."""
+
+    nanos = _CashNanos(payment)
+
+    if nanos is None:
+        raise IncompleteQuery("The broker returned an invalid payment")
+
+    return nanos
+
+
+def _PostingText(nanos: int, code: str) -> str:
+    """Retain all posted digits and pad only to the currency's known display scale."""
+
+    unit = CurrencyRule(code).MinorUnit
+    digits = -int(unit.as_tuple().exponent) if unit is not None else 0
+    whole, fraction = format(Decimal(f"{nanos}e-9"), "+f").split(".")
+    fraction = fraction.rstrip("0").ljust(digits, "0")
+
+    return f"{whole}.{fraction}" if fraction else whole
+
+
 def _OptionalQuotation(record: dict, field: str) -> Optional[float]:
     """Read an optional REST quotation, preserving the difference between missing and zero."""
 
@@ -305,30 +466,13 @@ def _InitialOrderPrice(order: dict) -> tuple[float | None, str | None]:
     return float(money.amount), price["currency"]
 
 
-_ACTIVE_ORDER_KINDS = {
-    "type": {"Bonds": "bond", "Futures": "future", "Shares": "share", "Etfs": "etf", "Currencies": "currency"},
-    "instrumentType": {
-        "bond": "bond", "future": "future", "futures": "future", "share": "share", "etf": "etf", "currency": "currency",
-    },
-    "instrumentKind": {
-        "INSTRUMENT_TYPE_BOND": "bond", "INSTRUMENT_TYPE_FUTURES": "future", "INSTRUMENT_TYPE_SHARE": "share",
-        "INSTRUMENT_TYPE_ETF": "etf", "INSTRUMENT_TYPE_CURRENCY": "currency",
-    },
-}
-
-
 def _ActiveOrderUnits(instrument: dict, initial_currency: str | None) -> tuple[str | None, str | None]:
     """Keep MarketData and OrderState units separate, even when both carry the same currency.
 
     See https://developer.tbank.ru/invest/intro/developer/table_order_currency
     """
 
-    kinds = set()
-
-    for field, aliases in _ACTIVE_ORDER_KINDS.items():
-        if field in instrument:
-            value = instrument[field]
-            kinds.add(aliases.get(value) if type(value) is str else None)
+    kinds = _OrderKinds(instrument)
 
     if len(kinds) != 1:
         return None, None
@@ -405,9 +549,7 @@ def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = 
 
     status = receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW" if stop else None)
     requested = receipt.get("lotsRequested", quantity)
-    # Only a full-fill acknowledgement with a known submission can omit the executed count.
-    default = quantity if status == "EXECUTION_REPORT_STATUS_FILL" else 0
-    executed = receipt.get("lotsExecuted", default)
+    executed = receipt.get("lotsExecuted", 0)
     counts = (executed, requested) if quantity is not None or "lotsRequested" in receipt else (executed,)
 
     for count in counts:
@@ -426,6 +568,12 @@ def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = 
     if total == 0 or (stop and status != "EXECUTION_REPORT_STATUS_NEW"):
         return False
 
+    # Preserve the acknowledgement separately from the evidence needed to size a stop.
+    if quantity is not None and "lotsExecuted" not in receipt and status in (
+        "EXECUTION_REPORT_STATUS_FILL", "EXECUTION_REPORT_STATUS_PARTIALLYFILL",
+    ):
+        return True
+
     return (
         (status in ("EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_REJECTED") and filled == 0)
         or (status == "EXECUTION_REPORT_STATUS_FILL" and filled > 0 and total in (None, filled))
@@ -434,11 +582,11 @@ def _OrderLotsMatch(receipt: dict, quantity: str | None = None, *, stop: bool = 
     )
 
 
-def _ActiveStagesMatch(row: dict) -> bool:
+def _OrderStateStagesMatch(row: dict, *, request_id: str = "") -> bool:
     """Compare optional OrderState stages to lotsExecuted in lots, independent of the instrument lot size."""
 
     stages = row.get("stages", [])
-    request_id = row.get("orderRequestId", "")
+    request_id = row.get("orderRequestId", request_id)
 
     if type(request_id) is not str or request_id.strip() != request_id:
         return False
@@ -485,7 +633,7 @@ def _PendingReservation(order: dict) -> tuple[dict, int | None]:
 
     if (
         status not in ("EXECUTION_REPORT_STATUS_NEW", "EXECUTION_REPORT_STATUS_PARTIALLYFILL")
-        or "lotsRequested" not in row or not _OrderLotsMatch(row) or not _ActiveStagesMatch(row)
+        or "lotsRequested" not in row or not _OrderLotsMatch(row) or not _OrderStateStagesMatch(row)
     ):
         row["lotsRequested"] = row["lotsExecuted"] = "N/A"
 
@@ -509,10 +657,19 @@ def _OrderRecordMatches(receipt: object, account_id: str) -> bool:
     )
 
 
-def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: dict) -> _FillBreakdown:
+def _ValidFillBoard(row: dict) -> bool:
+    """Distinguish an omitted trading board from an explicit malformed one."""
+
+    board = row.get("classCode")
+    return "classCode" not in row or (
+        type(board) is str and bool(board) and board.isprintable() and board.strip() == board
+    )
+
+
+def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: dict) -> _FillBreakdown:
     """Validate supplied OrderStage identities and lot quantities against the aggregate fill."""
 
-    if any(field in receipt for field in ("executions", "trades", "orderTrades")):
+    if not _ValidFillBoard(receipt) or any(field in receipt for field in ("executions", "trades", "orderTrades")):
         return _FillBreakdown.INVALID
 
     currency = instrument.get("currency")
@@ -542,6 +699,7 @@ def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: 
         return _FillBreakdown.INVALID
 
     executions = []
+    board = receipt.get("classCode")
 
     for stage in stages:
         if (
@@ -552,6 +710,13 @@ def _MarketFillBreakdown(receipt: dict, request: dict, filled: int, instrument: 
             or not _OrderInstrumentMatches(stage, instrument)
         ):
             return _FillBreakdown.INVALID
+
+        # Legacy catalogues may omit the board. The receipt and all stages must still agree.
+        if "classCode" in stage:
+            if not _ValidFillBoard(stage) or (board is not None and stage["classCode"] != board):
+                return _FillBreakdown.INVALID
+
+            board = stage["classCode"]
 
         quantity = stage.get("quantity")
 
@@ -591,10 +756,24 @@ def _OrderInstrumentMatches(receipt: dict, instrument: dict) -> bool:
 
     return (
         receipt.get("figi", figi) == figi
+        and all(
+            receipt[field] == instrument[field]
+            for field in ("ticker", "classCode") if field in receipt and instrument.get(field)
+        )
         and ("instrumentUid" not in receipt or bool(uid) and receipt["instrumentUid"] == uid)
         and ("instrumentId" not in receipt or receipt["instrumentId"] == figi
              or bool(uid) and receipt["instrumentId"] == uid)
     )
+
+
+class _OrderUnavailable(ValueError):
+    """Identify a catalogue refusal without exposing instrument or account data."""
+
+    def __init__(self, operation: str, order_type: str, flag: str) -> None:
+        """Keep the original Python diagnostic and a safe direction for the CLI."""
+
+        super().__init__(f"{operation} {order_type} order unavailable because {flag} is false.")
+        self.side = "BUY" if operation == "Buy" else "SELL"
 
 
 class _OrderScopeChanged(ValueError):
@@ -631,6 +810,7 @@ def _CancellationMatches(receipt: dict, account_id: str, field: str, order_id: s
 
 
 _PIN_ORDER_BOOK = _ContextVar("pin_order_book", default=False)
+_CLOSE_BATCH_FILL: _ContextVar[tuple["TinkoffBrokerServer", bool] | None] = _ContextVar("close_batch_fill", default=None)
 
 
 def _CustodyCounts(row: dict, account_id: str) -> tuple[str, int | None, int]:
@@ -726,6 +906,35 @@ def _RequireLots(lots: object, *, warn: bool = True) -> int:
         raise ValueError(message)
 
     return lots
+
+
+_API_TRADE_FLAG = "apiTradeAvailableFlag"
+_ORDER_SIDE_AVAILABILITY = {"Buy": "buyAvailableFlag", "Sell": "sellAvailableFlag"}
+_ORDER_TYPE_AVAILABILITY = {"Market": "marketOrderAvailableFlag", "Limit": "limitOrderAvailableFlag"}
+_ORDER_AVAILABILITY_FLAGS = (_API_TRADE_FLAG, *_ORDER_SIDE_AVAILABILITY.values(), *_ORDER_TYPE_AVAILABILITY.values())
+
+
+def _RequireOrderFIGI(figi: object) -> None:
+    """Reject visibly malformed identifiers while preserving their wire case and length."""
+
+    if not isinstance(figi, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", figi):
+        raise ValueError("Invalid FIGI for order submission.")
+
+
+def _RequireOrderAvailability(instrument: dict, operation: str, order_type: str) -> None:
+    """Apply explicit catalogue restrictions for the actual order side and type."""
+
+    flags = (_API_TRADE_FLAG, _ORDER_SIDE_AVAILABILITY[operation], _ORDER_TYPE_AVAILABILITY.get(order_type))
+
+    for flag in _ORDER_AVAILABILITY_FLAGS:
+        if flag in instrument:
+            allowed = instrument[flag]
+
+            if type(allowed) is not bool:
+                raise ValueError(f"Invalid order availability in {flag}. Expected a Boolean.")
+
+            if flag in flags and not allowed:
+                raise _OrderUnavailable(operation, order_type, flag)
 
 
 def _ValidateRequestId(request_id: str) -> None:
@@ -1090,7 +1299,7 @@ class TinkoffBrokerServer:
         self.calendarFile = "calendar.md"
         """Filename where bonds payment calendar will be saved. Default: `calendar.md`.
         
-        Pandas dataframe with only bonds payment calendar also will be stored to default file `calendar.xlsx`.
+        Pass `xlsx=True` to `CreateBondsCalendar()` to export a nonempty calendar to Excel (`calendar.xlsx` by default).
 
         See also: `CreateBondsCalendar()`, `ShowBondsCalendar()`, `ShowInstrumentInfo()`, `RequestBondCoupons()` and `ExtendBondsData()`.
         """
@@ -1382,9 +1591,11 @@ class TinkoffBrokerServer:
         :param _internalBody: DO NOT use this variable in your scripts! This is debug variable for internal used only.
         :param strict: require a 2xx JSON object and raise TransportError on failure. Reservation and order
                        state reads always apply this contract. Other legacy calls preserve their original
-                       failure payloads unless strict is set. Successful order submissions require a
-                       complete JSON object. Strict account and order RPCs and successful submissions
-                       require a complete HTTP 200 reply. Redirects always raise TransportError.
+                       failure payloads unless strict is set. Strict account, order and bond market RPCs
+                       and successful submissions require a complete HTTP 200 reply. Legacy incomplete
+                       books and trading statuses supply no data. Legacy coupon rows from an incomplete
+                       HTTP reply carry a partial marker.
+                       Redirects always raise TransportError.
         :return: response JSON (dictionary) from broker.
         """
 
@@ -1467,15 +1678,18 @@ class TinkoffBrokerServer:
             uLogger.debug("Broker response: HTTP %s", status)
 
         order_reply = rpc_method in ("PostOrder", "PostStopOrder") and 200 <= status < 300
+        incomplete = status != 200 or "Content-Range" in response.headers
+        partial_coupons = rpc_method == "GetBondCoupons" and 200 <= status < 300 and incomplete
 
         if 200 <= status < 300:
-            # Partial JSON can resemble an empty inventory or a confirmed write.
-            account_reply = strict_transport and rpc_method in (
+            # Partial JSON can resemble a complete observation or a confirmed write.
+            strict_complete_reply = strict_transport and rpc_method in (
                 *mandatory, "GetAccounts", "GetOperations", "GetWithdrawLimits",
                 "OpenSandboxAccount", "SandboxPayIn", "CloseSandboxAccount", "CancelOrder", "CancelStopOrder",
+                "GetOrderBook", "GetTradingStatus", "GetBondCoupons",
             )
 
-            if (order_reply or account_reply) and (status != 200 or "Content-Range" in response.headers):
+            if (order_reply or strict_complete_reply) and incomplete:
                 raise TransportError(
                     TransportErrorKind.INVALID_PAYLOAD, status_code=status, operation=operation, rate_limit=rate_limit,
                 )
@@ -1491,6 +1705,9 @@ class TinkoffBrokerServer:
             if rate_limit.remaining == 0 and rate_limit.reset_after is not None and rate_limit.reset_after <= MAX_RETRY_DELAY:
                 self.rateLimiter.HandleServerRateLimit(throttle_method, rate_limit.reset_after)
 
+            if incomplete and rpc_method in ("GetOrderBook", "GetTradingStatus"):
+                return {}
+
         # A disabled margin account is a documented empty answer for --user-info.
         if self._cli_writes is not None and rpc_method == "GetMarginAttributes" and status == 400 and not interrupted:
             margin = self._ParseJSON(response.text)
@@ -1498,14 +1715,19 @@ class TinkoffBrokerServer:
             if isinstance(margin, dict) and margin.get("code") == 3 and str(margin.get("description")) == "30051":
                 return margin
 
-        if strict_transport or order_reply or 300 <= status < 400:
+        if strict_transport or order_reply or partial_coupons or 300 <= status < 400:
             # Parse the original bytes. Requests' text property silently replaces invalid UTF-8.
             payload = response.content if 200 <= status < 300 else b""
 
             try:
-                return ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+                data = ParseSuccessPayload(payload, status_code=status, operation=operation, rate_limit=rate_limit)
+                # Validated rows from a partial response are calendar observations only.
+                return data | {"partial": True} if partial_coupons else data
 
             except TransportError as error:
+                if partial_coupons:
+                    return {}
+
                 if order_write is not None and not interrupted and error.kind in (
                     TransportErrorKind.AUTHENTICATION, TransportErrorKind.AUTHORIZATION, TransportErrorKind.RATE_LIMIT,
                 ):
@@ -1703,7 +1925,7 @@ class TinkoffBrokerServer:
         if self._instrument_cache is not None:
             self.iList = self._instrument_cache.Load(self.Listing)
 
-    def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "") -> dict:
+    def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "", *, include_availability: bool = False) -> dict:
         """Read identity and order terms without mutating client selection."""
 
         for section in ("Shares", "Currencies", "Bonds", "Etfs", "Futures"):
@@ -1720,10 +1942,17 @@ class TinkoffBrokerServer:
                 fields = ("figi", "ticker", "uid", "isin", "step", "lot", "minPriceIncrement", "currency")
 
                 terms = {field: row.get(field) for field in fields}
+                terms.update({field: row[field] for field in (*_ORDER_KINDS, "classCode") if field in row})
                 terms["section"] = section
 
                 if section == "Bonds":
                     terms["nominal"] = row.get("nominal")
+
+                if include_availability:
+                    terms.update({
+                        field: row[field] if type(row[field]) is bool else None
+                        for field in _ORDER_AVAILABILITY_FLAGS if field in row
+                    })
 
                 return terms
 
@@ -1744,34 +1973,82 @@ class TinkoffBrokerServer:
         """Reject a change of identity or sizing terms before or during a quote request."""
 
         ticker, figi = self._ticker, self._figi
-        previous = self.iList if self._instrument_cache is not None else None
 
-        def CheckTerms() -> None:
-            """Compare with the caller's original selection even if lookup sets a ticker."""
+        if figi != "":
+            _RequireOrderFIGI(figi)
 
-            self._RefreshInstrumentCatalogue()
+        def ReadTerms() -> dict:
+            """Keep the original lookup keys while the quote resolves both identifiers."""
 
-            if previous is not None and previous is not self.iList:
-                old_terms = self._CatalogueTerms(previous, ticker, figi)
-                new_terms = self._CatalogueTerms(self.iList, ticker, figi)
+            return self._CatalogueTerms(self.iList or {}, ticker, figi, include_availability=True)
 
-                if old_terms != new_terms:
-                    raise RuntimeError("Instrument terms changed. Check the current lot size and price terms before submitting an order")
+        def CheckIdentity(instrument: dict) -> None:
+            """Bind the resolved identity to the caller's original selection."""
 
-        CheckTerms()
+            _RequireOrderFIGI(instrument.get("figi"))
 
-        if previous is not None and ticker and figi:
-            selected = self._CatalogueTerms(self.iList, ticker)
-
-            if selected and selected["figi"] != figi:
+            if (ticker and ticker != instrument.get("ticker")) or (figi and figi != instrument["figi"]):
                 raise RuntimeError("Ticker and FIGI do not identify the same instrument")
 
+        initial_terms = _deepcopy(ReadTerms())
+        self._RefreshInstrumentCatalogue()
+        terms = _deepcopy(ReadTerms())
+
+        if (self._ticker, self._figi) != (ticker, figi):
+            raise RuntimeError("Instrument selection changed while preparing the order.")
+
+        if initial_terms and initial_terms != terms:
+            raise RuntimeError("Instrument terms changed. Check the current lot size and price terms before submitting an order")
+
+        if terms:
+            CheckIdentity(terms)
+
         instrument = self._OrderQuote(by_ticker=bool(ticker))
-        CheckTerms()
+
+        if not instrument:
+            raise ValueError("Selected order instrument was not found.")
+
+        CheckIdentity(instrument)
+        resolved = (instrument["ticker"], instrument["figi"])
+        self._RefreshInstrumentCatalogue()
+
+        if (self._ticker, self._figi) not in ((ticker, figi), resolved):
+            raise RuntimeError("Instrument selection changed while preparing the order.")
+
+        if terms and terms != ReadTerms():
+            raise RuntimeError("Instrument terms changed. Check the current lot size and price terms before submitting an order")
 
         return instrument
 
-    def ShowInstrumentInfo(self, iJSON: dict, show: bool = True, onlyFiles=False) -> str:
+    def _PrepareOrderInstrument(self, operation: str, order_type: str, *, protection_side: str = "") -> dict:
+        """Check known restrictions before reading a quote and pin the resolved instrument."""
+
+        def CheckAvailability(instrument: dict) -> None:
+            """Check permission for the order itself and any requested protection."""
+
+            _RequireOrderAvailability(instrument, operation, order_type)
+
+            if protection_side:
+                _RequireOrderAvailability(instrument, protection_side, "Stop")
+
+        selected = (self._ticker, self._figi)
+        terms = self._CatalogueTerms(self.iList or {}, *selected, include_availability=True)
+        CheckAvailability(terms)
+
+        # A later quote can mutate the catalogue row while the parent order is in flight.
+        instrument = _deepcopy(self._TradeInstrument())
+        CheckAvailability(instrument)
+        resolved = (instrument["ticker"], instrument["figi"])
+
+        if (self._ticker, self._figi) not in (selected, resolved):
+            raise RuntimeError("Instrument selection changed while preparing the order.")
+
+        self._ticker, self._figi = resolved
+
+        return instrument
+
+    @_PreserveBondContext
+    def ShowInstrumentInfo(self, iJSON: dict | _Projection, show: bool = True, onlyFiles=False) -> str:
         """
         Show information about one instrument defined by json data and prints it in Markdown format.
 
@@ -1785,7 +2062,28 @@ class TinkoffBrokerServer:
         splitLine = "|                                                             |                                                        |\n"
         infoText = ""
 
+        if isinstance(iJSON, _Projection):
+            from tksbrokerapi.bond_reports import RenderBondReport
+
+            if len(iJSON.data.get("rows", ())) != 1:
+                raise ValueError("expected one recorded bond")
+            infoText = RenderBondReport(iJSON)
+            if show and not onlyFiles:
+                uLogger.info(infoText)
+            if (show or onlyFiles) and self.infoFile is not None:
+                path = Path(self.infoFile)
+                path.write_text(infoText, encoding="utf-8")
+                if self.useHTMLReports:
+                    path.with_suffix(".html").write_text(RenderBondReport(iJSON, "html"), encoding="utf-8")
+            return infoText
+
         if iJSON is not None and iJSON and isinstance(iJSON, dict):
+            if iJSON.get("type") == "Bonds":
+                CheckBondSource(iJSON)
+
+            trading_status = iJSON.get("tradingStatus")
+            exchange = iJSON.get("realExchange")
+            exchange_label = TKS_REAL_EXCHANGES.get(exchange, exchange if exchange is not None else "N/A")
             info = [
                 "# Main information\n\n",
                 "* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
@@ -1804,7 +2102,9 @@ class TinkoffBrokerServer:
             info.extend([
                 splitLine,
                 "| FIGI (Financial Instrument Global Identifier):              | {:<54} |\n".format(iJSON["figi"]),
-                "| Real exchange [Exchange section]:                           | {:<54} |\n".format("{} [{}]".format(TKS_REAL_EXCHANGES[iJSON["realExchange"]], iJSON["exchange"])),
+                "| Real exchange [Exchange section]:                           | {:<54} |\n".format(
+                    "{} [{}]".format(exchange_label, iJSON.get("exchange", "N/A"))
+                ),
             ])
 
             if "isin" in iJSON.keys() and iJSON["isin"]:
@@ -1815,22 +2115,29 @@ class TinkoffBrokerServer:
 
             info.extend([
                 splitLine,
-                "| Current broker security trading status:                     | {:<54} |\n".format(TKS_TRADING_STATUSES[iJSON["tradingStatus"]]),
+                "| Current broker security trading status:                     | {:<54} |\n".format(
+                    TKS_TRADING_STATUSES.get(trading_status, str(trading_status) if trading_status is not None else "N/A")
+                ),
                 splitLine,
-                "| Buy operations allowed:                                     | {:<54} |\n".format("Yes" if iJSON["buyAvailableFlag"] else "No"),
-                "| Sale operations allowed:                                    | {:<54} |\n".format("Yes" if iJSON["sellAvailableFlag"] else "No"),
-                "| Short positions allowed:                                    | {:<54} |\n".format("Yes" if iJSON["shortEnabledFlag"] else "No"),
+                "| Buy operations allowed:                                     | {:<54} |\n".format(_FlagLabel(iJSON.get("buyAvailableFlag"))),
+                "| Sale operations allowed:                                    | {:<54} |\n".format(_FlagLabel(iJSON.get("sellAvailableFlag"))),
+                "| Short positions allowed:                                    | {:<54} |\n".format(_FlagLabel(iJSON.get("shortEnabledFlag"))),
             ])
 
             if iJSON["figi"]:
                 self._figi = iJSON["figi"]
-                iJSON = iJSON | self.RequestTradingStatus()
+                status = self.RequestTradingStatus()
+
+                if iJSON.get("type") == "Bonds":
+                    status = BondTradingFlags(iJSON, status)
+
+                iJSON = iJSON | status
 
                 info.extend([
                     splitLine,
-                    "| Limit orders allowed:                                       | {:<54} |\n".format("Yes" if iJSON["limitOrderAvailableFlag"] else "No"),
-                    "| Market orders allowed:                                      | {:<54} |\n".format("Yes" if iJSON["marketOrderAvailableFlag"] else "No"),
-                    "| API trade allowed:                                          | {:<54} |\n".format("Yes" if iJSON["apiTradeAvailableFlag"] else "No"),
+                    "| Limit orders allowed:                                       | {:<54} |\n".format(_FlagLabel(iJSON.get("limitOrderAvailableFlag"))),
+                    "| Market orders allowed:                                      | {:<54} |\n".format(_FlagLabel(iJSON.get("marketOrderAvailableFlag"))),
+                    "| API trade allowed:                                          | {:<54} |\n".format(_FlagLabel(iJSON.get("apiTradeAvailableFlag"))),
                 ])
 
             info.append(splitLine)
@@ -1871,8 +2178,11 @@ class TinkoffBrokerServer:
             if "currency" in iJSON.keys():
                 info.append("| Payment currency:                                           | {:<54} |\n".format(iJSON["currency"]))
 
-            if iJSON["type"] == "Bonds" and "nominal" in iJSON.keys() and "currency" in iJSON["nominal"].keys():
-                info.append("| Nominal currency:                                           | {:<54} |\n".format(iJSON["nominal"]["currency"]))
+            if iJSON["type"] == "Bonds":
+                nominal = DecodeBondMoney(iJSON, "nominal")
+
+                if nominal is not None:
+                    info.append("| Nominal currency:                                           | {:<54} |\n".format(nominal.currency.lower()))
 
             if "firstTradeDate" in iJSON.keys() and iJSON["firstTradeDate"]:
                 info.append("| First trade date:                                           | {:<54} |\n".format(iJSON["firstTradeDate"].replace("T", " ").replace("Z", "")))
@@ -1889,31 +2199,37 @@ class TinkoffBrokerServer:
             if "placementDate" in iJSON.keys() and iJSON["placementDate"]:
                 info.append("| Placement date:                                             | {:<54} |\n".format(iJSON["placementDate"].replace("T", " ").replace("Z", "")))
 
-            if "maturityDate" in iJSON.keys() and iJSON["maturityDate"]:
-                info.append("| Maturity date:                                              | {:<54} |\n".format(iJSON["maturityDate"].replace("T", " ").replace("Z", "")))
+            if iJSON.get("maturityDate"):
+                if iJSON["type"] == "Bonds":
+                    stamp = DecodeBondMaturity(iJSON)
+                    maturity_label = stamp.strftime(TKS_PRINT_DATE_TIME_FORMAT) if stamp is not None else "N/A"
 
-            if "perpetualFlag" in iJSON.keys() and iJSON["perpetualFlag"]:
-                info.append("| Perpetual bond:                                             | Yes                                                    |\n")
+                else:
+                    maturity_label = iJSON["maturityDate"].replace("T", " ").replace("Z", "")
 
-            if "otcFlag" in iJSON.keys() and iJSON["otcFlag"]:
-                info.append("| Over-the-counter (OTC) securities:                          | Yes                                                    |\n")
+                info.append(f"| Maturity date:                                              | {maturity_label:<54} |\n")
+
+            if "perpetualFlag" in iJSON:
+                info.append(f"| Perpetual bond:                                             | {_FlagLabel(iJSON['perpetualFlag']):<54} |\n")
+
+            if "otcFlag" in iJSON and (iJSON["type"] == "Bonds" or iJSON["otcFlag"] is True):
+                info.append(f"| Over-the-counter (OTC) securities:                          | {_FlagLabel(iJSON['otcFlag']):<54} |\n")
 
             iExt = None
             if iJSON["type"] == "Bonds":
+                size = f"{iJSON.get('issueSize', 'N/A')} / {iJSON.get('issueSizePlan', 'N/A')}"
+                par = f"{nominal.amount:.2f} {nominal.currency.lower()}" if nominal else "N/A"
                 info.extend([
                     splitLine,
-                    "| Bond issue (size / plan):                                   | {:<54} |\n".format("{} / {}".format(iJSON["issueSize"], iJSON["issueSizePlan"])),
-                    "| Nominal price (100%):                                       | {:<54} |\n".format("{} {}".format(
-                        "{:.2f}".format(NanoToFloat(str(iJSON["nominal"]["units"]), iJSON["nominal"]["nano"])).rstrip("0").rstrip("."),
-                        iJSON["nominal"]["currency"],
-                    )),
+                    f"| Bond issue (size / plan):                                   | {size:<54} |\n",
+                    f"| Nominal price (100%):                                       | {par:<54} |\n",
                 ])
 
                 if "floatingCouponFlag" in iJSON.keys():
-                    info.append("| Floating coupon:                                            | {:<54} |\n".format("Yes" if iJSON["floatingCouponFlag"] else "No"))
+                    info.append("| Floating coupon:                                            | {:<54} |\n".format(_FlagLabel(iJSON["floatingCouponFlag"])))
 
                 if "amortizationFlag" in iJSON.keys():
-                    info.append("| Amortization:                                               | {:<54} |\n".format("Yes" if iJSON["amortizationFlag"] else "No"))
+                    info.append("| Amortization:                                               | {:<54} |\n".format(_FlagLabel(iJSON["amortizationFlag"])))
 
                 info.append(splitLine)
 
@@ -1921,82 +2237,114 @@ class TinkoffBrokerServer:
                     info.append("| Number of coupon payments per year:                         | {:<54} |\n".format(iJSON["couponQuantityPerYear"]))
 
                 if iJSON["figi"]:
-                    iExt = self.ExtendBondsData(instruments=iJSON["figi"], xlsx=False)  # extended bonds data
+                    pricing = self._CollectBond(iJSON)
+                    iExt = pd.DataFrame([pricing], dtype=object, index=[iJSON["ticker"]])
 
-                    info.extend([
-                        "| Days last to maturity date:                                 | {:<54} |\n".format(iExt["daysToMaturity"].iloc[0]),
-                        "| Coupons yield (average coupon daily yield * 365):           | {:<54} |\n".format("{:.2f}%".format(iExt["couponsYield"].iloc[0])),
-                        "| Current price yield (average daily yield * 365):            | {:<54} |\n".format("{:.2f}%".format(iExt["currentYield"].iloc[0])),
-                    ])
+                    for key, label in (
+                        ("days_to_maturity", "Calendar days to maturity"),
+                        ("coupon_rate_pct", "Contractual coupon rate"),
+                        ("current_coupon_yield_pct", "Next coupon / clean price"),
+                        ("yield_to_maturity_pct", "Effective annual yield to maturity"),
+                    ):
+                        value = pricing[key]
 
-                if "aciValue" in iJSON.keys() and iJSON["aciValue"]:
-                    info.append("| Current accumulated coupon income (ACI):                    | {:<54} |\n".format("{:.2f} {}".format(
-                        NanoToFloat(str(iJSON["aciValue"]["units"]), iJSON["aciValue"]["nano"]),
-                        iJSON["aciValue"]["currency"]
-                    )))
+                        if pricing[key + "_status"] != "available":
+                            display = f"Unavailable ({pricing[key + '_reason']})"
 
-            if "currentPrice" in iJSON.keys():
+                        else:
+                            display = f"{value:.4f}%" if key.endswith("_pct") else str(value)
+
+                        info.append(f"| {label:<58} | {display:<54} |\n")
+
+                if "aciValue" in iJSON:
+                    accrued = DecodeBondMoney(iJSON, "aciValue")
+                    display = f"{accrued.amount:.2f} {accrued.currency.lower()}" if accrued else "N/A"
+                    info.append(f"| Current accumulated coupon income (ACI):                    | {display:<54} |\n")
+
+            if iJSON.get("currentPrice") and iJSON["type"] == "Bonds":
+                # Keep the mark and YTM on the same book. The two sides come from the supplied depth.
+                info.append(splitLine)
+                mark = iExt.iloc[0] if iExt is not None and not iExt.empty else {}
+                book = iJSON["currentPrice"]
+                sell = book["sell"][0]["price"] if book.get("sell") else None
+                buy = book["buy"][0]["price"] if book.get("buy") else None
+                change = mark.get("changes")
+                close = mark.get("closePricePercent")
+                last = mark.get("lastPricePercent")
+
+                if mark.get("clean_price_reason") == "currency_mismatch":
+                    nominal = None
+
+                # A supplied display quote can fill an absent mark. It never feeds the YTM calculation.
+                if close is None:
+                    close = book.get("closePrice")
+
+                if last is None:
+                    last = book.get("lastPrice")
+
+                for label, display in (
+                    ("Previous close price of the instrument", _BondQuoteLabel(close, nominal, describe=True)),
+                    ("Last deal price of the instrument", _BondQuoteLabel(last, nominal, describe=True)),
+                    ("Changes between last deal price and last close", "N/A" if change is None else f"{change:.2f}%"),
+                    ("Current limit price, min / max", " / ".join(
+                        _BondQuoteLabel(mark.get(side), nominal) for side in ("limitDownPercent", "limitUpPercent")
+                    )),
+                    ("Actual price, sell / buy", " / ".join(_BondQuoteLabel(side, nominal) for side in (sell, buy))),
+                ):
+                    info.append(f"| {label + ':':<58} | {display:<54} |\n")
+
+            elif iJSON.get("currentPrice"):
                 info.append(splitLine)
 
                 currency = iJSON["currency"] if "currency" in iJSON.keys() else ""  # nominal currency for bonds, otherwise currency of instrument
-                aciCurrency = iExt["aciCurrency"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "aciCurrency" in iExt.keys() else ""  # payment currency
-
-                bondPrevClose = iExt["closePrice"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "closePrice" in iExt.keys() else 0  # previous close price of bond
-                bondLastPrice = iExt["lastPrice"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "lastPrice" in iExt.keys() else 0  # last price of bond
-                bondLimitUp = iExt["limitUp"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "limitUp" in iExt.keys() else 0  # max price of bond
-                bondLimitDown = iExt["limitDown"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "limitDown" in iExt.keys() else 0  # min price of bond
-                bondChangesDelta = iExt["changesDelta"].iloc[0] if iJSON["type"] == "Bonds" and iExt is not None and "changesDelta" in iExt.keys() else 0  # delta between last deal price and last close
-
                 curPriceSell = iJSON["currentPrice"]["sell"][0]["price"] if iJSON["currentPrice"]["sell"] else 0
                 curPriceBuy = iJSON["currentPrice"]["buy"][0]["price"] if iJSON["currentPrice"]["buy"] else 0
 
                 info.extend([
                     "| Previous close price of the instrument:                     | {:<54} |\n".format("{}{}".format(
                         "{}".format(iJSON["currentPrice"]["closePrice"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["closePrice"] is not None else "N/A",
-                        "% of nominal price ({:.2f} {})".format(bondPrevClose, aciCurrency) if iJSON["type"] == "Bonds" else " {}".format(currency),
+                        " {}".format(currency),
                     )),
                     "| Last deal price of the instrument:                          | {:<54} |\n".format("{}{}".format(
                         "{}".format(iJSON["currentPrice"]["lastPrice"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["lastPrice"] is not None else "N/A",
-                        "% of nominal price ({:.2f} {})".format(bondLastPrice, aciCurrency) if iJSON["type"] == "Bonds" else " {}".format(currency),
+                        " {}".format(currency),
                     )),
                     "| Changes between last deal price and last close              | {:<54} |\n".format(
                         "{:.2f}%{}".format(
                             iJSON["currentPrice"]["changes"],
                             " ({}{:.2f} {})".format(
-                                "+" if bondChangesDelta > 0 else "",
-                                bondChangesDelta,
-                                aciCurrency
-                            ) if iJSON["type"] == "Bonds" else " ({}{:.2f} {})".format(
                                 "+" if iJSON["currentPrice"]["lastPrice"] > iJSON["currentPrice"]["closePrice"] else "",
                                 iJSON["currentPrice"]["lastPrice"] - iJSON["currentPrice"]["closePrice"],
                                 currency
                             ),
                         )
                     ),
-                    "| Current limit price, min / max:                             | {:<54} |\n".format("{}{} / {}{}{}".format(
+                    "| Current limit price, min / max:                             | {:<54} |\n".format("{}{} / {}{}".format(
                         "{}".format(iJSON["currentPrice"]["limitDown"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["limitDown"] is not None else "N/A",
-                        "%" if iJSON["type"] == "Bonds" else " {}".format(currency),
+                        " {}".format(currency),
                         "{}".format(iJSON["currentPrice"]["limitUp"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["limitUp"] is not None else "N/A",
-                        "%" if iJSON["type"] == "Bonds" else " {}".format(currency),
-                        " ({:.2f} {} / {:.2f} {})".format(bondLimitDown, aciCurrency, bondLimitUp, aciCurrency) if iJSON["type"] == "Bonds" else ""
+                        " {}".format(currency),
                     )),
-                    "| Actual price, sell / buy:                                   | {:<54} |\n".format("{}{} / {}{}{}".format(
+                    "| Actual price, sell / buy:                                   | {:<54} |\n".format("{}{} / {}{}".format(
                         "{}".format(curPriceSell).rstrip("0").rstrip(".") if curPriceSell != 0 else "N/A",
-                        "%" if iJSON["type"] == "Bonds" else " {}".format(currency),
+                        " {}".format(currency),
                         "{}".format(curPriceBuy).rstrip("0").rstrip(".") if curPriceBuy != 0 else "N/A",
-                        "%" if iJSON["type"] == "Bonds" else" {}".format(currency),
-                        " ({:.2f} {} / {:.2f} {})".format(curPriceSell, aciCurrency, curPriceBuy, aciCurrency) if iJSON["type"] == "Bonds" else ""
+                        " {}".format(currency),
                     )),
                 ])
 
             if "lot" in iJSON.keys():
                 info.append("| Minimum lot to buy:                                         | {:<54} |\n".format(iJSON["lot"]))
 
-            if "step" in iJSON.keys() and iJSON["step"] != 0:
-                info.append("| Minimum price increment (step):                             | {:<54} |\n".format("{} {}".format(iJSON["step"], iJSON["currency"] if "currency" in iJSON.keys() else "")))
+            if iJSON.get("step"):
+                step = (
+                    _BondQuoteLabel(iJSON["step"], None, describe=True) if iJSON["type"] == "Bonds"
+                    else "{} {}".format(iJSON["step"], iJSON.get("currency", ""))
+                )
+                info.append(f"| Minimum price increment (step):                             | {step:<54} |\n")
 
             # Add bond payment calendar:
-            if iJSON["type"] == "Bonds":
+            if iExt is not None:
                 strCalendar = self.ShowBondsCalendar(extBonds=iExt, show=False)   # bond payment calendar
                 info.extend(["\n#", strCalendar])
 
@@ -2187,6 +2535,14 @@ class TinkoffBrokerServer:
 
         return figiJSON
 
+    def _ReadOrderBook(self, figi: str) -> dict:
+        """Read the selected book without rounding prices for human display."""
+
+        self.body = json.dumps({"instrumentId": figi, "depth": self.depth})
+        url = self.server + "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook"
+
+        return self.SendAPIRequest(url, reqType="POST")
+
     def GetCurrentPrices(self, show: bool = True) -> dict:
         """
         Get and show Depth of Market with current prices of the instrument as dictionary. Result example with `depth` 5:
@@ -2254,9 +2610,7 @@ class TinkoffBrokerServer:
             if expected.get("figi") != self._figi:
                 expected = self._CatalogueTerms(catalogue, figi=self._figi) or {"figi": self._figi}
 
-            priceURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook"
-            self.body = json.dumps({"instrumentId": expected["figi"], "depth": self.depth})
-            pricesResponse = self.SendAPIRequest(priceURL, reqType="POST")
+            pricesResponse = self._ReadOrderBook(expected["figi"])
 
             if pricesResponse and not ("code" in pricesResponse.keys() or "message" in pricesResponse.keys() or "description" in pricesResponse.keys()):
                 # A standalone FIGI lookup may predate UID support in the local catalogue.
@@ -2286,17 +2640,11 @@ class TinkoffBrokerServer:
                         for item in pricesResponse[field]
                     ]
 
-                # max price of instrument at this time:
-                prices["limitUp"] = round(NanoToFloat(pricesResponse["limitUp"]["units"], pricesResponse["limitUp"]["nano"]), 6) if "limitUp" in pricesResponse.keys() else None
-
-                # min price of instrument at this time:
-                prices["limitDown"] = round(NanoToFloat(pricesResponse["limitDown"]["units"], pricesResponse["limitDown"]["nano"]), 6) if "limitDown" in pricesResponse.keys() else None
-
-                # last price of deal with instrument:
-                prices["lastPrice"] = round(NanoToFloat(pricesResponse["lastPrice"]["units"], pricesResponse["lastPrice"]["nano"]), 6) if "lastPrice" in pricesResponse.keys() else 0
-
-                # last close price of instrument:
-                prices["closePrice"] = round(NanoToFloat(pricesResponse["closePrice"]["units"], pricesResponse["closePrice"]["nano"]), 6) if "closePrice" in pricesResponse.keys() else 0
+                for field in ("limitUp", "limitDown", "lastPrice", "closePrice"):
+                    if field in pricesResponse:
+                        prices[field] = float(DecodeQuotation(pricesResponse[field], unit="native").value)
+                    elif field in ("limitUp", "limitDown"):
+                        prices[field] = None
 
             else:
                 if self.moreDebug:
@@ -2992,7 +3340,7 @@ class TinkoffBrokerServer:
                 mark = item.get("currentPrice")
                 price_nanos = _CashNanos(mark)
                 quote_currency = _CurrencyCode(mark.get("currency")) if isinstance(mark, dict) else ""
-                price = price_nanos / NANOS_PER_UNIT if price_nanos is not None and quote_currency else None
+                price = Fraction(price_nanos, NANOS_PER_UNIT) if price_nanos is not None and quote_currency else None
                 cash_instruments[index] = (instrument, quantity, price, quote_currency)
 
                 if code not in ("rub", UNKNOWN_CURRENCY) and price is not None and price > 0 and quote_currency == "rub":
@@ -3013,10 +3361,13 @@ class TinkoffBrokerServer:
             else:
                 continue
 
+        rates = {"rub": Fraction(1)}
+
         for code, candidates in cash_rates.items():
             if len({price for price, _ in candidates}) == 1:
                 price, name = min(candidates)
-                view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": price}
+                rates[code] = price
+                view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": float(price)}
 
         # Keep conflicting observations visible without exposing either as spendable.
         disputed_cash.update(code for code in cash_codes & cash_nanos.keys() if money_nanos[code] != cash_nanos[code])
@@ -3105,19 +3456,25 @@ class TinkoffBrokerServer:
         if "totalAmountPortfolio" in portfolioResponse and reported_nav is None:
             cash_complete = False
 
-        extra_totals = [_OptionalQuotation(portfolioResponse, field) or 0. for field in ("totalAmountSp", "totalAmountOptions")]
-        view["stat"]["portfolioCostRUB"] = reported_nav / NANOS_PER_UNIT if reported_nav is not None else (
-            view["stat"]["allCurrenciesCostRUB"] +
-            view["stat"]["sharesCostRUB"] +
-            view["stat"]["bondsCostRUB"] +
-            view["stat"]["etfsCostRUB"] +
-            view["stat"]["futuresCostRUB"] +
-            sum(extra_totals)
-        )
+        extra_totals = [_CashNanos(portfolioResponse.get(field)) for field in ("totalAmountSp", "totalAmountOptions")]
 
-        # --- calculating some portfolio statistics:
-        cash_costs = defaultdict(float)
-        nav = view["stat"]["portfolioCostRUB"]
+        if reported_nav is None:
+            components = ("Shares", "Bonds", "Etf", "Futures", "Sp", "Options")
+            reported_nav = subtotal
+
+            for key in components:
+                field = f"totalAmount{key}"
+                nanos = _CashNanos(portfolioResponse.get(field))
+
+                if nanos is None and field in portfolioResponse:
+                    cash_complete = False
+
+                reported_nav += nanos or 0
+
+        # Keep wire-scale quantities, accruals and FX exact through all allocations.
+        nav = Fraction(reported_nav, NANOS_PER_UNIT)
+        view["stat"]["portfolioCostRUB"] = float(nav)
+        cash_costs = defaultdict(Fraction)
         held_uids = defaultdict(set)
         held_figis = defaultdict(set)
         folded_figis = set()
@@ -3199,21 +3556,26 @@ class TinkoffBrokerServer:
                     )
 
                 if is_cash:
-                    curPrice = 1. if currency == "rub" else cash_price
+                    curPrice = Fraction(1) if currency == "rub" else cash_price
                     baseCurrencyName = "rub" if currency == "rub" else quote_currency
 
                 else:
-                    curPrice = _OptionalQuotation(item, "currentPrice")
+                    mark_nanos = _CashNanos(item.get("currentPrice"))
+                    curPrice = Fraction(mark_nanos, NANOS_PER_UNIT) if mark_nanos is not None else None
                     baseCurrencyName = (item.get("currentPrice") or {}).get("currency", "").lower()
 
                 average = _OptionalQuotation(item, "averagePositionPriceFifo")
                 profit = _OptionalQuotation(item, "expectedYield")
-                accrued = _OptionalQuotation(item, "currentNkd") or 0.
-                cost = (curPrice + accrued) * volume if curPrice is not None else None
+                quantity_nanos = _CashNanos(item["quantity"])
+                accrued_nanos = _CashNanos(item.get("currentNkd"))
+                cost = None
 
-                quotes = view["raw"]["currenciesCurrentPrices"]
+                if curPrice is not None and quantity_nanos is not None and (accrued_nanos is not None or not item.get("currentNkd")):
+                    unit_price = curPrice + Fraction(accrued_nanos or 0, NANOS_PER_UNIT)
+                    cost = unit_price * Fraction(quantity_nanos, NANOS_PER_UNIT)
+
                 quote_code = baseCurrencyName or ("" if is_cash else currency)
-                rate = quotes.get(quote_code, {}).get("currentPrice")
+                rate = rates.get(quote_code)
                 costRUB = cost * rate if cost is not None and rate is not None else None
                 percentCostRUB = (100 * costRUB / nav if nav > 0 else 0.) if costRUB is not None else None
                 country_code, countryName = _PortfolioCountry(instrument)
@@ -3236,12 +3598,12 @@ class TinkoffBrokerServer:
                     "availableLots": availableLots,  # whole lots available to close in this snapshot
                     "direction": direction,  # direction of an instrument's position: short or long
                     "blocked": None if is_cash and currency == UNKNOWN_CURRENCY else blocked,
-                    "currentPrice": curPrice,  # current instrument's price in basic asset
+                    "currentPrice": float(curPrice) if curPrice is not None else None,  # current instrument's price in basic asset
                     "average": average,  # current average position price
-                    "cost": cost,  # current cost of all volume of instrument in basic asset
+                    "cost": float(cost) if cost is not None else None,  # current cost of all volume of instrument in basic asset
                     "baseCurrencyName": baseCurrencyName,  # name of base currency (rub)
                     "costRUB": costRUB,  # cost of instrument in ruble
-                    "percentCostRUB": percentCostRUB,  # instrument's part in percent of full portfolio cost in RUB
+                    "percentCostRUB": float(percentCostRUB) if percentCostRUB is not None else None,  # instrument's part in percent of full portfolio cost in RUB
                     "profit": profit,  # expected profit at current moment
                     "percentProfit": percent_profit,  # expected percents of profit at current moment for this instrument
                     "sector": instrument["sector"] if "sector" in instrument.keys() and instrument["sector"] else "other",
@@ -3293,14 +3655,14 @@ class TinkoffBrokerServer:
                 total_cost, free_cost = volume, available
 
             elif blocked and free is not None:
-                rate = view["raw"]["currenciesCurrentPrices"].get(code, {}).get("currentPrice")
-                free_cost = total_cost - blocked / NANOS_PER_UNIT * rate if total_cost is not None and rate is not None else None
+                rate = rates.get(code)
+                free_cost = total_cost - Fraction(blocked, NANOS_PER_UNIT) * rate if total_cost is not None and rate is not None else None
 
             view["stat"]["funds"][code] = {
                 "total": volume,
-                "totalCostRUB": round(total_cost, 6) if code != "rub" and total_cost is not None else total_cost,
+                "totalCostRUB": float(total_cost) if total_cost is not None else None,
                 "free": available,
-                "freeCostRUB": round(free_cost, 6) if code != "rub" and free_cost is not None else free_cost,
+                "freeCostRUB": float(free_cost) if free_cost is not None else None,
             }
 
         # --- total changes in Russian Ruble:
@@ -3309,8 +3671,9 @@ class TinkoffBrokerServer:
         view["stat"]["totalChangesPercentRUB"] = NanoToFloat(view["raw"]["headers"]["expectedYield"]["units"], view["raw"]["headers"]["expectedYield"]["nano"]) if "expectedYield" in view["raw"]["headers"] else 0.
         change_percent = view["stat"]["totalChangesPercentRUB"]
         # A loss of 100% leaves the original capital indeterminate.
-        factor = 1 + change_percent / 100
-        change = nav - nav / factor if factor else None
+        yield_nanos = _CashNanos(view["raw"]["headers"].get("expectedYield"))
+        factor = 1 + Fraction(yield_nanos or 0, 100 * NANOS_PER_UNIT)
+        change = float(nav - nav / factor) if factor else None
         view["stat"]["totalChangesRUB"] = change
 
         # Request the order book only once per active instrument.
@@ -3439,7 +3802,7 @@ class TinkoffBrokerServer:
                     "expDate": expDate,  # string with expiration order date and time from UTC format (without nanoseconds part)
                 })
 
-        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_nanos)
+        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_nanos, nav)
 
         if not cash_complete or not reservations_known or any(extra_totals):
             view["analytics"]["allocationComplete"] = False
@@ -3833,22 +4196,22 @@ class TinkoffBrokerServer:
                     "opsCount": 0,  # total operations count
                     "buyCount": 0,  # buy operations
                     "sellCount": 0,  # sell operations
-                    "buyTotal": {"rub": 0.},  # Buy sums in different currencies
-                    "sellTotal": {"rub": 0.},  # Sell sums in different currencies
-                    "payIn": {"rub": 0.},  # Deposit brokerage account
-                    "payOut": {"rub": 0.},  # Withdrawals
-                    "divs": {"rub": 0.},  # Dividends income
-                    "coupons": {"rub": 0.},  # Coupon's income
-                    "brokerCom": {"rub": 0.},  # Service commissions
-                    "serviceCom": {"rub": 0.},  # Service commissions
-                    "marginCom": {"rub": 0.},  # Margin commissions
-                    "allTaxes": {"rub": 0.},  # Sum of withholding taxes and corrections
+                    "buyTotal": {"rub": 0},  # Buy sums in different currencies
+                    "sellTotal": {"rub": 0},  # Sell sums in different currencies
+                    "payIn": {"rub": 0},  # Deposit brokerage account
+                    "payOut": {"rub": 0},  # Withdrawals
+                    "divs": {"rub": 0},  # Dividends income
+                    "coupons": {"rub": 0},  # Coupon's income
+                    "brokerCom": {"rub": 0},  # Broker commissions
+                    "serviceCom": {"rub": 0},  # Service commissions
+                    "marginCom": {"rub": 0},  # Margin commissions
+                    "allTaxes": {"rub": 0},  # Sum of withholding taxes and corrections
                 }
 
                 # --- calculating statistics depends on operations type in TKS_OPERATION_TYPES:
                 for item in ops:
                     if item["state"] == "OPERATION_STATE_EXECUTED":
-                        payment = NanoToFloat(item["payment"]["units"], item["payment"]["nano"])
+                        payment = _PaymentNanos(item["payment"])
 
                         # count buy operations:
                         if "_BUY" in item["operationType"]:
@@ -3903,7 +4266,7 @@ class TinkoffBrokerServer:
                                 customStat["coupons"][item["payment"]["currency"]] = payment
 
                         # count broker commissions:
-                        elif item["operationType"] in ["OPERATION_TYPE_BROKER_FEE", "OPERATION_TYPE_SUCCESS_FEE", "OPERATION_TYPE_TRACK_MFEE", "OPERATION_TYPE_TRACK_PFEE", "OPERATION_TYPE_CASH_FEE", "OPERATION_TYPE_OUT_FEE", "OPERATION_TYPE_OUTPUT_PENALTY", "OPERATION_TYPE_ADVICE_FEE", "OPERATION_TYPE_OVER_COM"]:
+                        elif item["operationType"] in ["OPERATION_TYPE_BROKER_FEE", "OPERATION_TYPE_SUCCESS_FEE", "OPERATION_TYPE_TRACK_MFEE", "OPERATION_TYPE_TRACK_PFEE", "OPERATION_TYPE_CASH_FEE", "OPERATION_TYPE_OUT_FEE", "OPERATION_TYPE_OUTPUT_PENALTY", "OPERATION_TYPE_OVER_COM"]:
                             if item["payment"]["currency"] in customStat["brokerCom"].keys():
                                 customStat["brokerCom"][item["payment"]["currency"]] += payment
 
@@ -3939,6 +4302,15 @@ class TinkoffBrokerServer:
 
                 customStat["opsCount"] += customStat["buyCount"] + customStat["sellCount"]
 
+                # Only summary cells use the currency rule. Each row remains the actual posting.
+                def _Summary(nanos: int, code: str) -> str:
+                    """Format one exact signed aggregate, retaining unknown units verbatim."""
+
+                    amount = Decimal(f"{nanos}e-9")
+                    result = CurrencyRule(code).Round(amount)
+
+                    return format(amount if result is None else result, "f")
+
                 # --- view "Actions" lines:
                 info.extend([
                     "| Report sections            |                               |                              |                      |                        |\n",
@@ -3946,11 +4318,11 @@ class TinkoffBrokerServer:
                     "| 🛒 **Actions:**            | Trades: {:<21} | Trading volumes              |                      |                        |\n".format(customStat["opsCount"]),
                     "|                            |   Buy: {:<22} | {:<28} |                      |                        |\n".format(
                         "{} ({:.1f}%)".format(customStat["buyCount"], 100 * customStat["buyCount"] / customStat["opsCount"]) if customStat["opsCount"] != 0 else 0,
-                        "  rub, buy: {:<16}".format("{:.2f}".format(customStat["buyTotal"]["rub"])) if customStat["buyTotal"]["rub"] != 0 else "  —",
+                        "  rub, buy: {:<16}".format(_Summary(customStat["buyTotal"]["rub"], "rub")) if customStat["buyTotal"]["rub"] != 0 else "  —",
                     ),
                     "|                            |   Sell: {:<21} | {:<28} |                      |                        |\n".format(
                         "{} ({:.1f}%)".format(customStat["sellCount"], 100 * customStat["sellCount"] / customStat["opsCount"]) if customStat["opsCount"] != 0 else 0,
-                        "  rub, sell: {:<13}".format("+{:.2f}".format(customStat["sellTotal"]["rub"])) if customStat["sellTotal"]["rub"] != 0 else "  —",
+                        "  rub, sell: {:<13}".format("+" + _Summary(customStat["sellTotal"]["rub"], "rub")) if customStat["sellTotal"]["rub"] != 0 else "  —",
                     ),
                 ])
 
@@ -3961,10 +4333,10 @@ class TinkoffBrokerServer:
 
                     info.extend([
                         "|                            |                               | {:<28} |                      |                        |\n".format(
-                            "  {}, buy: {:<16}".format(key, "{:.2f}".format(customStat["buyTotal"][key]) if key and key in customStat["buyTotal"].keys() and customStat["buyTotal"][key] != 0 else 0)
+                            "  {}, buy: {:<16}".format(key, _Summary(customStat["buyTotal"][key], key) if key and key in customStat["buyTotal"].keys() and customStat["buyTotal"][key] != 0 else 0)
                         ),
                         "|                            |                               | {:<28} |                      |                        |\n".format(
-                            "  {}, sell: {:<13}".format(key, "+{:.2f}".format(customStat["sellTotal"][key]) if key and key in customStat["sellTotal"].keys() and customStat["sellTotal"][key] != 0 else 0)
+                            "  {}, sell: {:<13}".format(key, "+" + _Summary(customStat["sellTotal"][key], key) if key and key in customStat["sellTotal"].keys() and customStat["sellTotal"][key] != 0 else 0)
                         ),
                     ])
 
@@ -3974,10 +4346,10 @@ class TinkoffBrokerServer:
                     """Format four cash flow totals for one currency, showing a dash for zero or missing amounts."""
 
                     return "|                            | {:<29} | {:<28} | {:<20} | {:<22} |\n".format(
-                            "  {}: {}{:.2f}".format(cur, "+" if data1[cur] > 0 else "", data1[cur]) if cur and cur in data1.keys() and data1[cur] != 0 else "  —",
-                            "  {}: {}{:.2f}".format(cur, "+" if data2[cur] > 0 else "", data2[cur]) if cur and cur in data2.keys() and data2[cur] != 0 else "  —",
-                            "  {}: {}{:.2f}".format(cur, "+" if data3[cur] > 0 else "", data3[cur]) if cur and cur in data3.keys() and data3[cur] != 0 else "  —",
-                            "  {}: {}{:.2f}".format(cur, "+" if data4[cur] > 0 else "", data4[cur]) if cur and cur in data4.keys() and data4[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data1[cur] > 0 else "", _Summary(data1[cur], cur)) if cur and cur in data1.keys() and data1[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data2[cur] > 0 else "", _Summary(data2[cur], cur)) if cur and cur in data2.keys() and data2[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data3[cur] > 0 else "", _Summary(data3[cur], cur)) if cur and cur in data3.keys() and data3[cur] != 0 else "  —",
+                            "  {}: {}{}".format(cur, "+" if data4[cur] > 0 else "", _Summary(data4[cur], cur)) if cur and cur in data4.keys() and data4[cur] != 0 else "  —",
                     )
 
                 # --- view "Payments" lines:
@@ -4012,7 +4384,7 @@ class TinkoffBrokerServer:
 
                 else:
                     self._figi = item["figi"]
-                    payment = NanoToFloat(item["payment"]["units"], item["payment"]["nano"])
+                    payment = _PaymentNanos(item["payment"])
                     instrument = self.SearchByFIGI(requestPrice=False) if self._figi else {}
 
                     # group of deals during one day:
@@ -4029,7 +4401,7 @@ class TinkoffBrokerServer:
                         instrument["ticker"] if instrument else "—",
                         instrument["type"] if instrument else "—",
                         item["quantity"] if int(item["quantity"]) > 0 else "—",
-                        "{}{:.2f} {}".format("+" if payment > 0 else "", payment, item["payment"]["currency"]) if payment != 0 else "—",
+                        "{} {}".format(_PostingText(payment, item["payment"]["currency"]), item["payment"]["currency"]) if payment != 0 else "—",
                         TKS_OPERATION_STATES[item["state"]],
                         TKS_OPERATION_TYPES[item["operationType"]],
                     ))
@@ -4054,6 +4426,12 @@ class TinkoffBrokerServer:
                         fH.write(Template(text=MAIN_INFO_TEMPLATE).render(mainTitle="Client's operations", commonCSS=COMMON_CSS, markdown=infoText))
 
                     uLogger.info(f"🌐 The report was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
+
+        # Classic API values are floats. Convert once, after all reporting and aggregation.
+        for amounts in customStat.values():
+            if isinstance(amounts, dict):
+                for code, nanos in amounts.items():
+                    amounts[code] = nanos / NANOS_PER_UNIT
 
         return ops, customStat
 
@@ -4407,6 +4785,9 @@ class TinkoffBrokerServer:
     def _DispatchOrder(self, url: str, body: dict, instrument: dict, id_field: str) -> tuple[dict, bool]:
         """Submit once and bar further orders after any uncertain delivery or receipt."""
 
+        if (self._ticker, self._figi) != (instrument["ticker"], body["instrumentId"]):
+            raise _OrderScopeChanged("Instrument selection changed before order submission.")
+
         self.body = json.dumps(body)
 
         if self._cli_writes is not None:
@@ -4434,11 +4815,11 @@ class TinkoffBrokerServer:
         return response, accepted
 
     def _ObserveOrder(self, receipt: dict, id_field: str, request: dict) -> bool:
-        """Retain the typed write outcome before classic methods return their original receipt."""
+        """Bind accepted orders and verified refusals to distinct broker identifiers."""
 
         accepted = self._OrderAccepted(receipt, id_field, request)
 
-        if accepted:
+        if accepted or (id_field == "orderId" and _cli_status._Rejected(receipt, request)):
             order_id = receipt[id_field]
 
             if order_id in self._acknowledged_order_ids:
@@ -4503,6 +4884,9 @@ class TinkoffBrokerServer:
         if not _OrderLotsMatch(receipt, request["quantity"], stop=id_field == "stopOrderId"):
             raise UnresolvedOrder("Inconsistent execution status or lot count. Reconcile before continuing.")
 
+        if receipt.get("executionReportStatus") == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" and "lotsExecuted" not in receipt:
+            return False
+
         if (
             receipt.get("executionReportStatus", "EXECUTION_REPORT_STATUS_NEW") == "EXECUTION_REPORT_STATUS_NEW"
             and not _cli_status._UnfilledOrderDetailMatches(receipt)
@@ -4511,11 +4895,33 @@ class TinkoffBrokerServer:
 
         return True
 
+    def _ConfirmedOrderFill(
+        self, receipt: dict, request: dict, instrument: dict,
+    ) -> tuple[int | None, _FillBreakdown]:
+        """Check execution evidence before sizing protection or reporting a successful limit fill."""
+
+        if receipt["executionReportStatus"] == "EXECUTION_REPORT_STATUS_NEW":
+            return 0, _FillBreakdown.COMPLETE
+
+        # PostOrderResponse reports lotsExecuted. OrderState stages are never a substitute.
+        filled = int(receipt["lotsExecuted"]) if "lotsExecuted" in receipt else None
+        breakdown = _OrderFillBreakdown(receipt, request, filled, instrument) if filled is not None else _FillBreakdown.INVALID
+
+        if filled is None or (request["orderType"] == "ORDER_TYPE_LIMIT" and breakdown is _FillBreakdown.INVALID):
+            self._PauseTrade()
+
+            if self._cli_writes is not None:
+                self._cli_writes.IncompleteProtection()
+
+            uLogger.warning("Trading paused. Reconcile the original order and executed lots before continuing.")
+
+        return filled, breakdown
+
     def ReconcileOrder(self, request_id: str) -> dict:
         """Read a market or limit order by its original request key, including after a restart.
 
         Use the same account and environment as the original submission. A lookup miss,
-        ambiguous ID or inconsistent lot counts raise UnresolvedOrder. Only repeat this read to check
+        ambiguous ID or inconsistent execution evidence raise UnresolvedOrder. Only repeat this read to check
         again. A successful lookup returns the broker state, including its exchange ID,
         without placing any orders or inferring the final commission.
         """
@@ -4546,6 +4952,7 @@ class TinkoffBrokerServer:
             or status == "EXECUTION_REPORT_STATUS_UNSPECIFIED"
             or state.get("orderRequestId", request_id) != request_id
             or not _OrderLotsMatch(state)
+            or not _OrderStateStagesMatch(state, request_id=request_id)
         ):
             raise UnresolvedOrder("Order outcome unresolved. The broker did not confirm a matching order state.")
 
@@ -4557,7 +4964,9 @@ class TinkoffBrokerServer:
     ) -> dict:
         """
         Universal method to create market order and make deal at the current price for current `accountId`. Returns JSON data with response.
-        Stops cover only confirmed fills. If both are requested, take profit goes first.
+        Stops cover only explicit executed lots. A fill without lotsExecuted pauses before protection.
+        If both stops are requested, take profit goes first.
+        Both protective prices use points for bonds and futures.
         A refused or unconfirmed stop pauses the session. A fill with absent stages may receive one
         validated stop before pausing under the default policy. Strict halt and contradictory stages
         pause before any stop. The return value remains the primary order receipt.
@@ -4597,19 +5006,23 @@ class TinkoffBrokerServer:
         if tp < 0 or sl < 0:
             raise ValueError("protective prices cannot be negative")
 
+        needs_protection = tp > 0 or sl > 0
+        protection_side = "Sell" if operation == "Buy" else "Buy"
+
+        if needs_protection:
+            _StopExpiry(expDate)
+
         if not (self._ticker or self._figi):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        # A quote refresh can mutate the same catalogue row while the parent order is in flight.
-        instrument = _deepcopy(self._TradeInstrument())
-        self._ticker = instrument["ticker"]
-        self._figi = instrument["figi"]
+        instrument = self._PrepareOrderInstrument(
+            operation, "Market", protection_side=protection_side if needs_protection else "",
+        )
         self._CheckOrderScope(account_id, server)
 
-        # Validate protection before the entry and check expiration again at stop submission.
-        if tp > 0 or sl > 0:
-            _StopExpiry(expDate)
+        # Even an unpriced entry must not rely on inconsistent listing metadata.
+        price_class = _OrderPriceClass(instrument)
 
         for price in (tp, sl):
             if price > 0:
@@ -4624,7 +5037,7 @@ class TinkoffBrokerServer:
 
         openTradeURL = server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
         body = {
-            "instrumentId": self._figi,
+            "instrumentId": instrument["figi"],
             "orderId": request_id or str(uuid4()),
             "quantity": str(lots),
             "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
@@ -4635,8 +5048,11 @@ class TinkoffBrokerServer:
 
         if accepted:
             status = response.get("executionReportStatus", "unreported")
-            filled = int(response.get("lotsExecuted", lots if status == "EXECUTION_REPORT_STATUS_FILL" else 0))
-            breakdown = _MarketFillBreakdown(response, body, filled, instrument) if filled else _FillBreakdown.COMPLETE
+            filled, breakdown = self._ConfirmedOrderFill(response, body, instrument)
+
+            if filled is None:
+                return response
+
             uLogger.info(
                 f"🛒 [{operation}] market order [{response['orderId']}], ticker [{self._ticker}], "
                 f"status [{status}], filled [{filled}/{lots}] lots."
@@ -4687,21 +5103,27 @@ class TinkoffBrokerServer:
                     if str(self.accountId) != body["accountId"] or self.server != server:
                         raise UnresolvedOrder("Account or endpoint changed while preparing protective orders.")
 
+                    if (self._ticker, self._figi) != (instrument["ticker"], body["instrumentId"]):
+                        raise UnresolvedOrder("Instrument selection changed while preparing protective orders.")
+
                     # The same ticker can identify a share and an ETF. Pin protection to the fill.
                     self._ticker, self._figi = "", body["instrumentId"]
-                    stop_instrument = self._TradeInstrument()
-                    fields = ("figi", "uid", "lot", "currency", "step", "minPriceIncrement")
+                    stop_instrument = self._PrepareOrderInstrument(protection_side, "Stop")
+                    fields = (
+                        "figi", "uid", "ticker", "classCode", "lot", "currency", "step", "minPriceIncrement",
+                        "type", "instrumentType", "instrumentKind",
+                    )
 
                     if (
                         str(self.accountId) != body["accountId"] or self.server != server
-                        or _IsBond(stop_instrument) != _IsBond(instrument)
-                        or (_IsBond(instrument) and stop_instrument.get("nominal") != instrument.get("nominal"))
+                        or _OrderPriceClass(stop_instrument) != price_class
+                        or (price_class == "bond" and stop_instrument.get("nominal") != instrument.get("nominal"))
                         or any(stop_instrument.get(key) != instrument.get(key) for key in fields)
                     ):
                         raise UnresolvedOrder("Endpoint or instrument terms changed while preparing protection.")
 
                     stop_reply = self._PostStopOrder(
-                        instrument, body["accountId"], server, operation="Sell" if operation == "Buy" else "Buy",
+                        instrument, body["accountId"], server, operation=protection_side,
                         lots=filled, target_price=price, limit_price=price, stop_type=stop_type,
                         expires_at=_StopExpiry(expDate),
                     )
@@ -4788,12 +5210,17 @@ class TinkoffBrokerServer:
         """
         Close positions in order until a submitted close lacks a confirmed full fill.
 
+        A later buy after a fill requires independent settlement evidence. This
+        method pauses before that buy because the classic close API has no settlement source.
+
         :param instruments: list of instruments defined by tickers or FIGIs that must be closed.
         :param portfolio: pre-received dictionary with open trades, returned by `Overview()` method.
                          This avoids unnecessary downloading data from the server.
         """
         self._RequireTradeReady()
         account_id, server = self.accountId, self.server
+        batch = _CLOSE_BATCH_FILL.get()
+        has_prior_fill = batch[1] if batch is not None and batch[0] is self else False
 
         if instruments is None or not instruments:
             uLogger.error("❌ A list of tickers or FIGIs must be provided to use this method!")
@@ -4895,23 +5322,47 @@ class TinkoffBrokerServer:
                         if instrument["blocked"] > 0:
                             uLogger.info(f"ℹ️ Reservation reported for [{self._ticker}]. Only [{tradeLots}] lots available to close the position.")
 
-                        # if direction is "Long" then we need sell, if direction is "Short" then we need buy:
-                        self._ticker = ""  # Trade must resolve this exact portfolio FIGI.
                         self._CheckOrderScope(account_id, server)
-                        receipt = self.Trade(operation="Sell" if instrument["direction"] == "Long" else "Buy", lots=tradeLots)
+                        operation = "Sell" if instrument["direction"] == "Long" else "Buy"
+
+                        if operation == "Buy" and has_prior_fill:
+                            self._PauseTrade()
+                            self._HaltClose()
+
+                            if self._cli_writes is not None:
+                                self._cli_writes.steps.append(_ExitCode.CONNECTOR_PARTIAL)
+
+                            uLogger.warning(
+                                "Trading paused before buying to close a short position. "
+                                "Reconcile available and blocked funds against confirmed fills "
+                                "and verify current collateral for futures before continuing."
+                            )
+
+                            return
+
+                        self._ticker = ""  # Trade must resolve this exact portfolio FIGI.
+                        receipt = self.Trade(operation=operation, lots=tradeLots)
+                        status = receipt.get("executionReportStatus") if isinstance(receipt, dict) else None
 
                         if (
                             self.Paused or _OrderUnconfirmed(receipt, "orderId")
-                            or receipt.get("executionReportStatus") != "EXECUTION_REPORT_STATUS_FILL"
+                            or status != "EXECUTION_REPORT_STATUS_FILL"
                         ):
                             self._HaltClose()
 
-                            if self._cli_writes is not None and index + 1 < len(uniqueInstruments):
+                            if self._cli_writes is not None and (
+                                status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" or index + 1 < len(uniqueInstruments)
+                            ):
                                 self._cli_writes.IncompleteSequence()
 
                             uLogger.warning("Position close incomplete. Reconcile fills and remaining lots before continuing.")
 
                             return
+
+                        has_prior_fill = True
+
+                        if batch is not None and batch[0] is self:
+                            _CLOSE_BATCH_FILL.set((self, True))
 
                     else:
                         uLogger.warning(f"⚠️ No available not blocked lots to close position for ticker [{self._ticker}]. All lots may be reserved by pending orders. Try again later or cancel some orders manually.")
@@ -4970,11 +5421,13 @@ class TinkoffBrokerServer:
         :param lots: volume, integer count of lots >= 1.
         :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
                             Both bond stop-order prices take percentage points of outstanding nominal.
+                            Futures limits and both futures stop-order prices use points.
         :param limitPrice: limit price >= 0. This parameter only makes sense for stop-order. If limitPrice = 0, then it set as targetPrice.
                            Broker will create limit-order with price equal to limitPrice, when current price goes to target price of stop-order.
         :param stopType: string "Limit" by default. This parameter only makes sense for stop-order. There are 3 stop-order types
                          "SL", "TP", "Limit" for "Stop loss", "Take profit" and "Stop limit" types accordingly.
-                         Stop loss order always executed by market price.
+                         A missing type or the empty expiry placeholder selects "Limit".
+                         An unrecognized value raises ValueError before instrument lookup.
         :param expDate: string "Undefined" by default or local date in the future.
                         String has a format like this: `%Y-%m-%d %H:%M:%S`.
                         This date is converting to UTC format for server. This parameter only makes sense for stop-order.
@@ -5016,8 +5469,8 @@ class TinkoffBrokerServer:
         if limitPrice == 0:
             limitPrice = targetPrice
 
-        if stopType is None or not stopType or stopType not in ("SL", "TP", "Limit"):
-            stopType = "Limit"
+        if orderType == "Stop":
+            stopType = _StopType(stopType)
 
         expDateUTC = _StopExpiry(expDate) if orderType == "Stop" else ""
 
@@ -5025,10 +5478,8 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        instrument = self._TradeInstrument()
+        instrument = self._PrepareOrderInstrument(operation, orderType)
         self._CheckOrderScope(account_id, server)
-        self._ticker = instrument["ticker"]
-        self._figi = instrument["figi"]
 
         if orderType == "Stop":
             return self._PostStopOrder(
@@ -5039,15 +5490,17 @@ class TinkoffBrokerServer:
         target_payload = _OrderPrice(targetPrice, instrument, limit_order=True)
 
         if orderType == "Limit":
+            price_class = _OrderPriceClass(instrument)
+            quote_unit = "points" if price_class == "future" else instrument["currency"]
             uLogger.debug(
                 f"📋 Creating pending limit-order: "
                 f"ticker [{self._ticker}], FIGI [{self._figi}], action [{operation}], lots [{lots}] "
-                f"and the target price [{targetPrice} {instrument['currency']}]. Please wait..."
+                f"and the target price [{targetPrice} {quote_unit}]. Please wait..."
             )
 
             openOrderURL = server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
             body = {
-                "instrumentId": self._figi,
+                "instrumentId": instrument["figi"],
                 "orderId": request_id or str(uuid4()),
                 "quantity": str(lots),
                 "price": target_payload,
@@ -5055,12 +5508,24 @@ class TinkoffBrokerServer:
                 "accountId": str(account_id),
                 "orderType": "ORDER_TYPE_LIMIT",  # see: TKS_ORDER_TYPES
             }
+
+            if price_class == "bond":
+                body["priceType"] = "PRICE_TYPE_CURRENCY"
+
+            elif price_class == "future":
+                body["priceType"] = "PRICE_TYPE_POINT"
+
             response, accepted = self._DispatchOrder(openOrderURL, body, instrument, "orderId")
 
             if accepted:
+                self._ConfirmedOrderFill(response, body, instrument)
+
+                if self.Paused:
+                    return response
+
                 uLogger.info(
                     f"📋 Limit-order [{response['orderId']}], ticker [{self._ticker}], FIGI [{self._figi}], "
-                    f"action [{operation}], lots [{lots}], target price [{targetPrice} {instrument['currency']}], "
+                    f"action [{operation}], lots [{lots}], target price [{targetPrice} {quote_unit}], "
                     f"broker status [{response.get('executionReportStatus', 'unreported')}]."
                 )
 
@@ -5075,7 +5540,8 @@ class TinkoffBrokerServer:
     ) -> dict:
         """Submit a stop using the supplied account and instrument scope."""
 
-        quote_unit = "points" if _IsBond(instrument) else instrument["currency"]
+        in_points = _OrderPriceClass(instrument) in ("bond", "future")
+        quote_unit = "points" if in_points else instrument["currency"]
         uLogger.debug(
             f"🔔 Creating stop-order: ticker [{instrument['ticker']}], FIGI [{instrument['figi']}], "
             f"action [{operation}], lots [{lots}], target price [{target_price} {quote_unit}], "
@@ -5097,6 +5563,9 @@ class TinkoffBrokerServer:
             "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_DATE" if expires_at else "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",
             "stopOrderType": stop_order_type,
         }
+
+        if in_points:
+            body["priceType"] = "PRICE_TYPE_POINT"
 
         if expires_at:
             body["expireDate"] = expires_at
@@ -5132,7 +5601,7 @@ class TinkoffBrokerServer:
         See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
+        :param targetPrice: positive price. Bond limits take clean cash per bond. Futures limits take points.
         :return: JSON with response from broker server.
         """
         return self.Order(operation="Buy", orderType="Limit", lots=lots, targetPrice=targetPrice)
@@ -5145,7 +5614,7 @@ class TinkoffBrokerServer:
         target price value then broker opens a limit order. See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
+        :param targetPrice: positive trigger price. Both stop prices use points for bonds and futures. Bond points are percentages of nominal.
         :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
                            with price equal to limitPrice, when current price goes to target price of buy stop-order.
         :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
@@ -5164,7 +5633,7 @@ class TinkoffBrokerServer:
         See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive price. Bond limit orders take clean settlement currency per bond.
+        :param targetPrice: positive price. Bond limits take clean cash per bond. Futures limits take points.
         :return: JSON with response from broker server.
         """
         return self.Order(operation="Sell", orderType="Limit", lots=lots, targetPrice=targetPrice)
@@ -5177,7 +5646,7 @@ class TinkoffBrokerServer:
         target price value then broker opens a limit order. See also: `Order()` docstring.
 
         :param lots: volume, integer count of lots >= 1.
-        :param targetPrice: positive trigger price. For bonds both stop prices use percentage points of nominal.
+        :param targetPrice: positive trigger price. Both stop prices use points for bonds and futures. Bond points are percentages of nominal.
         :param limitPrice: limit price >= 0 (limitPrice = targetPrice if limitPrice is 0). Broker will create limit-order
                            with price equal to limitPrice, when current price goes to target price of sell stop-order.
         :param stopType: string "Limit" by default. There are 3 stop-order types "SL", "TP", "Limit"
@@ -5380,13 +5849,19 @@ class TinkoffBrokerServer:
         overview = self.Overview(show=False)
         self._CheckClosePortfolio(overview, account_id, server)
 
-        for category in TKS_INSTRUMENTS:
-            if category != "Currencies" and (not selected or category.lower() in selected):
-                self._CheckOrderScope(account_id, server)
-                self.CloseAllTrades(category, overview)
+        batch_token = _CLOSE_BATCH_FILL.set((self, False))
 
-                if self._close_halted:
-                    return
+        try:
+            for category in TKS_INSTRUMENTS:
+                if category != "Currencies" and (not selected or category.lower() in selected):
+                    self._CheckOrderScope(account_id, server)
+                    self.CloseAllTrades(category, overview)
+
+                    if self._close_halted:
+                        return
+
+        finally:
+            _CLOSE_BATCH_FILL.reset(batch_token)
 
     def CloseAllByTicker(self, instrument: str) -> None:
         """
@@ -6063,6 +6538,7 @@ class TinkoffBrokerServer:
 
         return rawTariffLimits
 
+    @_PreserveBondContext
     def RequestBondCoupons(self, iJSON: dict) -> dict:
         """
         Requesting bond payment calendar from official placement date to maturity date. If these dates are unknown
@@ -6090,7 +6566,7 @@ class TinkoffBrokerServer:
             raise Exception("FIGI required")
 
         startDate = iJSON["placementDate"] if "placementDate" in iJSON.keys() else "1970-01-01T00:00:00.000Z"
-        endDate = iJSON["maturityDate"] if "maturityDate" in iJSON.keys() else "2099-12-31T23:59:59.000Z"
+        endDate = iJSON["maturityDate"] if DecodeBondMaturity(iJSON) is not None else "2099-12-31T23:59:59.000Z"
 
         if self.moreDebug:
             uLogger.debug("Requesting bond payment calendar, {}FIGI: [{}], from: [{}], to: [{}]. Please wait...".format(
@@ -6110,147 +6586,91 @@ class TinkoffBrokerServer:
 
         return calendar
 
+    def _CollectBond(
+        self, instrument: dict, *, settlement: CalendarDate | None = None,
+        legacy_estimates: bool = False, assume_entitled: bool = False,
+    ) -> dict:
+        """Attach quotes and coupons to exactly the listing whose terms the caller displays."""
+
+        CheckBondSource(instrument)
+        self._figi = instrument["figi"]
+        as_of = settlement or datetime.now(tzutc()).date()
+
+        return EnrichBond(
+            instrument, self._ReadOrderBook(instrument["figi"]), self.RequestBondCoupons(iJSON=instrument),
+            settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
+        )
+
     # noinspection PyTypeChecker
-    def ExtendBondsData(self, instruments: list[str], xlsx: bool = False) -> pd.DataFrame:
+    @_PreserveBondContext
+    def ExtendBondsData(
+        self, instruments: list[str] | str | _Projection, xlsx: bool = False, *, settlement: CalendarDate | None = None,
+        legacy_estimates: bool = False, assume_entitled: bool = False,
+    ) -> pd.DataFrame:
         """
-        Requests jsons with raw bonds data for every ticker or FIGI in instruments list and transform it to the wider
-        Pandas DataFrame with more information about bonds: main info, current prices, bond payment calendar,
-        coupon yields, current yields and some statistics etc.
+        Read one order book and coupon calendar per unique bond. Return one row per listing.
 
-        WARNING! This is too long operation if a lot of bonds requested from broker server.
-
-        See also: `ShowInstrumentInfo()`, `CreateBondsCalendar()`, `ShowBondsCalendar()`, `RequestBondCoupons()`.
-
-        :param instruments: list of strings with tickers or FIGIs.
-        :param xlsx: if True then also exports Pandas DataFrame to xlsx-file `bondsXLSXFile`, default `ext-bonds.xlsx`,
-                     for further used by data scientists or stock analytics.
-        :return: wider Pandas DataFrame with more full and calculated data about bonds, than raw response from broker.
-                 In XLSX-file and Pandas DataFrame fields mean:
-                 - main info about bond: https://tinkoff.github.io/investAPI/instruments/#bond
-                 - info about coupon: https://tinkoff.github.io/investAPI/instruments/#coupon
+        :param instruments: One ticker or FIGI, a list of identifiers, or a public bond projection for offline replay.
+        :param xlsx: Write the same columns to the configured workbook. Decimal metrics use
+            numeric cells at 15 significant digits. The returned table keeps full precision.
+        :param settlement: Valuation date for the supplied marks and accruals. The default uses
+            the UTC observation date. Changing this date does not retrieve historical prices.
+        :param legacy_estimates: Add deprecated coupon-only ratios, never effective yields.
+        :param assume_entitled: Assume entitlement only where the coupon record date is absent.
+        :return: Prices per security in nominalCurrency, yields in percentage points, dates
+            and per-metric status and reason. Missing cash flows cannot imply zero coupons.
+            Client tests and client-specific margin terms require a scoped snapshot.
         """
-        if instruments is None or not instruments:
-            uLogger.error("❌ Variable `instruments` (list of tickers or FIGIs) must be defined to use this method!")
-            raise Exception("Ticker or FIGI required")
 
-        if isinstance(instruments, str):
-            instruments = [instruments]
+        if isinstance(instruments, _Projection):
+            from tksbrokerapi.bond_reports import BondTable, RenderBondReport
 
-        uniqueInstruments = self.GetUniqueFIGIs(instruments)
+            if settlement is not None or legacy_estimates or assume_entitled:
+                raise ValueError("a saved bond report cannot be repriced")
+            table = BondTable(instruments)
+            if xlsx and self.bondsXLSXFile:
+                Path(self.bondsXLSXFile).write_bytes(RenderBondReport(instruments, "xlsx"))
+            return table
 
-        if self.moreDebug:
-            uLogger.debug("Requesting raw bonds calendar, transforming and extending it. Please wait...")
+        if not instruments:
+            raise ValueError("Ticker or FIGI required")
 
-        iCount = len(uniqueInstruments)
-        tooLong = iCount >= 20
-        if tooLong:
-            uLogger.warning(
-                "⚠️ You requested a large number of instruments (bonds). "
-                "The operation may take more time. Please wait..."
+        if settlement is not None and type(settlement) is not CalendarDate:
+            raise TypeError("settlement must be a calendar date")
+
+        if type(legacy_estimates) is not bool or type(assume_entitled) is not bool:
+            raise TypeError("bond valuation switches require explicit booleans")
+
+        if legacy_estimates:
+            warn(
+                "couponsYield and currentYield are deprecated coupon-only estimates. "
+                "Use yield_to_maturity_pct for annual effective yield.",
+                DeprecationWarning, stacklevel=2,
             )
 
-        bonds = None
-        for i, self._figi in enumerate(uniqueInstruments):
-            instrument = self.SearchByFIGI(requestPrice=False)  # raw data about instrument from server
+        observed = datetime.now(tzutc())
+        as_of = settlement or observed.date()
+        rows = []
 
-            if "type" in instrument.keys() and instrument["type"] == "Bonds":
-                # raw bond data from server where fields mean: https://tinkoff.github.io/investAPI/instruments/#bond
-                rawBond = self.SearchByFIGI(requestPrice=True)
+        for figi in self.GetUniqueFIGIs([instruments] if isinstance(instruments, str) else instruments):
+            self._figi = figi
+            instrument = self.SearchByFIGI(requestPrice=False)
 
-                # Widen raw data with UTC current time (iData["actualDateTime"]):
-                actualDate = datetime.now(tzutc())
-                iData = {"actualDateTime": actualDate.strftime(TKS_DATE_TIME_FORMAT)} | rawBond
+            if not instrument or instrument.get("type") != "Bonds":
+                continue
 
-                # Widen raw data with bond payment calendar (iData["rawCalendar"]):
-                iData = iData | {"rawCalendar": self.RequestBondCoupons(iJSON=iData)}
+            if instrument.get("figi") != figi:
+                raise ValueError("bond lookup returned a different listing")
 
-                # Replace some values with human-readable:
-                iData["nominalCurrency"] = iData["nominal"]["currency"]
-                iData["nominal"] = NanoToFloat(iData["nominal"]["units"], iData["nominal"]["nano"])
-                iData["placementPrice"] = NanoToFloat(iData["placementPrice"]["units"], iData["placementPrice"]["nano"])
-                iData["aciCurrency"] = iData["aciValue"]["currency"]
-                iData["aciValue"] = NanoToFloat(iData["aciValue"]["units"], iData["aciValue"]["nano"])
-                iData["issueSize"] = int(iData["issueSize"])
-                iData["issueSizePlan"] = int(iData["issueSizePlan"])
-                iData["tradingStatus"] = TKS_TRADING_STATUSES[iData["tradingStatus"]]
-                iData["step"] = iData["step"] if "step" in iData.keys() else 0
-                iData["realExchange"] = TKS_REAL_EXCHANGES[iData["realExchange"]]
-                iData["klong"] = NanoToFloat(iData["klong"]["units"], iData["klong"]["nano"]) if "klong" in iData.keys() else 0
-                iData["kshort"] = NanoToFloat(iData["kshort"]["units"], iData["kshort"]["nano"]) if "kshort" in iData.keys() else 0
-                iData["dlong"] = NanoToFloat(iData["dlong"]["units"], iData["dlong"]["nano"]) if "dlong" in iData.keys() else 0
-                iData["dshort"] = NanoToFloat(iData["dshort"]["units"], iData["dshort"]["nano"]) if "dshort" in iData.keys() else 0
-                iData["dlongMin"] = NanoToFloat(iData["dlongMin"]["units"], iData["dlongMin"]["nano"]) if "dlongMin" in iData.keys() else 0
-                iData["dshortMin"] = NanoToFloat(iData["dshortMin"]["units"], iData["dshortMin"]["nano"]) if "dshortMin" in iData.keys() else 0
+            row = self._CollectBond(
+                instrument, settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
+            )
+            row["actualDateTime"] = observed.strftime(TKS_DATE_TIME_FORMAT)
+            row["settlement_basis"] = "explicit" if settlement else "observation_date_utc"
+            rows.append(row)
 
-                # Widen raw data with price fields from `currentPrice` values (all prices are actual at `actualDateTime` date):
-                iData["limitUpPercent"] = iData["currentPrice"]["limitUp"]  # max price on current day in percents of nominal
-                iData["limitDownPercent"] = iData["currentPrice"]["limitDown"]  # min price on current day in percents of nominal
-                iData["lastPricePercent"] = iData["currentPrice"]["lastPrice"]  # last price on market in percents of nominal
-                iData["closePricePercent"] = iData["currentPrice"]["closePrice"]  # previous day close in percents of nominal
-                iData["changes"] = iData["currentPrice"]["changes"]  # this is percent of changes between `currentPrice` and `lastPrice`
-                iData["limitUp"] = iData["limitUpPercent"] * iData["nominal"] / 100  # max price on current day is `limitUpPercent` * `nominal`
-                iData["limitDown"] = iData["limitDownPercent"] * iData["nominal"] / 100  # min price on current day is `limitDownPercent` * `nominal`
-                iData["lastPrice"] = iData["lastPricePercent"] * iData["nominal"] / 100  # last price on market is `lastPricePercent` * `nominal`
-                iData["closePrice"] = iData["closePricePercent"] * iData["nominal"] / 100  # previous day close is `closePricePercent` * `nominal`
-                iData["changesDelta"] = iData["lastPrice"] - iData["closePrice"]  # this is delta between last deal price and last close
-
-                # Widen raw data with calendar data from `rawCalendar` values:
-                calendarData = []
-                if "events" in iData["rawCalendar"].keys():
-                    for item in iData["rawCalendar"]["events"]:
-                        calendarData.append({
-                            "couponDate": item["couponDate"],
-                            "couponNumber": int(item["couponNumber"]),
-                            "fixDate": item["fixDate"] if "fixDate" in item.keys() else "",
-                            "payCurrency": item["payOneBond"]["currency"],
-                            "payOneBond": NanoToFloat(item["payOneBond"]["units"], item["payOneBond"]["nano"]),
-                            "couponType": TKS_COUPON_TYPES[item["couponType"]],
-                            "couponStartDate": item["couponStartDate"],
-                            "couponEndDate": item["couponEndDate"],
-                            "couponPeriod": item["couponPeriod"],
-                        })
-
-                    # if maturity date is unknown then uses the latest date in bond payment calendar for it:
-                    if "maturityDate" not in iData.keys():
-                        iData["maturityDate"] = datetime.strptime(calendarData[0]["couponDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc()).strftime(TKS_DATE_TIME_FORMAT) if calendarData else ""
-
-                # Widen raw data with Coupon Rate.
-                # This is sum of all coupon payments divided on nominal price and expire days sum and then multiple on 365 days and 100%:
-                iData["sumCoupons"] = sum([coupon["payOneBond"] for coupon in calendarData])
-                iData["periodDays"] = sum([coupon["couponPeriod"] for coupon in calendarData])
-                iData["couponsYield"] = 100 * 365 * (iData["sumCoupons"] / iData["nominal"]) / iData["periodDays"] if iData["nominal"] != 0 and iData["periodDays"] != 0 else 0.
-
-                # Widen raw data with Yield to Maturity (YTM) on current date.
-                # This is sum of all stayed coupons to maturity minus ACI and divided on current bond price and then multiple on stayed days and 100%:
-                maturityDate = datetime.strptime(iData["maturityDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc()) if iData["maturityDate"] else None
-                iData["daysToMaturity"] = (maturityDate - actualDate).days if iData["maturityDate"] else None
-                iData["sumLastCoupons"] = sum([coupon["payOneBond"] for coupon in calendarData if datetime.strptime(coupon["couponDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc()) > actualDate])
-                iData["lastPayments"] = iData["sumLastCoupons"] - iData["aciValue"]  # sum of all last coupons minus current ACI value
-                iData["currentYield"] = 100 * 365 * (iData["lastPayments"] / iData["lastPrice"]) / iData["daysToMaturity"] if iData["lastPrice"] != 0 and iData["daysToMaturity"] != 0 else 0.
-
-                iData["calendar"] = calendarData  # adds calendar at the end
-
-                # Remove not used data:
-                iData.pop("uid")
-                iData.pop("positionUid")
-                iData.pop("currentPrice")
-                iData.pop("rawCalendar")
-
-                colNames = list(iData.keys())
-                if bonds is None:
-                    bonds = pd.DataFrame(data=pd.DataFrame.from_records(data=[iData], columns=colNames))
-
-                else:
-                    bonds = pd.concat([bonds, pd.DataFrame.from_records(data=[iData], columns=colNames)], axis=0, ignore_index=True)
-
-            else:
-                uLogger.warning("⚠️ Instrument is not of `bond` type!")
-
-            processed = round(100 * (i + 1) / iCount, 1)
-            if tooLong and processed % 5 == 0:
-                uLogger.debug("{}% processed [{}/{}]...".format(round(processed), i + 1, iCount))
-
-        bonds.index = bonds["ticker"].tolist()  # replace indexes with ticker names
+        # Keep Decimal and missing integer observations intact in heterogeneous batches.
+        bonds = pd.DataFrame(rows, dtype=object, index=[row["ticker"] for row in rows])
 
         # Saving bonds from Pandas DataFrame to XLSX sheet:
         if xlsx and self.bondsXLSXFile:
@@ -6260,7 +6680,13 @@ class TinkoffBrokerServer:
                     datetime_format=TKS_DATE_TIME_FORMAT,
                     mode="w",
             ) as writer:
-                bonds.to_excel(
+                # pandas 2 and 3 disagree on whether a Decimal is a string or a number in Excel.
+                exported = pd.DataFrame(
+                    {name: [_BondExcelValue(name, value) for value in series] for name, series in bonds.items()},
+                    index=bonds.index, dtype=object,
+                )
+
+                exported.to_excel(
                     writer,
                     sheet_name="Extended bonds data",
                     index=True,
@@ -6273,7 +6699,7 @@ class TinkoffBrokerServer:
 
     def CreateBondsCalendar(self, extBonds: pd.DataFrame, xlsx: bool = False) -> pd.DataFrame:
         """
-        Creates bond payments calendar as Pandas DataFrame, and also save it to the XLSX-file, `calendar.xlsx` by default.
+        Build the bond payment calendar as a Pandas DataFrame. Excel export is optional.
 
         WARNING! This is too long operation if a lot of bonds requested from broker server.
 
@@ -6281,25 +6707,28 @@ class TinkoffBrokerServer:
 
         :param extBonds: Pandas DataFrame object returns by `ExtendBondsData()` method and contains
                         extended information about bonds: main info, current prices, bond payment calendar,
-                        coupon yields, current yields and some statistics etc.
+                        coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param xlsx: if True then also exports Pandas DataFrame to file `calendarFile` + `".xlsx"`, `calendar.xlsx` by default,
-                     for further used by data scientists or stock analytics.
+        :param xlsx: if True, export a nonempty calendar to Excel. A trailing `.md` in `calendarFile` becomes `.xlsx`.
+                     Otherwise the workbook name appends `.xlsx`. The default is False.
         :return: Pandas DataFrame with only bond payments calendar data. Fields mean: https://tinkoff.github.io/investAPI/instruments/#coupon
         """
-        if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
+        if extBonds is None:
             extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=False)
 
         if self.moreDebug:
             uLogger.debug("Generating bond payments calendar data. Please wait...")
 
-        colNames = ["Paid", "Payment date", "FIGI", "Ticker", "Name", "No.", "Value", "Currency", "Coupon type", "Period", "End registry date", "Coupon start date", "Coupon end date"]
+        colNames = ["Due (date only)", "Payment date", "FIGI", "Ticker", "Name", "No.", "Value", "Currency", "Coupon type", "Period", "End registry date", "Coupon start date", "Coupon end date"]
         colID = ["paid", "couponDate", "figi", "ticker", "name", "couponNumber", "payOneBond", "payCurrency", "couponType", "couponPeriod", "fixDate", "couponStartDate", "couponEndDate"]
+        # Historical column "paid" is a date flag only. No execution evidence is available here.
         calendar = None
+        observed = datetime.now(tzutc())
+
         for bond in extBonds.iterrows():
-            for item in bond[1]["calendar"]:
+            for item in bond[1].get("calendar", ()) or ():
                 cData = {
-                    "paid": datetime.now(tzutc()) > datetime.strptime(item["couponDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()).astimezone(tzutc()),
+                    "paid": observed >= datetime.strptime(item["couponDate"], TKS_DATE_TIME_FORMAT).replace(tzinfo=tzutc()),
                     "couponDate": item["couponDate"],
                     "figi": bond[1]["figi"],
                     "ticker": bond[1]["ticker"],
@@ -6334,6 +6763,9 @@ class TinkoffBrokerServer:
                         mode="w",
                 ) as writer:
                     humanReadable = calendar.copy(deep=True)
+                    humanReadable["payOneBond"] = [
+                        _BondExcelValue("payOneBond", amount) for amount in calendar["payOneBond"]
+                    ]
                     humanReadable["couponDate"] = humanReadable["couponDate"].apply(lambda x: x.split("T")[0])
                     humanReadable["fixDate"] = humanReadable["fixDate"].apply(lambda x: x.split("T")[0])
                     humanReadable["couponStartDate"] = humanReadable["couponStartDate"].apply(lambda x: x.split("T")[0])
@@ -6362,14 +6794,14 @@ class TinkoffBrokerServer:
 
         :param extBonds: Pandas DataFrame object returns by `ExtendBondsData()` method and contains
                         extended information about bonds: main info, current prices, bond payment calendar,
-                        coupon yields, current yields and some statistics etc.
+                        coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param show: if `True` then also printing bonds payment calendar to the console,
-                     otherwise save to file `calendarFile` only. `False` by default.
-        :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
+        :param show: if True (the default), display a nonempty calendar and save the Markdown report when configured.
+        :param onlyFiles: if True, suppress console output and write a nonempty calendar as Markdown and Excel.
+                          With both options False, return the text without writing calendar files.
         :return: multilines text in Markdown format with bonds payment calendar as a table.
         """
-        if extBonds is None or not isinstance(extBonds, pd.DataFrame) or extBonds.empty:
+        if extBonds is None:
             extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=show or onlyFiles)
 
         infoText = "# 📅 Bond payments calendar\n\n"
@@ -6381,7 +6813,8 @@ class TinkoffBrokerServer:
 
             info = [
                 "* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
-                "| Paid  | Payment date    | FIGI         | Ticker       | No. | Value         | Type      | Period | End registry date |\n",
+                "Due marks a scheduled date that has arrived. Payment is unverified.\n\n",
+                "| Due   | Payment date    | FIGI         | Ticker       | No. | Value         | Type      | Period | End registry date |\n",
                 "|-------|-----------------|--------------|--------------|-----|---------------|-----------|--------|-------------------|\n",
             ]
 
@@ -6399,7 +6832,7 @@ class TinkoffBrokerServer:
                         bond[1]["ticker"],
                         bond[1]["couponNumber"],
                         "{} {}".format(
-                            "{}".format(round(bond[1]["payOneBond"], 6)).rstrip("0").rstrip("."),
+                            format(bond[1]["payOneBond"], ".6f").rstrip("0").rstrip(".") if pd.notna(bond[1]["payOneBond"]) else "N/A",
                             bond[1]["payCurrency"],
                         ),
                         bond[1]["couponType"],
@@ -7186,8 +7619,8 @@ def _CommandLots(args: Args | Namespace) -> int | None:
             # The generic limit command historically accepts an unused stop-limit price.
             _ValidateCommandPrice(prices[1], "limit price", allow_zero=True, check_wire=stop_order)
 
-        if stop_order and len(prices) > 2 and prices[2] not in (None, "", "Limit", "SL", "TP"):
-            raise ValueError(f"Invalid {option} stop type. Specify Limit, SL or TP.")
+        if stop_order and len(prices) > 2:
+            _StopType(prices[2])
 
     return lots
 
@@ -7376,11 +7809,16 @@ def ParseArgs() -> Namespace:
 
     parser.add_argument("--list", "-l", action="store_true", help="Action: get and print all available instruments and some information from broker server. Also, you can define `--output` key to save list of instruments to file, default: `instruments.md`.")
     parser.add_argument("--list-xlsx", "-x", action="store_true", help="Action: get all available instruments from server for current account and save raw data into xlsx-file for further used by data scientists or stock analytics, default: `dump.xlsx`.")
-    parser.add_argument("--bonds-xlsx", "-b", type=str, nargs="*", help="Action: get all available bonds if only key present or list of bonds with FIGIs or tickers and transform it to the wider Pandas DataFrame with more information about bonds: main info, current prices, bonds payment calendar, coupon yields, current yields and some statistics etc. And then export data to XLSX-file, default: `ext-bonds.xlsx` or you can change it with `--output` key. WARNING! This is too long operation if a lot of bonds requested from broker server.")
+    parser.add_argument("--bonds-xlsx", "-b", type=str, nargs="*", help="Action: get all available bonds if only key present or list of bonds with FIGIs or tickers and transform it to the wider Pandas DataFrame with more information about bonds: main info, current prices, bonds payment calendar, coupon data and effective yields where supported. And then export data to XLSX-file, default: `ext-bonds.xlsx` or you can change it with `--output` key. WARNING! This is too long operation if a lot of bonds requested from broker server.")
     parser.add_argument("--search", "-s", type=str, nargs=1, help="Search ticker, FIGI or name with a case-insensitive regular expression. Use --search-literal for literal text. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--search-literal", metavar="TEXT", help="Search ticker, FIGI or name for a case-insensitive literal substring. Choose one search option per command. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. `--ticker` key or `--figi` key must be defined!")
-    parser.add_argument("--calendar", "-c", type=str, nargs="*", help="Action: show bonds payment calendar as a table. Calendar build for one or more tickers or FIGIs, or for all bonds if only key present. If the `--output` key present then calendar saves to file, default: `calendar.md`. Also, created XLSX-file with bond payments calendar for further used by data scientists or stock analytics, `calendar.xlsx` by default. WARNING! This is too long operation if a lot of bonds requested from broker server.")
+    parser.add_argument(
+        "--calendar", "-c", type=str, nargs="*",
+        help="Show scheduled payments for bond tickers or FIGIs. Without a list, request all bonds, which may take a long time. "
+             "Save a nonempty calendar as Markdown in calendar.md or the file selected with --output. "
+             "For Excel, use CreateBondsCalendar(..., xlsx=True) in Python.",
+    )
     parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. `--ticker` key or `--figi` key must be defined!")
     parser.add_argument("--prices", "-p", type=str, nargs="+", help="Action: get and print current prices for list of given instruments (by it's tickers or by FIGIs). WARNING! This is too long operation if you request a lot of instruments! Also, you can define `--output` key to save list of prices to file, default: `prices.md`.")
 
@@ -7511,6 +7949,11 @@ def Main(**kwargs):
 
         raise SystemExit(RunOrders(sys.argv[2:]))
 
+    if sys.argv[1:2] == ["bonds"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
+        from tksbrokerapi.bond_reports import Main as BondReportCommand
+
+        raise SystemExit(BondReportCommand(sys.argv[2:]))
+
     if sys.argv[1:2] == ["overview"] and not _sandbox_cli.IsManagement(sys.argv[1:]):
         from tksbrokerapi.overview import _RunCommand
 
@@ -7578,7 +8021,10 @@ def DebugWrapper(args: Args | Namespace) -> int:
             with _cli_status.COMMAND_WRITES.set(writes):
                 exit_code = _ExitCode(_RunLegacyCommand(args))
 
-            if exit_code != _ExitCode.OK and writes.steps and writes.steps != [exit_code]:
+            if not writes.steps:
+                notice = writes.preflight_notice
+
+            elif exit_code != _ExitCode.OK and writes.steps and writes.steps != [exit_code]:
                 notice = writes.Describe()
 
             if exit_code == _ExitCode.BROKER_ACCESS_DENIED:
@@ -8118,6 +8564,19 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     except UnresolvedOrder:
         return _ExitCode.CONNECTOR_WRITE_UNRESOLVED
+
+    except _OffTickGrid:
+        writes.preflight_notice = (
+            "Check the price tick and units. Bond limits use clean cash per bond. "
+            "Bond stops and futures prices use points."
+        )
+
+        return writes.Result(_ExitCode.PLATFORM_USAGE)
+
+    except _OrderUnavailable as error:
+        writes.preflight_notice = f"Check {error.side} availability for this instrument and order type, including protection."
+
+        return writes.Result(_ExitCode.PLATFORM_CONTEXT_INVALID)
 
     except _OrderScopeChanged:
         return writes.Result(_ExitCode.PLATFORM_CONTEXT_INVALID)

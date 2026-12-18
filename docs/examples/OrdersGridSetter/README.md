@@ -19,7 +19,7 @@
 
 ## Description
 
-**[Orders Grid Setter](./TKSOrdersGridSetter.py)** scenario can be set up a grid of orders (limit or stop, with buy or sell directions) with defined step and lots. It works on TKSBrokerAPI platform in parallel mode conveyor simultaneously for a lot of instruments defined by tickers. This script is convenient to use when you need to place fast many orders (several tens or hundreds) for various instruments, which would be difficult to do manually through the broker's application.
+**[Orders Grid Setter](./TKSOrdersGridSetter.py)** calculates limit or stop grids with a configured step and lot count. It prepares dry runs and submits SELL grids in parallel across tickers. With order submission enabled, the example attempts at most one BUY for the selected account per run.
 
 The speed of placing orders is limited by the [broker's limits](https://tinkoff.github.io/investAPI/limits/) for working via the API. In fact, in this scenario it takes ~0.25 ± 0.05 seconds to open one order on average, excluding timeouts for connecting to the broker’s server.
 
@@ -29,11 +29,11 @@ It will be easier to understand how the scenario works in the illustration below
 
 <a href="../../1.x/README.md" target="_blank"><img src="../../media/OrdersGridSetter.png" alt="OrdersGridSetter" width="1200" /></a>
 
-Main steps: 
+The example uses the order book and configured percentage offset to calculate the first grid price. A 0% offset starts at the current price. The grid step sets the distance to subsequent orders.
 
-- The script enters the market and request current price for every ticker defined in config. It works in a parallel (multiprocessing) conveyor mode for all instruments simultaneously.
+After the first BUY attempt, check the original order, current positions, and available and blocked cash with the broker in the same environment and account before another BUY. A full or partial fill changes buying power. A pending order can still fill, and an ambiguous acknowledgement requires checking order state. Futures BUY is paused because the example has no independent source of current collateral.
 
-- Depending on the selected direction and grid step, all orders of the specified type and lots are placed for every instrument. The first order in grid is placed at a target price located at a certain distance in percent of the current price. If this distance is 0% then current price is used as target price for first order, and order grid will be created from current price (above or below depends on config parameters).
+This behavior applies to Orders Grid Setter. The historical [`scenario1.py`](../scenario1.py) and [`scenario1a.py`](../scenario1a.py) teaching scripts read portfolio snapshots and lack reconciliation of buying power against fills.
 
 ### Launch
 
@@ -76,8 +76,8 @@ Use environment variables or the ignored local `secrets.yaml` file. The followin
     - Manager `TradeManager()`:
       - initializes the reporter (an instance of the `TinkoffBrokerServer()` class for generating reports),
       - updates the cache for instruments once and gets the user's portfolio so that they are not updated on each pipeline once again,
-      - starts iteration over all tickers, splits them into sets,
-      - each set sends to its own pipeline for parallelization.
+      - sends dry runs and SELL grids to parallel pipelines,
+      - routes BUY submissions through one pipeline across all configured tickers.
 
 * The `TradeScenario()` class contains methods for implementing the trading scenario logic. It has two important methods: `Run()` and `Steps()`.
     - `Run()` is a runner of trade steps for all given instruments tickers.
@@ -144,7 +144,7 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 ## Описание
 
-**[Установщик сетки ордеров](./TKSOrdersGridSetter.py)** — это сценарий, который позволяет настроить сетку ордеров (лимитных или стоп-ордеров, с указанием направления — покупки или продажи) с определённым шагом и лотностью. Он работает на платформе TKSBrokerAPI и в параллельном режиме конвейера позволяет выставлять ордера одновременно для множества инструментов, заданных своими тикерами. Этот скрипт удобно использовать, когда вам необходимо быстро разместить большое количество ордеров (несколько десятков или сотен) по различным инструментам, что было бы сложно сделать вручную через приложение брокера.
+**[Установщик сетки ордеров](./TKSOrdersGridSetter.py)** рассчитывает сетку лимитных или стоп-ордеров с заданным шагом и количеством лотов. Тестовые расчёты и отправка сеток SELL выполняются параллельно по тикерам. При включённой отправке ордеров сценарий делает максимум одну попытку BUY на выбранном счёте за запуск.
 
 Скорость выставления ордеров ограничена [лимитами брокера](https://tinkoff.github.io/investAPI/limits/) на работу через API. По факту, в данном сценарии в среднем получается ~0.25 ± 0.05 секунды на открытие одного ордера (без учёта таймаутов на подключения к серверу брокера).
 
@@ -154,11 +154,11 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 <a href="../../1.x/README_RU.md" target="_blank"><img src="../../media/OrdersGridSetter.png" alt="OrdersGridSetter" width="1200" /></a>
 
-Основные шаги: 
+Сценарий рассчитывает цену первого ордера по стакану и заданному процентному отклонению. При отклонении 0% сетка начинается с текущей цены. Шаг сетки задаёт расстояние до следующих ордеров.
 
-- Скрипт выходит на рынок и запрашивает текущую цену для каждого тикера, заданного в конфигурации. Он работает в параллельном (многопроцессорном) конвейерном режиме для всех инструментов одновременно.
+После первой попытки BUY сверьте у брокера исходную заявку, текущие позиции, доступные и заблокированные средства в той же среде и на том же счёте перед следующей покупкой. Полное или частичное исполнение меняет доступные средства. Отложенная заявка ещё может исполниться, а неоднозначный ответ требует сверки статуса. BUY фьючерса приостановлен, поскольку сценарий не получает независимое подтверждение актуального гарантийного обеспечения.
 
-- В зависимости от выбранного направления и шага сетки по каждому инструменту выставляются ордера заданного типа и лотности по очереди. Первый ордер в сетке размещается по целевой цене, расположенной на указанном расстоянии в процентах от текущей цены. Если это расстояние равно 0%, то текущая цена используется в качестве целевой цены для первого ордера, а сетка ордеров будет создана выше или ниже от неё (зависит от параметров конфигурации).
+Это поведение относится к Orders Grid Setter. Учебные скрипты [`scenario1.py`](../scenario1.py) и [`scenario1a.py`](../scenario1a.py) читают снимки портфеля без сверки доступных средств с исполненными сделками.
 
 ### Запуск
 
@@ -201,8 +201,8 @@ python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
     - Менеджер `TradeManager()`:
       - инициализирует репортер (экземпляр класса `TinkoffBrokerServer()` для генерации отчётов),
       - однократно обновляет кеш по инструментам и получает портфель пользователя, чтобы они не обновлялись на каждом конвейере лишний раз,
-      - запускает итерацию по всем тикерам, разбивает их на наборы,
-      - каждый набор отправляет на свой конвейер для параллелизации.
+      - отправляет тестовые расчёты и сетки SELL в параллельные конвейеры,
+      - выполняет отправку BUY через один конвейер для всех настроенных тикеров.
 
 * Класс `TradeScenario()` содержит методы для реализации логики торгового сценария. Он содержит два основных метода: `Run()` и `Steps()`.
     - `Run()` — это метод для запуска сценария итеративно по всем указанным тикерам инструментов.

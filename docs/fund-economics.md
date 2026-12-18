@@ -80,8 +80,9 @@ the sell tariff within its window only. A gap leaves the charge unknown.
   before growth. An included rate already reflects the expense. For rate
   `r`, days `d` and denominator `b`, simple growth is `r * d / b` and
   daily growth is `(1 + r / b) ** d - 1`. Multiply by the opening quote.
-  Round this terminal per-unit change once, half even, to `quantum`
-  (default one billionth). With cash treatment pay the positive change at
+  Keep the exact fraction through multiplication by the held units.
+  Use `quantum` only for an explicitly prescribed per-unit settlement
+  rule (half even). It defaults to `None`. With cash treatment pay the positive change at
   the endpoint. A loss reduces the price. With reinvestment the entire
   change stays in the price.
 - **Price**. Supply a terminal sell quote per unit. For a gross quote,
@@ -112,7 +113,14 @@ incomplete. Inspect `reason`, `exit.reasons` and the supplied evidence
 status. Contradictions raise an exception.
 
 Cash arithmetic follows the ledger's 80-digit limit. Rate calculations
-use exact fractions through terminal rounding. To bound integer expansion,
+use exact fractions. Three units each gaining one third of a ruble yield
+exactly one ruble. When only the aggregate is a finite decimal, the sale
+uses total cash with origin `fund_forecast`. When even a required aggregate
+cannot enter the decimal exit engine exactly, `settlement_required` preserves
+the rational `exact_rate_change` and its currency-dependent display copy
+`rounded_rate_change`. The latter is never reused to infer a sale or fee.
+
+To bound integer expansion,
 forecast operands allow up to 80 decimal digits and absolute exponent
 1,000. The daily power estimate allows up to 1,000,000 bits for each
 integer component. Larger forecasts raise `ValueError`. A projected quote

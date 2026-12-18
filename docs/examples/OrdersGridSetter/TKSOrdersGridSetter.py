@@ -100,6 +100,7 @@ class TradeScenario(TinkoffBrokerServer):
         self._curPriceToBuy = 0  # The first price in the orders list of Sellers is the current price at which you can buy the instrument (or put it for a sell).
         self._curPriceToSell = 0  # The first price in the orders list of Buyers is the current price at which you can sell the instrument (or put it for a buy).
         self._currency = ""  # The current instrument currency.
+        self._buy_attempted = False
 
         uLogger.debug("Pipeline [{}]: init completed".format(self._pipelineId))
 
@@ -134,6 +135,49 @@ class TradeScenario(TinkoffBrokerServer):
             uLogger.debug("[{}] An empty orders book was returned or non-trading time".format(self._curTicker))
 
             return False
+
+    def _SubmitBuy(self, task: dict) -> dict:
+        """Stop the grid after a BUY attempt because this example cannot reconcile buying power."""
+
+        reconcile = "Reconcile the order, positions and available and blocked funds before another BUY."
+
+        if self._buy_attempted or self.Paused:
+            return {"result": "paused", "message": reconcile}
+
+        if (
+            self._rawIData.get("type") == "Futures"
+            or self._rawIData.get("instrumentType") in ("future", "futures")
+            or self._rawIData.get("instrumentKind") == "INSTRUMENT_TYPE_FUTURES"
+        ):
+            return {"result": "paused", "message": "Futures BUY requires separate, current collateral evidence."}
+
+        self._buy_attempted = True
+        reconcile = f"Remaining grid skipped. {reconcile}"
+
+        try:
+            receipt = self.Order(**task)
+
+        except Exception as error:  # noqa: BLE001 - any exception can follow delivery of the BUY.
+            return {"result": "paused", "message": f"BUY outcome unconfirmed ({type(error).__name__}). {reconcile}"}
+
+        if self.Paused or not isinstance(receipt, dict) or "error" in receipt or "code" in receipt:
+            return {"result": "paused", "message": f"BUY outcome requires confirmation. {reconcile}"}
+
+        is_limit = task["orderType"] == "Limit"
+        identifier = receipt.get("orderId" if is_limit else "stopOrderId")
+        status = receipt.get("executionReportStatus", None if is_limit else "EXECUTION_REPORT_STATUS_NEW")
+
+        if isinstance(identifier, str) and identifier and identifier == identifier.strip():
+            if status == "EXECUTION_REPORT_STATUS_NEW":
+                return {"result": "paused", "message": f"BUY accepted and pending. {reconcile}"}
+
+            if is_limit and status in ("EXECUTION_REPORT_STATUS_FILL", "EXECUTION_REPORT_STATUS_PARTIALLYFILL"):
+                return {"result": "paused", "message": f"BUY reported a full or partial fill. {reconcile}"}
+
+            if is_limit and status == "EXECUTION_REPORT_STATUS_REJECTED":
+                return {"result": "failure", "message": "BUY was rejected. The remaining grid was skipped."}
+
+        return {"result": "paused", "message": f"BUY outcome requires confirmation. {reconcile}"}
 
     def Steps(self) -> dict:
         """
@@ -197,6 +241,9 @@ class TradeScenario(TinkoffBrokerServer):
 
             if not self.testMode:
                 for task in tasks:
+                    if self.direction == "Buy":
+                        return self._SubmitBuy(task)
+
                     self.Order(**task)
 
             # --- Final steps ------------------------------------------------------------------------------------------
@@ -260,6 +307,9 @@ class TradeScenario(TinkoffBrokerServer):
             self.figi = self._curFIGI  # Reload current FIGI ID in base class.
 
             uLogger.debug("{}[{}] ticker processed".format(tag, ticker))
+
+            if self._buy_attempted:
+                break
 
         return tradeResults
 
@@ -363,8 +413,10 @@ def TradeManager(**kwargs) -> None:
 
     # --- The main section with trade iteration ------------------------------------------------------------------------
 
-    # Splitting list of tickers by equal parts. Parts count is equal to the available CPU for usages:
-    pieces = SeparateByEqualParts(elements=kwargs["tickers"], parts=CPU_USAGES, union=True)
+    # One BUY pipeline preserves the pause across every ticker in the selected account.
+    serial_buys = kwargs["fields"].get("direction", "Buy") == "Buy" and not kwargs["fields"].get("testMode", True)
+    pieces = SeparateByEqualParts(elements=kwargs["tickers"], parts=1 if serial_buys else CPU_USAGES, union=True)
+    results = []
 
     traders = []  # All pipeline is an instance of `TradeScenario()` class and everyone will have their own set of tickers to work with
 
@@ -388,15 +440,22 @@ def TradeManager(**kwargs) -> None:
         # Setting trading parameters from the configuration file for each pipeline:
         UpdateClassFields(traders[-1]["trader"], kwargs["fields"])
 
-    if traders:  # If the pipelines are initialized and parameterized successes, then we launch trade operations in parallel on all pipelines:
+    if traders:
         uLogger.info("{}All pipelines initialized, count: [{}], tickers for trading:\n{}".format(
             tag, len(pieces), "\n".join(["[{}]: {}".format(i + 1, pieces[i]) for i, piece in enumerate(pieces)]),
         ))
 
-        with ThreadPool(processes=CPU_USAGES) as poolSteps:  # Create a pool for multiprocessing pipeline
-            poolSteps.map(_IWrapper, traders)  # We execute the trading script in parallel mode for all instruments
+        if any(trader["trader"].direction == "Buy" and not trader["trader"].testMode for trader in traders):
+            if len(traders) > 1:
+                raise ValueError("An active BUY grid requires one pipeline")
 
-        poolSteps.join()  # We are waiting for the end of the work of all threads in the pool
+            results = _IWrapper(traders[0])
+
+        else:
+            with ThreadPool(processes=CPU_USAGES) as poolSteps:  # Create a pool for multiprocessing pipeline
+                poolSteps.map(_IWrapper, traders)  # We execute the trading script in parallel mode for all instruments
+
+            poolSteps.join()  # We are waiting for the end of the work of all threads in the pool
 
     # --- Section of operations performed after the trading iteration --------------------------------------------------
 
@@ -406,7 +465,11 @@ def TradeManager(**kwargs) -> None:
         # Keep the requested report file, but do not log its account header.
         reporter.Overview(show=False, details="orders", onlyFiles=True)
 
-    uLogger.info(">>> Scenario operations completed for all instruments: {}".format(tag))
+    if any(result["result"] != "success" for result in results):
+        uLogger.warning(f">>> BUY run stopped with an incomplete grid: {tag}")
+
+    else:
+        uLogger.info(">>> Scenario operations completed for all instruments: {}".format(tag))
 
 
 if __name__ == "__main__":

@@ -1,12 +1,19 @@
 # Migrate from TKSBrokerAPI 1.6 to 2.0
 
-[Русский](ru/migration.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
+[Русский](ru/migration.md) · [2.0 user guide](guide.md) · [Historical 1.6 guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README_EN.md) · [Release notes](../CHANGELOG.md)
 
 ![Target 2.x architecture. Strategies request data through connectors and reports use a snapshot.](media/TKSBrokerAPI-architecture.svg)
 
 The diagram shows the target design. Start with the portfolio workflow. A connector maps the broker response to a snapshot. Your strategy and reports can then use the same positions without parsing T-Invest fields or fetching the portfolio again.
 
-Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build the reference locally, install the development dependencies and run `python tools/PDocBuilder.py` from the repository root. Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
+Explore the [2.0 Python API](../tksbrokerapi) for this revision. To build both editions of the reference, run these commands from the repository root in a Python 3.14 or 3.15 virtual environment.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python tools/PDocBuilder.py
+```
+
+Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
 
 Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
 
@@ -145,6 +152,10 @@ transport.Close.assert_called_once()
 
 The connector returns a `PortfolioSnapshot` with a UTC observation time and an immutable tuple of positions. Quantities are exact instrument units. Missing lots remain unknown. A portfolio alone cannot establish how much is available to sell.
 
+## Advice service charges in Deals
+
+`Deals()` reports `OPERATION_TYPE_ADVICE_FEE` in `serviceCom`. Move lookups for this charge from `brokerCom` to `serviceCom`. In the Markdown and HTML reports, read the **Service commissions** column.
+
 ## Export the same observation
 
 Replace code that parses a formatted report with a selection of named fields. Render the result twice after closing the session.
@@ -172,7 +183,80 @@ The JSON envelope has its own schema version. Use the decoder for exact decimals
 
 This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
 
+To combine Overview and an exit estimate from one observation, run `python docs/examples/portfolio_exits.py --overview --en` from a checkout with the candidate installed. The example replays a serialized synthetic snapshot and prints a NAV of 8,800 RUB and an estimated pre-tax exit P&L of 495 RUB.
+
+## Bond yields
+
+For offline reports, run `python docs/examples/bond_report.py` and `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` in a clean checkout with the package installed. See the [bond report guide](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/bond-reports.md).
+
+**Breaking in 2.0** · Keep `client.ExtendBondsData(instruments, xlsx=False)`. Read the new columns by name. For example, replace `row["currentYield"]` with `row["yield_to_maturity_pct"]` when you need the effective annual yield. Check `yield_to_maturity_pct_status` first. If it is `unavailable`, inspect `yield_to_maturity_pct_reason` and leave the value missing. Zero and negative yields are valid results.
+
+Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses the UTC observation date once per request. A settlement date does not retrieve historical prices or infer an exchange settlement cycle. Use `assume_entitled=True` only if you can justify entitlement when an otherwise documented coupon lacks a record date.
+
+For a T-Invest listing, principal-only valuation requires an explicit integer `couponQuantityPerYear` of zero, zero accrued interest in the nominal currency, known future maturity, supported issue flags and a matching complete empty coupon response covering the valuation horizon. A missing frequency or an incomplete response leaves the schedule unavailable. The legacy `Bond` and `GetBondCoupons` inputs omit the contractual annual rate for coupon-bearing issues. When verified terms supply that rate, pass `coupon_rate_pct` to `PriceBond`.
+
+| 1.6 field | Meaning and 2.0 migration |
+| --- | --- |
+| `sumCoupons`, `periodDays` | All returned coupon amounts per bond and their total period days, including past events. Keep for schedule summaries. |
+| `sumLastCoupons`, `lastPayments` | Future coupon cash per bond, then that sum less accrued interest. Both exclude principal. Use dated payments for valuation. |
+| `daysToMaturity` | Previously truncated elapsed time. Both this field and `days_to_maturity` now count calendar days from settlement to documented maturity. |
+| `couponsYield` | Annualized average over returned periods as a percent of par. Use `coupon_rate_pct` only for a documented contractual annual rate. |
+| `currentYield` | Annualized remaining coupon cash less accrual as a percent of clean price. Use `yield_to_maturity_pct` for gross annual effective return including principal. |
+
+**Public data only** · The table and workbook exclude `requiredTests`, `dlongClient`, `dshortClient` and unrecognized provider extensions. The legacy `klong` and `kshort` columns stay blank with `client_terms_reason = "requires_scoped_snapshot"`. These [T-Invest terms](https://developer.tbank.ru/invest/services/instruments/methods) depend on the client. Use an account- and environment-specific [bond snapshot](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/382) for them. The generic `dlong`, `dshort`, `dlongMin` and `dshortMin` ratios remain separate from issuer risk.
+
+Read `placementPrice` in `placement_currency` and `aciValue` in `aciCurrency`. Both amounts are per bond. The workbook stores issue counts longer than 15 digits as text to preserve the exact integer. Excel stores decimal metrics such as `clean_price` and `yield_to_maturity_pct` as numbers rounded to 15 significant digits. The same rule applies to coupon amounts in the separate calendar workbook. Missing values stay blank. Values outside Excel’s numeric range are written as text. Use the Python table for full `Decimal` precision.
+
+**Deprecated in 2.0** · `client.ExtendBondsData(instruments, legacy_estimates=True)` requests both old percentage estimates and emits `DeprecationWarning`. Earliest removal is 3.0. The corrected day count can change `currentYield`. Missing inputs or a zero denominator leave an estimate unavailable. An empty calendar leaves the aggregates missing. Mixed currencies prevent coupon totals. A sum of scheduled amounts cannot establish entitlement.
+
+A quote of 90 means 90% of outstanding par. `clean_price` and `dirty_price` are cash per bond in `nominalCurrency`. Dirty price includes accrued interest. A premium makes `discount_to_par_pct` negative. A supplied entry fee affects `acquisition_outlay` only. In the example below, 1.6 returned 0% on a 900 RUB purchase because there were no coupons. The offline calculation includes 1,000 RUB at maturity after 365 days.
+
+```pycon
+>>> from datetime import date
+>>> from tksbrokerapi.bond_pricing import PriceBond
+>>> from tksbrokerapi.domain.money import Money, Quotation
+>>> result = PriceBond(
+...     settlement=date(2026, 1, 1), maturity=date(2027, 1, 1),
+...     nominal=Money(1000, "RUB"), quote=Quotation(90, "percent"),
+...     accrued_interest=Money(0, "RUB"), zero_coupon=True,
+... )
+>>> print(f"{result.yield_to_maturity_pct:.4f}%")
+11.1111%
+
+```
+
+For coupon income, `current_coupon_yield_pct` is the next coupon divided by the clean price, times 100. Read `next_coupon_amount` and `next_coupon_period_days` alongside it. For annual coupon cash divided by clean price in percent, supply `annual_coupon_cash` to `PriceBond` and use `annual_coupon_cash_yield_pct`.
+
+`ShowInstrumentInfo()` (`--info`, `-i`) and the extended workbook (`--bonds-xlsx`, `-b`) use the new measures. `CreateBondsCalendar()`, `ShowBondsCalendar()`, `--calendar` (`-c`) and the calendar in `Overview()` use payment rows. A scheduled coupon does not prove receipt or determine portfolio P&L.
+
+The CLI saves a nonempty calendar as Markdown (`calendar.md` or `--output`). In Python, call `CreateBondsCalendar(extBonds, xlsx=True)` to export the calendar to Excel.
+
 ## Application setup and planned work
 
 - For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.
 - For another provider, bind the same operation on its session and check `Supports` first. The T-Invest portfolio adapter currently binds only `READ_PORTFOLIO`. Account discovery and order submission are separate capabilities in the [connector plan](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169).
+
+## Monetary results and NAV
+
+In 2.0 Overview, read `totals.data_complete` for valuation coverage and
+`totals.nav_reconciliation` for agreement with broker NAV. The legacy
+`totals.complete` still requires coverage and exact equality. Compare the
+signed `totals.delta` before using `rounded_nav` and `rounded_known_value`
+for display. With complete comparable data, −0.005740 RUB is
+`below_minor_unit`, while ±0.01 RUB is a `mismatch`. Missing evidence or
+a missing currency rule gives `unverifiable`. Check individual positions
+even when the outcome is `exact`.
+
+The versioned `CurrencyRule` uses half-even for final display amounts.
+The original values stay exact. Read `rounded` on Overview, exit rows,
+trade series and share audits, `rounded_summary` on deals and
+`rounded_totals` on bond calendars. An unknown minor unit gives null
+display amounts. Posted movements and order validation keep their exact rules.
+
+For [fund forecasts](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/382103bb9ebbd0584eb6c932752277b9b7ccfa56/docs/fund-economics.md), the previous implicit per-unit
+step of one billionth is gone. Supply `FundRate.quantum` only for a
+prescribed settlement convention. Check `settlement_required` before using
+a forecast as an exit. Cost basis uses the currency unit by default.
+Supply the actual allocation quantum when it differs or is unknown.
+Classic float fields remain compatibility outputs. Use the exact 2.x
+fields or original wire postings for further calculations.

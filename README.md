@@ -6,7 +6,7 @@
 
 [English 1.x guide](docs/1.x/README.md) · [Python API 1.x](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Examples](docs/examples) · [Release notes](CHANGELOG.md) | [Руководство 1.x на русском](docs/1.x/README_RU.md) · [История изменений](docs/ru/CHANGELOG.md)
 
-TKSBrokerAPI is an open-source trading platform from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.
+TKSBrokerAPI is an open-source Python trading platform and CLI from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.
 
 We built TKSBrokerAPI alongside [our own trading algorithm](https://fuzzy-technologies.com/articles/2025-05-13-trading-algorithm-history/). Every strategy we tried needed the same things from the broker, from price history and lot sizes to the status of an order. The platform handles those requests so you can focus on the rules your bot follows.
 
@@ -27,7 +27,7 @@ For **1.6.287 only**, set `TKS_API_TOKEN` to a [T-Invest sandbox token](docs/1.x
 tksbrokerapi --sandbox --accounts --output sandbox-accounts.md
 ```
 
-Open `sandbox-accounts.md`. A table with no account rows means you have no virtual accounts yet. You can still look up an instrument in Python without an account ID.
+Open `sandbox-accounts.md`. An empty table means the sandbox returned no accounts for this token. You can still look up an instrument in Python without an account ID.
 
 ```python
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
@@ -59,10 +59,12 @@ Give your agent the following task in the environment you prepared above.
 > If setup is incomplete or a command fails, stop and explain what is missing.
 > Do not create accounts, submit orders or connect to live trading.
 
-## What's next in 2.x
+## 2.0 development preview
 
-We're rebuilding TKSBrokerAPI so you can switch brokers without rewriting your strategy. The first step is to run the same portfolio and trading workflows through T-Invest and a test connector. Shared reports will give you the same figures in Python, in the terminal and in exported files.
+The preview reads a T-Invest portfolio through a provider-neutral interface. Use one snapshot to build several reports without querying the broker again. The architecture brief describes the planned scope for additional connectors and trading workflows.
 
 Use Python 3.14 or 3.15 for the 2.0 development preview. Read the [migration guide](docs/migration.md) ([Русский](docs/ru/migration.md)) and the [architecture brief](docs/architecture.md). Contributors changing public behavior should follow the [2.x compatibility policy](docs/compatibility-policy.md) and test the migration path.
+
+Browse the 2.0 user guide in [English](docs/guide.md) or [Russian](docs/ru/guide.md).
 
 [Follow the roadmap on GitHub Milestones](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones)

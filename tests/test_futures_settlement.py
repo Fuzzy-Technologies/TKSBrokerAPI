@@ -343,3 +343,15 @@ def test_ValidEquivalentOffsetsAcrossTheGap() -> None:
     result = EstimateFuturesSettlement(position, (period,), return_basis=replace(BASIS, at=start))
     assert result.status is ExitStatus.ESTIMATED, "Equivalent UTC evidence was rejected"
     assert result.net_change == Rub(0), "The valid posting was missed or credited twice"
+
+
+def test_SubMinorVariationMargin():
+    """Subtract posted margin once without rounding the individual clearing legs."""
+
+    postings = tuple(
+        MarginPosting(INSTRUMENT, BOUNDARY, f"vm{index}", Rub(amount))
+        for index, amount in enumerate(("0.123", "0.234", "0.345", "0.004"))
+    )
+    result = EstimateFuturesSettlement(POSITION, (replace(FIRST, posted=postings), SECOND), return_basis=BASIS)
+    assert result.posted_variation_margin == Rub("0.706")
+    assert result.net_change == Rub("119.294")

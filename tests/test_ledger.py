@@ -457,3 +457,24 @@ def test_ConfirmedZeroCannotBeReplacedByMissingFee():
 
     with pytest.raises(UnresolvedHistory):
         QueryLedgerDeals(replace(source, totals=(replace(total, posted_fees=None),)))
+
+
+def test_ExactPageReplayAndThreePostedFees():
+    """Reconcile overlapping pages with three real fees, one replay and a sub-kopeck fill."""
+
+    fills = [
+        replace(BUY, units=1, payment=-Decimal(value), event_key=f"buy-{index}", operation_id=f"b-{index}")
+        for index, value in enumerate(("0.123", "0.234", "0.345", "0.004"))
+    ]
+    fees = [replace(FEE, payment=Decimal("-0.01"), event_key=f"fee-{i}", operation_id=f"f-{i}") for i in range(3)]
+    first = ReconcileLedger("demo", fills[:3] + fees)
+    assert first.totals[0].clean == Decimal("-0.702")
+    assert first.totals[0].posted_fees == Decimal("-0.03")
+
+    for cut in (1, 2, 3):
+        pages = [*fills[:cut], *fees, *fills[cut - 1:], fees[1]]
+        ledger = ReconcileLedger("demo", reversed(pages))
+        total, = ledger.totals
+        assert total.clean == Decimal("-0.706") and total.amount == Decimal("-0.736")
+        assert total.posted_fees == Decimal("-0.03") and len(ledger.movements) == 7
+        assert MeasurePerformance("RUB", -total.amount, Decimal("1.442")).profit_loss == Decimal("0.706")

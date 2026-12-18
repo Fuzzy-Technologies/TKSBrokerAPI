@@ -36,6 +36,85 @@ def test_FillProtectionGuideInPreview(tmp_path: Path) -> None:
         assert f"{target}#{anchor}" in links and anchor in headings, f"Broken fill policy link from {page.name}"
 
 
+def test_HtmlPreviewRoutes(tmp_path: Path) -> None:
+    """Render guide anchors and reject a language switch hidden in an HTML comment."""
+
+    from BuildDocsPreview import EDITIONS, BuildSite, _CheckRoutes
+
+    for language, (_, guide, migration, api, notes, manual) in EDITIONS.items():
+        other = "ru" if language == "en" else "en"
+        other_guide = Path(EDITIONS[other][1]).with_suffix(".md")
+        other_migration = Path(EDITIONS[other][2]).with_suffix(".md")
+        other_api = Path(EDITIONS[other][3])
+        guide_link = other_guide.relative_to(Path(guide).parent, walk_up=True).as_posix()
+        migration_link = other_migration.relative_to(Path(migration).parent, walk_up=True).as_posix()
+        original = f'## Example\n\n[Language]({guide_link})\n\n<a href="#Example">Jump</a>\n'
+        sources = (
+            (guide, original), (migration, f"[Language]({migration_link})\n"),
+            (notes, "# Release notes\n"), (manual, "# Archived guide\n"),
+        )
+
+        for path, content in sources:
+            source = (tmp_path / path).with_suffix(".md")
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(content, encoding="utf-8")
+
+        landing = tmp_path / api
+        landing.parent.mkdir(parents=True, exist_ok=True)
+        targets = [Path(target).with_suffix(".md") for target in (migration, notes, manual)] + [other_api]
+        links = "".join(
+            f'<a href="{target.relative_to(Path(api).parent, walk_up=True).as_posix()}">Open</a>' for target in targets
+        )
+        landing.write_text(f'<html lang="{language}">{links}</html>', encoding="utf-8")
+
+    BuildSite(tmp_path)
+    english = (tmp_path / "docs" / "guide.html").read_text(encoding="utf-8")
+    assert '<h2 id="example">' in english and '<a href="#example">Jump</a>' in english
+    assert '<a href="ru/guide.html">Language</a>' in english
+    assert '<a href="ru/guide.html" lang="ru"' in english
+    assert '<a href="../guide.html" lang="en"' in (tmp_path / "docs/ru/guide.html").read_text(encoding="utf-8")
+    source = (tmp_path / "docs" / "guide.md").read_text(encoding="utf-8")
+    assert "[Language](ru/guide.md)" in source and 'href="#Example"' in source
+
+    home = tmp_path / "index.html"
+    original = home.read_text(encoding="utf-8")
+    switch = '<a href="ru/index.html" lang="ru" hreflang="ru">Русский</a>'
+    assert switch in original, "The English home has no Russian language switch"
+    home.write_text(original.replace(switch, f"<!-- {switch} -->"), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"index.html to ru/index.html"):
+        _CheckRoutes(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("page", "switch", "titles"),
+    [
+        ("guide.md", "ru/guide.md", [
+            "Getting started", "First sandbox session", "CLI reference", "Instruments and quotes",
+            "Portfolio and exports", "Account reports", "Trading", "History and bonds", "Python walkthroughs",
+        ]),
+        ("ru/guide.md", "../guide.md", [
+            "Начало работы", "Первая сессия в песочнице", "Справка по CLI", "Инструменты и котировки",
+            "Портфель и экспорт", "Отчёты по счёту", "Торговля", "История и облигации", "Практические примеры на Python",
+        ]),
+    ],
+)
+def test_UserGuideTopics(page: str, switch: str, titles: list[str]) -> None:
+    """Keep the nine approved headings linked from the guide and legacy inventory."""
+
+    text = (builder.DOCS / page).read_text(encoding="utf-8")
+    headings = re.findall(r"^## (.+)$", text, re.MULTILINE)
+    assert headings == titles, f"The approved guide topics changed in {page}"
+    links, _ = builder.ParseMarkdownNavigation(text)
+    contents = {unquote(url.fragment) for link in links if not (url := urlsplit(link)).path and url.fragment}
+    expected = {title.lower().replace(" ", "-") for title in titles}
+    assert contents == expected, f"The table of contents does not link all topics in {page}"
+    assert switch in links, f"Missing language switch in {page}"
+    inventory, _ = builder.ParseMarkdownNavigation((builder.DOCS / "compatibility-policy.md").read_text(encoding="utf-8"))
+    mapped = {unquote(url.fragment) for link in inventory if (url := urlsplit(link)).path == page}
+    assert mapped == expected, f"The guide inventory does not link all topics in {page}"
+
+
 def test_LegacyGuideTopics() -> None:
     """Keep every 1.x heading in the review inventory reached from both migration guides."""
 
@@ -379,3 +458,25 @@ def test_UnpairedMigrationLinkFails(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     with pytest.raises(ValueError, match="Both migration guides"):
         builder._CopyTopics(tmp_path)
+
+
+def test_InternalIndex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check both helper editions, nested scopes and escaped source prose."""
+
+    package = tmp_path / "example"
+    package.mkdir()
+    (tmp_path / "ru").mkdir()
+    (package / "data.py").write_text(
+        'def _Read():\n    """Read <input>."""\n    def Parse():\n        """Parse."""\n'
+        'def __getattr__(name):\n    """Resolve."""\n', encoding="utf-8",
+    )
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "PACKAGE", package)
+    builder._CheckCoverage(tmp_path)
+
+    for directory in (tmp_path, tmp_path / "ru"):
+        page = (directory / "internals.html").read_text(encoding="utf-8")
+        assert "Read &lt;input&gt;." in page
+
+        for name in ("_Read", "_Read.Parse", "__getattr__"):
+            assert f'id="example/data.py:{name}"' in page

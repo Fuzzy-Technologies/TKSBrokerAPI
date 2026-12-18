@@ -49,6 +49,7 @@ def _Evaluate(expression: str, values: dict) -> str | bool:
 
     source = expression.removeprefix("${{").removesuffix("}}").replace("&&", " and ").replace("||", " or ")
     source = re.sub(r"!(?!=)", "not ", source).strip()
+    source = source.replace("needs.build-distributions.", "needs.build_distributions.")
 
     def Read(node):
         """Reject unknown context fields and unsupported syntax in either branch."""
@@ -904,3 +905,75 @@ def test_OfflineContainerLifecycle() -> None:
     assert "tksbrokerapi:candidate -I -B /tmp/installed_lifecycle.py --offline" in command
     assert 'test "$result" = PASS_OFFLINE_LIFECYCLE' in command
     assert "secrets." not in command and "--authorized-sandbox" not in command
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize(("event", "action", "head", "base", "draft", "foreign", "expected"), [
+    ("pull_request", "opened", "develop", "master", False, "", True),
+    ("pull_request", "reopened", "develop", "master", False, "", True),
+    ("pull_request", "ready_for_review", "develop", "master", False, "", True),
+    ("pull_request", "opened", "feature/1", "develop", False, "", False),
+    ("pull_request", "opened", "integration/2.0", "develop", False, "", False),
+    ("pull_request", "opened", "develop", "release-2.0", False, "", False),
+    ("pull_request", "opened", "release-2.0", "master", False, "", False),
+    ("pull_request", "opened", "Develop", "master", False, "", False),
+    ("pull_request", "opened", "develop", "master", True, "", False),
+    ("pull_request", "opened", "develop", "master", None, "", False),
+    ("pull_request", "opened", "develop", "master", False, "head", False),
+    ("pull_request", "opened", "develop", "master", False, "base", False),
+    ("pull_request", "opened", "develop", "master", False, "repository", False),
+    ("pull_request", "synchronize", "develop", "master", False, "", False),
+    ("push", "opened", "develop", "master", False, "", False),
+    ("schedule", "opened", "develop", "master", False, "", False),
+    ("workflow_dispatch", "opened", "develop", "master", False, "", False),
+])
+def test_PromotionPlatforms(tmp_path, event, action, head, base, draft, foreign, expected):
+    """Run the actual event selector and verify exactly two extra installs on promotion only."""
+
+    repo = SESSION["github.repository"]
+    local = {"full_name": repo}
+    other = {"full_name": "fork/TKSBrokerAPI"}
+    payload = {
+        "action": action, "repository": other if foreign == "repository" else local,
+        "pull_request": {
+            "draft": draft, "head": {"ref": head, "repo": other if foreign == "head" else local},
+            "base": {"ref": base, "repo": other if foreign == "base" else local},
+        },
+    }
+    build = MATRIX["jobs"]["build-distributions"]
+    selector, = [step for step in build["steps"] if step.get("id") == "promotion"]
+    assert build["outputs"]["promotion"] == "${{ steps.promotion.outputs.enabled }}"
+    context = {**SESSION, "github.event_name": event, "github.event.pull_request.draft": draft}
+    enabled = ""
+
+    if _Enabled(selector["if"], context):
+        source, target = tmp_path / "event.json", tmp_path / "output"
+        source.write_text(json.dumps(payload), encoding="utf-8")
+        env = {**os.environ, "GITHUB_EVENT_PATH": str(source), "GITHUB_OUTPUT": str(target), "GITHUB_REPOSITORY": repo}
+        subprocess.run(["bash", "-eo", "pipefail", "-c", selector["run"]], env=env, check=True)
+        enabled = target.read_text(encoding="utf-8").strip().removeprefix("enabled=")
+        assert enabled in ("true", "false")
+
+    context["needs.build_distributions.outputs.promotion"] = enabled
+    mac = MATRIX["jobs"]["review-macos"]
+    assert _Enabled(mac["if"], context) is expected
+    assert mac["needs"] == "build-distributions"
+    assert mac["strategy"]["matrix"] == {"os": ["macos-latest"], "python": ["3.14", "3.15"]}
+    primary = MATRIX["jobs"]["test-installed-client"]
+    assert primary["strategy"]["matrix"] == {"os": ["ubuntu-latest", "windows-latest"], "python": ["3.14", "3.15"]}
+    assert primary["steps"] == mac["steps"] and primary["runs-on"] == mac["runs-on"] == "${{ matrix.os }}"
+    assert not any("continue-on-error" in spec for spec in (primary, mac, *mac["steps"]))
+    assert all("review-macos" not in spec.get("needs", []) for spec in MATRIX["jobs"].values())
+
+
+@pytest.mark.parametrize("selection", ("sandbox_lifecycle_sha", "sandbox_accounts", "sandbox_trade", "publish_release", "publish_development"))
+def test_DispatchNeverSelectsMac(selection):
+    """Even a forged promotion output cannot schedule a manual run on macOS."""
+
+    context = {
+        **SESSION, f"inputs.{selection}": SHA if selection == "sandbox_lifecycle_sha" else True,
+        "needs.build_distributions.outputs.promotion": "true", "github.ref": MASTER,
+    }
+    assert not _Enabled(MATRIX["jobs"]["review-macos"]["if"], context)
+    assert _Enabled(MATRIX["jobs"]["test-installed-client"]["if"], context)
+    assert _Enabled(MATRIX["jobs"]["test-container"]["if"], context)

@@ -329,6 +329,7 @@ def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, 
         ("DIVIDEND", "rub", 725), ("DIVIDEND", "usd", 310), ("DIVIDEND_TRANSFER", "usd", 72),
         ("COUPON", "rub", 1_275), ("COUPON", "usd", 695),
         ("BROKER_FEE", "rub", -57), ("BROKER_FEE", "usd", -43), ("BROKER_FEE", "rub", -26),
+        ("ADVICE_FEE", "rub", -213), ("ADVICE_FEE", "usd", -17),
         ("CASH_FEE", "usd", -11), ("SERVICE_FEE", "rub", -119), ("MARGIN_FEE", "rub", -231),
         ("DIVIDEND_TAX", "rub", -131), ("TAX_CORRECTION", "rub", 27),
     ]
@@ -345,6 +346,8 @@ def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, 
              state="OPERATION_STATE_CANCELED", payment=Amount(99_999)),
         dict(operations[3], id="pending-buy", date="2026-01-05T13:01:00Z",
              state="OPERATION_STATE_PROGRESS", payment=Amount(-88_888, "usd")),
+        dict(operations[0], id="cancelled-advice", date="2026-01-05T13:02:00Z", operationType="OPERATION_TYPE_ADVICE_FEE",
+             state="OPERATION_STATE_CANCELED", payment=Amount(-77_777)),
     ])
     transport = Mock(return_value={"operations": deepcopy(operations)})
     client.SendAPIRequest = transport
@@ -366,7 +369,7 @@ def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, 
         "divs": {"rub": 7.25, "usd": 3.82},
         "coupons": {"rub": 12.75, "usd": 6.95},
         "brokerCom": {"rub": -.83, "usd": -.54},
-        "serviceCom": {"rub": -1.19},
+        "serviceCom": {"rub": -3.32, "usd": -.17},
         "marginCom": {"rub": -2.31},
         "allTaxes": {"rub": -1.04},
     }
@@ -376,7 +379,12 @@ def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, 
             f"{category} lost a payment, changed its sign, or used the wrong currency"
         )
 
-    for currency, opening, closing in (("rub", 200_000, 290_043), ("usd", 50_000, 58_818)):
+    for currency, fee_total in (("rub", -4.15), ("usd", -.71)):
+        assert stats["brokerCom"][currency] + stats["serviceCom"][currency] == pytest.approx(fee_total), (
+            f"{currency} lost a broker or service charge or counted it twice"
+        )
+
+    for currency, opening, closing in (("rub", 200_000, 289_830), ("usd", 50_000, 58_801)):
         cash_delta = sum(stats[category].get(currency, 0) for category in expected)
         assert cash_delta == pytest.approx((closing - opening) / 100, rel=0, abs=1e-10), (
             f"{currency} signed cash flows failed to reconcile to the statement balance change"
@@ -391,8 +399,38 @@ def test_DealsReconcileSignedCashByCurrency(client: broker.TinkoffBrokerServer, 
     assert {
         ("rub: +1000.00", "rub: -80.50", "rub: +7.25", "rub: +12.75"),
         ("usd: +100.00", "usd: -17.50", "usd: +3.82", "usd: +6.95"),
-        ("rub: -0.83", "rub: -1.19", "rub: -2.31", "rub: -1.04"),
-        ("usd: -0.54", "—", "—", "—"),
+        ("rub: -0.83", "rub: -3.32", "rub: -2.31", "rub: -1.04"),
+        ("usd: -0.54", "usd: -0.17", "—", "—"),
     } <= {row[1:] for row in cells}, "The report interchanged cash-flow columns or lost a signed currency amount"
     assert ("+999.99 rub" in detail) == show_cancelled, "The cancellation filter did not control the detailed rows"
+    assert ("-777.77 rub" in detail) == show_cancelled, "The cancellation filter did not control cancelled Advice charges"
     assert "-888.88 usd" in detail, "The cancellation filter removed a pending operation"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_BookedFeesAndTaxCorrections(client, reverse):
+    """A large reversed payment must leave every small posting intact in either order."""
+
+    postings = [
+        ("INPUT", "rub", 10 ** 16, 0), ("INPUT", "rub", 0, 123_000_000),
+        ("INPUT", "rub", 0, 234_000_000), ("INPUT", "rub", 0, 345_000_000),
+        ("INPUT", "rub", -(10 ** 16), 0), ("INPUT", "rub", 0, 4_000_000),
+        ("DIVIDEND_TAX", "kwd", 0, -123_500_000), ("TAX_CORRECTION", "kwd", 0, 1_000_000),
+        ("COUPON", "jpy", 123, 500_000_000), ("COUPON", "xxx", 0, 12_345_678),
+    ] + [("BROKER_FEE", "rub", 0, -10_000_000)] * 3
+    rows = [
+        {
+            "id": str(index), "figi": "", "quantity": "0", "date": "2026-01-05T12:00:00Z",
+            "state": "OPERATION_STATE_EXECUTED", "operationType": f"OPERATION_TYPE_{kind}",
+            "payment": {"currency": code, "units": str(units), "nano": nano},
+        }
+        for index, (kind, code, units, nano) in enumerate(postings)
+    ]
+    client.SendAPIRequest = Mock(return_value={"operations": rows[::-1] if reverse else rows})
+    _, totals = client.Deals("2026-01-05", "2026-01-05", onlyFiles=True)
+    assert totals["payIn"]["rub"] == 0.706 and totals["brokerCom"]["rub"] == -0.03
+    assert totals["allTaxes"]["kwd"] == -0.1225
+    summary, _, detail = Path(client.reportFile).read_text(encoding="utf-8").partition("All operations")
+    assert "rub: +0.71" in summary and "kwd: -0.122" in summary
+    assert "jpy: +124" in summary and "xxx: +0.012345678" in summary
+    assert "-0.1235 kwd" in detail and "+0.004 rub" in detail
