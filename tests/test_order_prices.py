@@ -12,6 +12,7 @@ import pytest
 import requests
 
 from tksbrokerapi import TKSBrokerAPI as broker
+from tksbrokerapi.domain.rounding import CurrencyRule
 
 
 @pytest.fixture
@@ -311,6 +312,33 @@ def test_BondOrderUnits(recorded_orders, nominal, points, cash, cash_wire, point
     assert submitted[1][1]["priceType"] == "PRICE_TYPE_POINT", "A bond stop requires points"
     assert submitted[0][1]["price"] == cash_wire
     assert submitted[1][1]["price"] == submitted[1][1]["stopPrice"] == {"units": "97", "nano": point_nano}
+
+
+@pytest.mark.parametrize(("cash", "display", "nano"), [
+    ("780.008", "780.01", 8_000_000),
+    ("780.009", "780.01", None),
+    ("780.010", "780.01", None),
+    ("780.016", "780.02", 16_000_000),
+    ("780.008000001", "780.01", None),
+])
+def test_BondCliUsesExactSubKopeckTick(recorded_orders, cash: str, display: str, nano: int | None) -> None:
+    """A 0.001 point tick on 800 RUB is 0.008 RUB. Equal display amounts can have different validity."""
+
+    _, run, instrument, submitted = recorded_orders
+    instrument.update(
+        type="Bonds", nominal={"units": "800", "nano": 0, "currency": "rub"},
+        minPriceIncrement={"units": "0", "nano": 1_000_000},
+    )
+    assert str(CurrencyRule("RUB").Round(Decimal(cash))) == display
+    assert run("--buy-limit", "2", cash) == (2 if nano is None else 0)
+
+    if nano is None:
+        assert submitted == []
+    else:
+        (method, body), = submitted
+        assert method == "PostOrder" and body["quantity"] == "2"
+        assert body["priceType"] == "PRICE_TYPE_CURRENCY"
+        assert body["price"] == {"units": "780", "nano": nano}
 
 
 @pytest.mark.parametrize(("side", "kind"), [
