@@ -30,6 +30,7 @@ from tksbrokerapi.projections import Projection
 _SETTLEMENT = date(2026, 12, 15)
 _SHORT = "BBG002PD3452"
 _LONG = "BBG00R0Z4YW8"
+_ZERO_FIGI = "BBG0131NQLG8"
 _MATURITY_FIGI = "TCS00A10AHJ4"
 _MATURITY_ISIN = "RU000A10AHJ4"
 
@@ -124,6 +125,73 @@ def maturity_bond_api(bond_api):
     responses[_MATURITY_FIGI] = case
 
     return broker, case["listing"]
+
+
+@pytest.fixture
+def zero_coupon_bond_api(bond_api):
+    """Use published zero-coupon terms with synthetic historical quotes and complete flags."""
+
+    broker, responses = bond_api
+    case = _Bond(
+        _ZERO_FIGI, "RU000A103KG4", "RU000A103KG4", "90", "0", "25", ["2024-08-30", "2025-02-28"],
+    )
+    case["listing"].update(couponQuantityPerYear=0, uid="fixture-discount", placementDate="2021-09-03T00:00:00Z")
+    case["GetBondCoupons"]["events"].clear()
+    responses[_ZERO_FIGI] = case
+
+    return broker, case
+
+
+@pytest.mark.parametrize(("quote", "expected"), [("90", "11.1111111111"), ("100", "0"), ("110", "-9.0909090909")])
+def test_ConfirmedZeroCouponReachesPublicTable(zero_coupon_bond_api, quote, expected):
+    """Price principal exactly once and keep zero coupon yields available on the public path."""
+
+    broker, case = zero_coupon_bond_api
+    case["GetOrderBook"]["lastPrice"] = _Quote(quote)
+    table = broker.ExtendBondsData(_ZERO_FIGI, settlement=date(2024, 2, 29))
+    row = table.iloc[0]
+    assert row["days_to_maturity"] == 365, "The example must have an exact one-year redemption"
+    assert row["clean_price"] == row["dirty_price"], "A confirmed zero coupon cannot accrue coupon interest"
+    assert row["yield_to_maturity_pct_status"] == "available", "Complete principal-only terms should price"
+    assert abs(row["yield_to_maturity_pct"] - Decimal(expected)) <= Decimal("1e-8"), "Principal-only yield drifted"
+    assert abs(row["repricing_error"]) <= Decimal("1e-8"), "Principal repricing exceeded the RUB tolerance"
+    assert row["coupon_rate_pct"] == row["current_coupon_yield_pct"] == row["annual_coupon_cash_yield_pct"] == 0, (
+        "A confirmed zero coupon should report explicit zero coupon yields"
+    )
+    assert row["next_coupon_amount_reason"] == "zero_coupon" and row["calendar"] == [], "Invented a payment"
+    assert broker.SendAPIRequest.call_count == 2, "Coupon verification should reuse the existing data requests"
+
+
+@pytest.mark.parametrize(("listing", "schedule"), [
+    ({"couponQuantityPerYear": None}, {"events": []}),
+    ({"couponQuantityPerYear": False}, {"events": []}),
+    ({"couponQuantityPerYear": 0.0}, {"events": []}),
+    ({"indexedNominalFlag": None}, {"events": []}),
+    ({"amortizationFlag": True}, {"events": []}),
+    ({"floatingCouponFlag": True}, {"events": []}),
+    ({"perpetualFlag": True}, {"events": []}),
+    ({"callDate": "2025-02-26T00:00:00Z"}, {"events": []}),
+    ({"placementDate": "2024-03-01T00:00:00Z"}, {"events": []}),
+    ({"placementDate": "2024-02-01T24:00:00Z"}, {"events": []}),
+    ({"maturityDate": None}, {"events": []}),
+    ({"aciValue": None}, {"events": []}),
+    ({"aciValue": {"currency": "rub", "units": "1", "nano": 0}}, {"events": []}),
+    ({"aciValue": {"currency": "usd", "units": "0", "nano": 0}}, {"events": []}),
+    ({}, {}),
+    ({}, {"events": [], "code": 13}),
+    ({}, {"events": [], "hasNext": True}),
+    ({}, {"events": [], "figi": "other-figi"}),
+    ({}, {"events": [], "instrumentUid": "other-uid"}),
+])
+def test_ZeroFrequencyAloneCannotProveZeroCoupon(zero_coupon_bond_api, listing, schedule):
+    """Require both explicit principal-only terms and a complete matching empty calendar."""
+
+    broker, case = zero_coupon_bond_api
+    case["listing"].update(listing)
+    case["GetBondCoupons"] = schedule
+    row = broker.ExtendBondsData(_ZERO_FIGI, settlement=date(2024, 2, 29)).iloc[0]
+    assert row["yield_to_maturity_pct_status"] == "unavailable", "Incomplete evidence produced a principal-only yield"
+    assert row["coupon_rate_pct"] is None, "Missing or contradictory cash flows were reported as zero coupon"
 
 
 def _FreezeBondClock(monkeypatch: pytest.MonkeyPatch, timestamp: str) -> None:
@@ -1015,6 +1083,37 @@ def test_ConflictingCatalogueAliasesKeepIndependentListings():
         "An ambiguous listing reached a detail read"
     )
     assert LoadBondReport(RenderBondReport(report, "json")) == report, "Listing issues did not survive replay"
+
+
+@pytest.mark.parametrize("foreign", [{"provider": "another-broker"}, {"environment": "live"}])
+def test_ForeignBondReportEvidenceDoesNotEnterTheSnapshot(foreign):
+    """Reject foreign scopes before enrichment and keep unrelated selected listings."""
+
+    a = {"figi": "a", "nominal": {"currency": "rub", **_Quote("750")}, "currency": "rub"}
+    b = {**a, "figi": "b"}
+    recorder = Recorder({"instruments": [a], **foreign})
+
+    with pytest.raises(ValueError, match="session"):
+        ReadBondReport(_CONFIG, lambda _: recorder, groups=("market",))
+
+    assert len(recorder.calls) == recorder.closed == 1, "A foreign catalogue triggered enrichment"
+
+    recorder = Recorder({"instruments": [{**a, **foreign}, b]}, {"figi": "b", "lastPrice": _Quote("98")})
+    report = ReadBondReport(_CONFIG, lambda _: recorder, groups=("market",))
+    row, = report.data["rows"]
+    assert row["instrument_id"] == "b" and row["lastPrice"] == Decimal(735)
+    assert [body.get("instrumentId") for _, body in recorder.calls] == [None, "b"]
+    assert report.data["issues"] == ({"index": 0, "reason": "invalid_listing"},)
+
+    recorder = Recorder(
+        {"instruments": [a, b]}, {"figi": "a", "lastPrice": {**_Quote("96"), **foreign}},
+        {"figi": "b", "lastPrice": _Quote("98")},
+    )
+    report = ReadBondReport(_CONFIG, lambda _: recorder, groups=("market",))
+    bad, good = report.data["rows"]
+    assert bad["lastPrice"] is None and bad["errors"]["market"] == "unavailable_market"
+    assert good["lastPrice"] == Decimal(735), "The foreign quote hid an independent market observation"
+    assert len(recorder.calls) == 3 and recorder.closed == 1
 
 
 def test_ExactBondBookAndUnavailableQuotes():
