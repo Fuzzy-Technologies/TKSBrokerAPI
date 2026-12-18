@@ -24,6 +24,7 @@ from tksbrokerapi.connectors.contract import (
     SessionConfig,
 )
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
+from tksbrokerapi.connectors.tinvest.reads import _Record
 
 _PROVIDER = "t-invest"
 _OFFICIAL_ENDPOINTS = {
@@ -97,6 +98,9 @@ def _CheckPortfolioScope(
 
         if item.get("accountId", account) != account or item.get("brokerAccountId", account) != account:
             raise ValueError("T-Invest portfolio account does not match the session")
+
+        # Preserve portfolio-specific errors above, then enforce shared provider, environment and completeness checks.
+        _Record(config, item)
 
     if envelope and (
         payload.get("hasNext", False) is not False
