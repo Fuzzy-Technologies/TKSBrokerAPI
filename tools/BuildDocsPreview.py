@@ -118,7 +118,8 @@ def _Nav(language: str, page: str) -> str:
         for target, label in zip(EDITIONS[language], LABELS[language], strict=True) if target != page
     ]
     other = OTHER[language]
-    switch = _Href(page, EDITIONS[other][0])
+    position = EDITIONS[language].index(page) if page in EDITIONS[language] else 0
+    switch = _Href(page, EDITIONS[other][position])
     items.append(f'<a href="{switch}" lang="{other}" hreflang="{other}">{LANGUAGE_NAMES[other]}</a>')
 
     return f'<nav>{" ".join(items)}</nav>'

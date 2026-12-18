@@ -71,6 +71,8 @@ def test_HtmlPreviewRoutes(tmp_path: Path) -> None:
     english = (tmp_path / "docs" / "guide.html").read_text(encoding="utf-8")
     assert '<h2 id="example">' in english and '<a href="#example">Jump</a>' in english
     assert '<a href="ru/guide.html">Language</a>' in english
+    assert '<a href="ru/guide.html" lang="ru"' in english
+    assert '<a href="../guide.html" lang="en"' in (tmp_path / "docs/ru/guide.html").read_text(encoding="utf-8")
     source = (tmp_path / "docs" / "guide.md").read_text(encoding="utf-8")
     assert "[Language](ru/guide.md)" in source and 'href="#Example"' in source
 
@@ -456,3 +458,25 @@ def test_UnpairedMigrationLinkFails(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     with pytest.raises(ValueError, match="Both migration guides"):
         builder._CopyTopics(tmp_path)
+
+
+def test_InternalIndex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check both helper editions, nested scopes and escaped source prose."""
+
+    package = tmp_path / "example"
+    package.mkdir()
+    (tmp_path / "ru").mkdir()
+    (package / "data.py").write_text(
+        'def _Read():\n    """Read <input>."""\n    def Parse():\n        """Parse."""\n'
+        'def __getattr__(name):\n    """Resolve."""\n', encoding="utf-8",
+    )
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "PACKAGE", package)
+    builder._CheckCoverage(tmp_path)
+
+    for directory in (tmp_path, tmp_path / "ru"):
+        page = (directory / "internals.html").read_text(encoding="utf-8")
+        assert "Read &lt;input&gt;." in page
+
+        for name in ("_Read", "_Read.Parse", "__getattr__"):
+            assert f'id="example/data.py:{name}"' in page
