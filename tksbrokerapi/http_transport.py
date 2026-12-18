@@ -184,14 +184,17 @@ class HTTPTransport:
         self._session.trust_env = False
 
     def Request(
-        self, method: str, url: str, body: Mapping[str, object] | None = None,
+        self, method: str, url: str, body: Mapping[str, object] | None = None, *, timeout: float | None = None,
     ) -> Mapping[str, object]:
-        """Perform a bodyless GET or a single POST carrying a UTF-8 JSON object."""
+        """Perform one request, optionally shortening the configured socket timeout."""
 
         method = method.strip().upper() if isinstance(method, str) else ""
 
         if method not in ("GET", "POST"):
             raise ValueError("Only GET and POST are supported")
+
+        if timeout is not None and (type(timeout) not in (int, float) or timeout <= 0 or not math.isfinite(timeout)):
+            raise ValueError("The request timeout must be a finite positive number")
 
         _ValidateURL(url)
         target = url.partition("?")[0]
@@ -239,7 +242,8 @@ class HTTPTransport:
                     # Request hooks replace session hooks. Retain the caller's handlers exactly once.
                     hooks = [BufferResponse, *self._session.hooks.get("response", ()), _StopRedirect]
                     response = self._session.request(
-                        method, url, headers=headers, data=data, timeout=self._timeout, verify=self._verify,
+                        method, url, headers=headers, data=data,
+                        timeout=self._timeout if timeout is None else min(self._timeout, timeout), verify=self._verify,
                         proxies=self._proxies.copy(), allow_redirects=False, hooks={"response": hooks},
                     )
 
@@ -288,10 +292,13 @@ class HTTPTransport:
             if response is not None:
                 response.close()
 
-    def Post(self, url: str, body: Mapping[str, object]) -> Mapping[str, object]:
+    def Post(self, url: str, body: Mapping[str, object], *, timeout: float | None = None) -> Mapping[str, object]:
         """Implement the connector's portfolio transport interface."""
 
-        return self.Request("POST", url, body)
+        if timeout is None:
+            return self.Request("POST", url, body)
+
+        return self.Request("POST", url, body, timeout=timeout)
 
     def Close(self) -> None:
         """Release the session exactly once, after any in-flight send completes."""
