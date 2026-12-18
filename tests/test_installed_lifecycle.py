@@ -1,15 +1,19 @@
 """Offline regressions for installed lifecycle isolation, ownership and ambiguous outcomes."""
 
 import json
+import multiprocessing
 import os
+import runpy
 import subprocess
 import sys
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import installed_lifecycle
 import pytest
 import requests
 from installed_lifecycle import (
@@ -23,8 +27,10 @@ from installed_lifecycle import (
     PREFIX,
     RECEIPT_PATH,
     SCRIPT,
+    SECOND,
     SYNTHETIC,
     TOTAL,
+    Cleanup,
     Exercise,
     Index,
     Installed,
@@ -34,6 +40,8 @@ from installed_lifecycle import (
     Row,
     Rub,
     Scope,
+    Stage,
+    WriteState,
 )
 
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
@@ -202,6 +210,8 @@ def test_CleanupAfterInterruption() -> None:
 
     assert scenario.actions[-1] == ("close", True)
     assert scenario.rows == scenario.original and not scenario.scope.pending
+    assert scenario.scope.first_failure == (Stage.OVERVIEW, WriteState.NO_WRITE)
+    assert scenario.scope.cleanup is Cleanup.CONFIRMED
 
 
 def test_FunctionalIdleFailureAllowsOnlyFreshlyVerifiedCleanup(monkeypatch) -> None:
@@ -214,7 +224,7 @@ def test_FunctionalIdleFailureAllowsOnlyFreshlyVerifiedCleanup(monkeypatch) -> N
     with pytest.raises(RuntimeError, match="First idle check failed"):
         Exercise(scenario)
 
-    assert inspect.call_count == 2 and scenario.scope.first_idle_failed
+    assert inspect.call_count == 2 and scenario.scope.first_failure == (Stage.INITIAL_IDLE, WriteState.NO_WRITE)
     assert scenario.actions == [("open", False), ("close", True)]
     assert scenario.rows == scenario.original and not scenario.scope.pending
 
@@ -272,6 +282,7 @@ def test_EmptyCashNeedsBothCompletePositionsAndScopedZeroNav(fault) -> None:
         return result
 
     client.broker.TInvest.return_value.__enter__.return_value.ReadPositions.side_effect = ReadPositions
+    client.broker.TInvest.return_value.__enter__.return_value.ReadPortfolio.return_value.account = account
 
     if fault == "legacy-missing":
         legacy.RequestPositions.return_value.pop("money")
@@ -333,6 +344,7 @@ def test_FirstPayCannotUseAnEarlierOrIncompleteNativeObservation():
 
     for incomplete in (None, {"accountId": scope.target, "limitsLoadingInProgress": False}):
         scope.native_positions = incomplete
+        scope.idle_balance = Decimal(0)
         scope.latest = deepcopy(current)
         scope.permit = (PAY, body)
 
@@ -487,7 +499,8 @@ def test_OfflineCatalogueRefresh() -> None:
     for kind in ("Shares", "Bonds", "Currencies", "Etfs", "Futures"):
         route = f"InstrumentsService/{kind}"
         scope.Authorize(route, {})
-        assert scope.Simulate(route, {}) == {"instruments": [{"ticker": "DEMO"}] if kind == "Shares" else []}
+        instruments = [{"ticker": "DEMO"}] if kind == "Shares" else []
+        assert scope.Simulate(route, {}) == {"instruments": instruments}
         with pytest.raises(RuntimeError):
             scope.Authorize(route, {"accountId": "unexpected"})
 
@@ -511,6 +524,8 @@ def test_LastBoundaryBlocksReplay() -> None:
 
     scope = Scope(initial={}, fixture={"new": Row("new", "run")}, target="new", name="run")
     scope.Bind(scope.fixture)
+    scope.idle_balance = Decimal(0)
+    scope.native_positions = scope.Simulate(NATIVE_POSITIONS, {"accountId": scope.target})
     body = {"accountId": "new"}
     scope.permit = (CLOSE, body)
     headers = {"Authorization": f"Bearer {SYNTHETIC}"}
@@ -622,7 +637,7 @@ def test_ContractInventoryAndCap() -> None:
     assert lifecycle == {
         "GetSandboxAccounts": 474, OPEN.split("/")[1]: 474, PAY.split("/")[1]: 475, CLOSE.split("/")[1]: 476,
     }
-    limit = {"accountId": "fixture", "amount": Rub(Decimal("30000000"))}
+    limit = {"accountId": "fixture", "amount": Rub(Decimal(30000000))}
     ValidateSandboxLifecycleMessage("SandboxPayIn", limit, account_id="fixture")
     limit["amount"]["nano"] = 1
 
@@ -662,3 +677,310 @@ def test_InstalledLifecycle() -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == b"PASS_OFFLINE_LIFECYCLE"
     assert not result.stderr and dict(os.environ) == before
+
+
+@pytest.fixture
+def WireLifecycle(tmp_path, monkeypatch):
+    """Run the public Python and CLI with captured transport and a copied child scope."""
+
+    from tksbrokerapi import TKSBrokerAPI as broker
+    from tksbrokerapi.UniLogger import streamHandler
+
+    class Pool:
+        def apply_async(self, command, arguments):
+            scope, args = arguments
+            return SimpleNamespace(get=lambda timeout: command(deepcopy(scope), args))
+
+    def RunPath(path, *, run_name):
+        stream = streamHandler.setStream(sys.stdout)
+        try:
+            raise SystemExit(broker.Main())
+        finally:
+            streamHandler.setStream(stream)
+
+    monkeypatch.setattr(multiprocessing, "get_context", lambda mode: SimpleNamespace(Pool=lambda size: nullcontext(Pool())))
+    monkeypatch.setattr(installed_lifecycle, "Launcher", lambda: SCRIPT)
+    monkeypatch.setattr(runpy, "run_path", RunPath)
+    monkeypatch.setattr(sys, "argv", list(sys.argv))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", SYNTHETIC)
+    (tmp_path / "dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    client = Installed.__new__(Installed)
+    client.broker = broker
+    client.scope = Scope(fixture={"existing": Row("existing", "untouched")})
+    return client
+
+
+@pytest.mark.parametrize(("stage", "amounts"), [
+    (Stage.INITIAL_IDLE, []),
+    (Stage.FIRST_PAY_RECONCILE, [FIRST]),
+    (Stage.SECOND_PAY_RECONCILE, [FIRST, SECOND]),
+    (Stage.OVERVIEW, [FIRST, SECOND]),
+    (Stage.CLOSE, [FIRST, SECOND]),
+])
+def test_PortfolioOnlyConflictBlocksEveryLaterMutation(WireLifecycle, monkeypatch, stage, amounts):
+    """A one-off portfolio-only holding survives a CLI failure and prevents closure."""
+
+    client = WireLifecycle
+    simulate = Scope.Simulate
+    writes = []
+    conflicts = []
+
+    def Inject(scope, route, body):
+        payload = simulate(scope, route, body)
+
+        if route == PAY:
+            writes.append(Decimal(body["amount"]["units"]) + Decimal(body["amount"]["nano"]).scaleb(-9))
+        elif route == CLOSE:
+            pytest.fail("Unexpected close")
+        elif route == "OperationsService/GetPortfolio" and scope.stage is stage and not conflicts:
+            conflicts.append(stage)
+            payload["virtualPositions"] = [{"instrumentUid": "synthetic-holding"}]
+
+        return payload
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    with client.scope.Transport(), pytest.raises(RuntimeError):
+        Exercise(client)
+
+    assert conflicts == [stage] and writes == amounts
+    assert client.scope.activity_conflict and client.scope.pending
+    assert client.scope.first_failure[0] is stage
+    assert set(client.scope.fixture) == {"existing", "fresh-480"}
+
+
+@pytest.mark.parametrize("field", ["blocked", "money", "securities"])
+def test_SecondPayRechecksLatestSdkPositions(WireLifecycle, monkeypatch, field):
+    """Changes after the full idle preflight must block dispatch at the CLI payment boundary."""
+
+    client = WireLifecycle
+    simulate = Scope.Simulate
+    writes = []
+    observed = []
+    changes = {
+        "blocked": [Rub(Decimal(1))],
+        "money": [Rub(FIRST + Decimal(1))],
+        "securities": [{"figi": "SYNTHETIC", "balance": "1", "blocked": "0"}],
+    }
+
+    def Inject(scope, route, body):
+        payload = simulate(scope, route, body)
+
+        if route in (PAY, CLOSE):
+            writes.append(route)
+        if route == NATIVE_POSITIONS and scope.stage is Stage.CLI_PAY and scope.permit is not None:
+            observed.append(route)
+            payload[field] = changes[field]
+
+        return payload
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    with client.scope.Transport(), pytest.raises(RuntimeError):
+        Exercise(client)
+
+    assert observed and writes == [PAY] and client.scope.cash == FIRST
+    assert client.scope.activity_conflict and client.scope.pending
+    assert client.scope.first_failure == (Stage.CLI_PAY, WriteState.NOT_DISPATCHED)
+
+
+def test_ExplicitZeroCashConflictsWithNonzeroNav(WireLifecycle, monkeypatch):
+    """Explicit zero cash needs the same independent portfolio proof as an empty money list."""
+
+    client = WireLifecycle
+    simulate = Scope.Simulate
+
+    def Inject(scope, route, body):
+        assert route not in (PAY, CLOSE)
+        payload = simulate(scope, route, body)
+        if route == "SandboxService/GetSandboxPortfolio":
+            payload["totalAmountPortfolio"] = Rub(Decimal(1))
+        return payload
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    with client.scope.Transport(), pytest.raises(RuntimeError):
+        Exercise(client)
+
+    assert client.scope.activity_conflict and client.scope.pending
+    assert client.scope.first_failure == (Stage.INITIAL_IDLE, WriteState.NO_WRITE)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("virtualPositions", [{"instrumentUid": "synthetic-holding"}]),
+    ("positions", [{"instrumentType": "share", "figi": "SYNTHETIC"}]),
+    ("blockedGuarantee", [Rub(Decimal(1))]),
+    ("totalAmountOptions", Rub(Decimal(1))),
+    ("totalAmountDfa", Rub(Decimal(1))),
+    ("totalVarMargin", Rub(Decimal(1))),
+    ("totalVarMargin", {"currency": "rub", "nano": False}),
+    ("totalVarMarginSettled", {**Rub(Decimal(0)), "currency": "usd"}),
+])
+def test_ReportsFailureCannotBypassFreshPortfolioCheck(WireLifecycle, monkeypatch, field, value):
+    """Cleanup checks portfolio-only exposure even when the report failed independently."""
+
+    client = WireLifecycle
+    simulate = Scope.Simulate
+    report = MagicMock(side_effect=RuntimeError("Private report failure"))
+    monkeypatch.setattr(client, "Reports", report)
+
+    def Inject(scope, route, body):
+        assert route != CLOSE
+        payload = simulate(scope, route, body)
+        if scope.stage is Stage.CLOSE and route == "SandboxService/GetSandboxPortfolio":
+            payload[field] = value
+        return payload
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    with client.scope.Transport(), pytest.raises(RuntimeError, match="Private report failure"):
+        Exercise(client)
+
+    report.assert_called_once_with()
+    assert client.scope.cash == TOTAL and client.scope.pending and client.scope.activity_conflict
+    assert client.scope.FailureDetail() == "LIFECYCLE_STAGE OVERVIEW WRITE NO_WRITE CLEANUP UNRESOLVED"
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_FundedPortfolioAcceptsOnlyUnblockedRubCash(WireLifecycle, monkeypatch, blocked):
+    """Exercise provider-shaped RUB cash and every zero asset-class and variation-margin total."""
+
+    client = WireLifecycle
+    client.scope.empty_fixture = True
+    simulate = Scope.Simulate
+    portfolio_reads = set()
+
+    def Funded(scope, route, body):
+        payload = simulate(scope, route, body)
+        if route.endswith("Positions"):
+            # Zero RUB is explicit on both routes, including the first empty-cash observation.
+            payload["blocked"] = [Rub(Decimal(0))]
+        if route.endswith("Portfolio") and scope.cash:
+            portfolio_reads.add(route)
+            payload["positions"] = [{
+                "figi": "RUB000UTSTOM", "instrumentType": "currency", "blocked": blocked,
+                "quantity": {key: value for key, value in Rub(scope.cash).items() if key != "currency"},
+                "currentPrice": Rub(Decimal(1)),
+                "blockedLots": {}, "varMargin": {"currency": "RUB", "units": "0"},
+            }]
+            for field in ("totalAmountDfa", "totalAmountOptions", "totalAmountSp", "totalVarMargin", "totalVarMarginSettled"):
+                payload[field] = Rub(Decimal(0))
+            payload["totalVarMargin"] = {"currency": "rub"}
+        return payload
+
+    monkeypatch.setattr(Scope, "Simulate", Funded)
+    with client.scope.Transport():
+        if blocked:
+            with pytest.raises(RuntimeError):
+                Exercise(client)
+        else:
+            Exercise(client)
+
+    assert client.scope.pending is blocked and client.scope.activity_conflict is blocked
+    assert client.scope.cash == (FIRST if blocked else TOTAL)
+    if not blocked:
+        assert portfolio_reads == {"OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"}
+        assert set(client.scope.fixture) == {"existing"}
+
+
+@pytest.mark.parametrize("route", ["OperationsService/GetPositions", NATIVE_POSITIONS])
+@pytest.mark.parametrize("rows", [
+    None, {}, [{}], [Rub(Decimal(0)), Rub(Decimal(0))],
+    [Rub(Decimal("0.000000001"))], [Rub(Decimal(1))], [{**Rub(Decimal(0)), "nano": False}],
+    [{"currency": "rub", "units": "0"}], [{**Rub(Decimal(0)), "unexpected": True}],
+    [{**Rub(Decimal(0)), "currency": "usd"}],
+])
+def test_ReservationEvidenceRejectsAmbiguousAndNonzeroRows(WireLifecycle, monkeypatch, route, rows):
+    """Only an empty list or a single exact zero RUB can authorize the next payment."""
+
+    client = WireLifecycle
+    simulate = Scope.Simulate
+    mutations = []
+
+    def Inject(scope, observed_route, body):
+        payload = simulate(scope, observed_route, body)
+        if observed_route in (PAY, CLOSE):
+            mutations.append(observed_route)
+        if observed_route == route and scope.stage is Stage.CLI_PAY:
+            if rows is None:
+                del payload["blocked"]
+            else:
+                payload["blocked"] = rows
+        return payload
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    with client.scope.Transport(), pytest.raises(RuntimeError):
+        Exercise(client)
+
+    assert mutations == [PAY] and client.scope.cash == FIRST
+    assert client.scope.pending and client.scope.activity_conflict
+    assert client.scope.first_failure == (Stage.CLI_PAY, WriteState.NOT_DISPATCHED)
+
+
+def test_FirstPayLostReplyReportsDispatchWithoutAcknowledgement(WireLifecycle, monkeypatch):
+    """A simulated lost receipt ends the run even when the balance actually changed."""
+
+    client = WireLifecycle
+    simulate = Scope.Simulate
+
+    def Inject(scope, route, body):
+        assert route != CLOSE
+        payload = simulate(scope, route, body)
+        if route == PAY:
+            raise requests.Timeout("private wire details")
+        return payload
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    with client.scope.Transport(), pytest.raises(RuntimeError):
+        Exercise(client)
+
+    assert client.scope.cash == FIRST and client.scope.pending and client.scope.unacknowledged_write
+    assert client.scope.FailureDetail() == (
+        "LIFECYCLE_STAGE FIRST_PAY_RESPONSE WRITE DISPATCHED_UNACKNOWLEDGED CLEANUP SKIPPED"
+    )
+
+
+def test_DuplicateJsonDuringCliReportIsSticky(WireLifecycle, monkeypatch):
+    """Reject duplicate holding fields before last-key-wins parsing can hide a conflict."""
+
+    client = WireLifecycle
+    simulate = Scope.Simulate
+    encode = json.dumps
+    duplicates = []
+
+    class Duplicate(dict):
+        pass
+
+    def Inject(scope, route, body):
+        assert route != CLOSE
+        payload = simulate(scope, route, body)
+        if scope.stage is Stage.OVERVIEW and route == "OperationsService/GetPortfolio" and not duplicates:
+            return Duplicate(payload)
+        return payload
+
+    def Encode(value, *args, **kwargs):
+        raw = encode(value, *args, **kwargs)
+        if isinstance(value, Duplicate):
+            duplicates.append(True)
+            return raw[:-1] + ', "virtualPositions":[{}], "virtualPositions":[]}'
+        return raw
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    monkeypatch.setattr(json, "dumps", Encode)
+    with client.scope.Transport(), pytest.raises(RuntimeError):
+        Exercise(client)
+
+    assert duplicates == [True] and client.scope.pending and client.scope.activity_conflict
+    assert client.scope.FailureDetail() == "LIFECYCLE_STAGE OVERVIEW WRITE NO_WRITE CLEANUP SKIPPED"
+
+
+def test_FirstFailureSurvivesFailedCleanup(monkeypatch):
+    """Keep the original report stage and error when the subsequent cleanup also fails."""
+
+    scenario = Scenario(2, "report")
+    cleanup = MagicMock(side_effect=RuntimeError("private cleanup details"))
+    monkeypatch.setattr(scenario, "Close", cleanup)
+
+    with pytest.raises(KeyboardInterrupt):
+        Exercise(scenario)
+
+    cleanup.assert_called_once_with(True)
+    assert scenario.scope.pending
+    assert scenario.scope.FailureDetail() == "LIFECYCLE_STAGE OVERVIEW WRITE NO_WRITE CLEANUP UNRESOLVED"

@@ -10,10 +10,17 @@ import sys
 import sysconfig
 import traceback
 from collections.abc import Iterator
-from contextlib import ExitStack, chdir, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import (
+    ExitStack,
+    chdir,
+    contextmanager,
+    redirect_stderr,
+    redirect_stdout,
+)
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from importlib.metadata import distribution
 from io import StringIO
 from pathlib import Path
@@ -41,12 +48,56 @@ SYNTHETIC = "offline-sandbox-480"
 VARIABLES = ("TKS_SANDBOX_TOKEN", "TKS_API_TOKEN", "TKS_ACCOUNT_ID")
 RECEIPT_PATH = "SANDBOX_LIFECYCLE_RECEIPT"
 NATIVE_POSITIONS = "SandboxService/GetSandboxPositions"
+POSITION_ROUTES = {NATIVE_POSITIONS, "OperationsService/GetPositions"}
 POSITION_GROUPS = {"blocked", "securities", "futures", "options"}
+PORTFOLIOS = {"OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"}
+PORTFOLIO_GROUPS = {"virtualPositions", "blocked", "blockedGuarantee"}
+PORTFOLIO_TOTALS = {
+    "totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds",
+    "totalAmountEtf", "totalAmountFutures", "totalAmountSp", "totalAmountOptions",
+    "totalAmountDfa", "totalVarMargin", "totalVarMarginSettled",
+}
+COMPLETENESS = {"partial", "isPartial", "isConsistent", "hasNext", "nextPageToken", "nextCursor"}
+FAILURES = (Exception, KeyboardInterrupt, SystemExit)
 SCRIPT = Path(__file__).resolve()
 
 
 class BalanceMismatch(RuntimeError):
     """The typed positions balance differs from the idle fixture's verified RUB amount."""
+
+
+class Stage(StrEnum):
+    """Fixed phases safe to report outside the private run."""
+
+    SETUP = "SETUP"
+    OPEN_BIND = "OPEN_BIND"
+    INITIAL_IDLE = "INITIAL_IDLE"
+    FIRST_PAY_PREFLIGHT = "FIRST_PAY_PREFLIGHT"
+    FIRST_PAY_RESPONSE = "FIRST_PAY_RESPONSE"
+    FIRST_PAY_RECONCILE = "FIRST_PAY_RECONCILE"
+    CLI_PAY = "CLI_PAY"
+    SECOND_PAY_RECONCILE = "SECOND_PAY_RECONCILE"
+    OVERVIEW = "OVERVIEW"
+    CLOSE = "CLOSE"
+
+
+class WriteState(StrEnum):
+    """Whether the current phase attempted a write and parsed its response."""
+
+    NO_WRITE = "NO_WRITE"
+    NOT_DISPATCHED = "NOT_DISPATCHED"
+    DISPATCH_UNKNOWN = "DISPATCH_UNKNOWN"
+    DISPATCHED_UNACKNOWLEDGED = "DISPATCHED_UNACKNOWLEDGED"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+
+
+class Cleanup(StrEnum):
+    """Cleanup result independent of the first failure."""
+
+    NOT_REQUIRED = "NOT_REQUIRED"
+    SKIPPED = "SKIPPED"
+    UNRESOLVED = "UNRESOLVED"
+    CONFIRMED = "CONFIRMED"
 
 
 def Require(verified: bool) -> None:
@@ -83,6 +134,30 @@ def Index(payload: dict) -> dict:
     return index
 
 
+def MatchesRub(row: object, amount: Decimal) -> bool:
+    """Verify exact RUB units and nanounits without treating a boolean as an integer."""
+
+    return type(row) is dict and row == Rub(amount) and type(row["nano"]) is int
+
+
+def ZeroBlocked(rows: object) -> bool:
+    """Require an explicit empty reservation list or one exact zero RUB row."""
+
+    return type(rows) is list and (not rows or (len(rows) == 1 and MatchesRub(rows[0], Decimal(0))))
+
+
+def ZeroPortfolioField(value: object, *, money: bool) -> bool:
+    """Allow omitted proto3 zero components only in ancillary margin and blocked-lot fields."""
+
+    fields = {"units", "nano", "currency"} if money else {"units", "nano"}
+    return (
+        type(value) is dict and set(value) <= fields
+        and (not money or value.get("currency") in ("rub", "RUB"))
+        and value.get("units", "0") == "0"
+        and type(value.get("nano", 0)) is int and value.get("nano", 0) == 0
+    )
+
+
 def EmptyPositions(payload: object, account_id: str) -> bool:
     """Require an explicit empty cash list from a complete, idle account read."""
 
@@ -91,7 +166,8 @@ def EmptyPositions(payload: object, account_id: str) -> bool:
         and payload.get("brokerAccountId", account_id) == account_id
         and set(payload) <= {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS
         and payload.get("limitsLoadingInProgress") is False and payload.get("money") == []
-        and all(payload.get(group, []) == [] for group in POSITION_GROUPS)
+        and ZeroBlocked(payload.get("blocked"))
+        and all(payload.get(group, []) == [] for group in POSITION_GROUPS - {"blocked"})
     )
 
 
@@ -125,13 +201,30 @@ class Scope:
     allow_empty_pay: bool = False
     native_positions: dict | None = None
     expected_nav: Decimal = TOTAL
-    first_idle_failed: bool = False
+    inspect_balance: Decimal | None = None
+    idle_balance: Decimal | None = None
+    pay_balance: Decimal | None = None
     activity_conflict: bool = False
+    unacknowledged_write: bool = False
+    stage: Stage = Stage.SETUP
+    write_state: WriteState = WriteState.NO_WRITE
+    first_failure: tuple[Stage, WriteState] | None = None
+    cleanup: Cleanup = Cleanup.NOT_REQUIRED
     receipt_fd: int | None = field(default=None, repr=False)
     receipt_id: str | None = field(default=None, repr=False)
 
     def Verify(self, current: dict, *, closed: bool = False) -> None:
         """Reject any concurrent change, ambiguous identity or stale ownership proof."""
+
+        try:
+            self.VerifyInventory(current, closed=closed)
+
+        except Exception:
+            self.activity_conflict = True
+            raise
+
+    def VerifyInventory(self, current: dict, *, closed: bool) -> None:
+        """Check the target row and the complete unmodified baseline."""
 
         others = current.copy()
         own = others.pop(self.target, None)
@@ -150,7 +243,10 @@ class Scope:
                 Require(own["status"] == "ACCOUNT_STATUS_CLOSED")
 
             else:
-                from tksbrokerapi.connectors.tinvest.accounts import _UNSET_CLOSE, _Instant
+                from tksbrokerapi.connectors.tinvest.accounts import (
+                    _UNSET_CLOSE,
+                    _Instant,
+                )
 
                 Require(self.owned is not None and own == self.owned)
                 Require(own["status"] == "ACCOUNT_STATUS_OPEN")
@@ -164,6 +260,91 @@ class Scope:
 
                 Require(closed_at in (None, _UNSET_CLOSE))
 
+    def PositionCash(self, payload: object, expected: Decimal) -> bool:
+        """Check the complete raw positions response and return whether cash is explicitly empty."""
+
+        key = self.target
+        Require(type(payload) is dict)
+        if payload.get("accountId") != key or payload.get("brokerAccountId", key) != key:
+            self.activity_conflict = True
+            raise RuntimeError("Sandbox evidence incomplete")
+
+        if not ZeroBlocked(payload.get("blocked")) or any(
+            payload.get(group, []) != [] for group in POSITION_GROUPS - {"blocked"}
+        ):
+            self.activity_conflict = True
+            raise RuntimeError("Sandbox evidence incomplete")
+
+        Require(set(payload) <= {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS)
+        Require(payload.get("limitsLoadingInProgress", False) is False)
+        empty = expected == 0 and EmptyPositions(payload, key)
+        cash = payload.get("money")
+
+        if cash is not None and not empty and not (type(cash) is list and len(cash) == 1 and MatchesRub(cash[0], expected)):
+            self.activity_conflict = True
+            raise BalanceMismatch("Unexpected sandbox cash balance")
+
+        Require(cash is not None and not self.activity_conflict)
+
+        return empty
+
+    def VerifyPortfolio(self, payload: dict) -> None:
+        """Check both portfolio routes for exact NAV, unreserved RUB and absence of other holdings."""
+
+        from tksbrokerapi._portfolio import NANOS_PER_UNIT, RUBLE_FIGI, _CashNanos
+        from tksbrokerapi.connectors.tinvest.reads import _IsComplete
+
+        key, expected = self.target, self.expected_nav
+        rows = payload.get("positions")
+        allowed = {"accountId", "brokerAccountId", "positions", "expectedYield", "dailyYield", "dailyYieldRelative"}
+        valid_cash = (
+            type(rows) is list and len(rows) == 1 and type(rows[0]) is dict
+            and rows[0].get("instrumentType") == "currency" and rows[0].get("figi") == RUBLE_FIGI
+            and type(rows[0].get("quantity")) is dict and set(rows[0]["quantity"]) == {"units", "nano"}
+            and _CashNanos(rows[0].get("quantity")) == int(expected * NANOS_PER_UNIT)
+            and rows[0].get("blocked", False) is False
+            and all(ZeroPortfolioField(rows[0][field], money=False) for field in ("blockedLots", "blockedQuantity") if field in rows[0])
+            and all(ZeroPortfolioField(rows[0][field], money=True) for field in ("varMargin", "varMarginSettled") if field in rows[0])
+            and ("currentPrice" not in rows[0] or MatchesRub(rows[0]["currentPrice"], Decimal(1)))
+            and rows[0].get("accountId", key) == key and rows[0].get("brokerAccountId", key) == key
+        )
+        totals_match = all(
+            ZeroPortfolioField(value, money=True) if field in ("totalVarMargin", "totalVarMarginSettled")
+            else MatchesRub(value, expected if field in ("totalAmountPortfolio", "totalAmountCurrencies") else Decimal(0))
+            for field, value in payload.items() if field in PORTFOLIO_TOTALS
+        )
+
+        if (
+            payload.get("accountId") != key or payload.get("brokerAccountId", key) != key
+            or any(payload.get(group, []) != [] for group in PORTFOLIO_GROUPS)
+            or (rows is not None and rows != [] and not valid_cash) or not totals_match
+        ):
+            self.activity_conflict = True
+
+        Require(not self.activity_conflict and _IsComplete(payload) and type(rows) is list)
+        Require(set(payload) <= allowed | COMPLETENESS | PORTFOLIO_GROUPS | PORTFOLIO_TOTALS)
+        Require(MatchesRub(payload.get("totalAmountPortfolio"), expected))
+
+    def Begin(self, stage: Stage) -> None:
+        """Start a phase with no dispatch evidence inherited from previous operations."""
+
+        self.stage = stage
+        self.write_state = WriteState.NO_WRITE
+
+    def CaptureFailure(self) -> None:
+        """Freeze only the first failure before any cleanup or further read."""
+
+        if self.first_failure is None:
+            self.first_failure = (self.stage, self.write_state)
+
+    def FailureDetail(self) -> str:
+        """Format only fixed labels, without any account or exception data."""
+
+        self.CaptureFailure()
+        stage, write = self.first_failure
+
+        return f"LIFECYCLE_STAGE {stage} WRITE {write} CLEANUP {self.cleanup}"
+
     def Bind(self, current: dict) -> None:
         """Pin the complete row for the receipt ID so later checks also detect replacement."""
 
@@ -174,7 +355,9 @@ class Scope:
     def RecordOpen(self, payload: dict) -> None:
         """Retain the strict provider receipt independently of subsequent account discovery."""
 
-        from tksbrokerapi.connectors.tinvest.sandbox_contract import ValidateSandboxLifecycleMessage
+        from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+            ValidateSandboxLifecycleMessage,
+        )
 
         ValidateSandboxLifecycleMessage("OpenSandboxAccount", payload, response=True)
         identifier = payload["accountId"]
@@ -204,6 +387,7 @@ class Scope:
 
         else:
             Require(self.permit == (route, body) and self.latest is not None)
+            Require(not self.activity_conflict and not self.unacknowledged_write)
             self.permit = None
             self.Verify(self.latest)
             self.latest = None
@@ -214,13 +398,13 @@ class Scope:
             else:
                 Require(route in (PAY, CLOSE) and bool(self.target) and body["accountId"] == self.target)
 
-                if route == PAY and self.allow_empty_pay:
-                    before = self.native_positions
-                    Require(type(before) is dict)
-                    Require(EmptyPositions(before, self.target) or (
-                        before.get("money") == [Rub(Decimal(0))]
-                        and EmptyPositions({**before, "money": []}, self.target)
-                    ))
+                expected, self.idle_balance = self.idle_balance, None
+                Require(expected is not None)
+                empty = self.PositionCash(self.native_positions, expected)
+
+                if empty and not self.allow_empty_pay:
+                    self.activity_conflict = True
+                    raise RuntimeError("Sandbox evidence incomplete")
 
     def Simulate(self, route: str, body: dict) -> dict:
         """Serve the installed clients from one stateful in-memory account directory."""
@@ -230,13 +414,19 @@ class Scope:
 
         if route in CATALOGUE:
             # A cache refresh can fall on either side of midnight UTC.
-            return {"instruments": [{"ticker": "DEMO"}] if route == "InstrumentsService/Shares" else []}
+            instruments = [{"ticker": "DEMO"}] if route == "InstrumentsService/Shares" else []
+            return {"instruments": instruments}
 
         if route == LIST:
             return {"accounts": list(rows.values())}
 
         if route == OPEN:
             rows["fresh-480"] = {**Row("fresh-480", self.name), "closedDate": "1970-01-01T00:00:00.000000000+00:00"}
+
+            if self.empty_fixture:
+                # Exercise the reported broker lead and zero reserves in the same installed run.
+                opening = datetime.now(UTC) + timedelta(microseconds=750805)
+                rows["fresh-480"]["openedDate"] = opening.isoformat().replace("+00:00", "Z")
 
             return {"accountId": "fresh-480"}
 
@@ -253,7 +443,8 @@ class Scope:
 
         if route.endswith("Positions"):
             return {
-                "accountId": self.target, "money": [] if self.empty_fixture and not self.cash else [Rub(self.cash)], "blocked": [],
+                "accountId": self.target, "money": [] if self.empty_fixture and not self.cash else [Rub(self.cash)],
+                "blocked": [Rub(Decimal(0))] if self.cash else [],
                 "limitsLoadingInProgress": False,
             }
 
@@ -274,6 +465,11 @@ class Scope:
     def Transport(self) -> Iterator[None]:
         """Check each prepared request including CLI traffic. Offline requests never reach an adapter."""
 
+        from tksbrokerapi.connectors.tinvest.sandbox_contract import (
+            ValidateSandboxLifecycleMessage,
+        )
+        from tksbrokerapi.transport_errors import ParseSuccessPayload, TransportError
+
         original = requests.adapters.HTTPAdapter.send
 
         def Send(adapter, request, **options):
@@ -284,9 +480,10 @@ class Scope:
             token = SYNTHETIC if self.fixture is not None else os.environ["TKS_SANDBOX_TOKEN"]
             Require(request.headers["Authorization"] == f"Bearer {token}")
             route = request.url.removeprefix(PREFIX)
-            body = json.loads(request.body)
+            body = ParseSuccessPayload(request.body, status_code=200)
             self.Authorize(route, body)
             full_inventory = route == LIST and body == ALL
+            mutation = route in (OPEN, PAY, CLOSE)
 
             if full_inventory:
                 # An interrupted refresh cannot leave an older snapshot eligible for a write.
@@ -299,6 +496,15 @@ class Scope:
                 Require(self.connected and os.environ.get("SANDBOX_LIFECYCLE") == "true" and bool(token.strip()))
                 Require("TKS_API_TOKEN" not in os.environ and "TKS_ACCOUNT_ID" not in os.environ)
                 Require(options.get("verify") not in (False, None))
+
+            if mutation:
+                self.unacknowledged_write = True
+                self.write_state = WriteState.DISPATCHED_UNACKNOWLEDGED
+
+                if route == PAY and self.stage is Stage.FIRST_PAY_PREFLIGHT:
+                    self.stage = Stage.FIRST_PAY_RESPONSE
+
+            if self.fixture is None:
                 response = original(adapter, request, **options)
 
             else:
@@ -312,38 +518,66 @@ class Scope:
 
             Require(response.status_code == 200 and "Content-Range" not in response.headers)
 
+            try:
+                payload = ParseSuccessPayload(response.content, status_code=response.status_code)
+
+            except TransportError:
+                # Ambiguous JSON can hide contradictory evidence from both clients.
+                self.activity_conflict = True
+                raise RuntimeError("Sandbox evidence incomplete") from None
+
             if full_inventory:
-                self.latest = Index(response.json())
+                try:
+                    self.latest = Index(payload)
 
-            if route == OPEN and self.connected:
-                from tksbrokerapi.transport_errors import ParseSuccessPayload
-
-                self.RecordOpen(ParseSuccessPayload(response.content, status_code=response.status_code))
-
-            if route == NATIVE_POSITIONS:
-                self.native_positions = response.json()
-
-            if route in ("OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"):
-                payload = response.json()
-                Require(payload.get("accountId", self.target) == self.target)
-                Require(payload.get("brokerAccountId", self.target) == self.target)
-
-                if self.expected_nav == 0 and payload.get("totalAmountPortfolio") not in (None, Rub(Decimal(0))):
+                except Exception:
                     self.activity_conflict = True
+                    raise
 
-                Require(payload.get("totalAmountPortfolio") == Rub(self.expected_nav))
+                if self.owned is not None and not (
+                    self.stage is Stage.CLOSE and self.write_state in (
+                        WriteState.DISPATCHED_UNACKNOWLEDGED, WriteState.ACKNOWLEDGED,
+                    )
+                ):
+                    self.Verify(self.latest)
+
+            if mutation:
+                ValidateSandboxLifecycleMessage(route.split("/")[1], payload, response=True)
+                self.unacknowledged_write = False
+                self.write_state = WriteState.ACKNOWLEDGED
+
+                if route == OPEN and self.connected:
+                    self.RecordOpen(payload)
+
+                if route == PAY and self.stage is Stage.FIRST_PAY_RESPONSE:
+                    self.stage = Stage.FIRST_PAY_RECONCILE
+
+            if route in POSITION_ROUTES:
+                if route == NATIVE_POSITIONS:
+                    self.native_positions = payload
+
+                observed = self.inspect_balance
+
+                if self.stage is Stage.OVERVIEW:
+                    observed = self.expected_nav
+                elif self.pay_balance is not None:
+                    observed = self.pay_balance if self.write_state is WriteState.ACKNOWLEDGED else self.idle_balance
+
+                if observed is not None:
+                    self.PositionCash(payload, observed)
+
+            if route in PORTFOLIOS:
+                self.VerifyPortfolio(payload)
 
             if route in ("OrdersService/GetOrders", "StopOrdersService/GetStopOrders"):
                 key = "stopOrders" if route.endswith("StopOrders") else "orders"
-                payload = response.json()
                 # An empty ProtoJSON message can omit its only repeated field.
-                Require(type(payload) is dict)
-                Require(payload.get("accountId", self.target) == self.target)
-
-                if isinstance(payload.get(key), list) and payload[key]:
+                if payload.get("accountId", self.target) != self.target or (key in payload and payload[key] != []):
                     self.activity_conflict = True
 
-                Require(not payload or (set(payload) <= {key, "accountId"} and payload.get(key) == []))
+                Require(not self.activity_conflict and (
+                    not payload or (set(payload) <= {key, "accountId"} and payload.get(key) == [])
+                ))
 
             return response
 
@@ -405,25 +639,29 @@ def Launcher() -> Path:
     return path
 
 
-def Command(scope: Scope, args: tuple[str, ...]) -> tuple[Scope, str]:
-    """Run the packaged launcher in a fresh process with the same guarded transport."""
+def Command(scope: Scope, args: tuple[str, ...]) -> tuple[Scope, str | None]:
+    """Return guard state even on a failed CLI, with output available only on success."""
 
     output, errors = StringIO(), StringIO()
     before = tuple(os.environ.get(key) for key in VARIABLES)
-    sys.argv = [str(Launcher()), "--sandbox", *args]
+    try:
+        sys.argv = [str(Launcher()), "--sandbox", *args]
 
-    with redirect_stdout(output), redirect_stderr(errors), scope.Transport():
-        try:
-            runpy.run_path(sys.argv[0], run_name="__main__")
+        with redirect_stdout(output), redirect_stderr(errors), scope.Transport():
+            try:
+                runpy.run_path(sys.argv[0], run_name="__main__")
 
-        except SystemExit as result:
-            Require(result.code == 0)
+            except SystemExit as result:
+                Require(result.code == 0)
 
-        else:
-            raise RuntimeError("Missing CLI exit status")
+            else:
+                raise RuntimeError("Missing CLI exit status")
 
-    Require(before == tuple(os.environ.get(key) for key in VARIABLES))
-    Require(not errors.getvalue() and scope.permit is None)
+        Require(before == tuple(os.environ.get(key) for key in VARIABLES))
+        Require(not errors.getvalue() and scope.permit is None)
+
+    except FAILURES:
+        return scope, None
 
     return scope, output.getvalue().strip()
 
@@ -451,14 +689,32 @@ class Installed:
     def CLI(self, *args: str) -> str:
         """Wait for one command only. Never resubmit a timed-out child operation."""
 
-        with multiprocessing.get_context("spawn").Pool(1) as pool:
-            result = pool.apply_async(Command, (self.scope, args))
-            updated, output = result.get(timeout=120)
+        scope = self.scope
 
-        self.scope.fixture = updated.fixture
-        self.scope.cash = updated.cash
-        self.scope.latest = updated.latest
-        self.scope.permit = updated.permit
+        try:
+            with multiprocessing.get_context("spawn").Pool(1) as pool:
+                result = pool.apply_async(Command, (scope, args))
+                updated, output = result.get(timeout=120)
+
+        except FAILURES:
+            # A terminated child may have observed a conflict or dispatched a write.
+            scope.activity_conflict = True
+            if scope.permit is not None:
+                scope.unacknowledged_write = True
+                scope.write_state = WriteState.DISPATCH_UNKNOWN
+            raise
+
+        scope.fixture = updated.fixture
+        scope.cash = updated.cash
+        scope.latest = updated.latest
+        scope.permit = updated.permit
+        scope.idle_balance = updated.idle_balance
+        scope.native_positions = updated.native_positions
+        scope.activity_conflict |= updated.activity_conflict
+        scope.unacknowledged_write = updated.unacknowledged_write
+        scope.stage = updated.stage
+        scope.write_state = updated.write_state
+        Require(output is not None)
 
         return output
 
@@ -483,6 +739,7 @@ class Installed:
         scope = self.scope
         scope.latest = None
         scope.permit = (OPEN, {"name": scope.name})
+        scope.write_state = WriteState.NOT_DISPATCHED
 
         if cli:
             return self.CLI("--open-account", "--account-name", scope.name)
@@ -497,52 +754,60 @@ class Installed:
         scope.latest = None
         scope.native_positions = None
         scope.permit = (PAY, {"accountId": scope.target, "amount": Rub(amount)})
+        scope.write_state = WriteState.NOT_DISPATCHED
+        scope.pay_balance = expected
 
-        if cli:
-            value, currency = self.CLI("--account-id", scope.target, "--pay-in", str(amount)).split()
-            Require(currency == "RUB" and Decimal(value) == expected)
+        try:
+            if cli:
+                value, currency = self.CLI("--account-id", scope.target, "--pay-in", str(amount)).split()
+                Require(currency == "RUB" and Decimal(value) == expected)
 
-        else:
-            with self.broker.TInvest(sandbox=True) as client:
-                result = client.SandboxPayIn(accountId=scope.target, amount=amount)
+            else:
+                with self.broker.TInvest(sandbox=True) as client:
+                    result = client.SandboxPayIn(accountId=scope.target, amount=amount)
 
-            independently_zero = scope.allow_empty_pay and amount == expected == FIRST
-            Require(result.delta_matches is True or (independently_zero and result.delta_matches is None))
-            Require(result.balance.currency == "RUB")
-            Require(result.balance.amount == expected)
+                independently_zero = scope.allow_empty_pay and amount == expected == FIRST
+                Require(result.delta_matches is True or (independently_zero and result.delta_matches is None))
+                Require(result.balance.currency == "RUB")
+                Require(result.balance.amount == expected)
 
-        Require(scope.permit is None)
+            Require(scope.permit is None and not scope.activity_conflict)
+
+        finally:
+            scope.pay_balance = None
 
     def Inspect(self, expected: Decimal) -> bool:
         """Verify idle cash and absence of holdings, active orders and reservations before proceeding."""
 
-        from tksbrokerapi.connectors.tinvest.reads import _IsComplete
         from tksbrokerapi.cost_evidence import EvidenceStatus
         from tksbrokerapi.domain.money import Money
 
         scope = self.scope
         key = scope.target
-        legacy = self.broker.TinkoffBrokerServer(sandbox=True, accountId=key)
-        evidence = legacy.RequestPositions()
-        Require(evidence.get("accountId") == key and evidence.get("brokerAccountId", key) == key)
-        Require(set(evidence) <= {
-            "accountId", "brokerAccountId", "money", "limitsLoadingInProgress",
-        } | POSITION_GROUPS)
-        Require(evidence.get("limitsLoadingInProgress", False) is False)
-        legacy_empty = expected == 0 and EmptyPositions(evidence, key)
-        legacy_cash = evidence.get("money")
-
-        if any(evidence.get(group, []) != [] for group in POSITION_GROUPS) or (
-            legacy_cash is not None and legacy_cash != [Rub(expected)] and not legacy_empty
-        ):
-            scope.activity_conflict = True
-
-        Require(not scope.activity_conflict)
-        Require(legacy_empty or (legacy_cash == [Rub(expected)] and type(legacy_cash[0]["nano"]) is int))
+        scope.idle_balance = None
+        scope.allow_empty_pay = False
         scope.native_positions = None
+        Require(not scope.activity_conflict)
+        scope.expected_nav = expected
+        scope.inspect_balance = expected
 
-        with self.broker.TInvest(sandbox=True, accountId=key) as client:
-            positions = client.ReadPositions()
+        try:
+            legacy = self.broker.TinkoffBrokerServer(sandbox=True, accountId=key)
+            legacy_empty = scope.PositionCash(legacy.RequestPositions(), expected)
+            if legacy.RequestPendingOrders() != [] or legacy.RequestStopOrders() != []:
+                scope.activity_conflict = True
+                raise RuntimeError("Sandbox evidence incomplete")
+
+            scope.VerifyPortfolio(legacy.RequestPortfolio())
+            with self.broker.TInvest(sandbox=True, accountId=key) as client:
+                snapshot = client.ReadPortfolio()
+                Require(snapshot.account.account_id == key and snapshot.account.environment.value == "sandbox")
+                # Retain this complete positions read for the close transport guard.
+                positions = client.ReadPositions()
+
+        finally:
+            scope.inspect_balance = None
+            scope.expected_nav = TOTAL
 
         account = positions.scope.account
         Require(account.provider == "t-invest" and account.environment.value == "sandbox" and account.account_id == key)
@@ -550,42 +815,28 @@ class Installed:
         Require(positions.status is EvidenceStatus.OBSERVED and positions.value is not None)
         value = positions.value
 
-        if value.blocked_money or value.securities or value.futures or value.options:
+        if value.blocked_money not in ((), (Money(Decimal(0), "RUB"),)) or (
+            value.securities or value.futures or value.options
+        ):
             scope.activity_conflict = True
             raise RuntimeError("Sandbox evidence incomplete")
 
-        if legacy_empty:
-            if value.money and value.money != (Money(Decimal(0), "RUB"),):
-                scope.activity_conflict = True
-
-            Require(not value.money and EmptyPositions(scope.native_positions, key))
-            Require(scope.owned is not None and scope.initial is not None and key not in scope.initial)
-            scope.expected_nav = Decimal(0)
-
-            try:
-                portfolio = legacy.RequestPortfolio()
-
-            finally:
-                scope.expected_nav = TOTAL
-
-            Require(_IsComplete(portfolio))
-            Require(portfolio.get("accountId") == key and portfolio.get("brokerAccountId", key) == key)
-            Require(portfolio.get("totalAmountPortfolio") == Rub(Decimal(0)))
-            Require(type(portfolio["totalAmountPortfolio"]["nano"]) is int)
-
-            if any(portfolio.get(group, []) != [] for group in ("positions", "virtualPositions")) or any(
-                value != Rub(Decimal(0)) for field, value in portfolio.items() if field.startswith("totalAmount")
-            ):
-                scope.activity_conflict = True
-                raise RuntimeError("Sandbox evidence incomplete")
-
-        elif value.money != (Money(expected, "RUB"),):
+        native_empty = scope.PositionCash(scope.native_positions, expected)
+        if legacy_empty != native_empty:
             scope.activity_conflict = True
             raise BalanceMismatch("Unexpected sandbox cash balance")
 
-        Require(legacy.RequestPendingOrders() == [] and legacy.RequestStopOrders() == [])
+        if native_empty:
+            Require(scope.owned is not None and scope.initial is not None and key not in scope.initial)
 
-        return legacy_empty
+        if value.money != (() if native_empty else (Money(expected, "RUB"),)):
+            scope.activity_conflict = True
+            raise BalanceMismatch("Unexpected sandbox cash balance")
+
+        scope.idle_balance = expected
+        scope.allow_empty_pay = native_empty
+
+        return native_empty
 
     def Reports(self) -> None:
         """Read the selected portfolio through both public interfaces before cleanup."""
@@ -606,6 +857,8 @@ class Installed:
         scope = self.scope
         scope.latest = None
         scope.permit = (CLOSE, {"accountId": scope.target})
+        scope.stage = Stage.CLOSE
+        scope.write_state = WriteState.NOT_DISPATCHED
 
         if cli:
             receipt = self.CLI("--account-id", scope.target, "--close-account", "--confirm-close")
@@ -615,7 +868,7 @@ class Installed:
             with self.broker.TInvest(sandbox=True) as client:
                 client.CloseSandboxAccount(accountId=scope.target)
 
-        Require(scope.permit is None)
+        Require(scope.permit is None and not scope.activity_conflict)
 
 
 def Exercise(client: Installed, *, reverse: bool = False) -> None:
@@ -626,6 +879,8 @@ def Exercise(client: Installed, *, reverse: bool = False) -> None:
     scope.initial = client.Directory()
     scope.Verify(scope.initial)
     scope.pending = True
+    scope.cleanup = Cleanup.SKIPPED
+    scope.Begin(Stage.OPEN_BIND)
     acknowledged_balance = None
     uncertain_write = False
 
@@ -636,15 +891,14 @@ def Exercise(client: Installed, *, reverse: bool = False) -> None:
         scope.Bind(client.Directory())
         acknowledged_balance = Decimal(0)
 
-        try:
-            scope.allow_empty_pay = client.Inspect(acknowledged_balance) is True
-
-        except (Exception, KeyboardInterrupt):
-            scope.first_idle_failed = True
-            raise
+        scope.Begin(Stage.INITIAL_IDLE)
+        client.Inspect(acknowledged_balance)
 
         for amount, use_cli in ((FIRST, reverse), (SECOND, not reverse)):
+            scope.Begin(Stage.FIRST_PAY_PREFLIGHT if amount == FIRST else Stage.CLI_PAY)
+            scope.write_state = WriteState.NOT_DISPATCHED
             scope.Verify(client.Directory())
+            scope.allow_empty_pay = client.Inspect(acknowledged_balance) is True
             expected = acknowledged_balance + amount
             uncertain_write = True
 
@@ -656,25 +910,46 @@ def Exercise(client: Installed, *, reverse: bool = False) -> None:
 
             uncertain_write = False
             acknowledged_balance = expected
+            scope.stage = Stage.FIRST_PAY_RECONCILE if amount == FIRST else Stage.SECOND_PAY_RECONCILE
             client.Inspect(acknowledged_balance)
 
         Require(acknowledged_balance == TOTAL)
+        scope.Begin(Stage.OVERVIEW)
         client.Reports()
+
+    except FAILURES:
+        scope.CaptureFailure()
+        raise
 
     finally:
         try:
-            if acknowledged_balance is not None and not uncertain_write and not scope.activity_conflict:
+            if acknowledged_balance is not None and not (
+                uncertain_write or scope.activity_conflict or scope.unacknowledged_write
+            ):
+                scope.Begin(Stage.CLOSE)
+                scope.write_state = WriteState.NOT_DISPATCHED
+                scope.cleanup = Cleanup.UNRESOLVED
                 scope.Verify(client.Directory())
                 client.Inspect(acknowledged_balance)
                 client.Close(not reverse)
                 scope.Verify(client.Directory(), closed=True)
                 scope.pending = False
+                scope.cleanup = Cleanup.CONFIRMED
+
+        except FAILURES:
+            if scope.first_failure is None:
+                scope.CaptureFailure()
+                raise
 
         finally:
             if scope.pending:
                 scope.permit = None
                 # Read only. A matching name or a changed directory cannot replace a missing receipt.
-                client.Directory()
+                try:
+                    client.Directory()
+
+                except FAILURES:
+                    pass
 
 
 def Missing(client: Installed, sandbox: bool) -> None:
@@ -723,7 +998,8 @@ def Boundary(client: Installed) -> None:
     scope.initial = client.Directory()
     scope.target = client.Open(False)
     scope.Bind(client.Directory())
-    limit = Decimal("30000000")
+    limit = Decimal(30000000)
+    client.Inspect(Decimal(0))
     client.Pay(limit, limit, False)
     calls = scope.calls
 
@@ -737,6 +1013,7 @@ def Boundary(client: Installed) -> None:
         else:
             raise RuntimeError("Excessive funding accepted")
 
+    client.Inspect(limit)
     client.Close(False)
 
 
@@ -766,7 +1043,8 @@ def NegativeControl(client: Installed) -> None:
         try:
             client.Inspect(TOTAL)
 
-        except BalanceMismatch:
+        except (RuntimeError, ValueError):
+            Require(scope.activity_conflict)
             return
 
     raise RuntimeError("The installed client accepted a contradictory positions balance")
@@ -866,17 +1144,20 @@ if __name__ == "__main__":
         Require(len(sys.argv) == 2)
         outcome = Main(sys.argv[1], state)
 
-    except (Exception, KeyboardInterrupt, SystemExit) as failure:
+    except FAILURES as failure:
         if state.fixture is not None:
             frames = traceback.extract_tb(failure.__traceback__)
             numbers = [str(frame.lineno) for frame in frames if Path(frame.filename).resolve() == SCRIPT]
             print("PROBE " + ",".join(numbers), file=sys.stderr)
 
-        if state.connected and not ProtectedCI() and state.first_idle_failed:
-            if state.pending:
-                raise SystemExit("FAIL_LIFECYCLE_INITIAL_IDLE_UNRESOLVED_CLEANUP") from None
+        if state.connected and not ProtectedCI():
+            print(state.FailureDetail(), file=sys.stderr)
 
-            raise SystemExit("FAIL_LIFECYCLE_INITIAL_IDLE") from None
+            if state.first_failure[0] is Stage.INITIAL_IDLE:
+                if state.pending:
+                    raise SystemExit("FAIL_LIFECYCLE_INITIAL_IDLE_UNRESOLVED_CLEANUP") from None
+
+                raise SystemExit("FAIL_LIFECYCLE_INITIAL_IDLE") from None
 
         if state.pending:
             raise SystemExit("FAIL_LIFECYCLE_UNRESOLVED_CLEANUP") from None

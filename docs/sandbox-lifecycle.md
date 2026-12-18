@@ -114,11 +114,21 @@ the acknowledged account ID, generated name and UTC time for private recovery.
 Keep the receipt out of logs and version control. The protected CI job keeps
 its receipt only in memory.
 
-An explicitly empty money list is accepted only for the new account after two
-complete positions reads, a separate zero portfolio valuation and confirmation
-of no holdings, reservations or orders. The first deposit must then match the
-receipt and both fresh balances. If an initial check or cleanup fails, stop and
-reconcile privately using read-only access. A name or time alone cannot authorize closure.
+If the broker timestamps the new account slightly ahead of local UTC, opening
+confirmation may wait for UTC to catch up and read the full directory once
+more within a two-second budget. The receipt ID must be new, the requested
+name must match, access must be full and the rest of the directory must
+remain unchanged. A conflict or timeout leaves the opening unresolved.
+Reconcile by reading only. Never resend an open, deposit or close request.
+
+An explicitly empty money list is accepted only for the new, verified account
+after both positions routes report empty cash and both portfolio routes report
+zero RUB NAV. Before each deposit and before any close, the probe checks the
+exact expected cash and NAV, real and virtual holdings, reservations, orders
+and stops. A complete reservation response may contain an empty list or one
+exact zero RUB row. Each payment also checks the SDK's latest positions
+response before dispatch. A deposit must match its receipt and both fresh
+balances. A name or time alone cannot authorize closure.
 
 ```bash
 receipt_dir=$(mktemp -d) || exit 1
@@ -133,6 +143,14 @@ still permits cleanup after rechecking ownership and inactivity. On uncertainty,
 `FAIL_LIFECYCLE_UNRESOLVED_CLEANUP` requires private read-only reconciliation.
 Only `PASS_SANDBOX_LIFECYCLE` confirms the sequence. Run the separate
 [trading checks](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/104f68babdfec9947af32f5657daa1421c1e365c/tests/sandbox_trade_smoke.py) under their own approval.
+
+A failed local run prints one fixed diagnostic line before its final result
+code. For example, `LIFECYCLE_STAGE FIRST_PAY_RESPONSE WRITE DISPATCHED_UNACKNOWLEDGED CLEANUP SKIPPED`
+means the first failure followed a payment dispatch without a verified receipt.
+`WRITE ACKNOWLEDGED` means the response matched the receipt contract.
+The cleanup outcome is recorded separately even when cleanup succeeds. A
+missing acknowledgement requires read-only reconciliation before further
+action. The protected CI job reports only the established result code.
 
 For an authorized CI run, the release owner selects **Python Package CI/CD** on
 protected `develop`. Set only `sandbox_lifecycle_sha` to the reviewed 40-character
