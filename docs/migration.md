@@ -178,6 +178,8 @@ This example exports a `portfolio` projection. The offline overview requires a s
 
 Pass `settlement=date(2026, 12, 15)` for that settlement scenario. Omission uses the UTC observation date once per request. A settlement date does not retrieve historical prices or infer an exchange settlement cycle. Use `assume_entitled=True` only if you can justify entitlement when an otherwise documented coupon lacks a record date.
 
+For a T-Invest listing, principal-only valuation requires an explicit integer `couponQuantityPerYear` of zero, zero accrued interest in the nominal currency, known future maturity, supported issue flags and a matching complete empty coupon response covering the valuation horizon. A missing frequency or an incomplete response leaves the schedule unavailable. The legacy `Bond` and `GetBondCoupons` inputs omit the contractual annual rate for coupon-bearing issues. When verified terms supply that rate, pass `coupon_rate_pct` to `PriceBond`.
+
 | 1.6 field | Meaning and 2.0 migration |
 | --- | --- |
 | `sumCoupons`, `periodDays` | All returned coupon amounts per bond and their total period days, including past events. Keep for schedule summaries. |
