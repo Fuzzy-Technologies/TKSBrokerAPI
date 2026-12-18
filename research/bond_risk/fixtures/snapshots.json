@@ -1,0 +1,10 @@
+[
+  {"as_of": "2022-01-03T12:00:00+00:00", "gaps": {"broker_risk": "unobserved"}, "issuer_id": "I01", "security_id": "S01", "values": {"agency_rating": "A", "clean_price_pct": "96.32", "payment_status": "pending"}},
+  {"as_of": "2022-01-03T12:00:00+00:00", "gaps": {"agency_rating": "unknown_publication_or_availability", "payment_status": "unobserved"}, "issuer_id": "I06", "security_id": "S02", "values": {"broker_risk": "Low", "clean_price_pct": "99.87"}},
+  {"as_of": "2022-06-01T12:00:00+00:00", "gaps": {}, "issuer_id": "I01", "security_id": "S01", "values": {"agency_rating": "BBB", "broker_risk": "High", "clean_price_pct": "94.82", "payment_status": "paid"}},
+  {"as_of": "2022-06-01T12:00:00+00:00", "gaps": {"agency_rating": "unobserved", "broker_risk": "unobserved", "payment_status": "unobserved"}, "issuer_id": "I03", "security_id": "S03", "values": {"clean_price_pct": "98.38"}},
+  {"as_of": "2023-01-03T12:00:00+00:00", "gaps": {"agency_rating": "unobserved", "broker_risk": "unobserved", "payment_status": "unobserved"}, "issuer_id": "I04", "security_id": "S04", "values": {"clean_price_pct": "97.10"}},
+  {"as_of": "2023-01-03T12:00:00+00:00", "gaps": {"agency_rating": "unobserved", "broker_risk": "unobserved", "payment_status": "unobserved"}, "issuer_id": "I09", "security_id": "S05", "values": {"clean_price_pct": "98.00"}},
+  {"as_of": "2024-01-03T12:00:00+00:00", "gaps": {"agency_rating": "unobserved", "broker_risk": "unobserved", "payment_status": "unobserved"}, "issuer_id": "I02", "security_id": "S06", "values": {"clean_price_pct": "100.21"}},
+  {"as_of": "2024-01-03T12:00:00+00:00", "gaps": {"agency_rating": "unobserved", "broker_risk": "unobserved", "clean_price_pct": "stale_price", "payment_status": "unobserved"}, "issuer_id": "I08", "security_id": "S07", "values": {}}
+]
