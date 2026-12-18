@@ -27,7 +27,7 @@ For **1.6.287 only**, set `TKS_API_TOKEN` to a [T-Invest sandbox token](docs/1.x
 tksbrokerapi --sandbox --accounts --output sandbox-accounts.md
 ```
 
-Open `sandbox-accounts.md`. A table with no account rows means you have no virtual accounts yet. You can still look up an instrument in Python without an account ID.
+Open `sandbox-accounts.md`. An empty table means the sandbox returned no accounts for this token. You can still look up an instrument in Python without an account ID.
 
 ```python
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
