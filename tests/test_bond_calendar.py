@@ -859,3 +859,15 @@ def test_NonUtcTimezoneIsRejectedBeforeSnapshotValidation() -> None:
 
     with pytest.raises(ValueError, match="datetime.UTC"):
         QueryBondCalendar(portfolio, [_COUPON])
+
+
+def test_FractionalAccrualsAggregateBeforeRounding() -> None:
+    """Preserve each sub-cent coupon and only round the resulting gross amounts."""
+
+    tiny = replace(_COUPON, amount=Money("0.0008", "RUB"))
+    data = QueryBondCalendar(_CURRENT, [tiny, replace(tiny, event_id="c2")]).data
+
+    assert data["rows"][0]["amount_per_bond"] == Decimal("0.0008")
+    assert data["rows"][0]["rounded"]["values"]["Payments"] == Decimal("0.00")
+    assert data["totals"]["RUB"]["Payments"] == Decimal("0.008")
+    assert data["rounded_totals"]["RUB"]["values"]["Payments"] == Decimal("0.01")

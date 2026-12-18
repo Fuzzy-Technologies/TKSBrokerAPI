@@ -27,6 +27,7 @@ from tksbrokerapi.cost_evidence import (
     TradeSide,
 )
 from tksbrokerapi.domain.money import FxRate, Money, OrderCharges, Quotation
+from tksbrokerapi.domain.rounding import CurrencyRule
 from tksbrokerapi.exit_profit import (
     BrokerMark,
     EstimateExitProfit,
@@ -204,11 +205,18 @@ class ExitRow:
         sale = result.sale if result else None
         quote = sale.price if sale and isinstance(sale.price, Quotation) else None
 
+        scenario = {
+            "sale_fee": result.sale_fee.amount if result and result.sale_fee else None,
+            "net_proceeds": result.net_proceeds.amount if result and result.net_proceeds else None,
+            "estimated_pretax_profit_loss": (
+                result.exit_performance.profit_loss if result and result.exit_performance else None
+            ),
+        }
+
         return {
             "namespace": item.instrument.namespace, "instrument_id": item.instrument.value,
             "lots": item.lots, "lot_size": item.lot_size, "units": item.units,
             "status": self.status, "reasons": self.reasons,
-            "sale_fee": result.sale_fee.amount if result and result.sale_fee else None,
             "sale_fee_origin": result.sale_fee_origin if result else None,
             "preview_at": self.preview.scope.observed_at if isinstance(self.preview, OrderPricePreview) else None,
             "price_origin": sale.origin if sale else None, "price_at": sale.at.astimezone(UTC) if sale else None,
@@ -216,10 +224,11 @@ class ExitRow:
             "broker_profit_loss": mark.profit_loss.amount if mark else None,
             "broker_currency": mark.profit_loss.currency if mark else None, "broker_at": mark.at if mark else None,
             "currency": result.basis.clean_cost.currency if result else None,
-            "net_proceeds": result.net_proceeds.amount if result and result.net_proceeds else None,
-            "estimated_pretax_profit_loss": (
-                result.exit_performance.profit_loss if result and result.exit_performance else None
-            ),
+            **scenario,
+            "rounded": CurrencyRule(result.basis.clean_cost.currency).Results(scenario) if result else None,
+            "rounded_broker": CurrencyRule(mark.profit_loss.currency).Results({
+                "broker_profit_loss": mark.profit_loss.amount,
+            }) if mark else None,
         }
 
 

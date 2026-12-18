@@ -80,6 +80,8 @@ def test_HandCheckedLedgerAndExport(format: str) -> None:
         "total_profit": Decimal("8.00"), "mean_profit": Decimal("4.00"),
     }, "closed trades must exclude open inventory, unrelated shares and duplicate revisions"
     first, second, current = data["trades"]
+    assert str(data["rounded"]["values"]["mean_profit"]) == "4.00"
+    assert data["rounded"]["trade_profits"] == [Decimal("28.50"), Decimal("-20.50"), None]
     assert [first["profit"], second["profit"]] == [Decimal("28.50"), Decimal("-20.50")], "signed posted cash changed"
     assert first["rule"] == second["rule"] == "flat_to_flat", "partial exits or orders became separate trades"
     assert first["holding_microseconds"] == 18_000_000_000, "a late fee moved the close"

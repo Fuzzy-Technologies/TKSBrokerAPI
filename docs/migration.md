@@ -228,3 +228,20 @@ The CLI saves a nonempty calendar as Markdown (`calendar.md` or `--output`). In 
 
 - For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.
 - For another provider, bind the same operation on its session and check `Supports` first. The T-Invest portfolio adapter currently binds only `READ_PORTFOLIO`. Account discovery and order submission are separate capabilities in the [connector plan](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/169).
+
+## Monetary results and NAV
+
+In 2.0 Overview, read `totals.data_complete` for valuation coverage and
+`totals.nav_reconciliation` for agreement with broker NAV. The legacy
+`totals.complete` still requires coverage and exact equality. Compare the
+signed `totals.delta` before using `rounded_nav` and `rounded_known_value`
+for display. With complete comparable data, −0.005740 RUB is
+`below_minor_unit`, while ±0.01 RUB is a `mismatch`. Missing evidence or
+a missing currency rule gives `unverifiable`. Check individual positions
+even when the outcome is `exact`.
+
+The versioned `CurrencyRule` uses half-even for final display amounts.
+The original values stay exact. Read `rounded` on Overview, exit rows,
+trade series and share audits, `rounded_summary` on deals and
+`rounded_totals` on bond calendars. An unknown minor unit gives null
+display amounts. Posted movements and order validation keep their exact rules.

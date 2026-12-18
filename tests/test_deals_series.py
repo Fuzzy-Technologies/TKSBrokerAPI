@@ -184,6 +184,8 @@ def test_IncludedAccrualAndIndependentFees() -> None:
     assert (fill["clean"], fill["accrued"], fill["amount"]) == (-40, -2, -42), "Lost accrued component"
     assert len(fill["order_fee_ids"]) == 2, "Split charge was collapsed"
     assert report["summary"]["current_profit_loss"] == 9, "Expected 54 - 1 - 42 - 2"
+    assert str(report["rounded"]["values"]["current_profit_loss"]) == "9.00"
+    assert "return_percent" not in report["rounded"]["values"]
 
 
 def test_ExplicitOffsetsAndIndexPreservation() -> None:

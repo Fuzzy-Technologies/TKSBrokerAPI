@@ -18,6 +18,9 @@ from decimal import (
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from tksbrokerapi.domain.market import Conflict
+from tksbrokerapi.domain.rounding import POLICY_VERSION, CurrencyRule
+
 if TYPE_CHECKING:
     from tksbrokerapi.projections import Projection
 
@@ -141,27 +144,64 @@ def Positions(snapshot: Fields) -> tuple[ValuedHolding, ...]:
     return holdings
 
 
-def Totals(positions: Sequence[ValuedHolding], nav: Decimal, base_currency: str) -> Fields:
-    """Reconcile known values to the independent account total without rescaling."""
+def Totals(
+    positions: Sequence[ValuedHolding], nav: Decimal | None, base_currency: str, *,
+    conflict: str | None = None, currency_policy_version: str = POLICY_VERSION,
+) -> Fields:
+    """Compare exact values independently of input coverage and the legacy equality flag."""
+
+    rule = CurrencyRule(_Currency(base_currency), currency_policy_version)
+
+    return _Totals(positions, _Amount(nav) if nav is not None else None, base_currency, rule, conflict)
+
+
+def _Totals(
+    positions: Sequence[ValuedHolding], nav: Decimal | None, base_currency: str, rule: CurrencyRule, conflict: object,
+) -> Fields:
+    """Treat unknown revisions as distinct from proven scope conflicts in the valuation."""
 
     known = _Sum(row.value for row in positions if row.value is not None)
+    covered = all(row.value is not None for row in positions)
+    comparable = covered and conflict in (None, Conflict.UNVERIFIED)
+    delta = _Sum((nav, known.copy_negate())) if comparable and nav is not None else None
+    unit = rule.MinorUnit
+
+    if delta is None or unit is None:
+        status = "unverifiable"
+
+    elif delta.is_zero():
+        status = "exact"
+
+    elif delta.copy_abs() < unit:
+        status = "below_minor_unit"
+
+    else:
+        status = "mismatch"
 
     return {
-        "base_currency": _Currency(base_currency),
-        "nav": _Amount(nav),
+        "base_currency": base_currency,
+        "nav": nav,
         "known_value": known,
-        "complete": known == nav and all(row.value is not None for row in positions),
+        "complete": covered and known == nav,
         "position_count": len(positions),
+        "data_complete": covered,
+        "nav_reconciliation": status,
+        "delta": delta,
+        "currency_rule": rule.Fields(),
+        "rounded_nav": rule.Round(nav),
+        "rounded_known_value": rule.Round(known),
     }
 
 
-def Allocation(positions: Sequence[ValuedHolding], dimension: str, nav: Decimal) -> Fields:
+def Allocation(positions: Sequence[ValuedHolding], dimension: str, nav: Decimal | None) -> Mapping[str, Mapping[str, Any]]:
     """Group each source once, sharing the same independent denominator across views."""
 
     if dimension not in _DIMENSIONS:
         raise ValueError("unsupported allocation dimension")
 
-    _Amount(nav)
+    if nav is not None:
+        _Amount(nav)
+
     groups: defaultdict[str, list[ValuedHolding]] = defaultdict(list)
 
     for row in positions:
@@ -179,7 +219,7 @@ def Allocation(positions: Sequence[ValuedHolding], dimension: str, nav: Decimal)
     for code, members in sorted(groups.items()):
         values = [row.value for row in members if row.value is not None]
         total = _Sum(values) if len(values) == len(members) else None
-        percent = ratios.divide(exact.multiply(total, Decimal(100)), nav) if total is not None and nav > 0 else None
+        percent = ratios.divide(exact.multiply(total, Decimal(100)), nav) if total is not None and nav is not None and nav > 0 else None
         result[code] = {"value": total, "percent": percent, "sources": tuple(row.source_id for row in members)}
 
     return result
@@ -298,7 +338,7 @@ def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Res
 
     account = {key: _Identity(snapshot.get(key)) for key in ("provider", "environment", "account_id")}
     positions = Positions(snapshot)
-    nav = _Amount(snapshot.get("nav"))
+    nav = None if "nav" in snapshot and snapshot["nav"] is None else _Amount(snapshot.get("nav"))
     raw_orders = snapshot.get("orders")
     raw_calendar = snapshot.get("calendar")
     orders = None if raw_orders is None else _Rows(raw_orders)
@@ -322,13 +362,24 @@ def QueryOverview[Result](snapshot: Fields, project: Callable[[str, Fields], Res
         if calendar is not None:
             _CheckCalendar(calendar, period, positions)
 
+    currency = _Currency(snapshot.get("base_currency"))
+    rule = CurrencyRule(currency, _Identity(snapshot.get("currency_policy_version", POLICY_VERSION)))
+    allocation = {dimension: Allocation(positions, dimension, nav) for dimension in _DIMENSIONS}
+
     return project("overview", {
         "account": account,
         "observed_at": observed_at,
         "conflict": snapshot.get("conflict"),
-        "totals": Totals(positions, nav, _Identity(snapshot.get("base_currency"))),
+        "totals": _Totals(positions, nav, currency, rule, snapshot.get("conflict")),
         "positions": tuple(asdict(row) for row in positions),
-        "allocation": {dimension: Allocation(positions, dimension, nav) for dimension in _DIMENSIONS},
+        "allocation": allocation,
+        "rounded": {
+            "positions": tuple({"source_id": row.source_id, "value": rule.Round(row.value)} for row in positions),
+            "allocation": {
+                dimension: {key: rule.Round(bucket["value"]) for key, bucket in groups.items()}
+                for dimension, groups in allocation.items()
+            },
+        },
         "orders": orders,
         "calendar": calendar,
         **_UnallocatedCash(snapshot, positions),

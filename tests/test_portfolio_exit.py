@@ -175,6 +175,9 @@ def test_OneObservationForOverviewAndSelectedExits(monkeypatch: pytest.MonkeyPat
     assert exits.rows[0].Fields()["broker_profit_loss"] == Decimal(500)
     assert exits.rows[0].Fields()["estimated_pretax_profit_loss"] == Decimal(495)
     assert exits.rows[1].reasons == ("missing_lots",)
+    first = combined.data["exit_estimates"][0]
+    assert str(first["rounded"]["values"]["estimated_pretax_profit_loss"]) == "495.00"
+    assert str(first["rounded_broker"]["values"]["broker_profit_loss"]) == "500.00"
 
     with pytest.raises(ValueError, match="requires opt-in"):
         overview_connector.PortfolioFromTInvestOverview(original)
