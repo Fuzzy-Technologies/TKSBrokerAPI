@@ -304,8 +304,127 @@ def test_BondOrderUnits(recorded_orders, nominal, points, cash, cash_wire, point
     assert run("--buy-limit", "1", cash) == 0
     client.SellStop(1, Decimal(points), Decimal(points))
     assert [route for route, _ in submitted] == ["PostOrder", "PostStopOrder"]
+    assert submitted[0][1]["priceType"] == "PRICE_TYPE_CURRENCY", "A clean bond limit requires a cash price"
+    assert submitted[1][1]["priceType"] == "PRICE_TYPE_POINT", "A bond stop requires points"
     assert submitted[0][1]["price"] == cash_wire
     assert submitted[1][1]["price"] == submitted[1][1]["stopPrice"] == {"units": "97", "nano": point_nano}
+
+
+@pytest.mark.parametrize(("side", "kind"), [
+    ("Buy", "sl"), ("Sell", "TP "), ("Sell", False), ("Buy", "STOP_ORDER_TYPE_STOP_LOSS"),
+])
+def test_InvalidStopTypeCannotSelectStopLimit(recorded_orders, monkeypatch, side: str, kind: object) -> None:
+    """Reject an unrecognized Python stop before even looking up the instrument."""
+
+    client, _, _, submitted = recorded_orders
+    lookups = []
+    original = client._TradeInstrument
+
+    def Lookup() -> dict:
+        """Observe any unexpected lookup without hiding a subsequent order."""
+
+        lookups.append(True)
+
+        return original()
+
+    monkeypatch.setattr(client, "_TradeInstrument", Lookup)
+
+    with pytest.raises(ValueError, match="stop type"):
+        getattr(client, side + "Stop")(1, 100, stopType=kind)
+
+    assert not lookups and not submitted, "An invalid stop reached the provider"
+
+
+@pytest.mark.parametrize("metadata", [
+    {"type": "Futures"}, {"instrumentType": "future"}, {"instrumentKind": "INSTRUMENT_TYPE_FUTURES"},
+    {"type": "Futures", "instrumentType": "futures", "instrumentKind": "INSTRUMENT_TYPE_FUTURES"},
+])
+def test_FuturesLimitAndStopUseExplicitPoints(recorded_orders, metadata: dict) -> None:
+    """Keep distinct limit and trigger quotations in points across the Python and CLI paths."""
+
+    client, run, instrument, submitted = recorded_orders
+    instrument.update(metadata)
+    client.SellLimit(1, "100.25")
+    assert run("--buy-stop", "1", "101.25", "101.5", "Limit") == 0, "CLI rejected a futures stop limit"
+    assert [name for name, _ in submitted] == ["PostOrder", "PostStopOrder"], "Unexpected order route or replay"
+    limit, stop = (body for _, body in submitted)
+    assert limit["priceType"] == stop["priceType"] == "PRICE_TYPE_POINT", "Futures prices must stay in points"
+    assert limit["price"] == {"units": "100", "nano": 250_000_000}, "Futures limit price changed"
+    assert stop["stopOrderType"] == "STOP_ORDER_TYPE_STOP_LIMIT", "CLI changed the stop type"
+    assert stop["price"] == {"units": "101", "nano": 500_000_000}, "Stop limit price changed"
+    assert stop["stopPrice"] == {"units": "101", "nano": 250_000_000}, "Stop trigger price changed"
+
+
+@pytest.mark.parametrize("metadata", [
+    {},
+    {"type": "Currencies", "instrumentType": "currency", "instrumentKind": "INSTRUMENT_TYPE_CURRENCY"},
+    {"type": "Shares", "instrumentType": "share", "instrumentKind": "INSTRUMENT_TYPE_SHARE"},
+    {"type": "Etfs", "instrumentType": "etf", "instrumentKind": "INSTRUMENT_TYPE_ETF"},
+])
+def test_CashPriceKeepsTheLegacyWireContract(recorded_orders, metadata: dict) -> None:
+    """Retain cash pricing for supported non-point assets and old rows without type fields."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument.update(metadata)
+    client.SellLimit(1, "100.25")
+    client.BuyStop(1, "101.25", "101.5", stopType="Limit")
+    limit, stop = (body for _, body in submitted)
+    assert "priceType" not in limit and "priceType" not in stop
+    assert limit["price"] == {"units": "100", "nano": 250_000_000}
+    assert stop["stopPrice"] == {"units": "101", "nano": 250_000_000}
+    assert stop["price"] == {"units": "101", "nano": 500_000_000}
+
+
+@pytest.mark.parametrize("metadata", [
+    {"type": "Bonds", "instrumentType": "future"},
+    {"type": "Shares", "instrumentKind": "INSTRUMENT_TYPE_FUTURES"},
+    {"instrumentType": "bond", "instrumentKind": "INSTRUMENT_TYPE_SHARE"},
+    {"instrumentType": "bond "},
+    {"instrumentKind": "INSTRUMENT_TYPE_UNSPECIFIED"},
+    {"type": ["Futures"]},
+    {"type": "Currencies", "instrumentType": "share"},
+])
+def test_ContradictoryOrderUnitsPreventEntry(recorded_orders, metadata: dict) -> None:
+    """Reject disputed price units before the parent or either priced order can be sent."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument.update(metadata, nominal={"currency": "rub", "units": "800", "nano": 0})
+
+    for submit in (client.BuyLimit, client.SellStop, client.Buy):
+        with pytest.raises(ValueError, match="price units"):
+            submit(1, 100)
+
+        assert not submitted, "An ambiguous quote reached the broker"
+
+    with pytest.raises(ValueError, match="price units"):
+        client.Sell(1)
+
+    assert not submitted, "A disputed instrument class reached an unpriced order"
+
+
+def test_FuturesProtectionRequiresPointTick(recorded_orders) -> None:
+    """Missing futures ticks must not silently permit any wire-representable price."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument["type"] = "Futures"
+    del instrument["minPriceIncrement"], instrument["step"]
+
+    with pytest.raises(ValueError, match="point tick"):
+        client.Sell(1, sl="101.5")
+
+    assert not submitted, "The parent order preceded protection price validation"
+
+
+def test_FuturesProtectionRechecksPriceUnits(recorded_orders, monkeypatch) -> None:
+    """A changed instrument class must not turn a futures trigger into a cash price."""
+
+    client, _, instrument, submitted = recorded_orders
+    instrument["type"] = "Futures"
+    monkeypatch.setattr(client, "SearchByFIGI", lambda **kwargs: {**instrument, "type": "Shares"})
+    receipt = client.Buy(1, tp="101.5")
+    assert receipt["lotsExecuted"] == "1" and client.Paused, "A disputed unit must preserve the fill and pause"
+    assert [name for name, _ in submitted] == ["PostOrder"], "A stale trigger reached the broker"
+    assert "priceType" not in submitted[0][1], "An unpriced market entry acquired a unit"
 
 
 @pytest.mark.parametrize("price", ["780.01", "97.5"])

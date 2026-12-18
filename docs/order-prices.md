@@ -10,8 +10,13 @@ rounded to zero by an explicit adapter policy is rejected.
 
 ## Bond prices
 
-With the default [T-Invest field units](https://developer.tbank.ru/invest/intro/developer/table_order_currency),
-the caller supplies the value per bond in the unit of the selected method.
+Supply a price per bond in the unit of the selected method. The client sends
+`PRICE_TYPE_CURRENCY` for a bond limit and `PRICE_TYPE_POINT` for a bond stop.
+For futures, both limits and stops use `PRICE_TYPE_POINT`. The provider
+[field table](https://developer.tbank.ru/invest/intro/developer/table_order_currency)
+and [conversion guide](https://developer.tbank.ru/invest/intro/useful-info/points)
+disagree on stop defaults. The [request](https://developer.tbank.ru/invest/api/stop-orders-service-post-stop-order)
+sets the unit explicitly. Broker confirmation of both stop fields is still pending.
 
 | Call | Caller input | Validation step |
 | --- | --- | --- |
@@ -36,6 +41,11 @@ A read can use different units. Bond `GetStopOrders` prices return in cash
 while `GetOrderState.stages[].price` is in points. Compare only after conversion
 to a common unit. The order builder leaves read-side interpretation to the caller.
 
+A supplied `type`, `instrumentType` or `instrumentKind` must identify the
+same supported class as the other fields. This also applies before a market
+entry. Older hand-built cash catalogues without any of these fields retain
+their legacy behavior. Always supply the class for bonds and futures.
+
 ## Check both protective orders
 
 When the fill breakdown reconciles, `Trade`, `Buy` and `Sell` submit take profit
@@ -56,6 +66,11 @@ the breakdown reconciles.
 | --- | --- |
 | `protect_then_pause` (default) | Allows one already validated, requested protective order sized to the confirmed filled lots, then pauses. If both stops were requested, the client chooses take profit. |
 | `strict_halt` | Pauses before sending any protective order. |
+
+In the classic client both policies require an explicit `lotsExecuted` before any
+protection. Neither the requested quantity nor the sum of individual executions
+can replace it. A repeated broker order ID, including on a refusal, requires
+reconciliation. See the [CLI outcomes](exit-codes.md).
 
 Both policies pause before protection when any supplied breakdown is invalid or
 contradictory. An empty breakdown accompanying a positive fill counts as
@@ -93,6 +108,29 @@ write takes priority (64), including after a prior success. Reconcile the
 affected order before issuing another command.
 
 ## Check buying power before each purchase
+
+### Classic close commands
+
+`CloseTrades`, `CloseAllTrades` and `CloseAll` stop before a buy to cover a short
+after a fill on either side in the same batch. They have no independent settlement
+source for reconciling available and blocked funds against fills and checking
+current futures collateral. With a later buy pending after a full fill, the client
+sets `Paused` and the CLI returns `70` (`CONNECTOR_PARTIAL`). A partial fill
+ends the close sequence and the CLI also returns `70`. Reconcile completed fills,
+funds and collateral before starting a fresh close for the remaining lots.
+
+### Классические команды закрытия
+
+`CloseTrades`, `CloseAllTrades` и `CloseAll` останавливаются перед покупкой для
+закрытия шорта, если в том же пакете уже была исполнена покупка или продажа.
+Для продолжения нужны независимая сверка доступных и заблокированных средств
+с исполнениями и проверка текущего гарантийного обеспечения по фьючерсам.
+После полного исполнения перед следующей покупкой клиент устанавливает `Paused`,
+а CLI возвращает `70` (`CONNECTOR_PARTIAL`). Частичное исполнение завершает пакет
+с тем же кодом CLI. Перед новой командой сверьте исполнения, средства и обеспечение,
+затем укажите оставшиеся позиции.
+
+### ExecutionBatch
 
 The 2.x `ExecutionBatch` accepts a shared `BuyingPowerGate` per provider, environment
 and account. Enable `require_funding=True` to check even the first buy. This example
