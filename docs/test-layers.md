@@ -113,9 +113,11 @@ python -I -B tests/live_readonly.py --live-read-only "$reviewed_sha"
 
 The check requires exactly one open account from `GetAccounts(status=ACCOUNT_STATUS_ALL)`, including closed accounts in the inventory. It verifies the ID and read-only access before `GetPortfolio`, then reads `GetPositions` once. The SDK projects those replies in memory. `PASS_READ_ONLY_OVERVIEW` requires a positive, fully valued portfolio, matching account and NAV, available reservation detail and no unallocated balances. An empty portfolio, an unsupported nonzero derivative or an unmatched security stops the check. A missing RUB row may be supplied by custody alongside other portfolio positions when the resulting NAV reconciles. Sequential reads remain unverified for trading. This check covers neither Deals nor settlement, affordability or collateral.
 
-`PASS_READ_ONLY_OVERVIEW` confirms consistency within the API replies. It cannot confirm agreement with a terminal or statement.
+With complete evidence, an exact NAV match produces `PASS_READ_ONLY_OVERVIEW`. A nonzero difference strictly below one reporting-currency minor unit produces `PASS_READ_ONLY_OVERVIEW_BELOW_MINOR_UNIT`. The [ADR 0015](adr/0015-currency-rounding.md) classification uses the unrounded difference. A difference of one minor unit or more, an unverifiable valuation or missing coverage fails the check. Neither success code proves agreement with a terminal or statement.
 
 ### Optional independent holdings check
+
+The corresponding success codes are `PASS_READ_ONLY_HOLDINGS` and `PASS_READ_ONLY_HOLDINGS_BELOW_MINOR_UNIT`. Both require exact quantities and reservations. The suffix describes only the SDK's NAV comparison. It never relaxes a cash, quantity, fee or reservation check.
 
 On the same trusted workstation, open the broker's own view for the approved account. Proceed only if it independently shows **every** currency and security, total units including reservations, and the exact reserved units. Skip this check if the view rounds amounts, shows only lots or tickers, or omits reservations. Choose this command **instead of** the ordinary read for a single three-request check.
 
