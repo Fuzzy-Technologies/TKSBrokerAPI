@@ -144,6 +144,32 @@ class BasisConversion:
     unavailable_reason: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class BasisExit:
+    """Acquisition slices selected by one confirmed sale during ledger replay."""
+
+    order_key: str
+    event_key: str
+    occurred_at: datetime
+    source_ids: tuple[str, ...]
+    units: int
+    selected: tuple[BasisSlice, ...]
+
+    @property
+    def totals(self) -> BasisTotals:
+        """Sum the exact acquisition components attributed to this sale."""
+
+        return _Totals(self.selected)
+
+
+@dataclass(frozen=True, slots=True)
+class BasisReplay:
+    """Current acquisition book and every confirmed exit selected on the way."""
+
+    book: AcquisitionBook
+    exits: tuple[BasisExit, ...]
+
+
 def _Amount(value: object) -> bool:
     """Return whether ``value`` is a finite decimal amount."""
 
@@ -526,7 +552,7 @@ def _BuySlice(
     return row
 
 
-def BuildAcquisitionBook(
+def _BuildAcquisitionBook(
     ledger: Ledger,
     instrument_id: str,
     currency: str,
@@ -538,6 +564,7 @@ def BuildAcquisitionBook(
     expected_units: int | None = None,
     history_complete: bool = True,
     instrument_namespace: str | None = None,
+    replayed_exits: list[BasisExit] | None = None,
 ) -> AcquisitionBook:
     """Replay confirmed buys, sells and receipts into current acquisition layers.
 
@@ -653,7 +680,12 @@ def BuildAcquisitionBook(
                 tuple(sorted(fee_sources[event.posting.order_key])), quantum,
             ))
         elif event.posting.kind is PostingKind.SELL:
-            _, slices = _AllocateSlices(slices, event.posting.units, method, quantum)
+            selected, slices = _AllocateSlices(slices, event.posting.units, method, quantum)
+            if replayed_exits is not None:
+                replayed_exits.append(BasisExit(
+                    event.posting.order_key, event.posting.event_key, event.posting.occurred_at,
+                    event.source_ids, event.posting.units, selected,
+                ))
 
     actual = sum(row.units for row in slices)
     if expected_units is not None and (type(expected_units) is not int or expected_units < 0):
@@ -664,6 +696,63 @@ def BuildAcquisitionBook(
         ledger.account_id, instrument_id, currency, method, quantum, slices, boundary,
         resolved_namespace,
     )
+
+
+def BuildAcquisitionBook(
+    ledger: Ledger,
+    instrument_id: str,
+    currency: str,
+    *,
+    method: BasisMethod = BasisMethod.FIFO,
+    quantum: Decimal | None = None,
+    receipts: Iterable[CashReceipt] = (),
+    as_of: datetime | None = None,
+    expected_units: int | None = None,
+    history_complete: bool = True,
+    instrument_namespace: str | None = None,
+) -> AcquisitionBook:
+    """Replay confirmed evidence and return only the remaining acquisition book.
+
+    Instrument quantities are units. ``quantum`` identifies the smallest
+    representable posted amount used to apportion indivisible remainders.
+    ``expected_units`` independently checks custody, while incomplete history
+    and missing acquisition charges fail without inventing a basis.
+    """
+
+    return _BuildAcquisitionBook(
+        ledger, instrument_id, currency, method=method, quantum=quantum, receipts=receipts,
+        as_of=as_of, expected_units=expected_units, history_complete=history_complete,
+        instrument_namespace=instrument_namespace,
+    )
+
+
+def ReplayCostBasis(
+    ledger: Ledger,
+    instrument_id: str,
+    currency: str,
+    *,
+    method: BasisMethod = BasisMethod.FIFO,
+    quantum: Decimal | None = None,
+    receipts: Iterable[CashReceipt] = (),
+    as_of: datetime | None = None,
+    expected_units: int | None = None,
+    history_complete: bool = True,
+    instrument_namespace: str | None = None,
+) -> BasisReplay:
+    """Return the remaining book and the basis selected for each confirmed sale.
+
+    The replay uses the same validation, fee attribution and FIFO or average
+    policy as :func:`BuildAcquisitionBook`; it only retains the selected exit
+    slices as additional immutable evidence.
+    """
+
+    exits: list[BasisExit] = []
+    book = _BuildAcquisitionBook(
+        ledger, instrument_id, currency, method=method, quantum=quantum, receipts=receipts,
+        as_of=as_of, expected_units=expected_units, history_complete=history_complete,
+        instrument_namespace=instrument_namespace, replayed_exits=exits,
+    )
+    return BasisReplay(book, tuple(exits))
 
 
 def AllocateCostBasis(book: AcquisitionBook, units: int) -> BasisAllocation:

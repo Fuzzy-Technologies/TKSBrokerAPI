@@ -43,6 +43,8 @@ the only supplied bar and stays visible without a bar index.
 >>> summary = data["summary"]
 >>> summary["acquisition_outlay"], summary["current_profit_loss"], summary["return_percent"]
 (Decimal('50'), Decimal('5'), Decimal('10'))
+>>> summary["realized_profit_loss"], summary["unrealized_profit_loss"]
+(Decimal('5.000000000'), Decimal('0E-9'))
 >>> [row["bar_index"] for row in data["executions"]]
 [12, None]
 
@@ -78,6 +80,12 @@ sale cash positive and charges nonpositive.
 | `acquisition_outlay` | Purchase cash plus paid buy fees |
 | `net_sale_cash` | Sale cash less paid sell fees |
 | `current_value` | Gross value of the remaining units, zero for flat custody |
+| `cost_basis_method` | Declared `fifo` or `average` allocation policy |
+| `cost_basis_status` | `ok`, `partial`, `incomplete` or `empty` split availability |
+| `realized_basis` | Acquisition cash, paid accrual and posted entry fees allocated to sold units |
+| `remaining_basis` | Acquisition cash, paid accrual and posted entry fees allocated to open units |
+| `realized_profit_loss` | Net posted sale cash less the selected acquisition basis |
+| `unrealized_profit_loss` | Gross current value less the remaining acquisition basis |
 | `current_profit_loss` | Net sale cash plus current value less acquisition outlay |
 | `return_percent` | 100 times that gain divided by acquisition outlay |
 
@@ -85,8 +93,15 @@ The denominator covers all purchases in the supplied history, including
 units already sold. `MeasurePerformance` rounds the percentage to 34
 significant digits. This combined trading result excludes distributions,
 principal repayments, taxes, financing, FX and hypothetical liquidation
-costs. Use it for long holdings with no unrepresented cash flows. A split
-into realized and unrealized gains requires a separate allocation policy.
+costs. Use it for long holdings with no unrepresented cash flows.
+
+`basis_method` declares either FIFO (the backward-compatible default) or an
+average acquisition basis. The split replays the same reconciled ledger and
+allocates posted entry fees once. It retains nanounit precision through the
+allocation and aggregation; `rounded` applies the currency rule only to final
+public amounts. A missing current mark leaves realized P/L available when the
+sale and its basis are complete, but unrealized and combined P/L remain
+unknown. Never add native currencies together; issue one request per currency.
 
 A successful empty history returns `status=empty` with no P/L or return.
 Missing fees, an unpaired fee, a missing current value, incomplete history,
