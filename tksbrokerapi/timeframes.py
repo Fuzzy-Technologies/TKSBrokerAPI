@@ -303,6 +303,8 @@ def EstimateFirstPassageProbability(
     horizon = series[0].horizon
 
     def Result(probability: float | None, reason: str | None) -> FirstPassageEstimate:
+        """Bind one available or unavailable value to the validated event contract."""
+
         basis = _FIRST_PASSAGE_BASIS if probability is not None else "completed sampled closes; no path model evaluated"
 
         return FirstPassageEstimate(
@@ -405,6 +407,8 @@ def ObserveFirstPassage(
             _Price(price)
 
     def Qualifies(price: float) -> bool:
+        """Apply the declared direction and equality convention to one known sample."""
+
         if event_direction == "above":
             return price >= threshold if inclusive else price > threshold
 
