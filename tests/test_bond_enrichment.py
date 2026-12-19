@@ -16,8 +16,8 @@ from unittest.mock import Mock, call
 import pytest
 import requests
 from openpyxl import load_workbook
+from test_bond_terms import _CAPTURE, _CONFIG, Recorder, _Listing
 
-from test_bond_terms import Recorder, _CAPTURE, _CONFIG, _Listing
 from tksbrokerapi import TKSBrokerAPI
 from tksbrokerapi.bond_reports import BondTable, LoadBondReport, RenderBondReport
 from tksbrokerapi.connectors.bonds import BondCatalogue
@@ -218,9 +218,10 @@ def _FreezeBondClock(monkeypatch: pytest.MonkeyPatch, timestamp: str) -> None:
     ("2026-12-17T02:59:59+03:00", None, 1, True),
     ("2026-12-17T03:00:00+03:00", None, 0, False),
     ("2026-12-17T00:00:01Z", None, 0, True),
+    ("2026-12-17T00:00:01+03:00", date(2026, 12, 17), 0, True),
     ("2026-12-17T09:52:19Z", date(2026, 12, 17), 0, True),
     ("2026-12-18T00:00:00Z", None, None, True),
-], ids=["before-utc-midnight", "at-utc-midnight", "after-utc-midnight", "explicit-maturity-at-midday", "day-after"])
+], ids=["before-utc-midnight", "at-utc-midnight", "after-utc-midnight", "local-settlement", "midday", "day-after"])
 def test_MaturityDayReachesTableAndWorkbook(maturity_bond_api, monkeypatch, tmp_path, observed, settlement, days, legacy):
     """Export calendar zero and blank yield cells while keeping accrual and the scheduled coupon."""
 
@@ -308,6 +309,92 @@ def test_MaturityDayCliInstrumentReport(maturity_bond_api, monkeypatch, tmp_path
     assert fields["Calendar days to maturity"] == "0", "The instrument report hid a legitimate calendar zero"
     assert fields["Effective annual yield to maturity"] == "Unavailable (uncertain_flows)", "The report supplied a yield"
     assert "14.79 rub" in report and "Payment is unverified" in report, "The schedule lost its amount or receipt caveat"
+
+
+def test_RedeemedAndMaturingIssuesKeepSeparateHistories(bond_api, maturity_bond_api, monkeypatch, tmp_path) -> None:
+    """Keep the two Positive 001P-02 issuers separate even with a pre-redemption last trade."""
+
+    broker, responses = bond_api
+    _, listing = maturity_bond_api
+    _FreezeBondClock(monkeypatch, "2026-12-17T09:52:19Z")
+    listing["name"] = "PAO Positive 001P-02"
+    isin = "RU000A105JG1"
+    figi = "FIXTURE-AO02"
+    # Final scheduled coupon from #524. The FIGI and stale last trade are synthetic.
+    redeemed = _Bond(figi, isin, isin, "99", "0", "26.30", ["2025-09-03", "2025-12-03"])
+    redeemed["listing"].update(name="AO Positive 001P-02", nominal={"currency": "rub", **_Quote("0")})
+    redeemed["GetOrderBook"]["lastPriceTs"] = "2025-12-02T09:52:19Z"
+    redeemed["GetBondCoupons"]["events"][0].update(couponNumber="12", couponPeriod=91)
+    responses[figi] = redeemed
+    original = deepcopy(responses)
+
+    with pytest.warns(DeprecationWarning, match="deprecated coupon-only estimates"):
+        table = broker.ExtendBondsData([figi, _MATURITY_FIGI, _LONG], legacy_estimates=True, assume_entitled=True)
+
+    past, today = table.loc[isin], table.loc[_MATURITY_ISIN]
+    assert past["nominal"] == 0 and past["clean_price"] is None, "A stale mark revived redeemed principal"
+    assert past["days_to_maturity"] is None and past["days_to_maturity_reason"] == "matured"
+    assert today["days_to_maturity"] == 0 and today["dirty_price"] == Decimal("1014.30")
+
+    for row in (past, today):
+        assert row["yield_to_maturity_pct"] is row["currentYield"] is None, "Invented a prospective yield"
+        assert row["yield_to_maturity_pct_status"] == "unavailable" and row["yield_to_maturity_pct_reason"]
+        assert row["sumLastCoupons"] == 0, "A historical coupon became future income"
+
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct"] > 0, "An unrelated future yield was suppressed"
+    broker.SendAPIRequest.reset_mock()
+    broker.calendarFile = str(tmp_path / "calendar.md")
+    calendar = broker.CreateBondsCalendar(table, xlsx=True)
+    historical = calendar.loc[calendar["paid"]]
+    assert list(zip(historical["ticker"], historical["payOneBond"], strict=True)) == [
+        (isin, Decimal("26.30")), (_MATURITY_ISIN, Decimal("14.79")),
+    ], "Historical cash was dropped, duplicated or assigned to the wrong issuer"
+    report = broker.ShowBondsCalendar(table, show=False)
+    assert "Payment is unverified" in report and all(code in report for code in (isin, _MATURITY_ISIN))
+    workbook = load_workbook(tmp_path / "calendar.xlsx", data_only=True)
+
+    try:
+        headers, *values = workbook["Bond payments calendar"].values
+        assert "Due (date only)" in headers, "The calendar must not claim receipt"
+        rows = [dict(zip(headers, values_row, strict=True)) for values_row in values]
+        assert [(row["Payment date"], row["Ticker"], row["Value"]) for row in rows if row["Due (date only)"]] == [
+            ("2025-12-03", isin, 26.30), ("2026-12-17", _MATURITY_ISIN, 14.79),
+        ]
+
+    finally:
+        workbook.close()
+
+    broker.SendAPIRequest.assert_not_called()
+    assert responses == original, "Projecting the payment calendar mutated the provider evidence"
+
+
+@pytest.mark.parametrize("shifted", [True, False], ids=["delayed-cash", "unknown-amount"])
+def test_UncertainFinalCouponCannotSupplyYield(bond_api, shifted: bool) -> None:
+    """A shifted payment or unknown amount cannot be priced as a certain final coupon."""
+
+    broker, responses = bond_api
+    event = responses[_SHORT]["GetBondCoupons"]["events"][0]
+
+    if shifted:
+        event["couponDate"] = "2027-02-04T00:00:00Z"
+
+    else:
+        event.pop("payOneBond")
+
+    with pytest.warns(DeprecationWarning, match="deprecated coupon-only estimates"):
+        table = broker.ExtendBondsData(
+            [_SHORT, _LONG], settlement=date(2027, 2, 3) if shifted else _SETTLEMENT,
+            legacy_estimates=True, assume_entitled=True,
+        )
+
+    row = table.loc["SU26207RMFS9"]
+    assert row["days_to_maturity"] == (0 if shifted else 50), "Payment timing changed contractual maturity"
+    assert row["yield_to_maturity_pct"] is row["currentYield"] is None, "Unsupported future cash was annualized"
+    assert row["yield_to_maturity_pct_reason"] == ("matured" if shifted else "unknown_coupon_amount")
+    coupon, = row["calendar"]
+    assert coupon["couponDate"] == event["couponDate"] and coupon["couponEndDate"] == event["couponEndDate"]
+    assert coupon["payOneBond"] == (Decimal("40.64") if shifted else None), "A missing payment became zero"
+    assert table.loc["SU26232RMFS7", "yield_to_maturity_pct"] > 0
 
 
 def test_ExtendedOfzBatchAndCalendar(bond_api):
