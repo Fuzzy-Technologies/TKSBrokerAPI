@@ -6,6 +6,8 @@ date. Coupon sequence numbers are synthetic and record dates are unavailable.
 
 import json
 import sys
+import threading
+import time
 from copy import deepcopy
 from datetime import UTC, date, datetime
 from decimal import ROUND_DOWN, Decimal, localcontext
@@ -212,6 +214,139 @@ def _FreezeBondClock(monkeypatch: pytest.MonkeyPatch, timestamp: str) -> None:
             return observed.astimezone(tz)
 
     monkeypatch.setattr(TKSBrokerAPI, "datetime", FrozenDateTime)
+
+
+@pytest.mark.parametrize(("workers", "expected_overlap"), [(1, 1), (2, 2)])
+def test_BondWorkersPreserveOrderAndRequestContext(
+        bond_api, monkeypatch, tmp_path, workers, expected_overlap,
+):
+    """Overlap delayed reads only when requested and retain exact input ordering."""
+
+    broker, _ = bond_api
+    target = tmp_path / f"workers-{workers}.xlsx"
+    broker.bondsXLSXFile = str(target)
+    broker.body = "caller's pending request"
+    broker.figi = "caller's figi"
+    broker.ticker = "CALLER"
+    lock = threading.Lock()
+    active = maximum = 0
+
+    def Collect(client, instrument, **options):
+        """Record the worker-local fields while two deliberately delayed reads overlap."""
+
+        nonlocal active, maximum
+        assert options["settlement"] == _SETTLEMENT
+        client.body = json.dumps({"instrumentId": instrument["figi"]})
+
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+
+        time.sleep(0.04)
+        assert json.loads(client.body)["instrumentId"] == instrument["figi"]
+
+        with lock:
+            active -= 1
+
+        return {"ticker": instrument["ticker"], "figi": instrument["figi"], "exact": Decimal("0.000000001")}
+
+    monkeypatch.setattr(TKSBrokerAPI.TinkoffBrokerServer, "_CollectBond", Collect)
+    table = broker.ExtendBondsData(
+        [_SHORT, _LONG, _SHORT], xlsx=True, workers=workers, settlement=_SETTLEMENT,
+    )
+
+    assert maximum == expected_overlap
+    assert list(table["figi"]) == [_SHORT, _LONG]
+    assert list(table["exact"]) == [Decimal("0.000000001"), Decimal("0.000000001")]
+    assert broker.body == "caller's pending request"
+    assert broker.figi == "caller's figi"
+    assert broker.ticker == "CALLER"
+    assert load_workbook(target, data_only=True).active["C2"].value == _SHORT
+
+
+def test_BondTransportResponsesOverlapAndMatchSequential(bond_api, monkeypatch):
+    """Exercise the real enrichment path through delayed worker-local transport replies."""
+
+    broker, responses = bond_api
+    vars(broker).pop("SendAPIRequest")
+    lock = threading.Lock()
+    active = maximum = 0
+    seen = []
+
+    def Respond(client, url, reqType="GET", **options):
+        """Delay each synthetic RPC and prove its request body remains worker-local."""
+
+        nonlocal active, maximum
+        assert reqType == "POST"
+        assert not options
+        figi = json.loads(client.body)["instrumentId"]
+        method = url.rsplit("/", 1)[-1]
+
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+            seen.append((id(client), figi, method))
+
+        time.sleep(0.03)
+        assert json.loads(client.body)["instrumentId"] == figi
+
+        with lock:
+            active -= 1
+
+        return deepcopy(responses[figi][method])
+
+    monkeypatch.setattr(TKSBrokerAPI.TinkoffBrokerServer, "SendAPIRequest", Respond)
+    sequential = broker.ExtendBondsData([_SHORT, _LONG], workers=1, settlement=_SETTLEMENT)
+    assert maximum == 1
+    sequential_calls = len(seen)
+    maximum = 0
+    parallel = broker.ExtendBondsData([_SHORT, _LONG], workers=2, settlement=_SETTLEMENT)
+
+    assert maximum == 2
+    assert sequential_calls == 4 and len(seen) == 8
+    assert len({client for client, _, _ in seen[sequential_calls:]}) == 2
+    assert sequential.drop(columns="actualDateTime").to_dict("records") == (
+        parallel.drop(columns="actualDateTime").to_dict("records")
+    )
+
+
+@pytest.mark.parametrize(("workers", "error"), [
+    (True, TypeError), (False, TypeError), (1.5, TypeError), ("2", TypeError), (None, TypeError),
+    (0, ValueError), (-1, ValueError),
+])
+def test_BondWorkersRejectInvalidLimitsBeforeLookup(bond_api, workers, error):
+    """Reject ambiguous or non-positive concurrency without resolving an instrument."""
+
+    broker, _ = bond_api
+
+    with pytest.raises(error, match="workers"):
+        broker.ExtendBondsData([_SHORT], workers=workers)
+
+    broker.GetUniqueFIGIs.assert_not_called()
+
+
+def test_BondWorkerFailureKeepsExistingWorkbook(bond_api, monkeypatch, tmp_path):
+    """A failed worker cannot replace or leave a partial report."""
+
+    broker, _ = bond_api
+    target = tmp_path / "existing.xlsx"
+    target.write_bytes(b"reviewed workbook")
+    broker.bondsXLSXFile = str(target)
+
+    def Collect(client, instrument, **options):
+        if instrument["figi"] == _LONG:
+            raise RuntimeError("synthetic worker failure")
+
+        time.sleep(0.02)
+        return {"ticker": instrument["ticker"], "figi": instrument["figi"]}
+
+    monkeypatch.setattr(TKSBrokerAPI.TinkoffBrokerServer, "_CollectBond", Collect)
+
+    with pytest.raises(RuntimeError, match="synthetic worker failure"):
+        broker.ExtendBondsData([_SHORT, _LONG], xlsx=True, workers=2, settlement=_SETTLEMENT)
+
+    assert target.read_bytes() == b"reviewed workbook"
+    assert list(tmp_path.iterdir()) == [target]
 
 
 @pytest.mark.parametrize(("observed", "settlement", "days", "legacy"), [
