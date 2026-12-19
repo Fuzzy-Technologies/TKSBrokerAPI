@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fuzzy-technologies.com/schemas/bond-source-register-v1.json",
+  "title": "TKSBrokerAPI bond disclosure source register",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "reviewed_on", "owner", "sources"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "reviewed_on": {"type": "string", "format": "date"},
+    "owner": {"type": "string", "minLength": 1},
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/source"}
+    }
+  },
+  "$defs": {
+    "nonemptyStrings": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key", "jurisdiction", "authority_class", "publisher", "official_url",
+        "document_classes", "exemption_routes", "applicable_rule", "rule_version", "lookup_keys",
+        "available_history", "languages", "formats", "revision_workflow",
+        "access_mode", "automated_constraints", "attribution", "retention",
+        "replay", "redistribution", "manual_import_allowed",
+        "redistributable_content", "reviewed_on", "review_before", "owner",
+        "fallback_order", "example_identifiers"
+      ],
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$"},
+        "jurisdiction": {"enum": ["RU", "US", "EEA", "UK"]},
+        "authority_class": {"enum": ["official_authority", "issuer", "primary_venue", "vendor"]},
+        "publisher": {"type": "string", "minLength": 1},
+        "official_url": {"type": "string", "pattern": "^https://"},
+        "document_classes": {"$ref": "#/$defs/nonemptyStrings"},
+        "exemption_routes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "applicable_rule": {"type": "string", "minLength": 1},
+        "rule_version": {"type": "string", "minLength": 1},
+        "lookup_keys": {"$ref": "#/$defs/nonemptyStrings"},
+        "available_history": {"type": "string", "minLength": 1},
+        "languages": {"$ref": "#/$defs/nonemptyStrings"},
+        "formats": {"$ref": "#/$defs/nonemptyStrings"},
+        "revision_workflow": {"type": "string", "minLength": 1},
+        "access_mode": {"enum": ["automated", "manual_only", "restricted"]},
+        "automated_constraints": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "attribution": {"type": "string", "minLength": 1},
+        "retention": {"type": "string", "minLength": 1},
+        "replay": {"type": "string", "minLength": 1},
+        "redistribution": {"type": "string", "minLength": 1},
+        "manual_import_allowed": {"type": "boolean"},
+        "redistributable_content": {"type": "boolean"},
+        "reviewed_on": {"type": "string", "format": "date"},
+        "review_before": {"type": "string", "format": "date"},
+        "owner": {"type": "string", "minLength": 1},
+        "fallback_order": {"type": "integer", "minimum": 1},
+        "example_identifiers": {"$ref": "#/$defs/nonemptyStrings"}
+      }
+    }
+  }
+}
