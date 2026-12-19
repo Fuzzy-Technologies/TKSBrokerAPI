@@ -17,6 +17,7 @@ from tksbrokerapi.cost_basis import (
     CashReceipt,
     ConvertCostBasis,
     FxRateEvidence,
+    ReplayCostBasis,
     UnresolvedBasis,
 )
 from tksbrokerapi.ledger import (
@@ -297,6 +298,24 @@ def test_SuccessiveExitsSplitFillsRemaindersAndHistoricalLots() -> None:
     assert two.remaining.totals.clean_cost == Decimal("10.00")
     assert {row.lot_size for row in (*one.selected, *two.selected, *two.remaining.slices)} == {1, 2}
     assert two.remaining.totals.clean_cost + one.totals.clean_cost + two.totals.clean_cost == Decimal("30.01")
+
+
+def test_ReplayCostBasisRetainsEachConfirmedExit() -> None:
+    """Expose sold slices without changing the existing remaining-book contract."""
+
+    first = Buy("a", "first", 2, "200")
+    second = Buy("b", "second", 1, "120", at=AT + timedelta(seconds=1))
+    sale = Sale("s", "sale", 2, "230", at=AT + timedelta(days=1))
+    ledger = ReconcileLedger("demo", (first, Fee("a", "fee-a", "2"), second, Fee("b", "fee-b", "1"), sale))
+    replay = ReplayCostBasis(ledger, "bond", "RUB")
+
+    assert replay.book == BuildAcquisitionBook(ledger, "bond", "RUB")
+    assert len(replay.exits) == 1
+    assert replay.exits[0].event_key == "sale" and replay.exits[0].source_ids == ("source-sale",)
+    assert replay.exits[0].totals.units == 2
+    assert replay.exits[0].totals.clean_cost == Decimal(200)
+    assert replay.exits[0].totals.fee == Decimal(2)
+    assert replay.book.totals.clean_cost == Decimal(120) and replay.book.totals.fee == Decimal(1)
 
 
 def test_SameTimeTiesPreserveLedgerOrderBeforeReceiptEntitlement() -> None:
