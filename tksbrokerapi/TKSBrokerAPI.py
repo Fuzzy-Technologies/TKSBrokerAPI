@@ -666,7 +666,76 @@ def _ValidFillBoard(row: dict) -> bool:
     )
 
 
-def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: dict) -> _FillBreakdown:
+_FUTURES_POINT_RECEIPT_FIELDS = ("initialOrderPrice", "initialSecurityPrice", "totalOrderAmount")
+_ORDER_RECEIPT_MONEY_FIELDS = ("executedOrderPrice", "initialCommission", "executedCommission", "aciValue")
+
+
+def _SandboxFuturesPointReceiptMatches(receipt: dict, request: dict, filled: int, instrument: dict) -> bool:
+    """Validate the sandbox's point-price exception without creating a pseudo-currency.
+
+    T-Invest sandbox PostOrder can label three one-contract futures price fields with the
+    literal ``pt.``. They remain quotations in points; executed money and every other
+    MoneyValue stay on the strict currency path.
+    """
+
+    if (
+        filled != 1
+        or request.get("quantity") != "1"
+        or request.get("orderType") != "ORDER_TYPE_LIMIT"
+        or request.get("priceType") != "PRICE_TYPE_POINT"
+        or receipt.get("priceType", request["priceType"]) != request["priceType"]
+        or _OrderKinds(instrument) != {"future"}
+        or request.get("direction") not in ("ORDER_DIRECTION_BUY", "ORDER_DIRECTION_SELL")
+        or "initialOrderPricePt" not in receipt
+        or not _OrderRecordMatches(receipt["initialOrderPricePt"], request["accountId"])
+        or "currency" in receipt["initialOrderPricePt"]
+        or "executedOrderPrice" not in receipt
+        or "stages" in receipt
+    ):
+        return False
+
+    try:
+        submitted = DecodeQuotation(request["price"], unit="points")
+        echoed = DecodeQuotation(receipt["initialOrderPricePt"], unit="points")
+        executed = DecodeMoney(receipt["executedOrderPrice"])
+        point_prices = tuple(
+            DecodeQuotation(receipt[field], unit="points")
+            for field in _FUTURES_POINT_RECEIPT_FIELDS
+            if (
+                field in receipt
+                and _OrderRecordMatches(receipt[field], request["accountId"])
+                and receipt[field].get("currency") == "pt."
+            )
+        )
+
+        _OrderPrice(submitted.value, instrument, limit_order=True)
+        for price in point_prices:
+            _OrderPrice(price.value, instrument, limit_order=True)
+
+    except (KeyError, TypeError, ValueError):
+        return False
+
+    if (
+        len(point_prices) != len(_FUTURES_POINT_RECEIPT_FIELDS)
+        or echoed.value != submitted.value
+        or len({price.value for price in point_prices}) != 1
+        or executed.currency != _OrderCurrencyCode(instrument.get("currency"))
+        or executed.amount <= 0
+    ):
+        return False
+
+    fill = point_prices[0].value
+    direction = request["direction"]
+
+    return (
+        direction == "ORDER_DIRECTION_BUY" and fill <= submitted.value
+        or direction == "ORDER_DIRECTION_SELL" and fill >= submitted.value
+    )
+
+
+def _OrderFillBreakdown(
+    receipt: dict, request: dict, filled: int, instrument: dict, *, allow_sandbox_futures_points: bool = False,
+) -> _FillBreakdown:
     """Validate supplied OrderStage identities and lot quantities against the aggregate fill."""
 
     if not _ValidFillBoard(receipt) or any(field in receipt for field in ("executions", "trades", "orderTrades")):
@@ -678,13 +747,41 @@ def _OrderFillBreakdown(receipt: dict, request: dict, filled: int, instrument: d
         if "currency" in receipt and _OrderCurrencyCode(receipt["currency"]) != _OrderCurrencyCode(currency):
             return _FillBreakdown.INVALID
 
-        for field in ("executedOrderPrice", "totalOrderAmount", "initialOrderPrice", "initialSecurityPrice"):
+        has_point_marker = any(
+            isinstance(receipt.get(field), dict) and receipt[field].get("currency") == "pt."
+            for field in _FUTURES_POINT_RECEIPT_FIELDS
+        )
+
+        if any(
+            isinstance(value, dict) and value.get("currency") == "pt."
+            for field, value in receipt.items()
+            if field not in _FUTURES_POINT_RECEIPT_FIELDS
+        ):
+            return _FillBreakdown.INVALID
+
+        if has_point_marker and not (
+            allow_sandbox_futures_points
+            and _SandboxFuturesPointReceiptMatches(receipt, request, filled, instrument)
+        ):
+            return _FillBreakdown.INVALID
+
+        money_fields = (
+            _ORDER_RECEIPT_MONEY_FIELDS
+            if has_point_marker else ("executedOrderPrice", *_FUTURES_POINT_RECEIPT_FIELDS)
+        )
+
+        for field in money_fields:
             if field not in receipt:
                 continue
 
             price = receipt[field]
 
-            if not _OrderRecordMatches(price, request["accountId"]) or DecodeMoney(price).currency != _OrderCurrencyCode(currency):
+            if not _OrderRecordMatches(price, request["accountId"]):
+                return _FillBreakdown.INVALID
+
+            money = DecodeMoney(price)
+
+            if (not has_point_marker or field == "executedOrderPrice") and money.currency != _OrderCurrencyCode(currency):
                 return _FillBreakdown.INVALID
 
     except (TypeError, ValueError):
@@ -4896,7 +4993,7 @@ class TinkoffBrokerServer:
         return True
 
     def _ConfirmedOrderFill(
-        self, receipt: dict, request: dict, instrument: dict,
+        self, receipt: dict, request: dict, instrument: dict, *, allow_sandbox_futures_points: bool = False,
     ) -> tuple[int | None, _FillBreakdown]:
         """Check execution evidence before sizing protection or reporting a successful limit fill."""
 
@@ -4905,7 +5002,9 @@ class TinkoffBrokerServer:
 
         # PostOrderResponse reports lotsExecuted. OrderState stages are never a substitute.
         filled = int(receipt["lotsExecuted"]) if "lotsExecuted" in receipt else None
-        breakdown = _OrderFillBreakdown(receipt, request, filled, instrument) if filled is not None else _FillBreakdown.INVALID
+        breakdown = _OrderFillBreakdown(
+            receipt, request, filled, instrument, allow_sandbox_futures_points=allow_sandbox_futures_points,
+        ) if filled is not None else _FillBreakdown.INVALID
 
         if filled is None or (request["orderType"] == "ORDER_TYPE_LIMIT" and breakdown is _FillBreakdown.INVALID):
             self._PauseTrade()
@@ -5518,7 +5617,9 @@ class TinkoffBrokerServer:
             response, accepted = self._DispatchOrder(openOrderURL, body, instrument, "orderId")
 
             if accepted:
-                self._ConfirmedOrderFill(response, body, instrument)
+                self._ConfirmedOrderFill(
+                    response, body, instrument, allow_sandbox_futures_points=server == TKS_SANDBOX_REST_URL,
+                )
 
                 if self.Paused:
                     return response
