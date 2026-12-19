@@ -459,7 +459,9 @@ def test_UnavailableFirstPassageIsNotZeroOrTerminalFallback() -> None:
     )
 
     assert unsupported.probability is None and unsupported.reason == "unsupported first-passage model: jump-diffusion"
+    assert unsupported.coverage == 0 and unsupported.observation_basis.endswith("no path model evaluated")
     assert insufficient.probability is None and "volatility" in insufficient.reason
+    assert insufficient.coverage == 0 and insufficient.observation_basis.endswith("no path model evaluated")
 
 
 @pytest.mark.parametrize("changes", [

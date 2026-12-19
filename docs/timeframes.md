@@ -99,6 +99,11 @@ coverage. Unsupported models and histories with insufficient or degenerate
 returns produce `probability=None` and a reason; malformed inputs raise
 `ValueError`.
 
+Coverage is `1.0` only when the declared model covers the complete horizon or
+the event is already determined at an included origin. An unavailable result
+has model coverage `0.0` and states that no path model was evaluated, even
+when its sampled history was complete.
+
 For one timeframe, let the oriented log-price process be
 $X_t=mt+\sigma W_t$, let $a>0$ be the log-distance to the barrier and let
 $T$ be the declared horizon. The reflection-principle result is
@@ -117,6 +122,12 @@ For a lower barrier the implementation negates the log process. It estimates
 the same per-bar drift and variance used by the terminal model, evaluates the
 reflection term in a stable scaled-complementary-error-function form and pools
 timeframes with the existing inverse-deviation weights.
+
+For a nondegenerate continuous process, strict and inclusive crossing have the
+same probability after the origin: a path starting on the boundary crosses it
+immediately with probability one. The flags still declare the event contract,
+control whether an already qualifying origin settles the result directly and
+change the sampled observation labels below.
 
 ```python
 >>> from tksbrokerapi.timeframes import EstimateFirstPassageProbability

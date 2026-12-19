@@ -303,11 +303,13 @@ def EstimateFirstPassageProbability(
     horizon = series[0].horizon
 
     def Result(probability: float | None, reason: str | None) -> FirstPassageEstimate:
+        basis = _FIRST_PASSAGE_BASIS if probability is not None else "completed sampled closes; no path model evaluated"
+
         return FirstPassageEstimate(
             probability=probability, reason=reason, threshold=threshold, price_unit=unit,
             direction=event_direction, inclusive=inclusive, include_origin=include_origin,
-            origin=origin, horizon=horizon, observation_basis=_FIRST_PASSAGE_BASIS,
-            coverage=1.0, model=model,
+            origin=origin, horizon=horizon, observation_basis=basis,
+            coverage=1.0 if probability is not None else 0.0, model=model,
         )
 
     if model != _FIRST_PASSAGE_MODEL:
