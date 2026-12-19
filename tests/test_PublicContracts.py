@@ -132,7 +132,10 @@ def RunCli(monkeypatch, argv):
     (["--price", "-t", "DEMO"], "GetCurrentPrices", {"show": True}),
     (["-p", "DEMO", "OTHER"], "GetListOfPrices", {"instruments": ["DEMO", "OTHER"], "show": True}),
     (["-d", "week", "--no-canceled"], "Deals", {"start": "week", "end": None, "show": True, "showCancelled": False}),
-    (["-b", "BOND"], "ExtendBondsData", {"instruments": ["BOND"], "xlsx": True}),
+    (["-b", "BOND"], "ExtendBondsData", {"instruments": ["BOND"], "xlsx": True, "workers": 1}),
+    (["-b", "BOND", "--bond-workers", "3"], "ExtendBondsData", {
+        "instruments": ["BOND"], "xlsx": True, "workers": 3,
+    }),
     (["--buy", "-t", "DEMO", "--account-id", "fixture"], "Buy", {
         "lots": BASELINE["cli"]["default_market_lots"], "tp": 0.0, "sl": 0.0, "expDate": "Undefined",
     }),
@@ -159,6 +162,20 @@ def test_CliDispatchesLegacyOperations(monkeypatch, argv, method, kwargs):
 
     else:
         client._DiscoverAccounts.assert_not_called()
+
+
+@pytest.mark.parametrize("argv", [
+    ["--bonds-xlsx", "BOND", "--bond-workers", "0"],
+    ["--list", "--bond-workers", "2"],
+])
+def test_CliRejectsInvalidBondWorkerSelectionBeforeClient(monkeypatch, argv):
+    """Keep the worker limit positive and scoped to the bond export command."""
+
+    constructor = Mock(side_effect=AssertionError("Invalid worker options started a broker client"))
+    monkeypatch.setattr(TKSBrokerAPI, "TinkoffBrokerServer", constructor)
+
+    assert RunCli(monkeypatch, argv) == 2
+    constructor.assert_not_called()
 
 
 def test_CliCalendarUsesSelectedBonds(monkeypatch):

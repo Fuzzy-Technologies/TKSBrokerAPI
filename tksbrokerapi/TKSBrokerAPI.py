@@ -107,6 +107,7 @@ from warnings import warn
 from collections.abc import Mapping, Sequence
 from functools import partial, wraps
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from fractions import Fraction
@@ -232,6 +233,41 @@ def _BondExcelValue(column: str, value: object) -> object:
         return str(value)
 
     return value
+
+
+def _WriteBondWorkbook(table: pd.DataFrame, destination: str) -> None:
+    """Replace one bond workbook only after the complete temporary file closes."""
+
+    target = Path(destination).resolve()
+
+    with NamedTemporaryFile(prefix=f".{target.stem}-", suffix=".xlsx", dir=target.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+
+    try:
+        with pd.ExcelWriter(
+                path=temporary,
+                date_format=TKS_DATE_FORMAT,
+                datetime_format=TKS_DATE_TIME_FORMAT,
+                mode="w",
+        ) as writer:
+            # pandas 2 and 3 disagree on whether a Decimal is a string or a number in Excel.
+            exported = pd.DataFrame(
+                {name: [_BondExcelValue(name, value) for value in series] for name, series in table.items()},
+                index=table.index, dtype=object,
+            )
+
+            exported.to_excel(
+                writer,
+                sheet_name="Extended bonds data",
+                index=True,
+                freeze_panes=(1, 1),
+            )
+
+        os.replace(temporary, target)
+
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _BondQuoteLabel(points, nominal, *, describe: bool = False) -> str:
@@ -6604,8 +6640,8 @@ class TinkoffBrokerServer:
     # noinspection PyTypeChecker
     @_PreserveBondContext
     def ExtendBondsData(
-        self, instruments: list[str] | str | _Projection, xlsx: bool = False, *, settlement: CalendarDate | None = None,
-        legacy_estimates: bool = False, assume_entitled: bool = False,
+        self, instruments: list[str] | str | _Projection, xlsx: bool = False, *, workers: int = 1,
+        settlement: CalendarDate | None = None, legacy_estimates: bool = False, assume_entitled: bool = False,
     ) -> pd.DataFrame:
         """
         Read one order book and coupon calendar per unique bond. Return one row per listing.
@@ -6613,6 +6649,8 @@ class TinkoffBrokerServer:
         :param instruments: One ticker or FIGI, a list of identifiers, or a public bond projection for offline replay.
         :param xlsx: Write the same columns to the configured workbook. Decimal metrics use
             numeric cells at 15 significant digits. The returned table keeps full precision.
+        :param workers: Maximum simultaneous bond reads. One preserves sequential behavior.
+            Each concurrent read has isolated request fields; rate limits and transport policy stay shared.
         :param settlement: Valuation date for the supplied marks and accruals. The default uses
             the UTC observation date. Changing this date does not retrieve historical prices.
         :param legacy_estimates: Add deprecated coupon-only ratios, never effective yields.
@@ -6622,10 +6660,16 @@ class TinkoffBrokerServer:
             Client tests and client-specific margin terms require a scoped snapshot.
         """
 
+        if type(workers) is not int:
+            raise TypeError("workers must be an integer")
+
+        if workers < 1:
+            raise ValueError("workers must be positive")
+
         if isinstance(instruments, _Projection):
             from tksbrokerapi.bond_reports import BondTable, RenderBondReport
 
-            if settlement is not None or legacy_estimates or assume_entitled:
+            if workers != 1 or settlement is not None or legacy_estimates or assume_entitled:
                 raise ValueError("a saved bond report cannot be repriced")
             table = BondTable(instruments)
             if xlsx and self.bondsXLSXFile:
@@ -6650,7 +6694,7 @@ class TinkoffBrokerServer:
 
         observed = datetime.now(tzutc())
         as_of = settlement or observed.date()
-        rows = []
+        listings = []
 
         for figi in self.GetUniqueFIGIs([instruments] if isinstance(instruments, str) else instruments):
             self._figi = figi
@@ -6662,36 +6706,40 @@ class TinkoffBrokerServer:
             if instrument.get("figi") != figi:
                 raise ValueError("bond lookup returned a different listing")
 
-            row = self._CollectBond(
+            listings.append(_deepcopy(instrument))
+
+        def Collect(instrument: dict) -> dict:
+            """Collect one listing without sharing mutable request fields between workers."""
+
+            client = self
+
+            if workers > 1:
+                client = _copy(self)
+                client._figi = instrument["figi"]
+                client._ticker = instrument.get("ticker", "")
+                client.body = None
+
+            return client._CollectBond(
                 instrument, settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
             )
+
+        if workers == 1 or len(listings) < 2:
+            rows = [Collect(instrument) for instrument in listings]
+
+        else:
+            with ThreadPoolExecutor(max_workers=min(workers, len(listings))) as executor:
+                rows = list(executor.map(Collect, listings))
+
+        for row in rows:
             row["actualDateTime"] = observed.strftime(TKS_DATE_TIME_FORMAT)
             row["settlement_basis"] = "explicit" if settlement else "observation_date_utc"
-            rows.append(row)
 
         # Keep Decimal and missing integer observations intact in heterogeneous batches.
         bonds = pd.DataFrame(rows, dtype=object, index=[row["ticker"] for row in rows])
 
         # Saving bonds from Pandas DataFrame to XLSX sheet:
         if xlsx and self.bondsXLSXFile:
-            with pd.ExcelWriter(
-                    path=self.bondsXLSXFile,
-                    date_format=TKS_DATE_FORMAT,
-                    datetime_format=TKS_DATE_TIME_FORMAT,
-                    mode="w",
-            ) as writer:
-                # pandas 2 and 3 disagree on whether a Decimal is a string or a number in Excel.
-                exported = pd.DataFrame(
-                    {name: [_BondExcelValue(name, value) for value in series] for name, series in bonds.items()},
-                    index=bonds.index, dtype=object,
-                )
-
-                exported.to_excel(
-                    writer,
-                    sheet_name="Extended bonds data",
-                    index=True,
-                    freeze_panes=(1, 1),
-                )  # saving as XLSX-file with freeze first row and column as headers
+            _WriteBondWorkbook(bonds, self.bondsXLSXFile)
 
             uLogger.info(f"📄 XLSX file with extended bond data saved for further use by data scientists or market analysts: [{os.path.abspath(self.bondsXLSXFile)}]")
 
@@ -7752,6 +7800,21 @@ def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
     return {name: value for name, value in options.items() if value is not None}
 
 
+def _BondWorkerLimit(args: Args | Namespace) -> int:
+    """Validate opt-in bond concurrency before the client performs any reads."""
+
+    workers = getattr(args, "bond_workers", None)
+    workers = 1 if workers is None else workers
+
+    if type(workers) is not int or workers < 1:
+        raise ValueError("Supply --bond-workers as a positive integer.")
+
+    if workers != 1 and args.bonds_xlsx is None:
+        raise ValueError("--bond-workers requires --bonds-xlsx.")
+
+    return workers
+
+
 def ParseArgs() -> Namespace:
     """Parse command line keys and report malformed selected search patterns as usage errors."""
 
@@ -7778,6 +7841,10 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--figi", "-f", type=str, help="Option: instrument's FIGI, e.g. `BBG006L8G4H1` (for `YNDX`).")
 
     parser.add_argument("--depth", type=int, default=1, help="Option: Depth of Market (DOM) can be >=1, 1 by default.")
+    parser.add_argument(
+        "--bond-workers", type=int, default=1,
+        help="Maximum simultaneous reads for --bonds-xlsx. The default 1 preserves sequential behavior.",
+    )
     parser.add_argument("--no-cancelled", "--no-canceled", action="store_true", default=False, help="Option: remove information about cancelled operations from the deals report by the `--deals` key. `False` by default.")
 
     parser.add_argument("--output", type=str, default=None, help="Option: replace default paths to output files or dirs for some commands. If `None` then used default files or dirs.")
@@ -8130,6 +8197,8 @@ def _OverviewCommand(args: Args | Namespace) -> tuple[str, str] | None:
 def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
     """Check selected command arguments before the client downloads its first catalogue."""
 
+    _BondWorkerLimit(args)
+
     if isinstance(args, Namespace) and args.depth < 1:
         raise ValueError("Supply a market depth of at least one.")
 
@@ -8218,6 +8287,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
     try:
         command_lots = _CommandLots(args)
         updater_options = _UpdaterOptions(args)
+        bond_workers = _BondWorkerLimit(args)
 
     except ValueError as error:
         uLogger.warning("%s", error)
@@ -8325,10 +8395,14 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                     trader.bondsXLSXFile = args.output
 
                 if len(args.bonds_xlsx) == 0:
-                    trader.ExtendBondsData(instruments=trader.iList["Bonds"].keys(), xlsx=True)  # request bonds with all available tickers
+                    trader.ExtendBondsData(
+                        instruments=trader.iList["Bonds"].keys(), xlsx=True, workers=bond_workers,
+                    )  # request bonds with all available tickers
 
                 else:
-                    trader.ExtendBondsData(instruments=args.bonds_xlsx, xlsx=True)  # request list of given bonds
+                    trader.ExtendBondsData(
+                        instruments=args.bonds_xlsx, xlsx=True, workers=bond_workers,
+                    )  # request list of given bonds
 
             elif search_pattern is not None:
                 if args.output is not None:
