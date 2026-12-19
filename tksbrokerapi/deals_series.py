@@ -9,6 +9,7 @@ from decimal import Context, Decimal, Inexact, InvalidOperation, Overflow, local
 from typing import cast
 
 from tksbrokerapi.connectors.contract import InstrumentRef
+from tksbrokerapi.cost_basis import BasisMethod, ReplayCostBasis, UnresolvedBasis
 from tksbrokerapi.cost_evidence import Evidence, EvidenceScope
 from tksbrokerapi.domain.money import Money
 from tksbrokerapi.domain.rounding import CurrencyRule
@@ -89,6 +90,7 @@ class DealsSeriesInput:
     expected_units: int
     history_complete: bool
     mark: Evidence[DealsMark] | None = None
+    basis_method: BasisMethod = BasisMethod.FIFO
     bars: tuple[DealInterval, ...] = ()
     bar_source: str | None = None
 
@@ -105,6 +107,9 @@ class DealsSeriesInput:
 
         if Money(0, self.currency).currency != self.currency:
             raise ValueError("use the uppercase native currency")
+
+        if not isinstance(self.basis_method, BasisMethod):
+            raise TypeError("expected an explicit cost-basis method")
 
         if not isinstance(self.bars, tuple) or not all(isinstance(bar, DealInterval) for bar in self.bars):
             raise TypeError("expected immutable chart intervals")
@@ -213,7 +218,7 @@ def _Select(ledger: Ledger, request: DealsSeriesInput) -> list[tuple[int, Moveme
 
 
 def _Summary(
-    request: DealsSeriesInput, rows: list[tuple[int, Movement]], mark: Decimal | None,
+    ledger: Ledger, request: DealsSeriesInput, rows: list[tuple[int, Movement]], mark: Decimal | None,
 ) -> dict[str, object]:
     """Reconcile trading cash and a gross position mark against all acquisition outlays."""
 
@@ -222,6 +227,7 @@ def _Summary(
     fees: dict[str, Decimal] = {}
     sides: dict[str, PostingKind] = {}
     reasons = []
+    basis_reasons = []
     previous = None
     available = 0
 
@@ -270,16 +276,47 @@ def _Summary(
         reasons.append("unmatched_fee")
 
     entry = proceeds = performance = None
+    sold_basis = remaining_basis = realized = unrealized = None
 
     if not reasons and buys:
         entry = purchase + sum((fees[key] for key, side in sides.items() if side is PostingKind.BUY), Decimal(0))
         proceeds = sale - sum((fees[key] for key, side in sides.items() if side is PostingKind.SELL), Decimal(0))
+
+        namespace, instrument_id, _ = _InstrumentEvidence(request.instrument, request.scope.account.provider)
+
+        try:
+            replay = ReplayCostBasis(
+                ledger, instrument_id, request.currency, method=request.basis_method,
+                quantum=Decimal("1e-9"), expected_units=request.expected_units,
+                history_complete=request.history_complete, instrument_namespace=namespace,
+            )
+        except UnresolvedBasis:
+            basis_reasons.append("unresolved_cost_basis")
+        else:
+            sold_basis = sum((
+                exit.totals.clean_cost + exit.totals.fee + exit.totals.accrued_interest
+                for exit in replay.exits
+            ), Decimal(0))
+            totals = replay.book.totals
+            remaining_basis = totals.clean_cost + totals.fee + totals.accrued_interest
+            realized = proceeds - sold_basis
 
         if mark is None:
             reasons.append("missing_current_value")
 
         else:
             performance = MeasurePerformance(request.currency, entry, proceeds + mark)
+
+            if realized is not None and remaining_basis is not None:
+                unrealized = mark - remaining_basis
+
+                if realized + unrealized != performance.profit_loss:
+                    raise UnresolvedHistory("cost-basis split does not reconcile to current profit")
+
+    basis_status = (
+        "empty" if not buys else "incomplete" if realized is None
+        else "partial" if unrealized is None else "ok"
+    )
 
     return {
         "status": "incomplete" if reasons else "ok" if buys else "empty",
@@ -294,6 +331,13 @@ def _Summary(
         "acquisition_outlay": entry,
         "net_sale_cash": proceeds,
         "current_value": mark,
+        "cost_basis_method": request.basis_method,
+        "cost_basis_status": basis_status,
+        "cost_basis_reasons": tuple(basis_reasons),
+        "realized_basis": sold_basis,
+        "remaining_basis": remaining_basis,
+        "realized_profit_loss": realized,
+        "unrealized_profit_loss": unrealized,
         "current_profit_loss": performance.profit_loss if performance else None,
         "return_percent": performance.return_percent if performance else None,
         "return_denominator": "acquisition_outlay",
@@ -359,10 +403,17 @@ def QueryDealsSeries(ledger: Ledger, request: DealsSeriesInput) -> Projection:
         })
 
     with localcontext(Context(prec=LEDGER_PRECISION, traps=[Inexact, InvalidOperation, Overflow])):
-        summary = _Summary(request, rows, _Mark(request))
+        summary = _Summary(ledger, request, rows, _Mark(request))
 
     namespace, key, aliases = _InstrumentEvidence(request.instrument, scope.account.provider)
     mark = request.mark
+    rounded_amounts = {
+        name: cast(Decimal | None, summary[name]) for name in (
+            "purchase_cash", "sale_cash", "acquisition_outlay", "net_sale_cash", "current_value",
+            "realized_basis", "remaining_basis", "realized_profit_loss", "unrealized_profit_loss",
+            "current_profit_loss",
+        )
+    }
 
     return Projection("deals.series", {
         "schema_version": 1,
@@ -387,11 +438,7 @@ def QueryDealsSeries(ledger: Ledger, request: DealsSeriesInput) -> Projection:
             "confidence": mark.confidence,
         } if mark is not None else None,
         "summary": summary,
-        "rounded": CurrencyRule(request.currency).Results({
-            key: summary[key] for key in (
-                "purchase_cash", "sale_cash", "acquisition_outlay", "net_sale_cash", "current_value", "current_profit_loss",
-            )
-        }),
+        "rounded": CurrencyRule(request.currency).Results(rounded_amounts),
         "executions": executions,
         "fees": charges,
         "bar_source": request.bar_source,
