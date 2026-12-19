@@ -140,6 +140,7 @@ from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
 from tksbrokerapi.buying_power import _ClassifyExecutions, _FillBreakdown
 from tksbrokerapi.configuration import _ConfiguredAccountId, _TInvestToken, _TInvestTokenError
 from tksbrokerapi.connectors.contract import Environment
+from tksbrokerapi.connectors.discovery import AvailableConnectors, SelectConnector
 from tksbrokerapi.connectors.tinvest.accounts import DecodeAccounts
 from tksbrokerapi.connectors.tinvest.reads import _SignedCount
 from tksbrokerapi.connectors.tinvest.quotations import (
@@ -7545,10 +7546,10 @@ def _CommandLots(args: Args | Namespace) -> int | None:
         getattr(args, name, None) is not None for name in ("close_order", "close_orders", "close_trades", "close_all")
     )
 
-    if not selected and not closing:
+    if not selected and not closing and not args.connectors:
         return None
 
-    # Keep historical precedence between reports, but never silently skip or execute a trading action.
+    # Keep historical precedence between legacy reports. Discovery is a standalone JSON command.
     reports = any((
         args.version, args.list, args.list_xlsx, args.info, args.price, args.overview, args.overview_digest,
         args.overview_positions, args.overview_orders, args.overview_analytics, args.overview_calendar,
@@ -7559,6 +7560,12 @@ def _CommandLots(args: Args | Namespace) -> int | None:
             "prices", "deals", "history", "load_history", "render_chart",
         )
     )
+
+    if args.connectors:
+        if selected or closing or reports:
+            raise ValueError("Use --connectors without other commands.")
+
+        return None
 
     if len(selected) + closing > 1 or reports:
         raise ValueError("Conflicting commands. Specify a single order or position action without other commands.")
@@ -7752,6 +7759,20 @@ def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
     return {name: value for name, value in options.items() if value is not None}
 
 
+def _ValidateCommandOptions(args: Args | Namespace) -> None:
+    """Reject conflicting commands and invalid provider selection before logging or credential lookup."""
+
+    _CommandLots(args)
+    _UpdaterOptions(args)
+
+    if args.provider is not None:
+        try:
+            SelectConnector(args.provider, Environment.SANDBOX if args.sandbox else Environment.LIVE)
+
+        except (LookupError, TypeError):
+            raise ValueError("Unknown provider or unsupported environment.") from None
+
+
 def ParseArgs() -> Namespace:
     """Parse command line keys and report malformed selected search patterns as usage errors."""
 
@@ -7761,7 +7782,8 @@ def ParseArgs() -> Namespace:
     parser = _SearchArgumentParser(
         exit_on_error=False,
         epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]. "
-        + _sandbox_cli.HELP + " Regular order controls: tksbrokerapi orders --help.",
+        + _sandbox_cli.HELP + " Regular order controls: tksbrokerapi orders --help. "
+        "Offline operation guide: tksbrokerapi guide --provider t-invest --sandbox portfolio --text.",
     )
 
     parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
@@ -7771,6 +7793,10 @@ def ParseArgs() -> Namespace:
 
     parser.add_argument("--no-cache", action="store_true", default=False, help="Option: not use local cache `dump.json`, but update raw instruments data when starting the platform. `False` by default.")
     parser.add_argument("--sandbox", action="store_true", help="Use the T-Invest sandbox. The default token source is TKS_SANDBOX_TOKEN.")
+    parser.add_argument(
+        "--provider", action=_SingleArgument, type=str, default=None, metavar="CONNECTOR",
+        help="Select an installed provider connector explicitly. Existing legacy commands use t-invest when omitted.",
+    )
     parser.add_argument("--token", type=str, help="Override the token for this invocation. Defaults to TKS_SANDBOX_TOKEN with --sandbox or TKS_API_TOKEN in live mode.")
     parser.add_argument("--account-id", action=_AccountSelector, type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
 
@@ -7806,6 +7832,13 @@ def ParseArgs() -> Namespace:
     # --- commands:
 
     parser.add_argument("--version", "--ver", action="store_true", help="Action: shows current semantic version, looks like `major.minor.buildnumber`. If TKSBrokerAPI not installed via pip, then used local build number `.dev0`.")
+
+    parser.add_argument(
+        "--connectors", action=_SingleArgument, nargs=0, default=False,
+        help="List installed connectors and their operations as JSON offline. "
+             "--sandbox alone does not filter the directory. "
+             "For the T-Invest sandbox only, use --connectors --provider t-invest --sandbox.",
+    )
 
     parser.add_argument("--list", "-l", action="store_true", help="Action: get and print all available instruments and some information from broker server. Also, you can define `--output` key to save list of instruments to file, default: `instruments.md`.")
     parser.add_argument("--list-xlsx", "-x", action="store_true", help="Action: get all available instruments from server for current account and save raw data into xlsx-file for further used by data scientists or stock analytics, default: `dump.xlsx`.")
@@ -7865,8 +7898,7 @@ def ParseArgs() -> Namespace:
     cmdArgs = parser.parse_args()
 
     try:
-        _CommandLots(cmdArgs)
-        _UpdaterOptions(cmdArgs)
+        _ValidateCommandOptions(cmdArgs)
 
     except ValueError as error:
         parser.Usage(str(error))
@@ -7944,6 +7976,11 @@ def Main(**kwargs):
     if kwargs:
         return DebugWrapper(Args(**kwargs))
 
+    if sys.argv[1:2] == ["guide"]:
+        from tksbrokerapi.guide_cli import RunGuide
+
+        raise SystemExit(RunGuide(sys.argv[2:]))
+
     if sys.argv[1:2] == ["orders"]:
         from tksbrokerapi.order_cli import RunOrders
 
@@ -7974,12 +8011,15 @@ def DebugWrapper(args: Args | Namespace) -> int:
         return _sandbox_cli.RunManagement(vars(args), TInvest)
 
     try:
+        if isinstance(args, Args) and (args.connectors or args.provider is not None):
+            _ValidateCommandOptions(args)
+
         _ValidateReportInput(args, args.search if args.search is not None else args.search_literal)
 
     except ValueError as error:
         return _cli_status.Report(_ExitCode.PLATFORM_USAGE, str(error))
 
-    if args.log_file is not None and not args.version:
+    if args.log_file is not None and not (args.version or args.connectors):
         # Validate before opening a file. Forward the snapshot without mutating the caller's arguments.
         args = type(args)(**vars(args))
 
@@ -7997,7 +8037,9 @@ def DebugWrapper(args: Args | Namespace) -> int:
             return _cli_status.Report(_ExitCode.PLATFORM_CONTEXT_INVALID)
 
     try:
-        log_token = uLog._StartCommand(args.log_file, args.debug_level, args.tag)
+        # Keep stdout parseable even with --verbosity 10. The optional log still receives debug records.
+        level = uLog.logging.WARNING if args.connectors else args.debug_level
+        log_token = uLog._StartCommand(args.log_file, level, args.tag)
 
     except (OSError, ValueError, TypeError):
         return _cli_status.Report(_ExitCode.PLATFORM_IO_ERROR, "Cannot initialize the requested log.")
@@ -8225,7 +8267,40 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
         return _ExitCode.PLATFORM_USAGE
 
     try:
-        if args.version:
+        if args.connectors:
+            environment = Environment.SANDBOX if args.sandbox else Environment.LIVE
+
+            if args.provider is None:
+                report = {
+                    "connectors": [
+                        {
+                            "provider": connector.provider,
+                            "environments": [
+                                {
+                                    "environment": selected.environment.value,
+                                    "capabilities": [capability.value for capability in selected.capabilities],
+                                    "operations": list(selected.operations),
+                                }
+                                for profile in connector.profiles
+                                for selected in (profile.Discover(connector.provider),)
+                            ],
+                        }
+                        for connector in AvailableConnectors()
+                    ]
+                }
+
+            else:
+                selected = SelectConnector(args.provider, environment)
+                report = {
+                    "provider": selected.provider,
+                    "environment": selected.environment.value,
+                    "capabilities": [capability.value for capability in selected.capabilities],
+                    "operations": list(selected.operations),
+                }
+
+            print(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
+
+        elif args.version:
             print(
                 f"⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
                 f"\n\nTechnologies · Knowledge · Science"
@@ -8233,6 +8308,11 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
             uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
 
         else:
+            # The legacy facade remains T-Invest-specific. Other installed
+            # providers must supply their own command adapter before selection.
+            if args.provider not in (None, "t-invest"):
+                raise ValueError("the selected connector has no legacy command adapter")
+
             sandbox = vars(args).get("sandbox", False)
             environ = getattr(args, "environ", None)
             account_id = args.account_id

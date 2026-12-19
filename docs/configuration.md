@@ -11,6 +11,46 @@ The 2.x connector factory receives a session configuration for one account, envi
 
 `settings.Update(changes)` returns a new validated instance. Unknown names reject the entire update. The account ID and log path are omitted from its representation.
 
+## Provider selection
+
+`SelectConnector(provider, environment)` from `tksbrokerapi.connectors.discovery` requires both values and returns a structured selection with the exact environment, capability groups and operation names declared by the installed adapter. `AvailableConnectors()` returns immutable local descriptors. Neither call resolves credentials, opens a session or contacts a provider.
+
+The installed T-Invest connector factories expose bond and option details, portfolio reads, trading schedules and stream operations. These profiles cover low-level connector bindings only. The public `TInvest` client also provides account management, transaction history and order controls. Discovery leaves account permissions unknown. Each session still has to support the requested operation. The stream transport determines which channels it can deliver.
+
+The one-shot CLI prints the same local declarations as JSON without reading stdin or resolving credentials, including when you request a log.
+
+```bash
+tksbrokerapi --connectors
+tksbrokerapi --connectors --sandbox
+tksbrokerapi --connectors --provider t-invest
+tksbrokerapi --connectors --provider t-invest --sandbox
+```
+
+The first two commands list both `live` and `sandbox` for T-Invest. Without `--provider`, adding `--sandbox` leaves the directory unchanged. The third command selects only `live` and the fourth selects only `sandbox`.
+
+Use `--connectors` once per invocation and keep it separate from other commands. A conflicting command or an unknown or repeated provider produces one `2 PLATFORM_USAGE` diagnostic on stderr and leaves stdout empty. Even with `--verbosity 10`, a successful discovery writes only JSON to stdout. Use `--log-file PATH` for debug records. Legacy commands default to T-Invest when you omit `--provider`.
+
+Keep provider-owned options in `ProviderSettings` namespaces. `Namespace("memory")` returns only a recursively read-only `memory` mapping and cannot expose options stored under `t-invest`. Configuration values are restricted to plain JSON-shaped dictionaries, arrays and scalar values; dictionaries become read-only mappings and arrays become tuples. Arbitrary objects and mapping subclasses are rejected without invoking their copy or representation hooks. The container representation lists provider IDs but never values. Authentication remains separate, so discovery output cannot include tokens.
+
+## Offline operation guide
+
+Use `tksbrokerapi guide --provider t-invest --sandbox --text` for a compact directory. Add a task such as `portfolio` or its operation `read_portfolio` for the signature, defaults, result fields, units, errors and sample code. Omit `--text` for JSON. Select exactly one of `--sandbox` and `--live`. Looking up a topic never runs its example.
+
+```python
+from tksbrokerapi.connectors.contract import Environment
+from tksbrokerapi.guide import GuideStatus, OperationIndex
+
+guide = OperationIndex("t-invest", Environment.SANDBOX, "portfolio")
+assert guide["status"] is GuideStatus.AVAILABLE
+assert guide["entries"][0]["result_fields"] == ["account", "observed_at", "positions"]
+```
+
+Schema 1 includes the installed package version. Connector entries describe the selected factory bindings. Separate local and facade examples have `connector_support: null`. A null `cli` means there is no direct one-shot equivalent. A portfolio report can include extra reads and calculations. Account permissions always remain `unknown`.
+
+Read `status` even on exit 0. A well-formed query can return `unsupported` for a known operation without a binding, `unknown_operation` for a topic outside the guide, or `unknown_provider` for an uninstalled connector. Invalid command syntax exits 2. No lookup tries a different environment.
+
+Only the `valuation` example runs independently of a session. Other examples use an existing connector session or an explicit account ID and T-Invest credentials. Treat `sandbox_mutation` and `live_order_submission` as writes. Use a fresh request UUID for a new order and reconcile an unresolved receipt with that same ID before any further action.
+
 ## Account discovery
 
 The public `TInvest` facade requires an explicit `sandbox` flag. It prefers `accountId`, then `TKS_ACCOUNT_ID` in a mapping supplied as `environ=env`. It does not import an account ID from the process automatically. Omit both selectors for token-only discovery. Unlike an omitted key, an empty or padded selector is an error. On the first read even an explicit ID must match an accessible open account in the chosen environment. If the ID is stale the read stops.
