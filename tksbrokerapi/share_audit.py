@@ -1,6 +1,7 @@
 """Audit long share trades from a reconciled ledger without reads or rendering."""
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import (
@@ -543,4 +544,89 @@ def QueryShareAudit(ledger: Ledger, request: ShareAuditInput) -> Projection:
             "total_profit": total,
             "mean_profit": mean_profit,
         },
+    })
+
+
+def QueryShareAuditTable(ledger: Ledger, requests: tuple[ShareAuditInput, ...]) -> Projection:
+    """Aggregate same-scope share audits without combining currencies or recalculating trades.
+
+    Each row is copied from the accepted ``share.audit`` projection. Open and
+    incomplete cycles remain explicit. Rendering, FX conversion and broker I/O
+    are outside this query.
+    """
+
+    if type(requests) is not tuple or not requests:
+        raise TypeError("expected a nonempty immutable sequence of share audit inputs")
+
+    owned_ledger = _OwnedLedger(ledger)
+    owned_requests = tuple(_OwnedInput(request) for request in requests)
+    scope = owned_requests[0].scope
+
+    if any(request.scope != scope for request in owned_requests[1:]):
+        raise UnresolvedHistory("share audit table inputs require one evidence scope")
+
+    keys = [request.instrument_id for request in owned_requests]
+
+    if len(set(keys)) != len(keys):
+        raise UnresolvedHistory("share audit table inputs must use unique instruments")
+
+    rows = []
+
+    for request in sorted(owned_requests, key=lambda item: (item.currency, item.instrument_id)):
+        audit = QueryShareAudit(owned_ledger, request)
+        summary = audit.data["summary"]
+        trades = audit.data["trades"]
+        rounded = audit.data["rounded"]
+        events = audit.data["events"]
+
+        if (
+            not isinstance(summary, Mapping) or not isinstance(trades, tuple)
+            or not isinstance(rounded, Mapping) or not isinstance(events, tuple)
+        ):
+            raise UnresolvedHistory("share audit projection does not match schema v1")
+
+        statuses = tuple(
+            trade.get("status") for trade in trades if isinstance(trade, Mapping)
+        )
+
+        if len(statuses) != len(trades):
+            raise UnresolvedHistory("share audit projection contains an invalid trade")
+
+        incomplete = statuses.count("incomplete")
+
+        if summary.get("status") == "incomplete" and not incomplete:
+            incomplete = 1
+
+        values = rounded.get("values")
+
+        if not isinstance(values, Mapping):
+            raise UnresolvedHistory("share audit projection lacks rounded summary values")
+
+        rows.append({
+            "instrument_id": request.instrument_id,
+            "currency": request.currency,
+            "expected_units": request.expected_units,
+            "history_complete": request.history_complete,
+            "status": summary.get("status"),
+            "rule": summary.get("rule"),
+            "closed_count": summary.get("closed_count"),
+            "open_count": statuses.count("open"),
+            "incomplete_count": incomplete,
+            "mean_holding_seconds": summary.get("mean_holding_seconds"),
+            "total_profit": summary.get("total_profit"),
+            "mean_profit": summary.get("mean_profit"),
+            "rounded_total_profit": values.get("total_profit"),
+            "rounded_mean_profit": values.get("mean_profit"),
+            "event_count": len(events),
+        })
+
+    return Projection("share.audit.table", {
+        "schema_version": 1,
+        "provider": scope.account.provider,
+        "environment": scope.account.environment,
+        "account_id": owned_ledger.account_id,
+        "source": scope.source,
+        "revision": scope.revision,
+        "observed_at": scope.observed_at,
+        "rows": tuple(rows),
     })
