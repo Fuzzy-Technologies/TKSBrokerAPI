@@ -37,7 +37,7 @@ def trader(tmp_path, monkeypatch, request):
     return client
 
 
-def Record(monkeypatch, *replies):
+def Record(monkeypatch, *replies, server=broker.TKS_SANDBOX_REST_URL):
     """Replay status, body and optional headers below Requests' redirect handler."""
 
     sent = []
@@ -45,7 +45,7 @@ def Record(monkeypatch, *replies):
     def Send(adapter, request, **kwargs):
         """Collect every actual submission, including accidental follow-ups."""
 
-        assert request.url.startswith(broker.TKS_SANDBOX_REST_URL + "/")
+        assert request.url.startswith(server + "/")
         sent.append((request.url.rsplit("/", 1)[-1], json.loads(request.body)))
         status, payload, *headers = replies[len(sent) - 1]
         response = requests.Response()
@@ -61,6 +61,38 @@ def Record(monkeypatch, *replies):
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
 
     return sent
+
+
+def FutureInstrument(trader):
+    """Move the synthetic listing to the futures catalogue with an exact point tick."""
+
+    instrument = trader.iList["Shares"].pop("DEMO")
+    instrument.update(type="Futures", instrumentType="future", classCode="SPBFUT", step=0.01)
+    trader.iList["Futures"]["DEMO"] = instrument
+
+    return instrument
+
+
+def FuturesPointFill(limit: str, fill: str, *, executed: str = "75626.92854") -> dict:
+    """Build the exact mixed-unit shape observed from sandbox PostOrder."""
+
+    def Wire(value: str, currency: str | None = None) -> dict:
+        whole, _, fraction = value.partition(".")
+        row = {"units": whole, "nano": int(fraction.ljust(9, "0")) if fraction else 0}
+
+        if currency is not None:
+            row["currency"] = currency
+
+        return row
+
+    return {
+        **_FILL,
+        "initialOrderPricePt": Wire(limit),
+        "initialOrderPrice": Wire(fill, "pt."),
+        "initialSecurityPrice": Wire(fill, "pt."),
+        "totalOrderAmount": Wire(fill, "pt."),
+        "executedOrderPrice": Wire(executed, "rub"),
+    }
 
 
 def TraceStopFailures(trader, monkeypatch):
@@ -372,6 +404,132 @@ def test_ConsistentMarketPricesAuthorizeProtection(trader, monkeypatch):
     sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "guard"}))
     assert trader.Trade("Buy", tp=1, request_id=_KEY) == entry and not trader.Paused
     assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "Valid prices blocked protection"
+
+
+@pytest.mark.parametrize(("operation", "limit", "fill", "executed"), [
+    ("Buy", "90.70", "90.67", "75660.30686"),
+    ("Sell", "90.58", "90.63", "75626.92854"),
+])
+def test_SandboxFuturePointReceiptDoesNotPauseConfirmedLimit(trader, monkeypatch, operation, limit, fill, executed):
+    """Accept only the observed mixed-unit one-contract sandbox receipt without rewriting it."""
+
+    FutureInstrument(trader)
+    receipt = FuturesPointFill(limit, fill, executed=executed)
+    sent = Record(monkeypatch, (200, receipt))
+
+    assert trader.Order(operation, "Limit", 1, limit, request_id=_KEY) == receipt
+    assert not trader.Paused
+    assert len(sent) == 1 and sent[0][0] == "PostOrder"
+    assert sent[0][1]["priceType"] == "PRICE_TYPE_POINT"
+
+
+def test_ProductionFuturePointReceiptRemainsFailClosed(trader, monkeypatch):
+    """Do not generalize the observed sandbox exception to the production endpoint."""
+
+    FutureInstrument(trader)
+    trader.server = broker.TKS_PRODUCTION_REST_URL
+    receipt = FuturesPointFill("90.70", "90.67", executed="75660.30686")
+    sent = Record(monkeypatch, (200, receipt), server=broker.TKS_PRODUCTION_REST_URL)
+
+    assert trader.Order("Buy", "Limit", 1, "90.70", request_id=_KEY) == receipt
+    assert trader.Paused and len(sent) == 1
+
+
+def test_InvalidSandboxFuturePointReceiptPausesWithoutRetry(trader, monkeypatch):
+    """Keep a mixed point/money shape fail-closed and block the next write."""
+
+    FutureInstrument(trader)
+    receipt = FuturesPointFill("90.70", "90.67")
+    receipt["totalOrderAmount"] = {"units": "75610", "nano": 239_380_000, "currency": "rub"}
+    sent = Record(monkeypatch, (200, receipt))
+
+    assert trader.Order("Buy", "Limit", 1, "90.70", request_id=_KEY) == receipt
+    assert trader.Paused and len(sent) == 1
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        trader.SellLimit(1, 90.8)
+
+    assert len(sent) == 1, "An invalid point receipt authorized a second submission"
+
+
+@pytest.mark.parametrize("change", [
+    "production",
+    "non-future",
+    "unknown-unit",
+    "point-executed-money",
+    "zero-executed-money",
+    "point-commission",
+    "invalid-commission-unit",
+    "mixed-point-fields",
+    "missing-point-field",
+    "missing-executed-money",
+    "off-grid-fill",
+    "worse-buy-fill",
+    "limit-echo-conflict",
+    "point-limit-echo",
+    "receipt-unit-conflict",
+    "supplied-stages",
+    "echo-account-conflict",
+    "multiple-lots",
+])
+def test_FuturesPointReceiptExceptionRejectsUnverifiedShapes(trader, change):
+    """Confine the provider exception to the one independently observed sandbox shape."""
+
+    instrument = FutureInstrument(trader)
+    request = {
+        "accountId": "fixture", "orderId": _KEY, "orderType": "ORDER_TYPE_LIMIT", "quantity": "1",
+        "price": {"units": "90", "nano": 700_000_000}, "priceType": "PRICE_TYPE_POINT",
+        "direction": "ORDER_DIRECTION_BUY",
+    }
+    receipt = FuturesPointFill("90.70", "90.67")
+    allow = True
+    filled = 1
+
+    if change == "production":
+        allow = False
+    elif change == "non-future":
+        instrument["type"] = "Shares"
+        instrument["instrumentType"] = "share"
+    elif change == "unknown-unit":
+        for field in broker._FUTURES_POINT_RECEIPT_FIELDS:
+            receipt[field]["currency"] = "pts"
+    elif change == "point-executed-money":
+        receipt["executedOrderPrice"]["currency"] = "pt."
+    elif change == "zero-executed-money":
+        receipt["executedOrderPrice"] = {"units": "0", "nano": 0, "currency": "rub"}
+    elif change == "point-commission":
+        receipt["executedCommission"] = {"units": "1", "nano": 0, "currency": "pt."}
+    elif change == "invalid-commission-unit":
+        receipt["executedCommission"] = {"units": "1", "nano": 0, "currency": "us$"}
+    elif change == "mixed-point-fields":
+        receipt["totalOrderAmount"]["currency"] = "rub"
+    elif change == "missing-point-field":
+        receipt.pop("initialSecurityPrice")
+    elif change == "missing-executed-money":
+        receipt.pop("executedOrderPrice")
+    elif change == "off-grid-fill":
+        receipt = FuturesPointFill("90.70", "90.675")
+    elif change == "worse-buy-fill":
+        receipt = FuturesPointFill("90.70", "90.71")
+    elif change == "limit-echo-conflict":
+        receipt["initialOrderPricePt"]["nano"] = 690_000_000
+    elif change == "point-limit-echo":
+        receipt["initialOrderPricePt"]["currency"] = "pt."
+    elif change == "receipt-unit-conflict":
+        receipt["priceType"] = "PRICE_TYPE_CURRENCY"
+    elif change == "supplied-stages":
+        receipt["stages"] = [
+            {"tradeId": "fill-A", "quantity": "1", "price": {"units": "1", "nano": 0, "currency": "rub"}},
+        ]
+    elif change == "echo-account-conflict":
+        receipt["initialOrderPricePt"]["accountId"] = "other"
+    elif change == "multiple-lots":
+        request["quantity"] = "2"
+        filled = 2
+
+    assert broker._OrderFillBreakdown(
+        receipt, request, filled, instrument, allow_sandbox_futures_points=allow,
+    ) is broker._FillBreakdown.INVALID
 
 
 @pytest.mark.parametrize("policy", [None, "C", " strict_halt", [], False])
