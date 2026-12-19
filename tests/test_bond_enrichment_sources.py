@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from datetime import date
 from hashlib import sha256
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -59,7 +60,10 @@ def test_PackagedRegisterRoundTripsAndInventoriesRequiredMetadata() -> None:
 def test_PublishedJSONSchemaMatchesTheVersionedDocumentShape() -> None:
     """Keep the published machine schema aligned with the strict loader."""
 
-    schema = json.loads(Path("docs/schemas/bond-source-register-v1.json").read_text(encoding="utf-8"))
+    schema_text = files("tksbrokerapi").joinpath("data/bond-source-register-v1.schema.json").read_text(
+        encoding="utf-8",
+    )
+    schema = json.loads(schema_text)
     register = json.loads(SourceRegisterAsJSON(LoadBondSourceRegister()))
     source_required = set(schema["$defs"]["source"]["required"])
 
@@ -67,16 +71,31 @@ def test_PublishedJSONSchemaMatchesTheVersionedDocumentShape() -> None:
     assert set(schema["required"]) == set(register)
     assert all(set(source) == source_required for source in register["sources"])
 
+    published = Path("docs/schemas/bond-source-register-v1.json")
+
+    if published.exists():
+        assert published.read_text(encoding="utf-8") == schema_text
+
 
 def test_EnglishMatrixIsGeneratedFromThePackagedRegister() -> None:
     """Prevent the readable matrix from drifting away from machine policy."""
 
-    document = Path("docs/bond-source-register.md").read_text(encoding="utf-8")
-    start = document.index("<!-- BEGIN GENERATED SOURCE MATRIX -->\n")
-    end = document.index("<!-- END GENERATED SOURCE MATRIX -->\n")
-    actual = document[start + len("<!-- BEGIN GENERATED SOURCE MATRIX -->\n"):end]
+    expected = RenderBondSourceMatrix(LoadBondSourceRegister())
+    published = Path("docs/bond-source-register.md")
 
-    assert actual == RenderBondSourceMatrix(LoadBondSourceRegister())
+    assert "us.sec.edgar-public-filings" in expected
+    assert "uk.fca.national-storage-mechanism" in expected
+
+    if not published.exists():
+        return
+
+    document = published.read_text(encoding="utf-8")
+    marker = "<!-- BEGIN GENERATED SOURCE MATRIX -->\n"
+    start = document.index(marker)
+    end = document.index("<!-- END GENERATED SOURCE MATRIX -->\n")
+    actual = document[start + len(marker):end]
+
+    assert actual == expected
 
 
 def test_RussianIssueRoutesByExplicitOfferingAndVenueMetadata() -> None:

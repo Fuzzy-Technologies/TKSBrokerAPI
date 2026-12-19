@@ -8,3 +8,4 @@ include LICENSE
 include requirements.txt
 include tksbrokerapi/certs/russian-trusted-root-ca.pem
 include tksbrokerapi/data/bond-source-register-v1.json
+include tksbrokerapi/data/bond-source-register-v1.schema.json
