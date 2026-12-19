@@ -4,6 +4,9 @@
 
 The legacy `ExtendBondsData(instruments, xlsx=False)` signature and the existing bond and calendar flags still work. For a catalogue-only read or a reusable projection, select rows before collecting optional details. A public projection can also be supplied to `ExtendBondsData(report)` or, for one listing, `ShowInstrumentInfo(report, show=False)`.
 
+Legacy broker enrichment is sequential by default. Opt in to bounded parallel reads with
+`ExtendBondsData(instruments, workers=N)` or `--bonds-xlsx ... --bond-workers N`. The limit must be a positive integer. Unique listings keep input order, each worker isolates its request fields, and a failed read leaves an existing workbook unchanged. Parallel collection changes neither exact intermediate values nor final currency display rules.
+
 ## Offline example
 
 Run the [offline example](examples/bond_report.py) with the installed package. The synthetic time is the observation time. No historical effective date is inferred.
