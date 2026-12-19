@@ -713,6 +713,8 @@ class EvidenceLog:
         visited: set[str] = set()
 
         def Visit(identifier: str) -> None:
+            """Reject cycles while allowing forward references in the immutable log."""
+
             if identifier in visiting:
                 raise ValueError("derived evidence cannot contain dependency cycles")
 
