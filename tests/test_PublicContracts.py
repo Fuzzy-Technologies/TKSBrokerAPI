@@ -166,7 +166,9 @@ def test_CliDispatchesLegacyOperations(monkeypatch, argv, method, kwargs):
 
 @pytest.mark.parametrize("argv", [
     ["--bonds-xlsx", "BOND", "--bond-workers", "0"],
+    ["--list", "--bond-workers", "1"],
     ["--list", "--bond-workers", "2"],
+    ["--bonds-xlsx", "BOND", "--bond-workers", "2", "--bond-workers", "3"],
 ])
 def test_CliRejectsInvalidBondWorkerSelectionBeforeClient(monkeypatch, argv):
     """Keep the worker limit positive and scoped to the bond export command."""

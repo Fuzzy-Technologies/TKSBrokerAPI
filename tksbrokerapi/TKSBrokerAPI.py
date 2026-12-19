@@ -7804,12 +7804,14 @@ def _BondWorkerLimit(args: Args | Namespace) -> int:
     """Validate opt-in bond concurrency before the client performs any reads."""
 
     workers = getattr(args, "bond_workers", None)
-    workers = 1 if workers is None else workers
+
+    if workers is None:
+        return 1
 
     if type(workers) is not int or workers < 1:
         raise ValueError("Supply --bond-workers as a positive integer.")
 
-    if workers != 1 and args.bonds_xlsx is None:
+    if args.bonds_xlsx is None:
         raise ValueError("--bond-workers requires --bonds-xlsx.")
 
     return workers
@@ -7842,7 +7844,7 @@ def ParseArgs() -> Namespace:
 
     parser.add_argument("--depth", type=int, default=1, help="Option: Depth of Market (DOM) can be >=1, 1 by default.")
     parser.add_argument(
-        "--bond-workers", type=int, default=1,
+        "--bond-workers", action=_SingleArgument, type=int, default=None,
         help="Maximum simultaneous reads for --bonds-xlsx. The default 1 preserves sequential behavior.",
     )
     parser.add_argument("--no-cancelled", "--no-canceled", action="store_true", default=False, help="Option: remove information about cancelled operations from the deals report by the `--deals` key. `False` by default.")
