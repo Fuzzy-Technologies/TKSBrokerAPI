@@ -3,8 +3,22 @@
 `DownloadHistory(session, query)` in [connectors.history](../tksbrokerapi/connectors/history.py)
 returns an immutable tuple ordered by bar opening time. It uses a read-only
 `READ_HISTORY_PAGE` operation under `Capability.MARKET_DATA`. Check the operation
-itself for support. This contract does not register a live route or change
-the legacy `History()` DataFrame and CSV interface.
+itself for support.
+
+The T-Invest adapter in
+[`connectors.tinvest.history`](../tksbrokerapi/connectors/tinvest/history.py)
+registers its read-only `GetCandles` route for exchange-sourced one-minute
+candles. It divides an arbitrarily long query into half-open daily windows;
+the common page journal resumes between those windows. The adapter accepts an
+explicit instrument UID or FIGI, exact price unit and `lots` as the volume
+unit. Other intervals, sources, identifier namespaces and volume units raise
+`UnsupportedHistoryRange` before a transport call. This does not change the
+legacy `History()` DataFrame and CSV interface.
+
+T-Invest currently documents a maximum one-day period for one-minute
+`GetCandles` reads. The adapter therefore does not combine the exchange source
+selector with a `limit`, and it never widens a daily window. See the official
+[GetCandles contract](https://developer.tbank.ru/invest/api/market-data-service-get-candles).
 
 ## Connector responsibilities
 
