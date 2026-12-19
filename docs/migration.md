@@ -60,6 +60,12 @@ See [Sandbox accounts](sandbox-lifecycle.md) for verified account selection, fun
 
 ### Check a CLI wrapper offline
 
+In 2.x, `tksbrokerapi --connectors` prints the installed connector profiles as JSON without a token or network access. `tksbrokerapi --connectors --sandbox` still lists both T-Invest environments. Select the live profile with `tksbrokerapi --connectors --provider t-invest` or the sandbox profile with `tksbrokerapi --connectors --provider t-invest --sandbox`.
+
+The profiles list low-level connector operations. Account permissions remain unknown. The `TInvest` client also provides order controls and [sandbox account management](sandbox-lifecycle.md).
+
+For an offline example, run `tksbrokerapi guide --provider t-invest --sandbox portfolio --text`. Omit `portfolio` for the directory or `--text` for versioned JSON. Check `status` even on exit 0. A known operation can be unsupported in the selected environment. The guide leaves account permissions unknown and never runs a displayed example. Check the effect before using one. The `valuation` calculation runs locally, `funding` changes a sandbox balance, and `order` with `--live` describes a real order submission.
+
 Run this parser check in each environment. It never submits an order. Expect `[1.0, 12.5]` on 1.6 and `['1', '12.50']` on 2.0. Use the latter input strings directly in a wrapper to preserve decimal precision.
 
 ```python

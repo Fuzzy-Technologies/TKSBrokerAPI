@@ -32,6 +32,50 @@ fi
 grep -Fq -- '--sandbox' "$output/help"
 echo "Fresh containers passed --version and --help with empty stderr."
 
+# Discovery must run without a terminal, credentials or provider connectivity.
+docker run --rm --network none "$image" --connectors --provider t-invest --sandbox \
+    >"$output/profile" 2>"$output/profile.err"
+test ! -s "$output/profile.err"
+python3 - "$output/profile" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+profile = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+expected = {
+    "provider": "t-invest",
+    "environment": "sandbox",
+    "capabilities": ["market_data", "instruments", "portfolio", "streaming"],
+    "operations": [
+        "list_bonds", "read_bond", "read_bond_asset", "read_portfolio",
+        "read_option", "read_trading_schedule", "check_stream", "subscribe",
+    ],
+}
+
+if profile != expected:
+    raise SystemExit("Unexpected T-Invest sandbox connector profile")
+PY
+
+# Compare the installed Python API with the image's own CLI without allocating a TTY.
+docker run --rm --network none -i --entrypoint python "$image" -I - "$version" <<'PY'
+import json
+import subprocess
+import sys
+
+from tksbrokerapi.connectors.contract import Environment
+from tksbrokerapi.guide import OperationIndex
+
+for topic, status in (("portfolio", "available"), ("read_order_book", "unsupported"), ("missing", "unknown_operation")):
+    guide = OperationIndex("t-invest", Environment.SANDBOX, topic)
+    cli = subprocess.run(
+        ["tksbrokerapi", "guide", "--provider", "t-invest", "--sandbox", topic],
+        capture_output=True, input="", text=True, check=True, timeout=30,
+    )
+
+    if guide["package_version"] != sys.argv[1] or guide["status"] != status or cli.stderr or json.loads(cli.stdout) != guide:
+        raise SystemExit(f"Installed Python and CLI guide disagree on {topic}")
+PY
+
 check_cli_failure() {
     local expected="$1" symbol="$2" status=0
     shift 2
@@ -45,6 +89,7 @@ check_cli_failure() {
     fi
 }
 
+check_cli_failure 2 PLATFORM_USAGE --connectors --provider missing
 check_cli_failure 9 PLATFORM_IO_ERROR overview /missing-snapshot.json
 check_cli_failure 2 PLATFORM_USAGE --invalid-private-input
 check_cli_failure 5 PLATFORM_CREDENTIALS_MISSING --sandbox --accounts

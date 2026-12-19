@@ -1,5 +1,6 @@
 """Exercise the actual development dispatch, receipt and Docker commands without registry access."""
 
+import json
 import os
 import runpy
 import subprocess
@@ -16,6 +17,15 @@ DIGEST = "sha256:" + "d" * 64
 LATEST = "sha256:" + "c" * 64
 IDENTITY = "sha256:" + "b" * 64
 IMAGE = "tim55667757/tksbrokerapi"
+PROFILE = {
+    "provider": "t-invest",
+    "environment": "sandbox",
+    "capabilities": ["market_data", "instruments", "portfolio", "streaming"],
+    "operations": [
+        "list_bonds", "read_bond", "read_bond_asset", "read_portfolio",
+        "read_option", "read_trading_schedule", "check_stream", "subscribe",
+    ],
+}
 
 
 @pytest.fixture
@@ -73,6 +83,14 @@ case "$1" in
              printf '⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v%s\\n\\nTechnologies · Knowledge · Science\\n' "$RELEASE_VERSION"
          elif [[ "${!#}" == --help ]]; then
              echo --sandbox
+         elif [[ "${!#}" == --sandbox ]]; then
+             echo "$PROFILE"
+         elif [[ "$*" == *" --entrypoint python "* ]]; then
+             cat >/dev/null
+             exit "${GUIDE_STATUS:-0}"
+         elif [[ "${!#}" == missing ]]; then
+             echo '2 PLATFORM_USAGE Check the command.' >&2
+             exit 2
          elif [[ "${!#}" == --invalid-private-input ]]; then
              echo "2 PLATFORM_USAGE Check the command." >&2
              exit 2
@@ -111,10 +129,11 @@ esac
             STATUS="404", PUSH_DIGEST=DIGEST, AFTER_PUSH_DIGEST=DIGEST, AFTER_SMOKE_DIGEST=DIGEST,
             AFTER_SMOKE_LATEST=LATEST, PROMOTED_DIGEST=DIGEST, PROMOTED_LATEST=DIGEST, CURL_FAILURE="",
             PUSH_STATUS="0", PULL_STATUS="0", INSPECT_STATUS="0", LATEST_PUSH_STATUS="0",
+            PROFILE=json.dumps(PROFILE),
         )
         env.update(changes)
 
-        return subprocess.run(["bash", SCRIPTS / f"{script}.sh", *args], env=env, capture_output=True, text=True)
+        return subprocess.run(["bash", SCRIPTS / f"{script}.sh", *args], env=env, capture_output=True, text=True, check=False)
 
     return Run
 
@@ -149,13 +168,29 @@ def test_DevelopmentImageRoundTrip(runner, tmp_path):
     commands = (tmp_path / "calls").read_text().splitlines()
     writes = [line for line in commands if line.startswith(("tag ", "push "))]
     assert writes == [f"tag tksbrokerapi:candidate {IMAGE}:{VERSION}", f"push {IMAGE}:{VERSION}"]
-    assert commands[-7:] == [
+    assert commands[-10:] == [
         f"pull {IMAGE}@{DIGEST}", f"image inspect --format {{{{.Id}}}} {IMAGE}@{DIGEST}",
         f"run --rm {IMAGE}@{DIGEST} --version", f"run --rm {IMAGE}@{DIGEST} --help",
+        f"run --rm --network none {IMAGE}@{DIGEST} --connectors --provider t-invest --sandbox",
+        f"run --rm --network none -i --entrypoint python {IMAGE}@{DIGEST} -I - {VERSION}",
+        f"run --rm --network none {IMAGE}@{DIGEST} --connectors --provider missing",
         f"run --rm --network none {IMAGE}@{DIGEST} overview /missing-snapshot.json",
         f"run --rm --network none {IMAGE}@{DIGEST} --invalid-private-input",
         f"run --rm --network none {IMAGE}@{DIGEST} --sandbox --accounts",
     ], "The post-publication check must run the image downloaded by digest"
+
+
+@pytest.mark.parametrize("change", [
+    {"operations": "read_portfolio"},
+    {"operations": PROFILE["operations"][:-1]},
+    {"operations": [*PROFILE["operations"], "live_only"]},
+    {"capabilities": ["portfolio"]},
+])
+def test_DockerDiscoveryRejectsProfileDrift(runner, change):
+    """Reject incorrect operation lists and capabilities even when read_portfolio is still present."""
+
+    result = runner("check_docker_cli", IMAGE, VERSION, PROFILE=json.dumps({**PROFILE, **change}))
+    assert result.returncode != 0, "Docker smoke accepted an incorrect sandbox profile"
 
 
 @pytest.mark.parametrize("changes", [
@@ -169,6 +204,13 @@ def test_OfflineReportFailureContract(runner, changes):
 
     result = runner("check_docker_cli", IMAGE, VERSION, **changes)
     assert result.returncode != 0, "Docker smoke accepted a broken report failure contract"
+
+
+def test_DockerRejectsGuideDrift(runner):
+    """Propagate a discrepancy between the installed CLI and Python index."""
+
+    result = runner("check_docker_cli", IMAGE, VERSION, GUIDE_STATUS="1")
+    assert result.returncode != 0, "The Docker gate ignored a failed operation guide comparison"
 
 
 @pytest.mark.parametrize(("key", "value"), [
