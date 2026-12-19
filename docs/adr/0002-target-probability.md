@@ -22,4 +22,4 @@ Every path satisfying the left event satisfies the right event at $T$. With a ta
 
 The inequality applies to matching events under one model. Check that the two bar counts represent the same elapsed time before comparing horizons. The function blends two estimates and optionally adjusts for confidence. The resulting `pFinal` has no proven lower-bound guarantee for a measured touch frequency.
 
-Preserve the returned probability and fuzzy label, the optional Hampel step and the existing confidence parameters. A caller applying confidence separately should pass neutral weights here. A future first-passage estimator needs its own name, sampling convention and validation.
+Preserve the returned probability and fuzzy label, the optional Hampel step and the existing confidence parameters. A caller applying confidence separately should pass neutral weights here. The later opt-in `EstimateFirstPassageProbability` has its own name, declared continuous-path model, observation contract and validation; it does not change this terminal decision.

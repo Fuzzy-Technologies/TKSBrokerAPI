@@ -3,7 +3,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from itertools import pairwise, permutations
-from math import inf, nan
+from math import exp, inf, log, nan, sqrt
+from random import Random
 from statistics import mean
 from sys import float_info
 from typing import Any
@@ -13,7 +14,10 @@ import pytest
 
 from tksbrokerapi import TradeRoutines
 from tksbrokerapi.timeframes import (
+    EstimateFirstPassageProbability,
     EstimateTargetReachabilityMulti,
+    FirstPassageObservation,
+    ObserveFirstPassage,
     ObserveTarget,
     TargetEvents,
     Timeframe,
@@ -289,3 +293,186 @@ def test_ExtremeFiniteRatiosAndTailPrecision() -> None:
 
     assert lower == (1, "Max") and upper == (0, "Min"), "extreme finite ratios lost their tail direction"
     assert 0 < tail < 1e-18, "subtraction from one erased a representable tail"
+
+
+def test_FirstPassageIsSeparateFromTerminalProbability() -> None:
+    """Keep the opt-in continuous barrier event above its matching terminal tail."""
+
+    estimate = EstimateFirstPassageProbability(
+        _FRAMES, 101, 105, price_unit="RUB/share", direction="above", model="drifted-log-brownian",
+    )
+    terminal = EstimateTargetReachabilityMulti(_FRAMES, 101, 105)[0]
+
+    assert estimate.probability is not None and terminal <= estimate.probability <= 1
+    assert estimate.reason is None
+    assert estimate.threshold == 105 and estimate.price_unit == "RUB/share"
+    assert estimate.direction == "above" and estimate.inclusive and estimate.include_origin
+    assert estimate.origin == _ORIGIN and estimate.horizon == _FAST.horizon
+    assert estimate.coverage == 1 and "continuous" in estimate.observation_basis
+
+
+def test_FirstPassageMatchesIndependentBrownianBridgeOracle() -> None:
+    """Compare a held-out path event with a seeded endpoint-plus-bridge simulation."""
+
+    frame = _FAST
+    estimate = EstimateFirstPassageProbability(
+        (frame,), 101, 105, price_unit="RUB/share", direction="above",
+        model="drifted-log-brownian", ddof=2,
+    )
+    returns = [log(new / old) for old, new in pairwise(frame.closes)]
+    average = sum(returns) / len(returns)
+    variance = sum((value - average) ** 2 for value in returns) / (len(returns) - 2)
+    drift = average - variance / 2
+    deviation = sqrt(variance)
+    barrier = log(105 / 101)
+    random = Random(657)
+    paths = 40_000
+    touched = 0
+
+    for _ in range(paths):
+        previous = 0.0
+        hit = False
+
+        for _ in range(frame.horizon_bars):
+            current = previous + drift + deviation * random.gauss(0, 1)
+
+            if current >= barrier or (
+                not hit and random.random() < exp(-2 * (barrier - previous) * (barrier - current) / variance)
+            ):
+                hit = True
+
+            previous = current
+
+        touched += hit
+
+    oracle = touched / paths
+
+    assert estimate.probability is not None
+    assert estimate.probability == pytest.approx(oracle, abs=0.01), "closed form disagrees with bridge oracle"
+
+
+def test_FirstPassageDirectionsAndFrameOrder() -> None:
+    """Support a lower barrier and keep both directional pools permutation invariant."""
+
+    for direction, target in (("above", 105), ("below", 95)):
+        estimates = {
+            EstimateFirstPassageProbability(
+                order, 101, target, price_unit="RUB/share", direction=direction,
+                model="drifted-log-brownian",
+            ).probability
+            for order in permutations(_FRAMES)
+        }
+
+        assert len(estimates) == 1, f"{direction} first-passage estimate depends on frame order"
+        probability = estimates.pop()
+        assert probability is not None and 0 <= probability <= 1
+
+
+def test_FirstPassageBoundaryAndExtremeTailStayFinite() -> None:
+    """Keep the origin policy explicit and avoid overflow in a remote barrier tail."""
+
+    at_origin = EstimateFirstPassageProbability(
+        _FRAMES, 105, 105, price_unit="RUB/share", direction="above",
+        model="drifted-log-brownian", inclusive=True, include_origin=True,
+    )
+    excluded = EstimateFirstPassageProbability(
+        _FRAMES, 105, 105, price_unit="RUB/share", direction="above",
+        model="drifted-log-brownian", inclusive=False, include_origin=False,
+    )
+    remote = EstimateFirstPassageProbability(
+        _FRAMES, float_info.min, float_info.max, price_unit="RUB/share", direction="above",
+        model="drifted-log-brownian",
+    )
+
+    assert at_origin.probability == 1 and at_origin.include_origin
+    assert excluded.probability == 1 and not excluded.inclusive and not excluded.include_origin
+    assert remote.probability is not None and 0 <= remote.probability <= 1
+
+
+@pytest.mark.parametrize(("path", "kwargs", "terminal", "touched"), [
+    ((100, 106, 102), {}, False, True),
+    ((100, 102, 105), {}, True, True),
+    ((100, 102, 105), {"inclusive": False}, False, False),
+    ((100, 94, 96), {"direction": "below"}, False, True),
+    ((105, 104, 103), {}, False, True),
+    ((105, 104, 103), {"include_origin": False}, False, False),
+])
+def test_ObservedFirstPassageLabels(
+    path: tuple[int, ...], kwargs: dict[str, Any], terminal: bool, touched: bool,
+) -> None:
+    """Separate interim touches, endpoint events, direction, equality and origin inclusion."""
+
+    options = {"direction": "above", "inclusive": True, "include_origin": True, **kwargs}
+    observed = ObserveFirstPassage(
+        path, 95 if options["direction"] == "below" else 105, price_unit="RUB/share",
+        origin=_ORIGIN, interval=timedelta(minutes=15), horizon=_FAST.horizon, **options,
+    )
+
+    assert observed.terminal is terminal and observed.touched is touched
+    assert observed.coverage == 1 and observed.reason is None
+    assert observed.origin == _ORIGIN and observed.observation_basis == "sampled closes"
+
+
+def test_MissingObservationDoesNotBecomeNegativeTouch() -> None:
+    """Keep an unseen interval unknown even when the terminal close is below the upper barrier."""
+
+    observed = ObserveFirstPassage(
+        (100, None, 102), 105, price_unit="RUB/share", direction="above", origin=_ORIGIN,
+        interval=timedelta(minutes=15), horizon=_FAST.horizon,
+    )
+
+    assert observed == FirstPassageObservation(
+        terminal=False, touched=None, reason="missing sampled observations leave touch unknown",
+        threshold=105.0, price_unit="RUB/share", direction="above", inclusive=True,
+        include_origin=True, origin=_ORIGIN, horizon=_FAST.horizon,
+        observation_basis="sampled closes", coverage=2 / 3,
+    )
+
+
+@pytest.mark.parametrize("changes", [
+    {"path": (100, 102)}, {"path": (100, nan, 102)}, {"price_unit": " rub"},
+    {"direction": "either"}, {"origin": _ORIGIN.replace(tzinfo=None)},
+    {"interval": timedelta(0)}, {"inclusive": 1}, {"include_origin": 0},
+])
+def test_InvalidObservedFirstPassageContract(changes: dict[str, Any]) -> None:
+    """Reject malformed sampled paths and event declarations instead of inventing labels."""
+
+    options = {
+        "path": (100, 101, 102), "target_price": 105, "price_unit": "RUB/share",
+        "direction": "above", "origin": _ORIGIN, "interval": timedelta(minutes=15),
+        "horizon": _FAST.horizon, "inclusive": True, "include_origin": True, **changes,
+    }
+
+    with pytest.raises(ValueError):
+        ObserveFirstPassage(**options)
+
+
+def test_UnavailableFirstPassageIsNotZeroOrTerminalFallback() -> None:
+    """Return explicit unavailable evidence for unsupported or degenerate models."""
+
+    unsupported = EstimateFirstPassageProbability(
+        _FRAMES, 101, 105, price_unit="RUB/share", direction="above", model="jump-diffusion",
+    )
+    constant = replace(_FAST, closes=(1, 2, 4, 8))
+    insufficient = EstimateFirstPassageProbability(
+        (constant,), 101, 105, price_unit="RUB/share", direction="above", model="drifted-log-brownian",
+    )
+
+    assert unsupported.probability is None and unsupported.reason == "unsupported first-passage model: jump-diffusion"
+    assert insufficient.probability is None and "volatility" in insufficient.reason
+
+
+@pytest.mark.parametrize("changes", [
+    {"price_unit": ""}, {"price_unit": " RUB"}, {"direction": "up"}, {"model": ""},
+    {"inclusive": 1}, {"include_origin": 0}, {"ddof": True},
+])
+def test_InvalidFirstPassageContract(changes: dict[str, Any]) -> None:
+    """Reject ambiguous event and unit declarations before model evaluation."""
+
+    options = {
+        "price_unit": "RUB/share", "direction": "above", "model": "drifted-log-brownian",
+        "inclusive": True, "include_origin": True, "ddof": 2, **changes,
+    }
+
+    with pytest.raises(ValueError):
+        EstimateFirstPassageProbability(_FRAMES, 101, 105, **options)

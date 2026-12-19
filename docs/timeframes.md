@@ -86,3 +86,76 @@ signed error $\operatorname{mean}(p-y)$ and Brier score
 $\operatorname{mean}((p-y)^2)$ for terminal labels $y$ at seven thresholds.
 These diagnostics detect numerical or labeling drift on repeated inputs.
 They establish no empirical calibration on market data.
+
+## First-passage probability is a separate opt-in model
+
+`EstimateFirstPassageProbability` estimates whether a continuous modeled path
+crosses one declared barrier by the aligned horizon. It does not rename or
+modify either terminal estimator. Callers must provide the price unit, the
+`above` or `below` direction and the exact model name
+`drifted-log-brownian`. The result repeats the threshold, unit, equality and
+origin policies, UTC origin, elapsed horizon, observation basis and model
+coverage. Unsupported models and histories with insufficient or degenerate
+returns produce `probability=None` and a reason; malformed inputs raise
+`ValueError`.
+
+For one timeframe, let the oriented log-price process be
+$X_t=mt+\sigma W_t$, let $a>0$ be the log-distance to the barrier and let
+$T$ be the declared horizon. The reflection-principle result is
+
+$$
+\Pr(\tau_a\le T)=
+\Phi\left(\frac{mT-a}{\sigma\sqrt T}\right)+
+\exp\left(\frac{2ma}{\sigma^2}\right)
+\Phi\left(\frac{-mT-a}{\sigma\sqrt T}\right).
+$$
+
+The first term is the matching terminal probability. The second is a
+nonnegative reflection correction, so the first-passage probability cannot be
+smaller under the same model, direction, equality convention and horizon.
+For a lower barrier the implementation negates the log process. It estimates
+the same per-bar drift and variance used by the terminal model, evaluates the
+reflection term in a stable scaled-complementary-error-function form and pools
+timeframes with the existing inverse-deviation weights.
+
+```python
+>>> from tksbrokerapi.timeframes import EstimateFirstPassageProbability
+>>> estimate = EstimateFirstPassageProbability(
+...     frames, current_price=101, target_price=105,
+...     price_unit="RUB/share", direction="above",
+...     model="drifted-log-brownian",
+... )
+>>> estimate.probability is not None
+True
+>>> estimate.probability >= probability  # matching terminal estimate above
+True
+
+```
+
+The continuous-path interpolation is an explicit modeling assumption. It is
+not evidence that an unobserved market trade crossed the barrier and it is not
+a production trading signal. A seeded independent simulation uses Gaussian
+endpoints plus conditional Brownian-bridge crossing probabilities to validate
+the closed form on held-out synthetic paths. That numerical oracle does not
+establish empirical market calibration.
+
+## Observed first-passage labels
+
+`ObserveFirstPassage` labels sampled closes without filling gaps. It supports
+upper and lower targets, inclusive and exclusive boundaries and optional
+inclusion of the origin. A known qualifying sample makes `touched=True` even
+when another sample is missing. If no known sample qualifies and any relevant
+sample is missing, `touched=None`; a known terminal sample still produces its
+own terminal label. Coverage is the fraction of relevant samples that are
+known.
+
+```python
+>>> from tksbrokerapi.timeframes import ObserveFirstPassage
+>>> observed = ObserveFirstPassage(
+...     (100, None, 102), 105, price_unit="RUB/share", direction="above",
+...     origin=origin, interval=timedelta(minutes=15), horizon=frames[0].horizon,
+... )
+>>> observed.terminal, observed.touched, round(observed.coverage, 3)
+(False, None, 0.667)
+
+```
