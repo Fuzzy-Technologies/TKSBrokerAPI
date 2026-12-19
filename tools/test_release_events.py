@@ -660,6 +660,91 @@ python() {
     assert {path.name for path in tmp_path.iterdir()} == expected_names, "The shell retained private harness files"
 
 
+def test_LiveReadDispatchAndSecretIsolation() -> None:
+    """Keep live secrets behind owner approval and detach the job from every other workflow."""
+
+    workflow = WORKFLOWS["live-read-only.yml"]
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    assert set(workflow["on"]["workflow_dispatch"]["inputs"]) == {"reviewed_sha"}
+    assert workflow["permissions"] == {}
+    job, = workflow["jobs"].values()
+    assert job["environment"] == "live-read-only"
+    assert job["permissions"] == {"actions": "read", "contents": "read"}
+    approval, checkout, revision, read = job["steps"]
+    assert "/approvals" in approval["run"] and "branches/master" in revision["run"]
+    assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": "false"}
+    assert all("if" not in step and "continue-on-error" not in step for step in job["steps"])
+    assert read["run"] == "python3 -IB .github/scripts/live_readonly_ci.py"
+    credentials = {"TKS_QUALIFICATION_LIVE_READ_TOKEN", "TKS_QUALIFICATION_LIVE_ACCOUNT_ID"}
+    assert read["env"] == {name: "${{ secrets." + name + " }}" for name in credentials}
+    preflight = [approval, checkout, revision]
+    preflight.extend(item for item in WORKFLOWS.values() if item is not workflow)
+
+    for spec in preflight:
+        assert not any(name in str(spec) for name in credentials)
+    assert "upload-artifact" not in str(workflow) and "GITHUB_STEP_SUMMARY" not in str(workflow)
+
+    valid = {**SESSION, "github.ref": MASTER, "inputs.reviewed_sha": SHA}
+    assert _Enabled(job["if"], valid)
+    blocked = {
+        "github.event_name": ("push", "pull_request", "schedule", "workflow_call"),
+        "github.repository": ("fork/TKSBrokerAPI",), "github.ref": (DEVELOP, "refs/tags/master"),
+        "github.run_attempt": ("2",), "github.ref_protected": (False,), "inputs.reviewed_sha": ("", "b" * 40),
+    }
+
+    for field, variants in blocked.items():
+        for variant in variants:
+            assert not _Enabled(job["if"], {**valid, field: variant}), f"Live read accepted {field}={variant}"
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize(("case", "expected"), [
+    ("owner", ""), ("non-owner", "FAIL_APPROVAL"), ("denied", "FAIL_APPROVAL"),
+    ("split", "FAIL_APPROVAL"), ("wrong-ref", "FAIL_REVISION"), ("wrong-checkout", "FAIL_REVISION"),
+    ("unprotected", "FAIL_REVISION"), ("advanced-master", "FAIL_REVISION"),
+])
+def test_LiveReadApprovalAndCheckout(tmp_path: Path, case: str, expected: str) -> None:
+    """Exercise the actual guards with no credential or external command access."""
+
+    workflow = WORKFLOWS["live-read-only.yml"]
+    approval, _, revision, _ = workflow["jobs"]["live-read"]["steps"]
+    owner = {"state": "approved", "user": {"type": "User", "id": 7660870}, "environments": [{"name": "live-read-only"}]}
+    other = {**owner, "user": {"type": "User", "id": 1}}
+    wrong_env = {**owner, "environments": [{"name": "production-release"}]}
+    approvals = {"non-owner": [other], "split": [other, wrong_env]}.get(case, [owner])
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    assert bash and jq, "Live-read checks require Bash and jq"
+    (tmp_path / "jq").symlink_to(jq)
+    env = {
+        "PATH": str(tmp_path), "GITHUB_REPOSITORY": SESSION["github.repository"], "GITHUB_RUN_ID": "42",
+        "GITHUB_SHA": SHA, "REVIEWED_SHA": SHA[:7] if case == "wrong-ref" else SHA,
+        "CHECKOUT": "b" * 40 if case == "wrong-checkout" else SHA, "APPROVALS": json.dumps(approvals), "CASE": case,
+        "BRANCH": json.dumps({"protected": case != "unprotected",
+                              "commit": {"sha": "b" * 40 if case == "advanced-master" else SHA}}),
+    }
+    stub = r"""
+git() {
+    [[ "$*" == "rev-parse HEAD" ]] && echo "$CHECKOUT"
+}
+gh() {
+    case "$*" in
+        "api repos/$GITHUB_REPOSITORY/actions/runs/42/approvals")
+            echo "$APPROVALS"
+            [[ "$CASE" != denied ]] ;;
+        "api --jq "*" repos/$GITHUB_REPOSITORY/branches/master")
+            printf '%s' "$BRANCH" | jq -r "$3" ;;
+        *) return 2 ;;
+    esac
+}
+"""
+    result = subprocess.run(
+        [bash, "-e", "-o", "pipefail", "-c", stub + approval["run"] + revision["run"]],
+        env=env, cwd=tmp_path, capture_output=True, check=False, text=True, timeout=5,
+    )
+    assert result.returncode == int(bool(expected))
+    assert result.stdout.splitlines() == ([expected] if expected else []) and result.stderr == ""
+
+
 def _PreflightSteps() -> tuple[dict, dict]:
     """Locate both guards in the actual release workflow."""
 
