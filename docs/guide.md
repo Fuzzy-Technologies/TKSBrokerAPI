@@ -4,7 +4,7 @@
 
 ![Target architecture. Strategies read through a connector and reuse a portfolio snapshot for reporting.](media/TKSBrokerAPI-architecture.svg)
 
-A connector translates the broker response into a portfolio snapshot. A strategy and its reports can reuse the same positions. This guide uses the T-Invest connector available in the 2.0 preview.
+A connector translates the broker response into a portfolio snapshot. A strategy and its reports can reuse the same positions. These examples use the T-Invest connector in TKSBrokerAPI 2.0.
 
 1. [Getting started](#getting-started)
 2. [First sandbox session](#first-sandbox-session)
@@ -18,10 +18,10 @@ A connector translates the broker response into a portfolio snapshot. A strategy
 
 ## Getting started
 
-Use a separate Python 3.14 or 3.15 environment for the 2.0 package. Install the wheel for the build you received and check its version.
+Use a separate Python 3.14 or 3.15 environment for the 2.0 package. For a local build, install its wheel in that environment. After publication, use this command to install the latest 2.0 release from PyPI and check its version.
 
 ```sh
-python -m pip install /path/to/candidate.whl
+python -m pip install --upgrade "tksbrokerapi>=2.0,<2.1"
 tksbrokerapi --version
 ```
 

@@ -15,7 +15,7 @@ python tools/PDocBuilder.py
 
 Open `.artifacts/api-reference/tksbrokerapi.html` in your browser.
 
-Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the development build. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
+Keep your 1.6 environment intact. Run the 2.0 examples in a separate environment with the matching version of the package. It includes the portfolio connector, settings, projections, serializers and renderers. Compare account scope, instrument IDs and quantities before switching your reports.
 
 ## What changes
 
@@ -73,7 +73,7 @@ with patch("sys.argv", ["tksbrokerapi", "--buy-limit", "1", "12.50"]):
 
 In 1.6.287, `TinkoffBrokerServer.ParseOrderParameters()` appeared in the generated reference but always returned `None`. The 2.x API omits this stub. Neither version supports `--buy-limit-order-grid` or `--sell-limit-order-grid`. For a single limit order, use `--buy-limit` or `--sell-limit` as in the parser check above.
 
-In the 2.0 preview, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `2` for an invalid expression.
+In 2.0, `--search` and `-s` continue to accept case-insensitive regular expressions. Use `--search-literal 'A.B'` for a literal substring. Choose one search option per command. An invalid expression for a selected search exits with status `2` before the CLI opens a client. In Python, use `Main(search_literal="A.B")` or pass `re.escape(text)` to `SearchInstruments()`. `Main(search=...)` returns `2` for an invalid expression.
 
 ## Before · Read the 1.6 response
 
@@ -183,7 +183,7 @@ The JSON envelope has its own schema version. Use the decoder for exact decimals
 
 This example exports a `portfolio` projection. The offline overview requires a separate `overview_snapshot` with source IDs, reservation data, position values and an independently observed NAV. A `PortfolioSnapshot` alone cannot supply all these fields. Run the saved snapshot example linked above in an empty directory without credentials.
 
-To combine Overview and an exit estimate from one observation, run `python docs/examples/portfolio_exits.py --overview --en` from a checkout with the candidate installed. The example replays a serialized synthetic snapshot and prints a NAV of 8,800 RUB and an estimated pre-tax exit P&L of 495 RUB.
+To combine Overview and an exit estimate from one observation, run `python docs/examples/portfolio_exits.py --overview --en` from a checkout with the matching package installed. The example replays a serialized synthetic snapshot and prints a NAV of 8,800 RUB and an estimated pre-tax exit P&L of 495 RUB.
 
 ## Bond yields
 

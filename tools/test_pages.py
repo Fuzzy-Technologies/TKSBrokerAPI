@@ -1,0 +1,161 @@
+"""Verify the Pages layout without installing pdoc or contacting a broker."""
+
+import json
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import unquote, urlsplit
+
+from BuildDocsPreview import EDITIONS, ROOT, BuildSite, _Nav
+from CheckPackageDocs import ParseMarkdownNavigation
+from PDocBuilder import _CopyGuides
+
+HISTORY = json.loads((ROOT / "tools/fixtures/pages-1.x.json").read_text(encoding="utf-8"))
+
+
+class _Bookmarks(HTMLParser):
+    """Read the actual release of each heading and the destination of each home bookmark."""
+
+    def __init__(self, path: Path) -> None:
+        """Parse one staged page independently of the Markdown slug generator."""
+
+        super().__init__()
+        self.parent = ""
+        self.headings: dict[str, str] = {}
+        self.routes: dict[str, str] = {}
+        self.feed(path.read_text(encoding="utf-8"))
+        self.close()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Scope subsections to the preceding release, even when their IDs repeat across editions."""
+
+        attributes = dict(attrs)
+        key = attributes.get("id")
+
+        if not key:
+            return
+
+        if tag in ("h1", "h2", "h3"):
+            self.parent = key
+
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self.headings[key] = self.parent
+
+        if tag == "a" and (href := attributes.get("href")):
+            self.routes[key] = unquote(href)
+
+
+def _Build(site: Path, *, pages: bool) -> None:
+    """Supply a minimal bilingual pdoc result and exercise the real site builder."""
+
+    _CopyGuides(site)
+
+    for language, (_, _, _, api, _, _) in EDITIONS.items():
+        (site / api).parent.mkdir(parents=True, exist_ok=True)
+        (site / api).write_text(f'<html lang="{language}">{_Nav(language, api)}</html>', encoding="utf-8")
+
+    for module in ("TKSBrokerAPI", "TradeRoutines", "connectors/contract", "connectors/tinvest/bonds",
+                   "connectors/tinvest/portfolio"):
+        page = site / f"tksbrokerapi/{module}.html"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.touch()
+
+    BuildSite(site, pages=pages)
+
+
+class TestPages(unittest.TestCase):
+    """Keep 2.0 homes and existing public 1.x bookmarks usable together."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Share a single read-only Pages build across the historical URL checks."""
+
+        cls.site = Path(cls.enterClassContext(TemporaryDirectory()))
+        _Build(cls.site, pages=True)
+
+    def test_Preview(self) -> None:
+        """Default previews must retain both warnings and omit the deployment marker."""
+
+        with TemporaryDirectory() as work:
+            site = Path(work)
+            _Build(site, pages=False)
+            self.assertIn("Preview documentation", (site / "index.html").read_text(encoding="utf-8"))
+            self.assertIn("Предварительная документация", (site / "ru/index.html").read_text(encoding="utf-8"))
+            self.assertFalse((site / ".nojekyll").exists())
+            self.assertFalse((site / "docs/tksbrokerapi.html").exists())
+
+    def test_Pages(self) -> None:
+        """Keep both homes, historical aliases and the 1.x reference separate from the new API."""
+
+        site = self.site
+        self.assertEqual((site / ".nojekyll").read_bytes(), b"")
+        self.assertNotIn("Preview documentation", (site / "index.html").read_text(encoding="utf-8"))
+        self.assertNotIn("Предварительная документация", (site / "ru/index.html").read_text(encoding="utf-8"))
+        self.assertEqual(_Bookmarks(site / "README_EN.html").headings, _Bookmarks(site / "docs/1.x/README.html").headings)
+        self.assertIn('href="docs/1.x/README_RU.html" lang="ru"', (site / "README_EN.html").read_text(encoding="utf-8"))
+
+        for name in ("docs/index.html", "docs/tksbrokerapi.html", "docs/search.js"):
+            self.assertEqual((site / name).read_bytes(), (ROOT / name).read_bytes())
+
+        self.assertNotEqual((site / "tksbrokerapi.html").read_bytes(), (site / "docs/tksbrokerapi.html").read_bytes())
+
+    def test_PublishedBookmarks(self) -> None:
+        """Compare pre-rollout bookmarks with their original releases and Russian guide sections."""
+
+        site = self.site
+        notes = site / "CHANGELOG_EN.html"
+
+        with self.subTest(page=notes.name):
+            self.assertEqual(_Bookmarks(notes).headings, HISTORY["changelog"])
+            self.assertIn('href="CHANGELOG.html"', notes.read_text(encoding="utf-8"))
+            self.assertIn("tksbrokerapi-20", _Bookmarks(site / "CHANGELOG.html").headings)
+
+        home = site / "index.html"
+        self.assertIn('<html lang="en">', home.read_text(encoding="utf-8"))
+        self.assertEqual(_Bookmarks(home).routes, {key: f"docs/1.x/README_RU.html#{key}" for key in HISTORY["ru"]})
+
+    def test_PublishedDownloads(self) -> None:
+        """Require two browsable example directories and seven raw downloads with no local configuration."""
+
+        site = self.site
+        examples = site / "docs/examples"
+
+        for name in ("README_EN.md", "CHANGELOG_EN.md"):
+            with self.subTest(download=name):
+                self.assertIn("# TKSBrokerAPI", (site / name).read_text(encoding="utf-8"))
+
+        for name, script in (("AnomalyVolumesDetector", "TKSAVDetector.py"), ("OrdersGridSetter", "TKSOrdersGridSetter.py")):
+            with self.subTest(example=name):
+                folder = examples / name
+                self.assertEqual({path.name for path in folder.iterdir()}, {"index.html", "README.md", script})
+                self.assertTrue(_Bookmarks(folder / "index.html").headings)
+                readme = (folder / "README.md").read_text(encoding="utf-8")
+                self.assertTrue(readme.startswith("# "))
+
+                for template in ("config.yaml", "secrets.example.yaml"):
+                    self.assertRegex(readme, rf"/blob/[0-9a-f]{{40}}/docs/examples/{name}/{template}\)")
+
+        for name in ("HampelFilteringExample.ipynb", "HampelFilteringExample_EN.ipynb", "TestAnomalyFilter.py"):
+            with self.subTest(download=name):
+                self.assertEqual((examples / name).read_bytes(), (ROOT / "docs/examples" / name).read_bytes())
+
+    def test_PublishedLinks(self) -> None:
+        """Check public API URLs skipped by local-only link validation, including deep links."""
+
+        prefix = "https://fuzzy-technologies.com/TKSBrokerAPI/"
+        sources = ("README.md", "PACKAGE_README.md", "docs/1.x/README.md", "docs/1.x/README_RU.md")
+
+        site = self.site
+
+        for source in sources:
+            links, _ = ParseMarkdownNavigation((ROOT / source).read_text(encoding="utf-8"))
+            urls = {link.removeprefix(prefix) for link in links if link.startswith(prefix + "docs/tksbrokerapi/")}
+            self.assertTrue(urls, f"Missing 1.x API link in {source}")
+
+            for url in urls:
+                parts = urlsplit(url)
+                page = (site / parts.path).read_text(encoding="utf-8")
+
+                if parts.fragment:
+                    self.assertIn(f'id="{unquote(parts.fragment)}"', page, f"Broken 1.x bookmark in {source}: {url}")

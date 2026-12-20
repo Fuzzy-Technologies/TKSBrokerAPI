@@ -10,12 +10,12 @@
 * 🇷🇺 [История изменений на русском](docs/ru/CHANGELOG.md)
   * 💡 [All planned releases and features](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones?direction=desc&sort=title&state=open)
   * 📂 [All open tasks in the backlog](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc)
-* [2.0 user guide](docs/guide.md) · [Moving from 1.6 to 2.0 (development preview)](docs/migration.md)
+* [2.0 user guide](docs/guide.md) · [Moving from 1.6 to 2.0](docs/migration.md)
 * 📚 [Documentation and examples](docs/1.x/README.md)
 * 🎁 Donation: [410015019068268](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
 
-### TKSBrokerAPI 2.0 development preview
+### TKSBrokerAPI 2.0
 
 ![TKSBrokerAPI — trading automation with T-Invest](docs/media/FTech-card-TKSBrokerAPI-3.png)
 
@@ -29,7 +29,7 @@ The T-Invest connector supplies the data. Use the same positions and prices to c
 
 Before switching a CLI wrapper, [test its argument parsing offline](docs/migration.md#check-a-cli-wrapper-offline). For a price of `12.50`, verify that the wrapper keeps both decimal places. The [offline connector example](docs/migration.md#try-the-connector-offline) uses synthetic holdings and needs no token.
 
-Install the candidate and run `python docs/examples/portfolio_exits.py --overview --en` from its source checkout. Check for NAV of 8,800 RUB. For 50 shares, the broker's 500 RUB profit less a booked purchase fee of 2 RUB and an assumed sale fee of 3 RUB gives **495 RUB before tax**.
+Install the matching 2.0 package and run `python docs/examples/portfolio_exits.py --overview --en` from its source checkout. Check for NAV of 8,800 RUB. For 50 shares, the broker's 500 RUB profit less a booked purchase fee of 2 RUB and an assumed sale fee of 3 RUB gives **495 RUB before tax**.
 
 #### Added
 
