@@ -1,0 +1,153 @@
+name: Pages evidence
+
+on:
+  pull_request:
+    branches: [review/pages-base-198]
+    types: [opened, ready_for_review]
+    paths: [.github/workflows/pages-evidence.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  pages-evidence:
+    if: "!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'docs/pages-evidence-198'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DEVELOP_SHA: ba6a47770194597091accd748e329df6a688da2b
+    steps:
+      - name: Require the reviewed develop SHA
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ ! "$DEVELOP_SHA" =~ ^[0-9a-f]{40}$ || "$DEVELOP_SHA" != "$PR_BASE_SHA" ]]; then
+            echo 'Expected the reviewed full develop SHA as the PR base.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.DEVELOP_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - name: Build and verify the site over HTTP
+        run: |
+          test "$(git rev-parse HEAD)" = "$DEVELOP_SHA"
+          git log -1 --format='Commit %H%nTree %T'
+          test "$(git rev-parse HEAD^{tree})" = "a16c3ebba2302901561ace007e881ed6e5a14436"
+          python -VV
+          python -m pip install -r requirements.txt -c requirements-tools.txt pdoc markdown-it-py
+          python -m pip check
+          python -m pip show pdoc markdown-it-py
+
+          work=$(mktemp -d "$RUNNER_TEMP/tks-pages.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          site="$work/TKSBrokerAPI"
+          python -B tools/BuildDocsPreview.py --pages "$site"
+          test -f "$site/.nojekyll"
+          echo "Total HTML pages: $(find "$site" -name '*.html' -type f | wc -l)"
+          python -I -B - "$work" <<'PYTHON'
+          from functools import partial
+          from html.parser import HTMLParser
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+          import json
+          from pathlib import Path
+          import sys
+          from threading import Thread
+          from urllib.error import HTTPError
+          from urllib.parse import urljoin
+          from urllib.request import build_opener, ProxyHandler
+
+          from markdown_it import MarkdownIt
+
+
+          class Page(HTMLParser):
+              def __init__(self, content):
+                  super().__init__()
+                  self.section = None
+                  self.headings = {}
+                  self.links = []
+                  self.feed(content.decode("utf-8"))
+                  self.close()
+
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if tag == "a" and "href" in attrs:
+                      self.links.append(attrs["href"])
+                  if "id" in attrs and tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                      anchor = attrs["id"]
+                      if tag in {"h1", "h2", "h3"}:
+                          self.section = anchor
+                      assert anchor not in self.headings, anchor
+                      self.headings[anchor] = self.section
+
+
+          def verify(base):
+              http = build_opener(ProxyHandler({}))
+
+              def get(route, expected=200):
+                  url = base + route
+                  try:
+                      with http.open(url, timeout=5) as response:
+                          status = response.status
+                          assert response.url == url, (route, response.url)
+                          media_type = response.headers.get_content_type()
+                          data = response.read()
+                  except HTTPError as error:
+                      status, media_type, data = error.code, None, b""
+                      error.close()
+                  assert status == expected, (route, status, expected)
+                  print(f"GET {route or '/'}: {status} {media_type or ''} {len(data)} bytes")
+                  return media_type, data
+
+              examples = "docs/examples/"
+              folders = [examples + name + "/" for name in ("AnomalyVolumesDetector", "OrdersGridSetter")]
+              markdown = MarkdownIt("commonmark")
+              downloads = ["README_EN.md", "CHANGELOG_EN.md", *(folder + "README.md" for folder in folders)]
+              for route in downloads:
+                  _, data = get(route)
+                  assert any(token.type == "heading_open" for token in markdown.parse(data.decode("utf-8"))), route
+                  if route == "CHANGELOG_EN.md":
+                      assert data == Path("docs/1.x/CHANGELOG.md").read_bytes(), route
+
+              for route in folders:
+                  media_type, data = get(route)
+                  assert media_type == "text/html" and Page(data).headings, route
+                  assert b"Directory listing for" not in data, route
+                  for private in ("config.yaml", "secrets.yaml", "secrets.example.yaml", "requirements.txt"):
+                      get(route + private, 404)
+
+              for name in ("HampelFilteringExample.ipynb", "HampelFilteringExample_EN.ipynb", "TestAnomalyFilter.py"):
+                  route = examples + name
+                  _, data = get(route)
+                  assert data == Path(route).read_bytes(), route
+              print("Public downloads and indices: 9/9. Omitted configuration paths: 8/8.")
+
+              expected = json.loads(Path("tools/fixtures/pages-1.x.json").read_bytes())["changelog"]
+              legacy = Page(get("CHANGELOG_EN.html")[1])
+              differences = {
+                  anchor: (expected.get(anchor), legacy.headings.get(anchor))
+                  for anchor in sorted(expected.keys() | legacy.headings.keys())
+                  if expected.get(anchor) != legacy.headings.get(anchor)
+              }
+              assert len(expected) == 35 and not differences, differences
+              canonical = Page(get("CHANGELOG.html")[1])
+              home = Page(get("")[1])
+              assert canonical.headings.get("digest") == "tksbrokerapi-20"
+              assert base + "CHANGELOG.html" in {urljoin(base, link) for link in home.links}
+              assert base + "CHANGELOG.html" in {urljoin(base + "CHANGELOG_EN.html", link) for link in legacy.links}
+              print("Historical changelog headings in their original release: 35/35.")
+
+
+          handler = partial(SimpleHTTPRequestHandler, directory=sys.argv[1])
+          with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+              thread = Thread(target=server.serve_forever)
+              thread.start()
+              try:
+                  verify(f"http://127.0.0.1:{server.server_port}/TKSBrokerAPI/")
+              finally:
+                  server.shutdown()
+                  thread.join()
+          PYTHON
