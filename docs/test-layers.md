@@ -9,7 +9,7 @@ Run the offline layers from a clean checkout after installing the development de
 | Connector contract | `python -m pytest -q --disable-socket tests/contracts` | Local discovery, unsupported operations, one supported read and synthetic access checks |
 | Sandbox heartbeat | Scheduled `sandbox-alive.yml` or its separate manual dispatch | Read-only account discovery on the fixed sandbox host |
 | Sandbox integration | Manually dispatch the package workflow on a reviewed ref with `sandbox_accounts` selected | Sandbox-only account and catalogue checks. The separate `sandbox_trade` option requires a fresh dispatch on `develop` and changes a disposable sandbox account. |
-| Live read policy | `python -m pytest -q --disable-socket tests/contracts/test_access.py` | Offline simulation only. This branch contains no live job. |
+| Live read policy | `python -m pytest -q --disable-socket tests/contracts/test_access.py tools/test_live_readonly_ci.py` | Synthetic scope and response checks. Connected qualification requires separate authorization. |
 | Live order acceptance | Owner workstation only | Reconcile an independently authorized action using the original request key and confirmed broker state. No live trading credential or order belongs in CI. |
 
 ## Parallel offline runs
@@ -40,6 +40,10 @@ The policy fixtures do not authorize a real run. A separate trusted read-only jo
 3. Call `GetAccounts(status=ACCOUNT_STATUS_ALL)`. Require exactly one open account with the approved ID and `ACCOUNT_ACCESS_LEVEL_READ_ONLY`. Reject extra entries including closed accounts, incomplete results, changed scope and broader access before any portfolio request.
 4. Only then read that account's portfolio. Stop on any mismatch or transport error. Emit only a fixed pass/fail code. Do not retain identifiers, account data, credentials, reports, logs, artifacts or step summaries.
 5. After completion, independently verify zero artifacts, no step summary and complete job coverage. Each job must still be visible with HTTP 200 while its removed log returns HTTP 404. Missing permissions or missing jobs do not establish deletion.
+
+The candidate `live-read-only.yml` requires a fresh manual dispatch with the full reviewed SHA on protected `master`. The owner independently verifies that the `live-read-only` environment restricts deployment to that branch and requires their approval with admin bypass disabled. If self-review is blocked, a separate authorized maintainer dispatches the reviewed SHA. Store `TKS_QUALIFICATION_LIVE_READ_TOKEN` and `TKS_QUALIFICATION_LIVE_ACCOUNT_ID` exclusively in that environment. Keep those names absent from repository and organization secrets.
+
+The job checks the owner's approval for this run and the exact checkout before requesting the account inventory and portfolio. `PASS_LIVE_READ_ONLY` confirms scope and receipt of a scoped portfolio. Stop on any `FAIL_*` code. A second owner-side check removes and verifies the logs after any completed run. Share only the fixed code, public revision and confirmation that cleanup passed.
 
 The synthetic probe requires a trusted, monotonically increasing revision for the entire audit. A connector must increment it on every session, credential or route change, even when it restores the original value. A counter reset on reconnect or supplied by the caller cannot prove isolation. A real job must also bind the route and credential for the duration of each read. A revision mismatch can invalidate a result but cannot undo a request.
 
@@ -109,9 +113,11 @@ python -I -B tests/live_readonly.py --live-read-only "$reviewed_sha"
 
 The check requires exactly one open account from `GetAccounts(status=ACCOUNT_STATUS_ALL)`, including closed accounts in the inventory. It verifies the ID and read-only access before `GetPortfolio`, then reads `GetPositions` once. The SDK projects those replies in memory. `PASS_READ_ONLY_OVERVIEW` requires a positive, fully valued portfolio, matching account and NAV, available reservation detail and no unallocated balances. An empty portfolio, an unsupported nonzero derivative or an unmatched security stops the check. A missing RUB row may be supplied by custody alongside other portfolio positions when the resulting NAV reconciles. Sequential reads remain unverified for trading. This check covers neither Deals nor settlement, affordability or collateral.
 
-`PASS_READ_ONLY_OVERVIEW` confirms consistency within the API replies. It cannot confirm agreement with a terminal or statement.
+With complete evidence, an exact NAV match produces `PASS_READ_ONLY_OVERVIEW`. A nonzero difference strictly below one reporting-currency minor unit produces `PASS_READ_ONLY_OVERVIEW_BELOW_MINOR_UNIT`. The [ADR 0015](adr/0015-currency-rounding.md) classification uses the unrounded difference. A difference of one minor unit or more, an unverifiable valuation or missing coverage fails the check. Neither success code proves agreement with a terminal or statement.
 
 ### Optional independent holdings check
+
+The corresponding success codes are `PASS_READ_ONLY_HOLDINGS` and `PASS_READ_ONLY_HOLDINGS_BELOW_MINOR_UNIT`. Both require exact quantities and reservations. The suffix describes only the SDK's NAV comparison. It never relaxes a cash, quantity, fee or reservation check.
 
 On the same trusted workstation, open the broker's own view for the approved account. Proceed only if it independently shows **every** currency and security, total units including reservations, and the exact reserved units. Skip this check if the view rounds amounts, shows only lots or tickers, or omits reservations. Choose this command **instead of** the ordinary read for a single three-request check.
 
