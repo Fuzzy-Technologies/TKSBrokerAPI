@@ -1,9 +1,10 @@
-"""Build a bilingual HTML documentation preview outside the checkout."""
+"""Build a bilingual documentation preview or stage a static Pages directory without deploying it."""
 
 import argparse
 import re
 from html import escape, unescape
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
@@ -168,7 +169,31 @@ def _CheckRoutes(site: Path) -> None:
                     raise ValueError(f"Missing preview link from {source} to {target}")
 
 
-def BuildSite(site: Path) -> None:
+def _StagePages(site: Path) -> None:
+    """Keep the original 1.x pdoc URLs, search index and English bookmarks under the project prefix."""
+
+    # Frozen pdoc pages reuse heading IDs such as "parameters". Copy them byte for
+    # byte after strict validation of the generated 2.x pages.
+    modules = ("TKSBrokerAPI", "TKSEnums", "Templates", "TradeRoutines", "UniLogger", "__main__")
+    files = ("index.html", "search.js", "tksbrokerapi.html", *(f"tksbrokerapi/{name}.html" for name in modules))
+
+    for name in files:
+        target = site / "docs" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(ROOT / "docs" / name, target)
+
+    # The archived guide moved two levels down. Resolve its links and images
+    # against that document while retaining fragment IDs on the old URL.
+    guide = EDITIONS["en"][-1]
+    archive = (site / guide).read_text(encoding="utf-8")
+    (site / "README_EN.html").write_text(
+        archive.replace("<head>", f'<head><base href="{guide}">', 1), encoding="utf-8",
+    )
+    copyfile(site / "CHANGELOG.html", site / "CHANGELOG_EN.html")
+    (site / ".nojekyll").touch()
+
+
+def BuildSite(site: Path, *, pages: bool = False) -> None:
     """Compose and validate HTML guides alongside the unchanged pdoc URLs."""
 
     for page in site.rglob("*.html"):
@@ -188,15 +213,25 @@ def BuildSite(site: Path) -> None:
 
     for language, (home, *_) in EDITIONS.items():
         title = LABELS[language][0]
-        intro = (
-            "Предварительная документация торговой платформы."
-            if language == "ru" else "Preview documentation for the trading platform."
-        )
+        if pages:
+            intro = "Торговая платформа для Python и командной строки." if language == "ru" else (
+                "Trading platform for Python and the command line."
+            )
+
+        else:
+            intro = (
+                "Предварительная документация торговой платформы."
+                if language == "ru" else "Preview documentation for the trading platform."
+            )
+
         body = f'<h1>TKSBrokerAPI 2.0</h1><p>{intro}</p>{_Nav(language, home)}'
         (site / home).write_text(_Page(title, language, body), encoding="utf-8")
 
     _CheckLinks(site)
     _CheckRoutes(site)
+
+    if pages:
+        _StagePages(site)
 
 
 def Main() -> None:
@@ -204,7 +239,9 @@ def Main() -> None:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory outside the checkout")
-    output = parser.parse_args().output.absolute()
+    parser.add_argument("--pages", action="store_true", help="Stage static Pages files and 1.x URLs without publishing")
+    args = parser.parse_args()
+    output = args.output.absolute()
 
     if output.exists() or output.is_symlink() or output.resolve().is_relative_to(ROOT):
         parser.error("The output must be a new directory outside the checkout")
@@ -212,10 +249,11 @@ def Main() -> None:
     with TemporaryDirectory(dir=output.parent) as work_dir:
         site = Path(work_dir) / "site"
         RenderReference(site)
-        BuildSite(site)
+        BuildSite(site, pages=args.pages)
         site.rename(output)
 
-    print(f"EN and RU documentation preview verified at {output}")
+    kind = "Pages directory" if args.pages else "documentation preview"
+    print(f"EN and RU {kind} verified at {output}")
 
 
 if __name__ == "__main__":

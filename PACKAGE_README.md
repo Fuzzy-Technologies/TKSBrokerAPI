@@ -4,7 +4,7 @@
 
 **English documentation**
 
-TKSBrokerAPI is a Python trading platform with a command-line interface. The 2.0 preview reads a T-Invest portfolio through a provider-neutral interface. Use one snapshot to build several reports without querying the broker again.
+TKSBrokerAPI is a Python trading platform with a command-line interface. Version 2.0 reads a T-Invest portfolio through a provider-neutral interface. Use one snapshot to build several reports without querying the broker again.
 
 For `tksbrokerapi --sandbox --accounts` on 2.0, set `TKS_SANDBOX_TOKEN`. Keep `TKS_API_TOKEN` for live access. The CLI defaults to live even if only a sandbox token is set.
 
@@ -16,7 +16,7 @@ For `tksbrokerapi --sandbox --accounts` on 2.0, set `TKS_SANDBOX_TOKEN`. Keep `T
 
 **Документация на русском**
 
-TKSBrokerAPI — торговая платформа на Python с интерфейсом командной строки. В предварительной версии 2.0 можно получить портфель Т-Инвестиций через единый интерфейс, который не зависит от брокера. По одному снимку портфеля можно построить несколько отчётов без повторного запроса.
+TKSBrokerAPI — торговая платформа на Python с интерфейсом командной строки. В версии 2.0 можно получить портфель Т-Инвестиций через единый интерфейс, который не зависит от брокера. По одному снимку портфеля можно построить несколько отчётов без повторного запроса.
 
 Для команды `tksbrokerapi --sandbox --accounts` в 2.0 задайте `TKS_SANDBOX_TOKEN`. Оставьте `TKS_API_TOKEN` для реального счёта. Без ключа `--sandbox` CLI выбирает боевой режим, даже если задан только токен песочницы.
 
