@@ -19,7 +19,7 @@ from functools import partial
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "invest-public-api.tbank.ru"
@@ -34,6 +34,7 @@ UNSAFE_ENV = ("CI", "GITHUB_ACTIONS", "SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CER
 type Payload = dict[str, Any]
 type Read = Callable[[str, dict[str, str]], Payload]
 type Holdings = dict[tuple[str, str], tuple[Decimal, Decimal]]
+type CheckResult = bool | Literal["below_minor_unit"]
 
 
 class _HoldingsMismatch(Exception):
@@ -246,7 +247,7 @@ def _ReadOnly(account: str, token: str, ca: Path) -> Read:
     return ReadOnce
 
 
-def _Audit(account: str, read: Read, check: Callable[[str, Payload, Payload], bool]) -> str:
+def _Audit(account: str, read: Read, check: Callable[[str, Payload, Payload], CheckResult]) -> str:
     """Use the same account and portfolio gates as the separate manual-job rehearsal."""
 
     policy = runpy.run_path(str(ROOT / "tests/contracts/access.py"))
@@ -281,7 +282,12 @@ def _Audit(account: str, read: Read, check: Callable[[str, Payload, Payload], bo
         return "FAIL_CUSTODY"
 
     try:
-        return "PASS" if check(account, portfolio, custody) else "FAIL_OVERVIEW"
+        checked = check(account, portfolio, custody)
+
+        if checked == "below_minor_unit":
+            return "PASS_BELOW_MINOR_UNIT"
+
+        return "PASS" if checked is True else "FAIL_OVERVIEW"
 
     except (ArithmeticError, KeyError, TypeError, ValueError):
         return "FAIL_OVERVIEW"
@@ -307,7 +313,7 @@ def _Covered(positions: tuple[Payload, ...], custody: Payload) -> bool:
     return held == sum(Active(row) for row in custody.get("securities", []))
 
 
-def _Overview(account: str, portfolio: Payload, custody: Payload, *, expected: Holdings | None = None) -> bool:
+def _Overview(account: str, portfolio: Payload, custody: Payload, *, expected: Holdings | None = None) -> CheckResult:
     """Reconcile the installed SDK projection with the captured reads, without another network call."""
 
     from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
@@ -335,8 +341,11 @@ def _Overview(account: str, portfolio: Payload, custody: Payload, *, expected: H
     snapshot = bridge.ReadTInvestOverviewSnapshot(config, lambda _: Captured())
     report: Mapping[str, Any] = QueryOverview(snapshot.data, Projection).data
 
+    totals = report["totals"]
+    # ADR 0015 keeps valuation coverage separate from exact NAV equality.
     complete = (
-        not replies and report["totals"]["complete"] is True and report["totals"]["nav"] > 0
+        not replies and totals["data_complete"] is True and totals["nav"] > 0
+        and totals["nav_reconciliation"] in ("exact", "below_minor_unit")
         and len(report["positions"]) >= len(portfolio["positions"])
         and all(row["source_id"] == "GetPositions:rub" for row in report["positions"][len(portfolio["positions"]):])
         and report["account"] == {"provider": "t-invest", "environment": "live", "account_id": account}
@@ -345,10 +354,16 @@ def _Overview(account: str, portfolio: Payload, custody: Payload, *, expected: H
         and _Covered(report["positions"], custody)
     )
 
-    if complete and expected is not None and not _Matches(expected, report["positions"], portfolio, custody):
+    if not complete:
+        return False
+
+    if expected is not None and not _Matches(expected, report["positions"], portfolio, custody):
         raise _HoldingsMismatch
 
-    return complete
+    if totals["nav_reconciliation"] == "below_minor_unit":
+        return "below_minor_unit"
+
+    return totals["complete"] is True
 
 
 def _Rehearse() -> str:
@@ -426,6 +441,9 @@ def Main(args: list[str]) -> str:
         with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
             result = _Audit(account, _ReadOnly(account, token, ca), check)
 
+        if result == "PASS_BELOW_MINOR_UNIT":
+            return "PASS_READ_ONLY_HOLDINGS_BELOW_MINOR_UNIT" if compare else "PASS_READ_ONLY_OVERVIEW_BELOW_MINOR_UNIT"
+
         if result != "PASS":
             return result
 
@@ -441,5 +459,8 @@ def Main(args: list[str]) -> str:
 if __name__ == "__main__":
     outcome = Main(sys.argv[1:])
     print(outcome)
-    passed = {"PASS_DRY_RUN_SCOPE", "PASS_DRY_RUN_OVERVIEW", "PASS_READ_ONLY_OVERVIEW", "PASS_READ_ONLY_HOLDINGS"}
+    passed = {
+        "PASS_DRY_RUN_SCOPE", "PASS_DRY_RUN_OVERVIEW", "PASS_READ_ONLY_OVERVIEW", "PASS_READ_ONLY_HOLDINGS",
+        "PASS_READ_ONLY_OVERVIEW_BELOW_MINOR_UNIT", "PASS_READ_ONLY_HOLDINGS_BELOW_MINOR_UNIT",
+    }
     sys.exit(0 if outcome in passed else 1)

@@ -51,8 +51,10 @@ def StageTests(work: Path) -> None:
     shutil.copytree(
         ROOT / "tests",
         tests,
-        ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "__pycache__", ".pytest_cache"),
+        # Source quality runs test_owner_overview.py with the live_readonly.py helper it imports.
+        ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "test_owner_overview.py", "__pycache__", ".pytest_cache"),
     )
+
     for guide in ("docs/exit-codes.md", "docs/ru/exit-codes.md"):
         (work / "tests" / guide).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / guide, work / "tests" / guide)
