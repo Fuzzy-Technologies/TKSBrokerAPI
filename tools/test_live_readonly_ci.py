@@ -16,6 +16,21 @@ TOKEN = "fixture-secret"
 OPEN = {"id": ACCOUNT, "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY"}
 
 
+def test_InstalledSuiteExcludesOwnerRunnerAndItsTests(tmp_path: Path) -> None:
+    """Keep owner checks in source quality without a dangling import in installed tests."""
+
+    source = SCRIPT.parents[2] / "tests"
+    staged = tmp_path / "tests"
+    runpy.run_path(str(SCRIPT.with_name("check_runtime.py")))["StageTests"](tmp_path)
+
+    for name in ("live_readonly.py", "test_owner_overview.py"):
+        assert (source / name).is_file(), f"Missing owner qualification source: {name}"
+        assert not (staged / name).exists(), f"Source-only qualification file staged: {name}"
+
+    for name in ("contracts/test_access.py", "test_installed_origin.py"):
+        assert (staged / name).is_file(), f"Installed suite lost an offline check: {name}"
+
+
 @pytest.fixture
 def audit(monkeypatch):
     """Intercept the exact HTTP and TLS constructors used by the shared transport."""
