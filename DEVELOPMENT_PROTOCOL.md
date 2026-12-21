@@ -7,6 +7,43 @@
 3. Keep the PR in draft while implementation or acceptance is in progress. Assign the owner, labels and milestone. Link the task and parent. Attach a short local log with the tested commit, Python version, commands, results, skips and any uncovered acceptance criteria. Put follow-up fixes on the same branch and repeat the affected checks.
 4. Mark the final candidate ready for review, or open the PR as ready when the work and evidence are complete. Before merging into `develop` or promoting to `master`, the reviewer verifies the diff, local evidence and successful required checks for the current candidate under the platform policy below. After integration is authorized, squash into `develop`, verify the result and update the task and parent.
 
+## Commit identity for owner-delegated work
+
+Timur Gilmullin (`@Tim55667757`) is the sole author and committer for work he delegates to AIna-dev and its local or cloud agents. Apply this rule in every clone, worktree and worker, including amendments, rebases, cherry-picks and squashes. Omit agent credits and `Co-authored-by` trailers. Preserve independent contributors' attribution. Stop and consult the owner if their work is mixed into the branch.
+
+Before each commit and again before each push, verify the effective Git identities and every outgoing commit. Use the owner-approved identity from [cd65f43](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/commit/cd65f43a189a619b9978a6d1d7a482527a18fe4d) in repository-local settings only. Keep the email out of logs, prompts and PRs. The account used to push does not determine the author.
+
+Run this check in Bash or Git Bash with tracing disabled. Fetch the current PR base first. For another target, replace `origin/develop` with that target's remote ref.
+
+```bash
+(
+    set -eu
+    ref=cd65f43a189a619b9978a6d1d7a482527a18fe4d
+    name='Timur Gilmullin'
+    email=$(git show -s --format=%ae "$ref")
+    test -n "$email"
+    owner="$name <$email>"
+    stamp='%an <%ae>|%cn <%ce>|%(trailers:key=Co-authored-by,valueonly)'
+    expected="$owner|$owner|"
+    actual=$(git show -s --format="$stamp" "$ref")
+    test "$actual" = "$expected"
+    git config --local user.name "$name"
+    git config --local user.email "$email"
+    git config --local user.useConfigOnly true
+    for key in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+        ident=$(git var "$key")
+        test "${ident% * *}" = "$owner" || { echo "Check $key" >&2; exit 1; }
+    done
+    outgoing=$(git rev-list origin/develop..HEAD)
+    for sha in $outgoing; do
+        actual=$(git show -s --format="$stamp" "$sha")
+        test "$actual" = "$expected" || { echo "Check identity on $sha" >&2; exit 1; }
+    done
+)
+```
+
+On any failure, stop before committing or pushing. Check environment overrides, command-line flags and inherited authors. Correct unpublished agent commits and recheck the full range. After pushing, verify that GitHub attributes both fields of each agent-created commit to `Tim55667757`. GitHub may record its own committer for a server-generated merge. Rewriting published history requires separate owner approval and an explicit `--force-with-lease=<ref>:<expected-sha>` for each affected branch.
+
 ## Source and evidence
 
 Use English for engineering work. Preserve public names and exact protocol fields. Use PascalCase for new owned functions and classes, snake_case for parameters and fields, UPPER_SNAKE_CASE for constants and `test_PascalCase` for tests. Type public boundaries. Document units, side effects and failure modes at the source.
