@@ -9,8 +9,7 @@ Run the offline layers from a clean checkout after installing the development de
 | Connector contract | `python -m pytest -q --disable-socket tests/contracts` | Local discovery, unsupported operations, one supported read and synthetic access checks |
 | Sandbox heartbeat | Scheduled `sandbox-alive.yml` or its separate manual dispatch | Read-only account discovery on the fixed sandbox host |
 | Sandbox integration | Manually dispatch the package workflow on a reviewed ref with `sandbox_accounts` selected | Sandbox-only account and catalogue checks. The separate `sandbox_trade` option requires a fresh dispatch on `develop` and changes a disposable sandbox account. |
-| Live read policy | `python -m pytest -q --disable-socket tests/contracts/test_access.py tools/test_live_readonly_ci.py` | Synthetic scope and response checks. Connected qualification requires separate authorization. |
-| Live order acceptance | Owner workstation only | Reconcile an independently authorized action using the original request key and confirmed broker state. No live trading credential or order belongs in CI. |
+| Account access policy | `python -m pytest -q --disable-socket tests/contracts/test_access.py tests/test_owner_overview.py` | Synthetic scope, response and portfolio checks |
 
 ## Parallel offline runs
 
@@ -33,21 +32,9 @@ Use `contracts.connectors.ExerciseRead` inside the contract suite with a fixture
 
 ## Separate manual authorization
 
-The policy fixtures do not authorize a real run. A separate trusted read-only job must establish the following facts independently of PR code and dispatch inputs.
+CI and release acceptance use the sandbox for every connected broker check. For a manually authorized sandbox check, use a reviewed revision and the credentials selected by that workflow. Record the revision, scenario and outcome without account details. The scheduled heartbeat uses only `TKS_SANDBOX_TOKEN`. A missing credential or failed call ends the check without switching environments.
 
-1. An owner approves a reviewed commit on the trusted branch. Run only the reviewed checkout. Use a protected `live-read-only` environment and a dedicated read-only credential. Never expose it to PR code, the scheduled heartbeat or a sandbox job.
-2. Resolve one approved provider, environment and immutable account ID. Reject missing or ambiguous scope. Aliases, display names and equal IDs at another broker or in another environment carry no authority.
-3. Call `GetAccounts(status=ACCOUNT_STATUS_ALL)`. Require exactly one open account with the approved ID and `ACCOUNT_ACCESS_LEVEL_READ_ONLY`. Reject extra entries including closed accounts, incomplete results, changed scope and broader access before any portfolio request.
-4. Only then read that account's portfolio. Stop on any mismatch or transport error. Emit only a fixed pass/fail code. Do not retain identifiers, account data, credentials, reports, logs, artifacts or step summaries.
-5. After completion, independently verify zero artifacts, no step summary and complete job coverage. Each job must still be visible with HTTP 200 while its removed log returns HTTP 404. Missing permissions or missing jobs do not establish deletion.
-
-The candidate `live-read-only.yml` requires a fresh manual dispatch with the full reviewed SHA on protected `master`. The owner independently verifies that the `live-read-only` environment restricts deployment to that branch and requires their approval with admin bypass disabled. If self-review is blocked, a separate authorized maintainer dispatches the reviewed SHA. Store `TKS_QUALIFICATION_LIVE_READ_TOKEN` and `TKS_QUALIFICATION_LIVE_ACCOUNT_ID` exclusively in that environment. Keep those names absent from repository and organization secrets.
-
-The job checks the owner's approval for this run and the exact checkout before requesting the account inventory and portfolio. `PASS_LIVE_READ_ONLY` confirms scope and receipt of a scoped portfolio. Stop on any `FAIL_*` code. A second owner-side check removes and verifies the logs after any completed run. Share only the fixed code, public revision and confirmation that cleanup passed.
-
-The synthetic probe requires a trusted, monotonically increasing revision for the entire audit. A connector must increment it on every session, credential or route change, even when it restores the original value. A counter reset on reconnect or supplied by the caller cannot prove isolation. A real job must also bind the route and credential for the duration of each read. A revision mismatch can invalidate a result but cannot undo a request.
-
-The sandbox heartbeat uses `TKS_SANDBOX_TOKEN` only. A missing credential or failed sandbox call ends that check. No layer may switch to a different environment on failure.
+Account access policy fixtures run offline against synthetic inputs. The probe requires a trusted, monotonically increasing revision throughout the audit. A connector must increment it on every session, credential or route change, even when it restores the original value. A counter reset on reconnect or supplied by the caller cannot prove isolation.
 
 ## Choosing a regression test
 
@@ -101,6 +88,8 @@ Replay `cursor-forced-executed` to check that the requested state reaches the pr
 
 ## Owner workstation read check
 
+Only the owner may perform real-account acceptance locally. It is optional and never gates a release or Pages deployment. Keep credentials, account IDs and private data off GitHub.
+
 Start with `python -I -B tests/live_readonly.py --dry-run` from the checkout. This uses synthetic replies without a broker connection or credentials. `PASS_DRY_RUN_SCOPE` covers the account policy only. `PASS_DRY_RUN_OVERVIEW` also exercises the installed 2.x Overview bridge.
 
 Only the owner may proceed on a dedicated local terminal. Use a clean, reviewed commit already integrated into a freshly fetched `origin/develop` or `origin/master`. Independently verify the full commit ID and artifact checksum before running any code. Install the matching wheel and its dependencies in a fresh virtual environment. Check the expected `PASS_DRY_RUN_OVERVIEW` result. Never use a PR checkout, shared session, terminal recorder or CI runner. Leave TLS debugging and custom trust settings off.
@@ -129,4 +118,4 @@ After the account ID and before the token, type the reference directly at the hi
 
 `PASS_READ_ONLY_HOLDINGS` additionally confirms an exact match of the entered holdings and reservations, regardless of order. It does not compare the terminal's prices, NAV or valuation time. Duplicate identities, multiple pools for one instrument and incomplete evidence cannot pass. `FAIL_INPUT` can indicate malformed input. `FAIL_HOLDINGS` means the independent comparison could not be confirmed. Neither result reveals which position differed.
 
-Stop on any `FAIL_*` code. Check the revision and installation for `FAIL_REVISION` or `FAIL_SDK`, the terminal and token scope for input or access errors, and the broker's own account view for incomplete holdings, unsettled reservations or changing valuations. Do not retry automatically or elevate permissions. Share only the fixed code and public build revision. No order action is part of this check.
+Stop on any `FAIL_*` code. Check the revision and installation for `FAIL_REVISION` or `FAIL_SDK`, the terminal and token scope for input or access errors, and the broker's own account view for incomplete holdings, unsettled reservations or changing valuations. Do not retry automatically or elevate permissions. Keep only the fixed code and public build revision in private notes. No order action is part of this check.

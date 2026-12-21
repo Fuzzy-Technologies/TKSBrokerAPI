@@ -13,7 +13,7 @@ Use English for engineering work. Preserve public names and exact protocol field
 
 Keep Markdown headings in order. Separate headings, lists and tables with blank lines. Align simple tables, use descriptive links and label code fences. Keep user guides, release notes, API documentation and short architecture decisions in Git. Keep commands, sanitized results, logs of decisions and open questions in the relevant issues and PRs. Exclude credentials, account data, generated test reports and scratch files.
 
-For a quick check with development dependencies and pytest-socket installed, run `python -m pytest -q --disable-socket tests/test_position_transport.py`. Expect passing reservation checks without a broker connection. Follow [the test policy](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183) for separate sandbox and owner checks.
+For a quick check with development dependencies and pytest-socket installed, run `python -m pytest -q --disable-socket tests/test_position_transport.py`. Expect passing reservation checks without a broker connection. Follow [the test policy](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/183) for offline and sandbox checks.
 
 ### Financial changes
 
@@ -24,6 +24,8 @@ Reconcile booked payments as posted. For an explicit tick, tariff, tax, allocati
 ## CI for the final candidate
 
 Select tests from the [risk and contract matrix](docs/test-layers.md). Include affected callers, integration boundaries and prior regressions. For changes shared across layers, widen the selection and record the reason. Include elapsed time in the local log. For critical calculations and order state transitions, verify a known fault against independent expectations and retain its regression.
+
+Pull requests and Pages builds use offline tests and synthetic fixtures. Only the sandbox may connect to a broker in GitHub Actions. Any real-account acceptance is optional and runs locally on the owner’s workstation. Never put live credentials or account IDs in Actions. Release and documentation jobs do not require a live account or a live run.
 
 | Event | Checks |
 | --- | --- |
@@ -45,7 +47,7 @@ Run macOS checks together for all supported Python versions **only on the final,
 
 If the head or target changes, or the target advances, confirm the new candidate by converting the PR to draft and marking it ready again. A GitHub rerun repeats the original event revision. The distribution summary records the event commit, PR head and base, and tested tree. Ordinary PRs test GitHub's synthetic merge commit. The same-repository `integration/2.0` PR into `develop` tests its exact head after verifying that it includes the current `develop` base so the sandbox artifact still identifies the reviewed revision.
 
-Verify a successful quality check and a successful package and container run for the final head and base before merge. A manual dispatch is for diagnosis. GitHub evaluates the required PR checks from the PR event. Keep the required status checks in branch protection and require an up-to-date branch for integration. On the first promotion of the 2.0 workflows to `master`, verify the PR shows the 2.0 quality and installed matrix checks because the current `master` branch still has the 1.6 workflows.
+Verify a successful quality check and a successful package and container run for the final head and base before merge. A manual dispatch is for diagnosis. GitHub evaluates the required PR checks from the PR event. Keep the required status checks in branch protection and require an up-to-date branch for integration. For promotion to `master`, verify that the PR shows the 2.0 quality and installed matrix checks.
 
 ## Connector review and functional acceptance
 
@@ -54,7 +56,7 @@ The product owner and technical lead agree on architecture. The lead owns the wo
 ### Provider evidence
 
 1. Link the current official request and response definitions in the PR. Record the date, method, version and pinned schema revision. For T-Invest orders, start with the [provider's message definitions](https://developer.tbank.ru/invest/services/orders/methods). Resolve material discrepancies before using the data.
-2. Derive fixtures and expected results from those definitions independently of the adapter. Check the prepared request for each supported environment. Validate positive messages against the provider schema and report coverage using the [offline checks](docs/test-layers.md#checking-provider-messages). Separate legacy and intentionally invalid inputs. Use only synthetic data in Git, PRs and CI. Any comparison with anonymized real samples requires separate authorization and stays private. Record gaps.
+2. Derive fixtures and expected results from those definitions independently of the adapter. Check the prepared request for each supported environment. Validate positive messages against the provider schema and report coverage using the [offline checks](docs/test-layers.md#checking-provider-messages). Separate legacy and intentionally invalid inputs. Use synthetic fixtures in Git, PRs and CI. Record gaps. The owner may separately authorize a private comparison with anonymized real samples for diagnosis.
 3. Check field paths, alternatives, units, currency, identifiers, direction and lots against the request. For example, distinguish `GetOrderPriceResponse.extraBond.aciValue` from `PostOrderResponse.aciValue`. Count matching amounts once. Preserve the difference between a missing fee and zero. Withhold dependent amounts on conflicting evidence.
 4. Reject a replacement confirmation that reuses the cancelled ID or supplies a different account. Allow omitted fields where the contract permits. Preserve the request key for reconciliation and never repeat an uncertain write automatically.
 5. Reproduce each reported defect on the affected revision. Add a regression test and record the failing and corrected behavior, commands and exact revisions. Explain any reproduction gap. The reviewer checks the expected result against the original provider definition.
@@ -63,11 +65,11 @@ The product owner and technical lead agree on architecture. The lead owns the wo
 
 Deliver the actual archive through the agreed private channel with its SHA-256. Include a README with offline steps, expected behavior, remaining gaps, runtime, full source revisions, combined tree and distribution hashes. Extract it afresh, verify the hashes and test the installed wheel outside the checkout before handoff.
 
-The local tester independently exercises the installed product as a user. Record the exact wheel hash, platforms, scenarios and outcomes separately from development tests and CI. A local rebuild has its own results. Repeat affected scenarios on the replacement build before marking them accepted.
+The local tester independently exercises the installed product as a user. Use the sandbox for scenarios that require broker access. Record the exact wheel hash, platforms, scenarios and outcomes separately from development tests and CI. A local rebuild has its own results. Repeat affected scenarios on the replacement build before marking them accepted.
 
 ## Release ownership
 
-On `develop`, pushes, pull requests, scheduled health checks and ordinary manual runs cannot publish. The production branch still contains the legacy 1.6 workflow. Do not select `master` for development runs. Keep the heartbeat independent.
+Publication through **Python Package CI/CD** requires a dedicated manual dispatch. Keep the sandbox heartbeat independent.
 
 ### Development delivery
 
@@ -78,7 +80,7 @@ gh workflow run python-package-ci-cd.yml --repo Fuzzy-Technologies/TKSBrokerAPI 
   -f publish_development=true -f development_sha="$reviewed_sha"
 ```
 
-The `development-release` job uses `PYPI_API_TOKEN`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` for the main registries. It never uses the production environment or the stable release credentials. The caller's run number plus 200 determines `2.0.devN`. PR and release workflows have independent counters. Identify a build by its version, commit, run and hashes.
+The `development-release` job uses the repository secrets `PYPI_API_TOKEN`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` for the main registries. The caller's run number plus 200 determines `2.0.devN`. PR and release workflows have independent counters. Identify a build by its version, commit, run and hashes.
 
 The same run must pass quality, the Windows and Linux installed matrix and Docker startup. It checks the SHA again before writing, verifies the receipt for both distributions and the saved image, and refuses occupied destinations. A fresh runner compares both PyPI hashes, installs the public wheel, pulls the versioned Docker image by digest and checks the CLI and unchanged `latest`.
 
@@ -86,11 +88,11 @@ Registry writes are independent. If an upload or verification fails, stop and in
 
 ### Stable delivery
 
-Before stable 2.0, complete the sandbox trading matrix and separately authorized owner-side live acceptance. Verify the required Windows and Linux results, installed distributions and container on the `develop` to `master` PR. Review the separate macOS results and document any gaps on that PR. Verify the migration from 1.6 and switch package links to the promoted sources.
+Before stable 2.0, complete the sandbox trading matrix for the reviewed candidate. Verify the required Windows and Linux results, installed distributions and container on the `develop` to `master` PR. Review the separate macOS results and document any gaps on that PR. Verify the migration from 1.6 and switch package links to the promoted sources.
 
-Once the 2.0 workflow is on protected `master`, the release owner selects the full master SHA in a fresh manual dispatch with sandbox and development options off. Restrict `production-release` to `master` and require an independent reviewer with **Prevent self-review** enabled. The workflow checks for a human approval and relies on the environment to keep it independent.
+Run the reviewed 2.0 workflow on protected `master`. The release owner selects the full master SHA in a fresh manual dispatch with sandbox and development options off. Restrict `production-release` to `master` and require the release owner’s manual approval for each dispatch. Leave **Prevent self-review** off so the release owner can approve their own dispatch. The stable job uses the same repository secrets as development delivery.
 
-While the stable job waits for approval, take the exact numeric version from the built wheel and source archive. The release owner must separately authorize the matching Git tag. Before approving publication, verify that the tag resolves to the reviewed master commit, the tagged demo matches the candidate, and both language editions of the release links resolve on Pages. Stop on a missing or mismatched tag. The registry workflow does not create Git tags. After publication, install the wheel from PyPI, check its version and run the offline demo from that tag.
+While the stable job waits for approval, take the exact numeric version from the built wheel and source archive. The release owner must separately authorize the matching Git tag. Before approving publication, verify that the tag resolves to the reviewed master commit, the tagged demo matches the candidate, and links in both languages resolve against the full Pages build from that commit. Deploy Pages after registry delivery and repeat the link checks on the public site before publishing the release card. Stop on a missing or mismatched tag. The registry workflow does not create Git tags. After publication, install the wheel from PyPI, check its version and run the offline demo from that tag.
 
 The stable job checks both registries for an unused version and records the original `latest` digest. It compares both public PyPI hashes with the approved files before pushing the versioned image. It then pulls the image by digest, checks its identity and CLI, and rechecks both tags before moving `latest`.
 

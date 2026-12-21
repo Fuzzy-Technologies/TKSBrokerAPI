@@ -419,9 +419,9 @@ jobs:
             exit 1
           fi
           if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-              jq -e 'any(.[]; .state == "approved" and .user.type == "User" and
+              jq -e 'any(.[]; .state == "approved" and .user.type == "User" and .user.id == 7660870 and
                 any(.environments[]?; .name == "production-release"))' > /dev/null; then
-            echo 'Publication requires a recorded human approval for production-release.' >&2
+            echo 'Publication requires recorded release owner approval for production-release.' >&2
             exit 1
           fi
           master_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
@@ -488,12 +488,12 @@ jobs:
 
       - name: Verify release credentials and log in to Docker Hub
         env:
-          PYPI_TOKEN: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
-          DOCKER_USERNAME: ${{ secrets.RELEASE_DOCKERHUB_USERNAME }}
-          DOCKER_TOKEN: ${{ secrets.RELEASE_DOCKERHUB_TOKEN }}
+          PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+          DOCKER_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKER_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           test -n "$PYPI_TOKEN" && test -n "$DOCKER_USERNAME" && test -n "$DOCKER_TOKEN" || {
-            echo 'Set all three release credentials in the production-release environment.' >&2
+            echo 'Missing registry credentials. Check PYPI_API_TOKEN, DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.' >&2
             exit 1
           }
           printf '%s' "$DOCKER_TOKEN" | docker login --username "$DOCKER_USERNAME" --password-stdin
@@ -501,7 +501,7 @@ jobs:
       - name: Publish the checked distributions to PyPI
         env:
           TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.RELEASE_PYPI_API_TOKEN }}
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
         run: python -m twine upload --non-interactive dist/*
 
       - name: Match both public PyPI hashes to the approved distributions
