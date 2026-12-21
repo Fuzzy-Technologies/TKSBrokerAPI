@@ -103,5 +103,5 @@ No agency data
 A missing list and an empty list both supply no agency opinions. The normalized
 values retain `None` and `()` respectively. Each observation carries private
 provider evidence in `extensions`. Never share this data or an account's
-outstanding tests and margin rates between accounts. See the [field matrix](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/tests/tinvest-compatibility.md#bond-observations)
+outstanding tests and margin rates between accounts. See the field matrix in `tests/tinvest-compatibility.md` under **Bond observations** in the [matching release archive](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases)
 for units, source limitations and unknown risk codes.

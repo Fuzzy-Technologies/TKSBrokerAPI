@@ -25,7 +25,7 @@ Install `requirements-dev.txt` or the `dev` extra. A full `python -m pytest -q -
 
 Run `python -m pytest -q --disable-socket tests/contracts tests/test_tinvest_compatibility.py` and the affected transport tests. Inspect the prepared request and assert the resulting values or error, including the number of calls. Follow the [review protocol](../DEVELOPMENT_PROTOCOL.md#connector-review-and-functional-acceptance) for contradictory replies and uncertain writes.
 
-Use a pinned local copy of the provider contracts. The command `python tests/check_tinvest_proto.py /path/to/contracts` checks RPC names only. On revisions containing the [order fixture checker](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/4f8b807b2701856c17d822aae1b63f6c84500619/tests/check_tinvest_proto.py), add `--protoc protoc` and an `-I` directory for each additional import root. Record the messages actually checked. Compiling examples verifies their protobuf structure. Test REST serialization and agreement with the request separately.
+Use a pinned local copy of the provider contracts. The command `python tests/check_tinvest_proto.py /path/to/contracts` checks RPC names only. On revisions containing the [order fixture checker](../tests/check_tinvest_proto.py), add `--protoc protoc` and an `-I` directory for each additional import root. Record the messages actually checked. Compiling examples verifies their protobuf structure. Test REST serialization and agreement with the request separately.
 
 ## Adding a provider
 

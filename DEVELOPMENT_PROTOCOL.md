@@ -90,6 +90,8 @@ Before stable 2.0, complete the sandbox trading matrix and separately authorized
 
 Once the 2.0 workflow is on protected `master`, the release owner selects the full master SHA in a fresh manual dispatch with sandbox and development options off. Restrict `production-release` to `master` and require an independent reviewer with **Prevent self-review** enabled. The workflow checks for a human approval and relies on the environment to keep it independent.
 
+While the stable job waits for approval, take the exact numeric version from the built wheel and source archive. The release owner must separately authorize the matching Git tag. Before approving publication, verify that the tag resolves to the reviewed master commit, the tagged demo matches the candidate, and both language editions of the release links resolve on Pages. Stop on a missing or mismatched tag. The registry workflow does not create Git tags. After publication, install the wheel from PyPI, check its version and run the offline demo from that tag.
+
 The stable job checks both registries for an unused version and records the original `latest` digest. It compares both public PyPI hashes with the approved files before pushing the versioned image. It then pulls the image by digest, checks its identity and CLI, and rechecks both tags before moving `latest`.
 
 These checks cannot reserve a tag or make the two registries atomic. Keep other publishers paused during delivery. If a step fails after an upload, stop and compare the public files and both tags with the approved receipt and run log. Record any partial publication for the release owner. Never overwrite an occupied version or retry a partial release automatically.

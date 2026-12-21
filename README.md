@@ -1,72 +1,64 @@
 ![TKSBrokerAPI — The Trade Automation Platform](docs/media/TKSBrokerAPI-Logo-neon.png)
 
-# TKSBrokerAPI
+# TKSBrokerAPI 2.0
 
-**Check your portfolio in the terminal. Automate your strategy in Python.**
+**How much of your position could you sell right now? What would you keep after fees?**
 
-**TKSBrokerAPI 2.0** · [User guide](docs/guide.md) · [Release notes](CHANGELOG.md) | [Руководство](docs/ru/guide.md) · [История изменений](docs/ru/CHANGELOG.md)
+TKSBrokerAPI is an open-source Python library and command-line tool for T-Invest by [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). Inspect the order book, model a trade and test your strategy in the sandbox. Your bot and your reports can work from the same portfolio snapshot.
 
-**1.6.287** · [English 1.x guide](docs/1.x/README.md) · [Python API 1.x](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Руководство 1.x на русском](docs/1.x/README_RU.md)
+[User guide](docs/guide.md) · [Руководство](docs/ru/guide.md) · [Release notes](CHANGELOG.md) · [История изменений](docs/ru/CHANGELOG.md)
 
-TKSBrokerAPI is an open-source Python trading platform and CLI from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.
+## Try 2.0 with your AI agent
 
-We built TKSBrokerAPI alongside [our own trading algorithm](https://fuzzy-technologies.com/articles/2025-05-13-trading-algorithm-history/). Every strategy we tried needed the same things from the broker, from price history and lot sizes to the status of an order. The platform handles those requests so you can focus on the rules your bot follows.
+**[Copy the English prompt](docs/guide.md#ai-agent-quickstart) · [Скопировать промпт на русском](docs/ru/guide.md#быстрый-старт-с-ии-агентом)**
 
-Start with historical prices in a notebook, explore the data in pandas or export it to a spreadsheet. When you're ready to automate a rule, compare the [step-by-step Python example](docs/examples/scenario1.py) with the [same strategy written as a class](docs/examples/scenario1a.py). Both scripts can place orders. Start with the [2.0 sandbox walkthrough](docs/guide.md#first-sandbox-session).
+Give the prompt to an agent that can download files and run Python. It installs the library in a separate environment and walks you through a simulated sale. **No token or broker account required.** With your permission and a configured sandbox token, it can also count practice accounts and check the SBER order book.
 
-## Get started with 2.0
+## Run the demo yourself
 
-The T-Invest connector reads your portfolio through a provider-neutral interface. Use one snapshot to build several reports without querying the broker again. The architecture brief describes the planned scope for additional connectors and trading workflows.
+Imagine you own **80 shares** worth **110 RUB** each. What happens if you sell **50**? The [portfolio demo](docs/examples/portfolio_exits.py) uses sample data and never sends an order.
 
-Use Python 3.14 or 3.15 in a separate environment. Follow the [installation instructions](docs/guide.md#getting-started). Read the [migration guide](docs/migration.md) ([Русский](docs/ru/migration.md)) and the [architecture brief](docs/architecture.md). Contributors changing public behavior should follow the [2.x compatibility policy](docs/compatibility-policy.md) and test the migration path.
-
-Try the [offline portfolio example](docs/examples/portfolio_exits.py). From the root of the matching checkout, run `python docs/examples/portfolio_exits.py --overview --en`. The synthetic portfolio is worth 8,800 RUB. Selling 50 shares in this scenario would earn 495 RUB after commissions and before tax. This example needs no token.
-
-## Quick start for 1.6.287
-
-[1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287) works with T-Invest. Use a fresh **Python 3.12 or 3.13** environment and an empty working directory.
+In a fresh Python 3.14 or 3.15 virtual environment, install the latest stable **2.0** wheel from [PyPI](https://pypi.org/project/tksbrokerapi/#files) and print its exact version.
 
 ```sh
-python -m pip install tksbrokerapi==1.6.287
-tksbrokerapi --version
+python -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+python -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
 ```
 
-For **1.6.287 only**, set `TKS_API_TOKEN` to a [T-Invest sandbox token](docs/1.x/README.md#sandbox) in a separate shell or IDE profile. **TKSBrokerAPI 2.0** reads `TKS_SANDBOX_TOKEN` for the sandbox and reserves `TKS_API_TOKEN` for live access. Include `--sandbox` on every sandbox command in either version. The CLI defaults to live.
+Open [GitHub Releases](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases), select the tag matching that version and unpack **Source code (zip)**. Run the example from the unpacked project root. It uses the installed wheel.
 
 ```sh
-tksbrokerapi --sandbox --accounts --output sandbox-accounts.md
+python -I docs/examples/portfolio_exits.py --overview --en
 ```
 
-Open `sandbox-accounts.md`. An empty table means the sandbox returned no accounts for this token. You can still look up an instrument in Python without an account ID.
+| What the demo shows | Calculation | Result |
+| --- | --- | ---: |
+| Portfolio value before the sale | 80 shares × 110 RUB | **8,800 RUB** |
+| Sale proceeds | 50 shares × 110 RUB | **5,500 RUB** |
+| Profit before fees | 5,500 RUB proceeds − 5,000 RUB purchase cost | **500 RUB** |
+| Profit before tax | 500 RUB − 2 RUB purchase fee − 3 RUB estimated sale fee | **495 RUB** |
 
-```python
-from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+## What can your bot do?
 
-client = TinkoffBrokerServer(token=None, sandbox=True)
-client.ticker = "SBER"
-instrument = client.SearchByTicker()
+| Question | What TKSBrokerAPI gives you |
+| --- | --- |
+| Can I sell four lots if there are bids for only three? | [Order book depth](docs/order-book-depth.md) shows the shortfall and estimates proceeds and slippage for the three visible lots. |
+| How much could I earn on a partial sale? | [Exit estimates](docs/portfolio-exits.md) compare the broker's profit figure with your estimated profit after commissions. |
+| When would a trailing stop trigger? | [Trailing stops](docs/trailing.md) track a fixed or volatility-based gap. Your strategy decides whether to place an order. |
+| How do two bonds compare? | [Bond reports](docs/bond-reports.md) show upcoming coupons and effective yield to maturity when cash flows are available. |
+| Can I reproduce yesterday's report? | [Offline reports](docs/overview.md) turn a saved snapshot into Excel, Markdown and JSON without another broker request. |
+| Can I test the whole workflow with virtual funds? | [Sandbox tools](docs/sandbox-lifecycle.md) let you open and fund a practice account, [test orders](docs/guide.md#trading), check the balance and close the account. |
 
-if instrument:
-    print(instrument["ticker"], instrument["name"], instrument["lot"])
-```
+## From a terminal command to a Python strategy
 
-To see a portfolio, set `TKS_ACCOUNT_ID` to an open **sandbox** account ID from the table. The next command prints the report and saves it to `portfolio.md`.
+Explore [instruments and quotes](docs/guide.md#instruments-and-quotes) in the CLI, then use the [Python examples](docs/guide.md#python-walkthroughs) to automate the same workflow. The T-Invest connector feeds a shared data model. Other broker connectors in the diagram are planned.
 
-```sh
-tksbrokerapi --sandbox --overview --output portfolio.md
-```
+![The Python API and CLI share portfolio, market, trading and sandbox services. The T-Invest connector supplies data for strategies and reports.](docs/media/TKSBrokerAPI-architecture.svg)
 
-[PyPI](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker image](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287) · [More CLI examples](docs/1.x/README.md#usage-examples)
+**Start in the [sandbox](docs/guide.md#first-sandbox-session).** Set `TKS_SANDBOX_TOKEN` privately and include `--sandbox` on every sandbox command. The CLI defaults to live access.
 
-## Quick start for AI agents on 1.6.287
+[Architecture](docs/architecture.md) · [Migration guide](docs/migration.md) · [Переход на 2.0](docs/ru/migration.md) · [Compatibility policy](docs/compatibility-policy.md) · [Roadmap](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones)
 
-Give your agent the following task in the environment you prepared above.
+---
 
-> Check that `tksbrokerapi --version` reports 1.6.287. Use a fresh working directory.
-> If a sandbox token is already configured in `TKS_API_TOKEN`, run only
-> `tksbrokerapi --sandbox --accounts --output sandbox-accounts.md`.
-> Report the version, account count and report path. Keep tokens, account IDs and logs private.
-> If setup is incomplete or a command fails, stop and explain what is missing.
-> Do not create accounts, submit orders or connect to live trading.
-
-[Follow the roadmap on GitHub Milestones](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones)
+**1.6 archive** · [Quick start and guide](docs/1.x/README.md) · [Быстрый старт и руководство](docs/1.x/README_RU.md)

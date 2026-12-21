@@ -130,6 +130,7 @@ def _CopyGuides(reference: Path) -> None:
         "docs/1.x/README.md", "docs/1.x/README_RU.md",
         "docs/compatibility-policy.md", "docs/order-prices.md", "docs/examples/scenario1.py", "docs/examples/scenario1a.py",
         "docs/examples/portfolio_exits.py", "tests/test_connector_contract.py",
+        "docs/examples/bond_report.py", "docs/schemas/projection-v1.json", "requirements.txt", "tests/test_order_book.py",
     )
 
     for name in files:
@@ -140,6 +141,14 @@ def _CopyGuides(reference: Path) -> None:
     copytree(DOCS / "media", reference / "docs" / "media")
 
     _CopyDesign(reference / "docs")
+
+    articles = (
+        "order-book-depth.md", "portfolio-exits.md", "trailing.md", "bond-reports.md", "ru/bond-reports.md",
+        "overview.md", "fund-economics.md", "exit-profit.md", "renderers.md", "projection-serialization.md",
+    )
+
+    for name in articles:
+        _CopyApiGuide(DOCS / name, reference / "docs")
 
     for language in ("", "ru"):
         guide = DOCS / language / "migration.md"
@@ -196,11 +205,17 @@ def _CopyDesign(destination: Path) -> None:
     guides.extend(sorted((DOCS / "adr").glob("*.md")))
 
     for guide in guides:
-        text = guide.read_text(encoding="utf-8")
-        target = destination / guide.relative_to(DOCS)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        text = re.sub(r"(\]\((?:\.\./)+tksbrokerapi/(?:\w+/)*\w+)\.py\)", r"\1.html)", text)
-        target.write_text(text, encoding="utf-8")
+        _CopyApiGuide(guide, destination)
+
+
+def _CopyApiGuide(guide: Path, destination: Path) -> None:
+    """Point Python package links to their generated reference pages."""
+
+    text = guide.read_text(encoding="utf-8")
+    target = destination / guide.relative_to(DOCS)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = re.sub(r"(\]\((?:\.\./)+tksbrokerapi/(?:\w+/)*\w+)\.py\)", r"\1.html)", text)
+    target.write_text(text, encoding="utf-8")
 
 
 def _InstallPreview(reference: Path) -> None:

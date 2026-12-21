@@ -11,7 +11,7 @@ from setuptools import setup
 ROOT = Path(__file__).resolve().parent
 VERSION_OFFSET = 200
 REVISION_VARIABLE = "TKS_SOURCE_REVISION"
-REVISION_TOKEN = "@SOURCE_REVISION@"
+DOCUMENTATION_TOKEN = "@DOCUMENTATION_REF@"
 REPOSITORY = "Fuzzy-Technologies/TKSBrokerAPI"
 SOURCE_URL = f"https://github.com/{REPOSITORY}"
 BUILD_CONTROL_FILES = {
@@ -19,34 +19,44 @@ BUILD_CONTROL_FILES = {
 }
 
 
-def _ProjectUrls(revision: str) -> dict[str, str]:
-    """Bind package navigation to the exact commit used for the distribution."""
+def _DocumentationRef(version: str, revision: str) -> str:
+    """Use the numeric release tag for a stable card and the source SHA for a development card."""
 
+    return version if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) else revision
+
+
+def _ProjectUrls(version: str, revision: str) -> dict[str, str]:
+    """Link the stable README to its release tag and keep the exact build source separately."""
+
+    reference = _DocumentationRef(version, revision)
     return {
-        "Homepage": f"{SOURCE_URL}/blob/{revision}/README.md",
-        "Source": SOURCE_URL,
+        "Homepage": f"{SOURCE_URL}/blob/{reference}/README.md",
+        "Source": f"{SOURCE_URL}/tree/{revision}" if reference == version else SOURCE_URL,
         "Releases": f"{SOURCE_URL}/releases",
     }
 
 
-def _ValidateDocumentation(description: str, urls: dict[str, str]) -> str:
-    """Require one full immutable revision across every repository-owned package link."""
+def _ValidateDocumentation(version: str, description: str, urls: dict[str, str]) -> str:
+    """Require an exact package source pin and the matching documentation reference."""
 
-    homepage = urls.get("Homepage", "")
-    match = re.fullmatch(re.escape(SOURCE_URL) + r"/blob/([a-f0-9]{40})/README\.md", homepage)
+    if _DocumentationRef(version, "") == version:
+        match = re.fullmatch(re.escape(SOURCE_URL) + r"/tree/([a-f0-9]{40})", urls.get("Source", ""))
+    else:
+        match = re.fullmatch(re.escape(SOURCE_URL) + r"/blob/([a-f0-9]{40})/README\.md", urls.get("Homepage", ""))
 
-    if not match or urls != _ProjectUrls(match.group(1)):
-        raise ValueError("Package URLs require one full documentation commit and the canonical repository links")
+    if not match or urls != _ProjectUrls(version, match.group(1)):
+        raise ValueError("Package URLs require one full source commit and the matching documentation reference")
 
     revision = match.group(1)
-    repository_links = re.findall(
-        r"https://(?:github\.com/Fuzzy-Technologies/TKSBrokerAPI/blob|"
+    reference = _DocumentationRef(version, revision)
+    repository_refs = re.findall(
+        r"https://(?:github\.com/Fuzzy-Technologies/TKSBrokerAPI/(?:blob|tree)|"
         r"raw\.githubusercontent\.com/Fuzzy-Technologies/TKSBrokerAPI)/([^/]+)/",
         description,
     )
 
-    if not repository_links or set(repository_links) != {revision} or REVISION_TOKEN in description:
-        raise ValueError("Package documentation links must use exactly the selected full commit")
+    if repository_refs != [reference] * 9 or DOCUMENTATION_TOKEN in description:
+        raise ValueError(f"Package documentation links must use exactly {reference}")
 
     return revision
 
@@ -149,7 +159,7 @@ def _ValidateIgnoredInputs(revision: str, version: str) -> None:
             fields.get_all("Name") != ["tksbrokerapi"]
             or fields.get_all("Version") != [version]
             or fields.get("Description-Content-Type") != "text/markdown"
-            or _ValidateDocumentation(description, urls) != revision
+            or _ValidateDocumentation(version, description, urls) != revision
         ):
             raise ValueError(f"Ignored build metadata does not match the selected source: {directory}")
 
@@ -205,7 +215,7 @@ def _GitRevision(version: str) -> str:
 
 
 def BuildDocumentation(version: str) -> tuple[str, dict[str, str]]:
-    """Render metadata once, or preserve the exact revision recorded in a source archive."""
+    """Render metadata once, or preserve the documentation and source pin in an archive."""
 
     metadata = ROOT / "PKG-INFO"
 
@@ -238,7 +248,7 @@ def BuildDocumentation(version: str) -> tuple[str, dict[str, str]]:
         if fields.get("Description-Content-Type") != "text/markdown":
             raise ValueError("Source archive must preserve the Markdown package description")
 
-        _ValidateDocumentation(description, urls)
+        _ValidateDocumentation(version, description, urls)
 
         return description, urls
 
@@ -246,12 +256,12 @@ def BuildDocumentation(version: str) -> tuple[str, dict[str, str]]:
     template = (ROOT / "PACKAGE_README.md").read_text(encoding="utf-8")
 
     # One logo and four links per language. CheckPackageDocs verifies each destination.
-    if template.count(REVISION_TOKEN) != 9:
-        raise ValueError("Package card must contain the expected immutable revision placeholders")
+    if template.count(DOCUMENTATION_TOKEN) != 9:
+        raise ValueError("Package card must contain the expected documentation reference placeholders")
 
-    description = template.replace(REVISION_TOKEN, revision)
-    urls = _ProjectUrls(revision)
-    _ValidateDocumentation(description, urls)
+    description = template.replace(DOCUMENTATION_TOKEN, _DocumentationRef(version, revision))
+    urls = _ProjectUrls(version, revision)
+    _ValidateDocumentation(version, description, urls)
 
     return description, urls
 

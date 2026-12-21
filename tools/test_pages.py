@@ -55,8 +55,13 @@ def _Build(site: Path, *, pages: bool) -> None:
         (site / api).parent.mkdir(parents=True, exist_ok=True)
         (site / api).write_text(f'<html lang="{language}">{_Nav(language, api)}</html>', encoding="utf-8")
 
-    for module in ("TKSBrokerAPI", "TradeRoutines", "connectors/contract", "connectors/tinvest/bonds",
-                   "connectors/tinvest/portfolio"):
+    modules = (
+        "TKSBrokerAPI", "Templates", "TradeRoutines", "depth", "overview", "connectors/contract",
+        "connectors/order_book", "connectors/tinvest/bonds", "connectors/tinvest/order_book",
+        "connectors/tinvest/overview", "connectors/tinvest/portfolio", "presentation/renderers", "presentation/serialization",
+    )
+
+    for module in modules:
         page = site / f"tksbrokerapi/{module}.html"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.touch()
@@ -115,6 +120,18 @@ class TestPages(unittest.TestCase):
         self.assertIn('<html lang="en">', home.read_text(encoding="utf-8"))
         self.assertEqual(_Bookmarks(home).routes, {key: f"docs/1.x/README_RU.html#{key}" for key in HISTORY["ru"]})
 
+    def test_PublishedArticles(self) -> None:
+        """Render the feature and migration articles along with the guides they reference."""
+
+        articles = (
+            "order-book-depth", "portfolio-exits", "trailing", "bond-reports", "ru/bond-reports", "overview",
+            "fund-economics", "exit-profit", "renderers", "projection-serialization",
+        )
+
+        for article in articles:
+            with self.subTest(article=article):
+                self.assertTrue(_Bookmarks(self.site / f"docs/{article}.html").headings)
+
     def test_PublishedDownloads(self) -> None:
         """Require two browsable example directories and seven raw downloads with no local configuration."""
 
@@ -133,12 +150,48 @@ class TestPages(unittest.TestCase):
                 readme = (folder / "README.md").read_text(encoding="utf-8")
                 self.assertTrue(readme.startswith("# "))
 
+                self.assertIn(f"cd docs/examples/{name}", readme)
+                self.assertNotRegex(readme, r"\bdevelop\b")
+                self.assertNotIn("pip install ../../..", readme)
+                self.assertEqual(readme.count("--only-binary=tksbrokerapi"), 2)
+                self.assertIn("https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases)", readme)
+
                 for template in ("config.yaml", "secrets.example.yaml"):
-                    self.assertRegex(readme, rf"/blob/[0-9a-f]{{40}}/docs/examples/{name}/{template}\)")
+                    self.assertIn(template, readme)
+                    self.assertNotIn(f"](./{template})", readme)
 
         for name in ("HampelFilteringExample.ipynb", "HampelFilteringExample_EN.ipynb", "TestAnomalyFilter.py"):
             with self.subTest(download=name):
                 self.assertEqual((examples / name).read_bytes(), (ROOT / "docs/examples" / name).read_bytes())
+
+    def test_ProjectReadme(self) -> None:
+        """Keep both agent prompts and the architecture diagram on the 2.0 landing page."""
+
+        links, images = ParseMarkdownNavigation((ROOT / "README.md").read_text(encoding="utf-8"))
+        links = {unquote(url) for url in links}
+        self.assertIn("docs/guide.md#ai-agent-quickstart", links)
+        self.assertIn("docs/ru/guide.md#быстрый-старт-с-ии-агентом", links)
+        self.assertIn("docs/media/TKSBrokerAPI-architecture.svg", {src for _, src in images})
+        self.assertEqual({url for url in links if url.startswith("docs/1.x/")},
+                         {"docs/1.x/README.md", "docs/1.x/README_RU.md"})
+
+    def test_ReleasedQuickstarts(self) -> None:
+        """Use the installed 2.0 wheel and examples from its own tag in both languages."""
+
+        for source in ("README.md", "docs/guide.md", "docs/ru/guide.md"):
+            with self.subTest(source=source):
+                text = (ROOT / source).read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"[a-f0-9]{40}|2\.0\.dev|TKS_SOURCE_REVISION")
+                install = 'python -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"'
+                self.assertIn(install, text)
+
+                if source != "README.md":
+                    prompt = text.split("```text\n", 1)[1].split("\n```", 1)[0]
+                    self.assertIn(install, prompt)
+                    self.assertIn("version('tksbrokerapi')", prompt)
+                    self.assertIn("TKSBrokerAPI/archive/refs/tags/{V}.zip", prompt)
+                    language = "ru" if "/ru/" in source else "en"
+                    self.assertIn(f"python -I docs/examples/portfolio_exits.py --overview --{language}", prompt)
 
     def test_PublishedLinks(self) -> None:
         """Check public API URLs skipped by local-only link validation, including deep links."""
@@ -151,7 +204,10 @@ class TestPages(unittest.TestCase):
         for source in sources:
             links, _ = ParseMarkdownNavigation((ROOT / source).read_text(encoding="utf-8"))
             urls = {link.removeprefix(prefix) for link in links if link.startswith(prefix + "docs/tksbrokerapi/")}
-            self.assertTrue(urls, f"Missing 1.x API link in {source}")
+            if source == "README.md":
+                self.assertFalse(urls, "Keep direct 1.x API links in the archived guides")
+            else:
+                self.assertTrue(urls, f"Missing 1.x API link in {source}")
 
             for url in urls:
                 parts = urlsplit(url)

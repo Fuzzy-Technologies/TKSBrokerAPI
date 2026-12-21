@@ -1,6 +1,6 @@
 # Переход с TKSBrokerAPI 1.6 на 2.0
 
-[English](../migration.md) · [Руководство 2.0](guide.md) · [Архивное руководство 1.6](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/02253bda1dd22bcb018b9891181059ade53ebc50/README.md) · [История изменений](CHANGELOG.md)
+[English](../migration.md) · [Руководство 2.0](guide.md) · [Архивное руководство 1.6](../1.x/README_RU.md) · [История изменений](CHANGELOG.md)
 
 ![Целевая архитектура 2.x. Стратегия запрашивает данные через коннектор. Отчёты строятся по снимку портфеля.](../media/TKSBrokerAPI-architecture.svg)
 
@@ -37,7 +37,7 @@ python tools/PDocBuilder.py
 | Breaking | `FastBBands` и `FastPSAR` сохраняют индекс исходного ряда `pandas.Series`. Для обращения по номеру строки используйте `.iloc`. Если у двух рядов различаются метки индекса или их порядок, `FastPSAR(high, low)` вернёт `None`. Перед расчётом проверьте, что `high.index.equals(low.index)` возвращает `True`. |
 | Breaking | В 1.6 функция `DetermineDecimalPrecision` оценивала точность по случайной выборке цен. В 2.0 она просматривает ряд блоками по `sampleSize` значений. Даже одна цена с высокой точностью может увеличить число знаков после запятой при выводе. Ограничьте его параметром `maxDigits`. |
 | Compatible | Импортируйте `TInvest` из того же модуля, что и `TinkoffBrokerServer`. Вызов `ReadPortfolio()` возвращает снимок портфеля в едином формате. |
-| Compatible | Команда `tksbrokerapi overview snapshot.json` читает [сохранённый снимок](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/08e0e0e4dde225e522d33b6734c81bc169fc2fac/docs/overview.md#read-and-export-a-saved-snapshot) без подключения к брокеру. Прежний ключ `--overview` запрашивает данные счёта. |
+| Compatible | Команда `tksbrokerapi overview snapshot.json` читает [сохранённый снимок](../overview.md#read-and-export-a-saved-snapshot) без подключения к брокеру. Прежний ключ `--overview` запрашивает данные счёта. |
 | Compatible | Для расчёта объёма закрытия используйте поле позиции `availableLots` из `Overview()`. Это целое число доступных лотов с учётом резервов по активным заявкам и проверки остатков. При неполных или противоречивых данных закрытие может быть заблокировано. Перед повтором обновите портфель и сверьте открытые заявки. |
 | Compatible | Сохранились импорт `TinkoffBrokerServer`, словарь из `RequestPortfolio()`, команда `tksbrokerapi` и параметры `--help`, `--version`, `--sandbox`. Команда `tksbrokerapi --help` показывает справку без обращения к брокеру. |
 
@@ -239,7 +239,7 @@ transport.Post.assert_called_once()
 
 ## Доходность облигаций
 
-Для автономного отчёта запустите `python docs/examples/bond_report.py`, затем `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` в чистой рабочей копии с установленным пакетом. См. [отчёт по облигациям](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/ebfc42b720b45a49257d3faf7cde05f1ebf2dc38/docs/ru/bond-reports.md).
+Для автономного отчёта запустите `python docs/examples/bond_report.py`, затем `tksbrokerapi bonds bonds.json --instrument-id sample-1 --format markdown` в чистой рабочей копии с установленным пакетом. См. [отчёт по облигациям](bond-reports.md).
 
 **Breaking в 2.0** · Сохраните вызов `client.ExtendBondsData(instruments, xlsx=False)`. Выбирайте показатели по именам столбцов. Например, для эффективной годовой доходности к погашению вместо `row["currentYield"]` читайте `row["yield_to_maturity_pct"]`. Сначала проверьте `yield_to_maturity_pct_status`. При статусе `unavailable` оставьте пропуск и проверьте причину в `yield_to_maturity_pct_reason`. Нулевая и отрицательная доходности допустимы.
 
@@ -312,7 +312,7 @@ CLI сохраняет непустой календарь в Markdown (`calenda
 в календаре облигаций — в `rounded_totals`. Правила проверки заявок
 и проведённых платежей не меняются.
 
-В [прогнозе фонда](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/382103bb9ebbd0584eb6c932752277b9b7ccfa56/docs/fund-economics.md) убран неявный шаг в одну
+В [прогнозе фонда](../fund-economics.md) убран неявный шаг в одну
 миллиардную на пай. Задавайте `FundRate.quantum`, только если правило
 расчёта предписывает такой шаг. Перед оценкой выхода проверяйте причину
 `settlement_required`. При распределении себестоимости по умолчанию

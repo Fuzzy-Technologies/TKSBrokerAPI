@@ -19,6 +19,55 @@
 [![api-doc](https://badgen.net/badge/api-doc/TKSBrokerAPI/blue)](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+**Быстрый старт для 1.6.287**
+
+Для [версии 1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287) создайте отдельное окружение с **Python 3.12 или 3.13** и откройте пустой рабочий каталог.
+
+```sh
+python -m pip install tksbrokerapi==1.6.287
+tksbrokerapi --version
+```
+
+Только для **1.6.287** задайте в отдельном терминале или профиле IDE переменную `TKS_API_TOKEN` с токеном песочницы. Добавляйте `--sandbox` к каждой команде для песочницы. По умолчанию CLI подключается к реальному счёту.
+
+```sh
+tksbrokerapi --sandbox --accounts --output sandbox-accounts.md
+```
+
+Откройте `sandbox-accounts.md`. Пустая таблица означает, что для этого токена нет открытых учебных счетов. Найти инструмент по тикеру можно и без идентификатора счёта.
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+client = TinkoffBrokerServer(token=None, sandbox=True)
+client.ticker = "SBER"
+instrument = client.SearchByTicker()
+
+if instrument:
+    print(instrument["ticker"], instrument["name"], instrument["lot"])
+```
+
+Для просмотра портфеля укажите в `TKS_ACCOUNT_ID` идентификатор открытого **учебного** счёта из таблицы. Команда выведет отчёт и сохранит его в `portfolio.md`.
+
+```sh
+tksbrokerapi --sandbox --overview --output portfolio.md
+```
+
+[PyPI](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Образ Docker](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287)
+
+**Быстрый старт для ИИ-агента**
+
+В подготовленном окружении передайте агенту следующее задание.
+
+> Проверь, что `tksbrokerapi --version` показывает 1.6.287. Работай в новой папке.
+> Только если в `TKS_API_TOKEN` уже задан токен песочницы, выполни
+> `tksbrokerapi --sandbox --accounts --output sandbox-accounts.md`.
+> Сообщи версию, число учебных счетов и путь к отчёту. Не раскрывай токены, идентификаторы счетов и логи.
+> Если чего-то не хватает или команда завершилась ошибкой, остановись и объясни причину.
+> Не создавай счета, не отправляй заявки и не подключайся к реальной торговле.
+
+---
+
 ❗ Если вам не хватает возможностей платформы или какого-либо примера в документации, для лучшего понимания работы платформы TKSBrokerAPI (в консоли или как Python API), то опишите ваш случай в разделе 👉 [**Issues**](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/new) 👈, пожалуйста. По мере возможности постараемся реализовать нужную функциональность и добавить примеры в очередном релизе.
 
 

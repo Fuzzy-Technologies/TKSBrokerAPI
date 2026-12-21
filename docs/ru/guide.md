@@ -18,14 +18,37 @@
 
 ## Начало работы
 
-Для 2.0 создайте отдельное окружение с Python 3.14 или 3.15. Для локальной сборки установите её wheel в это окружение. После публикации на PyPI установите последнюю версию серии 2.0 и проверьте номер сборки.
+В отдельном окружении Python 3.14 или 3.15 установите стабильный wheel серии 2.0 с [PyPI](https://pypi.org/project/tksbrokerapi/#files) и проверьте точную версию.
 
 ```sh
-python -m pip install --upgrade "tksbrokerapi>=2.0,<2.1"
-tksbrokerapi --version
+python -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+python -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
 ```
 
+В [релизах GitHub](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases) откройте тег с тем же номером и распакуйте **Source code (zip)**. Примеры запускайте из корня архива. Если wheel или тег ещё не опубликован, дождитесь выпуска.
+
 Оставьте 1.6 в прежнем окружении. Изменения, важные для существующих скриптов, перечислены в [руководстве по переходу](migration.md#что-меняется).
+
+### Быстрый старт с ИИ-агентом
+
+Скопируйте промпт в чат с агентом, который умеет скачивать файлы и запускать Python. Агент объяснит [возможности 2.0](CHANGELOG.md#tksbrokerapi-20) и запустит [демо с портфелем](../examples/portfolio_exits.py) без токена. [Проверки в песочнице](#первая-сессия-в-песочнице) можно пропустить.
+
+```text
+Покажи мне TKSBrokerAPI 2.0. Создай закрытую папку и отдельное окружение Python 3.14 или 3.15.
+Установи стабильный wheel с PyPI командой python -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+Узнай версию V командой python -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
+Проверь, что V имеет вид 2.0.N, где N — число. Подставь V вместо {V} и распакуй архив релиза.
+https://github.com/Fuzzy-Technologies/TKSBrokerAPI/archive/refs/tags/{V}.zip
+Если wheel или тег недоступен, остановись и сообщи об этом. Сборку для разработки не используй.
+По docs/ru/guide.md и docs/ru/CHANGELOG.md объясни ликвидность, прибыль при продаже и отчёты.
+В корне архива запусти без токена python -I docs/examples/portfolio_exits.py --overview --ru
+Объясни стоимость портфеля 8 800 ₽ и прибыль после комиссий до налога 495 ₽.
+Только с моего согласия и при заданном TKS_SANDBOX_TOKEN выполни в песочнице две команды.
+tksbrokerapi --sandbox --accounts
+tksbrokerapi --sandbox --ticker SBER --price
+Не обращайся к реальным счетам, не торгуй, не меняй счета. Не раскрывай токены, ID, логи и отчёты.
+Сообщи V, результат демо, число счетов, доступность стакана, ошибки и пропуски.
+```
 
 ## Первая сессия в песочнице
 

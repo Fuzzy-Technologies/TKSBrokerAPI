@@ -36,7 +36,6 @@ LABELS = {
 OTHER = {"en": "ru", "ru": "en"}
 LANGUAGE_NAMES = {"en": "English", "ru": "Русский"}
 EXAMPLES = {"AnomalyVolumesDetector": "TKSAVDetector.py", "OrdersGridSetter": "TKSOrdersGridSetter.py"}
-EXAMPLE_REVISION = "e0d38574515f29c0ca0619ffa5ce6ffec54c3f1b"
 
 
 def _Page(title: str, language: str, body: str) -> str:
@@ -214,11 +213,9 @@ def _StageSources(site: Path) -> None:
         source = ROOT / examples / folder
         copyfile(source / script, target / script)
         readme = (source / "README.md").read_text(encoding="utf-8")
-        repository = f"https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/{EXAMPLE_REVISION}/docs/examples/{folder}"
-
-        # Link to tracked templates. Never publish configuration from a working directory.
+        # Templates belong to the tagged archive. Never copy a local configuration into Pages.
         for name in ("config.yaml", "secrets.example.yaml"):
-            readme = readme.replace(f"](./{name})", f"]({repository}/{name})")
+            readme = re.sub(rf"\[([^\]]+)\]\(\./{re.escape(name)}\)", r"\1", readme)
 
         (target / "README.md").write_text(readme, encoding="utf-8")
 
