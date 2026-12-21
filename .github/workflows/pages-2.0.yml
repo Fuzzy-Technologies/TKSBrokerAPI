@@ -1,4 +1,4 @@
-# Stage separately after #681, protected qualification and registry delivery.
+# Stage separately after #695 and verified production delivery.
 # Install as .github/workflows/pages-2.0.yml by reviewed PR. No automatic deploy.
 name: TKSBrokerAPI 2.0 Pages
 
@@ -6,12 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full master SHA landed by promotion PR 681
+        description: Full master SHA landed by promotion PR 695
         type: string
         required: true
-      qualification_run:
-        description: Run ID of the approved read-only check after verified log removal (publish only)
-        type: string
       release_run:
         description: Run ID of the verified production delivery (publish only)
         type: string
@@ -47,9 +44,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          landed=$(gh api "repos/$GITHUB_REPOSITORY/pulls/681" --jq '
+          landed=$(gh api "repos/$GITHUB_REPOSITORY/pulls/695" --jq '
             select(.merged == true and .base.ref == "master" and
-              .head.sha == "7ec4233098e2aea8b3783347a36fd89e53ffe248") | .merge_commit_sha')
+              .head.sha == "aff953060b856d6aaaa820f56c7c9f2a917257e8") | .merge_commit_sha')
           test "$landed" = "$SOURCE_SHA"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -59,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = "2e68a4b414da98370577804c4dbcd17592f8956c"
+          test "$(git rev-parse 'HEAD^{tree}')" = "8ca1c732f39aa9d7b658c2fbbad87bff84023efa"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14'
@@ -118,32 +115,26 @@ jobs:
       pages: write
       id-token: write
     steps:
-      - name: Require both successful protected jobs on the promoted source
+      - name: Require successful production delivery on the promoted source
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ inputs.source_sha }}
-          QUALIFICATION_RUN: ${{ inputs.qualification_run }}
           RELEASE_RUN: ${{ inputs.release_run }}
         run: |
           set -euo pipefail
+          [[ "$RELEASE_RUN" =~ ^[1-9][0-9]*$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN"
+          gh api "$endpoint" | jq -e --arg sha "$SOURCE_SHA" '
+            .path == ".github/workflows/python-package-ci-cd.yml" and
+            .event == "workflow_dispatch" and .run_attempt == 1 and
+            .head_branch == "master" and .head_sha == $sha and .conclusion == "success"
+          ' >/dev/null
 
-          require_protected_job() {
-            local run_id=$1 workflow=$2 job=$3
-            [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || return 1
-            local endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$run_id"
-            gh api "$endpoint" | jq -e --arg sha "$SOURCE_SHA" --arg path ".github/workflows/$workflow" '
-              .path == $path and .event == "workflow_dispatch" and .run_attempt == 1 and
-              .head_branch == "master" and .head_sha == $sha and .conclusion == "success"
-            ' >/dev/null
-            # A green run may have skipped the protected job.
-            gh api "$endpoint/jobs?per_page=100" | jq -e --arg job "$job" '
-              .total_count == (.jobs | length) and
-              ([.jobs[] | select(.name == $job) | .conclusion] == ["success"])
-            ' >/dev/null
-          }
-
-          require_protected_job "$QUALIFICATION_RUN" live-read-only.yml live-read
-          require_protected_job "$RELEASE_RUN" python-package-ci-cd.yml "Publish approved PyPI and Docker Hub release"
+          # A green run may have skipped the protected job.
+          gh api "$endpoint/jobs?per_page=100" | jq -e '
+            .total_count == (.jobs | length) and
+            ([.jobs[] | select(.name == "Publish approved PyPI and Docker Hub release") | .conclusion] == ["success"])
+          ' >/dev/null
       - name: Stop if protected master advanced
         env:
           GH_TOKEN: ${{ github.token }}
