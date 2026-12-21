@@ -16,6 +16,8 @@ The [design brief](../architecture.md) describes the system. Each architecture d
 | [0015](0015-currency-rounding.md) | Round monetary results by currency and reconcile NAV independently | Accepted |
 | [0016](0016-broker-reconciliation.md) | Separate broker account facts from analytics and risk decisions | Accepted |
 
+[ADR 0014](0014-reference-provider.md) · Evaluate OANDA Practice as the second portfolio connector · **Proposed**
+
 The [architecture issue](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/168) records acceptance of 0001 and 0002. Their links and the [original brief](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/7321f7119c41b3e24b7ab1e288b82a54cc3c86d0/docs/architecture.md) preserve the reviewed versions from [PR #277](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/277).
 
 [PR #361](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/pull/361) records the project owner’s acceptance of 0003 through 0007. The [owner decision in #200](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/200#issuecomment-7713175325) makes the first usable facade mandatory for 2.0.
