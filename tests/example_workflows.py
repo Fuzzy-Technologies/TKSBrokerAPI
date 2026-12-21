@@ -108,7 +108,10 @@ def test_ExampleInventory():
 
     shipped = {path.relative_to(EXAMPLES).as_posix() for path in EXAMPLES.rglob("*")
                if path.suffix in (".py", ".ipynb") and ".ipynb_checkpoints" not in path.parts}
-    expected = {GRID, DETECTOR, PORTFOLIO_EXITS, BOND_REPORT, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py", *NOTEBOOKS}
+    expected = {
+        GRID, DETECTOR, PORTFOLIO_EXITS, BOND_REPORT, "scenario1.py", "scenario1a.py", "TestAnomalyFilter.py",
+        "PortfolioReport2x.py", "DepthReport2x.py", *NOTEBOOKS,
+    }
     assert shipped == expected, "The shipped examples and offline checks differ"
 
 
