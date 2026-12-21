@@ -6,7 +6,7 @@
 
 A connector translates the broker response into a portfolio snapshot. A strategy and its reports can reuse the same positions. These examples use the T-Invest connector in TKSBrokerAPI 2.0.
 
-1. [Getting started](#getting-started) · [AI agent quickstart](#ai-agent-quickstart)
+1. [Getting started](#getting-started)
 2. [First sandbox session](#first-sandbox-session)
 3. [CLI reference](#cli-reference)
 4. [Instruments and quotes](#instruments-and-quotes)
