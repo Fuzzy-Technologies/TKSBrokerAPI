@@ -1,0 +1,24 @@
+{
+  "source": "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/370#issuecomment-7715586199",
+  "observed_at": "2026-12-15T00:45:00+03:00",
+  "assumed_settlement": "2026-12-15",
+  "issuer_id": "RU-MINFIN",
+  "currency": "RUB",
+  "face_value": "1000.00",
+  "bonds": [
+    {
+      "security_id": "RU000A0JS3W6",
+      "broker_risk": "Low",
+      "ratings": [],
+      "observed_aci": "29.70",
+      "scenario": {"entry_aci": "29.48", "clean_cash": "992.20", "fee": "2.98"}
+    },
+    {
+      "security_id": "RU000A1014N4",
+      "broker_risk": "Low",
+      "ratings": [],
+      "observed_aci": "11.51",
+      "scenario": {"entry_aci": "11.34", "clean_cash": "942.77", "fee": "2.83"}
+    }
+  ]
+}
