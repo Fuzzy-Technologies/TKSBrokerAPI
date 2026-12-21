@@ -102,6 +102,7 @@ from typing import cast
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentError, ArgumentTypeError, Namespace
+from argparse import HelpFormatter as _ArgparseHelpFormatter
 from datetime import date as CalendarDate
 from warnings import warn
 from collections.abc import Mapping, Sequence
@@ -7909,6 +7910,23 @@ def _UpdaterOptions(args: Args | Namespace) -> dict[str, object]:
     return {name: value for name, value in options.items() if value is not None}
 
 
+_CLI_EXAMPLES_URL = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
+
+
+class _MainHelpFormatter(_ArgparseHelpFormatter):
+    """Reflow help text while leaving the examples URL on its own line."""
+
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        """Keep the examples URL intact at every terminal width."""
+
+        body = text.removesuffix(f"\n{_CLI_EXAMPLES_URL}")
+        wrapped = super()._fill_text(body, width, indent)
+        if body != text:
+            wrapped += f"\n{indent}{_CLI_EXAMPLES_URL}"
+
+        return wrapped
+
+
 def ParseArgs() -> Namespace:
     """Parse command line keys and report malformed selected search patterns as usage errors."""
 
@@ -7917,11 +7935,18 @@ def ParseArgs() -> Namespace:
 
     parser = _SearchArgumentParser(
         exit_on_error=False,
+        formatter_class=_MainHelpFormatter,
         epilog="Offline report from a saved 2.x snapshot: tksbrokerapi overview SNAPSHOT [--format FORMAT] [--output PATH]. "
         + _sandbox_cli.HELP + " Regular order controls: tksbrokerapi orders --help.",
     )
 
-    parser.description = "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. It integrates with the Tinkoff Invest API server using the REST protocol. The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced automation solutions. See examples: https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
+    parser.description = (
+        "TKSBrokerAPI is a trading platform designed to automate and simplify trading scenarios. "
+        "It integrates with the Tinkoff Invest API server using the REST protocol. "
+        "The platform can be used in two flexible ways: Command-Line Interface (CLI) and Python Library. "
+        "This feature-rich API is perfect for trading enthusiasts and professional developers creating advanced "
+        f"automation solutions. See examples:\n{_CLI_EXAMPLES_URL}"
+    )
     parser.usage = "\n/as module/ python TKSBrokerAPI.py [some options] [one command]\n/as CLI tool/ tksbrokerapi [some options] [one command]"
 
     # --- options:
