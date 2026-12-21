@@ -90,6 +90,27 @@ def test_ModuleHelpWorksWithoutCredentials(monkeypatch, capsys):
     constructor.assert_not_called()
 
 
+@pytest.mark.parametrize("columns", [40, 80, 120])
+def test_CliHelpKeepsExamplesUrlOnItsOwnLine(monkeypatch, capsys, columns):
+    """Keep the examples URL whole and wrap surrounding help to the terminal width."""
+
+    monkeypatch.setenv("COLUMNS", str(columns))
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--help"])
+
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+
+    assert result.value.code == 0
+    sections = capsys.readouterr().out.strip().split("\n\n")
+    *description, url = sections[1].splitlines()
+    assert url == "https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/master/README.md"
+    assert " ".join(description).endswith("See examples:")
+    assert all(len(line) <= columns for line in description)
+    epilog = next(section for section in sections if section.startswith("Offline report from ")).splitlines()
+    assert " ".join(epilog).startswith("Offline report from a saved 2.x snapshot:")
+    assert all(len(line) <= columns for line in epilog)
+
+
 @pytest.mark.parametrize("option", UNSUPPORTED_OPTIONS)
 def test_UnsupportedOptionsStopBeforeClientConstruction(monkeypatch: pytest.MonkeyPatch, option: str) -> None:
     """Reject inactive options even alongside an otherwise valid limit order."""
