@@ -19,6 +19,55 @@
 [![api-doc](https://badgen.net/badge/api-doc/TKSBrokerAPI/blue)](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html)
 [![gift](https://badgen.net/badge/gift/donate/green)](https://yoomoney.ru/fundraise/4WOyAgNgb7M.230111)
 
+**Quick start for 1.6.287**
+
+[1.6.287](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases/tag/1.6.287) works with T-Invest. Use a fresh **Python 3.12 or 3.13** environment and an empty working directory.
+
+```sh
+python -m pip install tksbrokerapi==1.6.287
+tksbrokerapi --version
+```
+
+For **1.6.287 only**, set `TKS_API_TOKEN` to a T-Invest sandbox token in a separate shell or IDE profile. Include `--sandbox` on every sandbox command. The CLI defaults to live.
+
+```sh
+tksbrokerapi --sandbox --accounts --output sandbox-accounts.md
+```
+
+Open `sandbox-accounts.md`. An empty table means the sandbox returned no accounts for this token. You can still look up an instrument in Python without an account ID.
+
+```python
+from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
+
+client = TinkoffBrokerServer(token=None, sandbox=True)
+client.ticker = "SBER"
+instrument = client.SearchByTicker()
+
+if instrument:
+    print(instrument["ticker"], instrument["name"], instrument["lot"])
+```
+
+To see a portfolio, set `TKS_ACCOUNT_ID` to an open **sandbox** account ID from the table. The next command prints the report and saves it to `portfolio.md`.
+
+```sh
+tksbrokerapi --sandbox --overview --output portfolio.md
+```
+
+[PyPI](https://pypi.org/project/tksbrokerapi/1.6.287/) · [Docker image](https://hub.docker.com/r/tim55667757/tksbrokerapi/tags?name=1.6.287)
+
+**Quick start for AI agents**
+
+Give your agent the following task in the environment you prepared above.
+
+> Check that `tksbrokerapi --version` reports 1.6.287. Use a fresh working directory.
+> If a sandbox token is already configured in `TKS_API_TOKEN`, run only
+> `tksbrokerapi --sandbox --accounts --output sandbox-accounts.md`.
+> Report the version, account count and report path. Keep tokens, account IDs and logs private.
+> If setup is incomplete or a command fails, stop and explain what is missing.
+> Do not create accounts, submit orders or connect to live trading.
+
+---
+
 ❗ If you are missing some feature of the platform or some specific example in the documentation to understand how to work with the TKSBrokerAPI module (in the CLI or as a Python API), then describe your case in the section 👉 [**Issues**](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/new) 👈, please. As far as possible, we will try to implement the desired feature and add examples in the next release.
 
 

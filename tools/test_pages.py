@@ -140,6 +140,17 @@ class TestPages(unittest.TestCase):
             with self.subTest(download=name):
                 self.assertEqual((examples / name).read_bytes(), (ROOT / "docs/examples" / name).read_bytes())
 
+    def test_ProjectReadme(self) -> None:
+        """Keep both agent prompts and the architecture diagram on the 2.0 landing page."""
+
+        links, images = ParseMarkdownNavigation((ROOT / "README.md").read_text(encoding="utf-8"))
+        links = {unquote(url) for url in links}
+        self.assertIn("docs/guide.md#ai-agent-quickstart", links)
+        self.assertIn("docs/ru/guide.md#быстрый-старт-с-ии-агентом", links)
+        self.assertIn("docs/media/TKSBrokerAPI-architecture.svg", {src for _, src in images})
+        self.assertEqual({url for url in links if url.startswith("docs/1.x/")},
+                         {"docs/1.x/README.md", "docs/1.x/README_RU.md"})
+
     def test_PublishedLinks(self) -> None:
         """Check public API URLs skipped by local-only link validation, including deep links."""
 
@@ -151,7 +162,10 @@ class TestPages(unittest.TestCase):
         for source in sources:
             links, _ = ParseMarkdownNavigation((ROOT / source).read_text(encoding="utf-8"))
             urls = {link.removeprefix(prefix) for link in links if link.startswith(prefix + "docs/tksbrokerapi/")}
-            self.assertTrue(urls, f"Missing 1.x API link in {source}")
+            if source == "README.md":
+                self.assertFalse(urls, "Keep direct 1.x API links in the archived guides")
+            else:
+                self.assertTrue(urls, f"Missing 1.x API link in {source}")
 
             for url in urls:
                 parts = urlsplit(url)
