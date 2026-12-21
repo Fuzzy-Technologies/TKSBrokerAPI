@@ -49,7 +49,7 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           landed=$(gh api "repos/$GITHUB_REPOSITORY/pulls/681" --jq '
             select(.merged == true and .base.ref == "master" and
-              .head.sha == "a2973ee032b6302c560e5d58b4ab8a1b86c8eef6") | .merge_commit_sha')
+              .head.sha == "7ec4233098e2aea8b3783347a36fd89e53ffe248") | .merge_commit_sha')
           test "$landed" = "$SOURCE_SHA"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -59,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git rev-parse 'HEAD^{tree}')" = "a16c3ebba2302901561ace007e881ed6e5a14436"
+          test "$(git rev-parse 'HEAD^{tree}')" = "2e68a4b414da98370577804c4dbcd17592f8956c"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14'
