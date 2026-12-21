@@ -308,8 +308,14 @@ def _Holdings(
 
             totals[item.currency] += item.quantity
 
-    if any(balances[code] != totals[code] for code in balances.keys() & totals.keys()):
-        raise ValueError("portfolio and custody cash quantities disagree")
+    # GetPortfolio supplies gross units. GetPositions may report that same
+    # amount or the free part. Reconcile native units before assigning reserves.
+    for code in balances.keys() & totals.keys():
+        if balances[code] == totals[code]:
+            continue
+
+        if blocked is None or code not in blocked or balances[code] + blocked[code] != totals[code]:
+            raise ValueError("portfolio and custody cash quantities disagree")
 
     for index, (row, item) in enumerate(zip(rows, holdings, strict=True)):
         if item.asset != "cash":
@@ -338,13 +344,13 @@ def _Holdings(
             continue
 
         source = f"GetPositions:{code.lower()}"
-        reserve = None
-
-        if blocked is not None and (not blocked.get(code) or blocked[code] <= units):
-            reserve = blocked.pop(code, Decimal(0))
+        # Without a portfolio row the custody amount alone cannot distinguish
+        # free from gross. Keep a positive reserve separate from this observation.
+        reserve = Decimal(0) if blocked is not None and not blocked.get(code) else None
 
         holdings.append(ValuedHolding(
-            source, source, "cash", code, units, reserve, units if code == "RUB" else None, False, sector="cash",
+            source, source, "cash", code, units, reserve,
+            units if code == "RUB" and reserve is not None else None, False, sector="cash",
         ))
 
     if len({item.source_id for item in holdings}) != len(holdings):

@@ -67,6 +67,29 @@ def test_RehearsalWithoutSecrets(runner):
     runner._Installed.assert_not_called()
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_InstalledRehearsalRequiresExactSplitCash(runner, tmp_path, matches):
+    """The installed rehearsal sends split cash and requires independent exact holdings."""
+
+    installed = tmp_path / "tksbrokerapi" / runner.OVERVIEW
+    installed.parent.mkdir(parents=True)
+    installed.touch()
+
+    if not matches:
+        runner._Overview.side_effect = runner._HoldingsMismatch
+
+    assert runner.Main(["--dry-run"]) == ("PASS_DRY_RUN_OVERVIEW" if matches else "FAIL_DRY_RUN")
+    runner._Overview.assert_called_once()
+    account, portfolio, custody = runner._Overview.call_args.args
+    assert account == portfolio["accountId"] == "fixture"
+    assert portfolio["totalAmountPortfolio"] == {"currency": "rub", "units": "5000", "nano": 0}
+    assert custody["money"] == [{"currency": "rub", "units": "4150", "nano": 775600000}]
+    assert custody["blocked"] == [{"currency": "rub", "units": "849", "nano": 224400000}]
+    assert runner._Overview.call_args.kwargs == {"expected": {("CASH", "RUB"): (Decimal(5000), Decimal("849.2244"))}}
+    runner.getpass.getpass.assert_not_called()
+    runner.connection.assert_not_called()
+
+
 @pytest.mark.parametrize("change", [
     "missing", "extra", "tty", "CI", "GITHUB_ACTIONS", "SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR",
     "PYTHONHTTPSVERIFY", "isolated", "dont_write_bytecode", "revision", "sdk",

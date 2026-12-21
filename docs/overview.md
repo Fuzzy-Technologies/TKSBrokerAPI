@@ -130,11 +130,21 @@ zero. Otherwise the read stops before optional requests. Custody rows never add
 another mark to NAV. Multiple pools for one listing retain separate position
 IDs. An ambiguous security reservation stays unknown.
 
+For each currency, compare the gross portfolio quantity with the sum of
+`GetPositions.money` rows. If they differ, the money and `blocked` rows
+must add up to that quantity exactly. For example, 90 RUB free and 10 RUB
+reserved still contribute 100 RUB to NAV. If custody already reports 100 RUB,
+the same 10 RUB reservation leaves 90 RUB free. A sell order can reserve
+both cash and shares. Order lots and futures collateral do not determine
+either reservation.
+
 If a native cash balance or reserve cannot be attributed to an
 individual row, the optional `unallocated_cash_balances` or
 `unallocated_cash_reservations` field preserves it by currency. These fields
 do not contribute extra value to NAV. A shared reserve leaves the individual
-`reserved_units` unknown.
+`reserved_units` unknown. When custody reports a positive cash reserve
+without a matching portfolio row, the observed amount is retained but its
+gross value and free amount remain unknown.
 
 ## Read and export a saved snapshot
 

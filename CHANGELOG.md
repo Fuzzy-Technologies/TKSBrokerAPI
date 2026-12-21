@@ -41,6 +41,7 @@ Install the matching 2.0 package and run `python docs/examples/portfolio_exits.p
 
 #### Fixed
 
+* **Compatible** · [Overview](docs/guide.md#portfolio-and-exports) now reports the portfolio while a limit order reserves cash, shares or both. Reserved cash stays in the portfolio value and reduces free cash only once. [#685](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/685)
 * **Compatible** · Aggregate amounts at full precision. For example, `0.123 + 0.234 + 0.345` RUB totals `0.702` and displays as `0.70`. Adding `0.004` to the unrounded subtotal gives `0.706`, displayed as `0.71`. Round final results in their own currency and keep payments as booked.
 * **Compatible** · Classic position closes use whole `availableLots` from [the portfolio report](docs/migration.md#what-changes). New and partially filled orders reserve their remaining lots. Contradictory reservation or custody data can prevent a close.
 
