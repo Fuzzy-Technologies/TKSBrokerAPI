@@ -3355,6 +3355,9 @@ class TinkoffBrokerServer:
 
             return view
 
+        if not _OrderRecordMatches(portfolioResponse, self.accountId):
+            raise UnresolvedOrder("Conflicting portfolio account. Refresh the portfolio before closing.")
+
         positionLimits = self.RequestPositions()
 
         if (
@@ -3364,6 +3367,11 @@ class TinkoffBrokerServer:
             or any(positionLimits.get(key, "") not in ("", None) for key in ("nextCursor", "nextPageToken"))
             or type(positionLimits.get("limitsLoadingInProgress", False)) is not bool
             or not all(isinstance(positionLimits.get(key, []), list) for key in ("securities", "futures"))
+            or any(
+                not _OrderRecordMatches(row, self.accountId)
+                for key in ("money", "blocked") if isinstance(positionLimits.get(key), list)
+                for row in positionLimits[key] if isinstance(row, dict)
+            )
         ):
             raise UnresolvedOrder("Incomplete custody response. Refresh reservations before closing.")
 
@@ -3380,7 +3388,8 @@ class TinkoffBrokerServer:
             else:
                 continue
 
-        money_nanos, cash_complete = _CashAmounts(view["raw"]["positions"].get("money", []))
+        money_nanos, money_known = _CashAmounts(positionLimits.get("money"))
+        cash_complete = money_known
         sources = [
             row.get("positionUid") or row.get("instrumentUid") or row.get("figi") or f"GetPortfolio:{index}"
             for index, row in enumerate(portfolioResponse["positions"])
@@ -3389,6 +3398,7 @@ class TinkoffBrokerServer:
         disputed_cash = set()
         cash_instruments = {}
         cash_nanos = defaultdict(int)
+        cash_position_counts = Counter()
         cash_rates = defaultdict(set)
         currency_catalogue = (self.iList or {}).get("Currencies", {})
         cash_codes = set(money_nanos)
@@ -3406,10 +3416,17 @@ class TinkoffBrokerServer:
                     continue
 
                 view["raw"]["Currencies"].append(item)
+                if any(
+                    isinstance(row, dict) and not _OrderRecordMatches(row, self.accountId)
+                    for row in (item, item.get("quantity"))
+                ):
+                    raise UnresolvedOrder("Conflicting cash position. Refresh the portfolio before closing.")
+
                 quantity = _CashNanos(item.get("quantity"))
 
                 if quantity is None:
                     cash_complete = False
+                    disputed_cash.add(instrument["nominal"]["currency"])
                     continue
 
                 code = instrument["nominal"]["currency"]
@@ -3433,6 +3450,7 @@ class TinkoffBrokerServer:
 
                 if code != UNKNOWN_CURRENCY:
                     cash_nanos[code] += quantity
+                    cash_position_counts[code] += 1
 
                 mark = item.get("currentPrice")
                 price_nanos = _CashNanos(mark)
@@ -3466,10 +3484,29 @@ class TinkoffBrokerServer:
                 rates[code] = price
                 view["raw"]["currenciesCurrentPrices"][code] = {"name": name, "currentPrice": float(price)}
 
-        # Keep conflicting observations visible without exposing either as spendable.
-        disputed_cash.update(code for code in cash_codes & cash_nanos.keys() if money_nanos[code] != cash_nanos[code])
-        blocked_nanos, reservations_known = _CashAmounts(view["raw"]["positions"].get("blocked", []), reserved=True)
+        blocked_nanos, reservations_known = _CashAmounts(positionLimits.get("blocked"), reserved=True)
         reservations_known = reservations_known and not view["raw"]["positions"].get("limitsLoadingInProgress")
+        pooled_cash = {code for code, count in cash_position_counts.items() if count > 1 and blocked_nanos.get(code)}
+
+        # Normalize a split only when both completed custody buckets match portfolio gross exactly.
+        custody_gross = money_nanos.copy()
+        disputed_cash.update(cash_nanos.keys() - cash_codes if money_known else cash_nanos)
+        disputed_cash.update(code for code, amount in blocked_nanos.items() if amount > max(0, cash_nanos.get(code, 0)))
+
+        for code in cash_codes & cash_nanos.keys():
+            if money_nanos[code] == cash_nanos[code]:
+                continue
+
+            combined = money_nanos[code] + blocked_nanos.get(code, 0)
+            if (
+                code not in disputed_cash and reservations_known
+                and positionLimits.get("limitsLoadingInProgress") is False and combined == cash_nanos[code]
+            ):
+                custody_gross[code] = combined
+
+            else:
+                disputed_cash.add(code)
+
         view["stat"]["blockedCurrencies"] = {
             code: nanos / NANOS_PER_UNIT for code, nanos in blocked_nanos.items() if nanos
         }
@@ -3611,8 +3648,14 @@ class TinkoffBrokerServer:
 
             if instrument:
                 currency = (instrument["currency"] if kind in ("share", "etf", "futures") else instrument["nominal"]["currency"]).lower()
-                blocked = (view["stat"]["blockedCurrencies"].get(currency, 0) if is_cash
-                           else view["stat"]["blockedInstruments"].get(figi, 0))
+                if is_cash:
+                    blocked = None
+                    if reservations_known and currency != UNKNOWN_CURRENCY and currency not in pooled_cash:
+                        blocked = view["stat"]["blockedCurrencies"].get(currency, 0)
+
+                else:
+                    blocked = view["stat"]["blockedInstruments"].get(figi, 0)
+
                 volume = NanoToFloat(item["quantity"]["units"], item["quantity"]["nano"])  # available volume of instrument
                 reported_lots = _OptionalQuotation(item, "quantityLots")
                 lots = volume / instrument["lot"]
@@ -3634,7 +3677,10 @@ class TinkoffBrokerServer:
                     availableLots = 0
 
                 elif is_cash:
-                    if not reservations_known or currency in disputed_cash or not figi or not instrument["lotSizeKnown"]:
+                    if (
+                        not reservations_known or currency in disputed_cash or currency in pooled_cash
+                        or not figi or not instrument["lotSizeKnown"]
+                    ):
                         availableLots = 0
 
                     else:
@@ -3694,7 +3740,7 @@ class TinkoffBrokerServer:
                     "lotSize": lotSize,  # sizing terms used by this portfolio snapshot
                     "availableLots": availableLots,  # whole lots available to close in this snapshot
                     "direction": direction,  # direction of an instrument's position: short or long
-                    "blocked": None if is_cash and currency == UNKNOWN_CURRENCY else blocked,
+                    "blocked": blocked,
                     "currentPrice": float(curPrice) if curPrice is not None else None,  # current instrument's price in basic asset
                     "average": average,  # current average position price
                     "cost": float(cost) if cost is not None else None,  # current cost of all volume of instrument in basic asset
@@ -3735,11 +3781,11 @@ class TinkoffBrokerServer:
         if any(held_uids[figi] != {uid} or held_figis[uid] != {figi} for figi, uid in custody_ids):
             raise UnresolvedOrder("Conflicting custody instrument. Refresh reservations before closing.")
 
-        # GetPositions can supply the base cash balance even when GetPortfolio omits its row (#71).
-        rub_fallback = "rub" not in cash_nanos and "rub" in money_nanos
-
         # Deduct one aggregate reservation before projecting to legacy float fields.
         for code, total in (money_nanos | cash_nanos).items():
+            if code not in cash_nanos and (code in disputed_cash or not money_known or not reservations_known):
+                continue
+
             blocked = blocked_nanos.get(code, 0) if reservations_known else None
             free = total - blocked if blocked is not None and code not in disputed_cash else None
             view["stat"]["fundsNanos"][code] = {"total": total, "blocked": blocked, "free": free}
@@ -3899,9 +3945,11 @@ class TinkoffBrokerServer:
                     "expDate": expDate,  # string with expiration order date and time from UTC format (without nanoseconds part)
                 })
 
-        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, money_nanos, nav)
+        # A complete, unreserved custody balance can replace the missing RUB row (#71).
+        rub_fallback = "rub" not in cash_nanos and "rub" in view["stat"]["fundsNanos"]
+        _PortfolioAllocations(view, len(portfolioResponse["positions"]), rub_fallback, custody_gross, nav)
 
-        if not cash_complete or not reservations_known or any(extra_totals):
+        if not cash_complete or not reservations_known or disputed_cash or any(extra_totals):
             view["analytics"]["allocationComplete"] = False
 
         # --- Prepare text statistics overview in human-readable:
@@ -5389,6 +5437,14 @@ class TinkoffBrokerServer:
                     self._figi = instrument["figi"]
 
                     tradeLots = instrument.get("availableLots")
+
+                    if instrument.get("blocked") is None:
+                        uLogger.warning("Unknown reservation. Refresh the portfolio before closing this position.")
+
+                        if self._cli_writes is not None:
+                            self._cli_writes.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
+
+                        continue
 
                     if tradeLots is None:
                         # Historical caller-supplied snapshots use the original lot-based close contract.

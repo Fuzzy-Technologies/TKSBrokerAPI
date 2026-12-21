@@ -367,16 +367,17 @@ def _Overview(account: str, portfolio: Payload, custody: Payload, *, expected: H
 
 
 def _Rehearse() -> str:
-    """Check account scope offline and exercise the overview bridge when it is installed."""
+    """Check account scope and rehearse a split cash reservation with the installed bridge."""
 
     approved = {"id": "fixture", "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_READ_ONLY"}
-    amount = {"currency": "rub", "units": "10", "nano": 0}
-    reserve = dict(amount, units="2")
+    amount = {"currency": "rub", "units": "5000", "nano": 0}
+    available = dict(amount, units="4150", nano=775600000)
+    reserve = dict(amount, units="849", nano=224400000)
     cash = {"figi": "RUB000UTSTOM", "instrumentType": "currency", "quantity": amount}
     replies: dict[str, Payload] = {
         ACCOUNTS: {"accounts": [approved]},
         PORTFOLIO: {"accountId": "fixture", "positions": [cash], "totalAmountPortfolio": amount},
-        POSITIONS: {"money": [amount], "blocked": [reserve], "limitsLoadingInProgress": False},
+        POSITIONS: {"money": [available], "blocked": [reserve], "limitsLoadingInProgress": False},
     }
 
     def Replay(route: str, body: dict[str, str]) -> Payload:
@@ -390,10 +391,19 @@ def _Rehearse() -> str:
     def ScopeOnly(account: str, portfolio: Payload, custody: Payload) -> bool:
         """Confirm the synthetic inputs reached the check intact without claiming SDK coverage."""
 
-        return account == "fixture" and portfolio["positions"] == [cash] and custody["blocked"] == [reserve]
+        return (
+            account == "fixture" and portfolio["positions"] == [cash]
+            and custody["money"] == [available] and custody["blocked"] == [reserve]
+        )
 
     installed = (Path(sysconfig.get_path("purelib")) / "tksbrokerapi" / OVERVIEW).is_file()
-    result = _Audit("fixture", Replay, _Overview if installed else ScopeOnly)
+    check = partial(_Overview, expected=_Reference("CASH:RUB:5000:849.2244")) if installed else ScopeOnly
+
+    try:
+        result = _Audit("fixture", Replay, check)
+
+    except _HoldingsMismatch:
+        return "FAIL_DRY_RUN"
 
     if result != "PASS" or replies:
         return "FAIL_DRY_RUN"

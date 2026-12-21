@@ -120,6 +120,155 @@ def test_FourCashRows(missing, blocked, blank):
     assert original == (portfolio, limits, catalogue), "the adapter mutated the broker evidence"
 
 
+@pytest.mark.parametrize(("environment", "endpoint", "route"), [
+    pytest.param(Environment.LIVE, TKS_PRODUCTION_REST_URL, "OperationsService/GetPortfolio", id="live"),
+    pytest.param(Environment.SANDBOX, TKS_SANDBOX_REST_URL, "SandboxService/GetSandboxPortfolio", id="sandbox"),
+])
+@pytest.mark.parametrize(("side", "money", "blocked", "expected_free", "expected_reserve"), [
+    pytest.param("buy", _Amount(4150, nano=775_600_000), _Amount(849, nano=224_400_000),
+                 "4150.7756", "849.2244", id="buy"),
+    pytest.param("sell", _Amount(4123, nano=911_650_000), _Amount(0, nano=450_750_000),
+                 "4123.91165", "0.45075", id="sell"),
+    pytest.param("sell", _Amount(4124, nano=362_400_000), _Amount(0),
+                 "4124.3624", "0", id="sell-shares-only"),
+])
+def test_RestingOrderReservationsReleaseOnCancellation(
+    environment, endpoint, route, side, money, blocked, expected_free, expected_reserve,
+):
+    """Keep gross cash and NAV through a synthetic before, resting and released observation."""
+
+    config = SessionConfig(AccountRef("t-invest", environment, "fixture"), endpoint)
+    units = {"units": "5000", "nano": 0} if side == "buy" else {"units": "4124", "nano": 362_400_000}
+    cash = Decimal("5000") if side == "buy" else Decimal("4124.3624")
+    nav = Decimal("5000") if side == "buy" else Decimal("5024.3624")
+    rounded_nav = Decimal("5000.00") if side == "buy" else Decimal("5024.36")
+    share, = Payload("GetPortfolio")["positions"][:1]
+    share.update(quantity={"units": "10", "nano": 0}, quantityLots={"units": "1", "nano": 0},
+                 currentPrice=_Amount(90))
+    positions = [{"figi": "RUB000UTSTOM", "instrumentType": "currency", "quantity": units, "currentPrice": _Amount(1)}]
+    if side == "sell":
+        positions.append(share)
+
+    portfolio = {
+        "accountId": "fixture", "positions": positions,
+        "totalAmountPortfolio": _Amount(5000) if side == "buy" else _Amount(5024, nano=362_400_000),
+    }
+    order, = Payload("GetOrders")["orders"]
+    order.update(direction=f"ORDER_DIRECTION_{side.upper()}", executionReportStatus="EXECUTION_REPORT_STATUS_NEW",
+                 lotsRequested="1", lotsExecuted="0")
+    views = []
+
+    for resting in (False, True, False):
+        limits = {
+            "limitsLoadingInProgress": False, "money": [money if resting else {"currency": "rub", **units}],
+            "blocked": [blocked] if resting else [], "securities": [],
+        }
+        if side == "sell":
+            limits["securities"] = [{"instrumentUid": share["instrumentUid"],
+                                     "balance": "0" if resting else "10", "blocked": "10" if resting else "0"}]
+
+        orders = {"orders": [order] if resting else []}
+        original = deepcopy((portfolio, limits, orders))
+        snapshot, requests = _Read(portfolio, limits, orders, config=config, include_orders=True)
+        view = QueryOverview(snapshot.data, Projection).data
+        assert ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data == view
+        assert requests == [call(endpoint + _PREFIX + method, {"accountId": "fixture"}) for method in (
+            route, "OperationsService/GetPositions", "OrdersService/GetOrders",
+        )]
+        assert (portfolio, limits, orders) == original, "the connector changed the native observations"
+        assert "unallocated_cash_reservations" not in view
+        cash_row, *security_rows = view["positions"]
+        assert (cash_row["asset"], cash_row["currency"], cash_row["quantity"], cash_row["value"]) == (
+            "cash", "RUB", cash, cash,
+        )
+        assert cash_row["reserved_units"] == (Decimal(expected_reserve) if resting else 0)
+        assert cash_row["quantity"] - cash_row["reserved_units"] == (Decimal(expected_free) if resting else cash)
+        if side == "sell":
+            held, = security_rows
+            assert (held["quantity"], held["reserved_units"], held["value"]) == (10, 10 if resting else 0, 900)
+        else:
+            assert not security_rows
+
+        if resting:
+            pending, = view["orders"]
+            assert pending == {"order_id": "fixture-order", "instrument_id": "fixture-security", "side": side,
+                               "status": "active", "requested_lots": 1, "filled_lots": 0}
+        else:
+            assert view["orders"] == ()
+
+        totals = view["totals"]
+        assert totals["complete"] and totals["nav_reconciliation"] == "exact" and totals["delta"] == 0
+        assert totals["nav"] == totals["known_value"] == nav
+        assert totals["rounded_nav"] == totals["rounded_known_value"] == rounded_nav
+        views.append(view)
+
+    before, _, released = views
+    assert released["positions"] == before["positions"] and released["totals"] == before["totals"]
+
+
+def test_ReconcileRepeatedMoneyRowsPerCurrency():
+    """Keep split and already-gross cash independent across currencies and exact through replay."""
+
+    portfolio, limits, _ = _Fixture()
+    limits["money"] = [_Amount(250), _Amount(0, "usd", 499_999_999), _Amount(3, "eur"),
+                       _Amount(249, nano=999_999_999), _Amount(0, "usd", 500_000_000), _Amount(5, "cny")]
+    limits["blocked"] = [_Amount(0, "usd", 500_000_000), _Amount(0, "eur", 100_000_000),
+                         _Amount(0, nano=1), _Amount(0, "usd", 500_000_001)]
+
+    with localcontext() as context:
+        context.prec = 1
+        snapshot, _ = _Read(portfolio, limits)
+        view = QueryOverview(snapshot.data, Projection)
+
+    assert ReadOverview(SerializeProjection(snapshot.name, snapshot.data)) == view
+    rows = view.data["positions"]
+    assert [(row["currency"], row["quantity"], row["reserved_units"], row["value"]) for row in rows] == [
+        ("RUB", 500, Decimal("0.000000001"), 500), ("USD", 2, Decimal("1.000000001"), 160),
+        ("EUR", 3, Decimal("0.1"), 270), ("CNY", 5, 0, 60),
+    ]
+    assert [row["quantity"] - row["reserved_units"] for row in rows] == [
+        Decimal("499.999999999"), Decimal("0.999999999"), Decimal("2.9"), 5,
+    ]
+    assert "unallocated_cash_reservations" not in view.data and "unallocated_cash_balances" not in view.data
+    assert view.data["totals"]["complete"] and view.data["totals"]["known_value"] == 990
+
+
+def test_FullyReservedCashRetainsGrossValue():
+    """Use an explicit zero free balance to corroborate a fully reserved cash position."""
+
+    portfolio, limits, _ = _Fixture()
+    limits["money"][-1] = _Amount(0)
+    limits["blocked"] = [_Amount(500)]
+    snapshot, _ = _Read(portfolio, limits)
+    view = QueryOverview(snapshot.data, Projection).data
+    cash, = (row for row in view["positions"] if row["currency"] == "RUB")
+    assert cash["quantity"] == cash["reserved_units"] == cash["value"] == 500
+    assert "unallocated_cash_reservations" not in view and view["totals"]["complete"]
+
+
+def test_MissingCashDoesNotProveAFullReservation():
+    """Only an observed zero can corroborate an entirely reserved currency."""
+
+    portfolio, limits, _ = _Fixture()
+    limits["money"].pop()
+    limits["blocked"] = [_Amount(500)]
+    snapshot, _ = _Read(portfolio, limits)
+    view = QueryOverview(snapshot.data, Projection).data
+    assert view["positions"][0]["reserved_units"] is None
+    assert view["unallocated_cash_reservations"] == {"RUB": 500}
+
+
+def test_OneNanoDifferenceInSplitCustodyFails():
+    """Require exact agreement even when the split buckets nearly recover gross cash."""
+
+    portfolio, limits, _ = _Fixture()
+    limits["money"][-1] = _Amount(499, nano=999_999_998)
+    limits["blocked"] = [_Amount(0, nano=1)]
+
+    with pytest.raises(ValueError, match="portfolio and custody cash quantities disagree"):
+        _Read(portfolio, limits)
+
+
 def test_SuppliedSnapshotReplaysWithZeroTransportCalls():
     """Reuse immutable base evidence without opening a connector or changing the result."""
 
@@ -627,13 +776,15 @@ def test_RejectInvalidScopeBeforeFactory(change):
     factory.assert_not_called()
 
 
-def test_SplitCashAndUnallocatedReservations():
+@pytest.mark.parametrize("money", [_Amount(2, "usd"), _Amount(0, "usd", 999_999_999)], ids=("gross", "split"))
+def test_SplitCashAndUnallocatedReservations(money):
     """Never duplicate an aggregate across two custody rows or convert it into another holding."""
 
     portfolio, limits, _ = _Fixture()
     usd = portfolio["positions"][1]
     usd.update(positionUid="pool-a", quantity=_Amount(1))
     portfolio["positions"].append(dict(usd, positionUid="pool-b"))
+    limits["money"][-2] = money
     limits["blocked"] = [_Amount(0, "usd", 500_000_000), _Amount(0, "usd", 500_000_001)]
     snapshot, _ = _Read(portfolio, limits)
     data = ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data
@@ -906,15 +1057,27 @@ def test_ConfirmedZeroCannotCoexistWithAPositiveAggregate():
         QueryOverview({**snapshot.data, "unallocated_cash_reservations": {"USD": Decimal(1)}}, Projection)
 
 
-@pytest.mark.parametrize("custody_only", [False, True])
-def test_ReservationExceedsCashByOneNano(custody_only):
-    """Keep an oversized reservation separate from the balance through a saved snapshot."""
+@pytest.mark.parametrize("reserve", [_Amount(10), _Amount(500, nano=1)])
+def test_CustodyOnlyReserveCannotProveGrossCash(reserve):
+    """An exact NAV match alone cannot classify a custody-only RUB observation."""
+
+    portfolio, limits, _ = _Fixture()
+    portfolio["positions"].pop(0)
+    limits["blocked"] = [reserve]
+    snapshot, _ = _Read(portfolio, limits)
+    data = ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data
+    cash, = (row for row in data["positions"] if row["currency"] == "RUB")
+    assert cash["quantity"] == 500 and cash["reserved_units"] is None and cash["value"] is None
+    assert data["unallocated_cash_reservations"] == {"RUB": Decimal(reserve["units"]) + Decimal(reserve["nano"]).scaleb(-9)}
+    assert data["totals"]["nav"] == 990 and data["totals"]["known_value"] == 490
+    assert data["totals"]["nav_reconciliation"] == "unverifiable" and not data["totals"]["data_complete"]
+
+
+def test_ReservationExceedsCashByOneNano():
+    """Keep an oversized reservation separate from a known gross balance through a saved snapshot."""
 
     portfolio, limits, _ = _Fixture()
     limits["blocked"] = [_Amount(500, nano=1)]
-
-    if custody_only:
-        portfolio["positions"].pop(0)
 
     snapshot, _ = _Read(portfolio, limits)
     data = ReadOverview(SerializeProjection(snapshot.name, snapshot.data)).data

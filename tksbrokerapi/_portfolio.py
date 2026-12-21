@@ -295,7 +295,7 @@ def _SpotHeaderTotal(headers: dict) -> int | None:
     return total
 
 
-def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, money_nanos: dict, nav: Fraction) -> None:
+def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, custody_gross: dict[str, int], nav: Fraction) -> None:
     """Group each priced source once per dimension, independently of broker totals."""
 
     stat = view["stat"]
@@ -394,7 +394,7 @@ def _PortfolioAllocations(view: dict, source_count: int, rub_fallback: bool, mon
     # Equal RUB amounts can conceal one duplicated source and one omitted denomination.
     complete = len(sources) == source_count and UNKNOWN_CURRENCY not in cash_codes
 
-    for code, nanos in money_nanos.items():
+    for code, nanos in custody_gross.items():
         held = stat["fundsNanos"][code]["total"] if code in cash_codes else 0
         complete = complete and held == nanos
 
