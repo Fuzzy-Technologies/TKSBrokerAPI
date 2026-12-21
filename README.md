@@ -6,6 +6,8 @@
 
 **TKSBrokerAPI 2.0** · [User guide](docs/guide.md) · [Release notes](CHANGELOG.md) | [Руководство](docs/ru/guide.md) · [История изменений](docs/ru/CHANGELOG.md)
 
+**Try 2.0 with your AI agent** · [Copy the demo prompt](docs/guide.md#ai-agent-quickstart) · [Промпт для ИИ-агента](docs/ru/guide.md#быстрый-старт-с-ии-агентом)
+
 **1.6.287** · [English 1.x guide](docs/1.x/README.md) · [Python API 1.x](https://fuzzy-technologies.com/TKSBrokerAPI/docs/tksbrokerapi/TKSBrokerAPI.html) · [Руководство 1.x на русском](docs/1.x/README_RU.md)
 
 TKSBrokerAPI is an open-source Python trading platform and CLI from [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). With one command you can see your holdings, their current value and which orders are still open. Planning next month's cash flow? Build a [bond payment calendar](docs/1.x/README.md#build-a-bond-payment-calendar) to see when coupons are due and how much to expect in each currency.

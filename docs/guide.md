@@ -6,7 +6,7 @@
 
 A connector translates the broker response into a portfolio snapshot. A strategy and its reports can reuse the same positions. These examples use the T-Invest connector in TKSBrokerAPI 2.0.
 
-1. [Getting started](#getting-started)
+1. [Getting started](#getting-started) · [AI agent quickstart](#ai-agent-quickstart)
 2. [First sandbox session](#first-sandbox-session)
 3. [CLI reference](#cli-reference)
 4. [Instruments and quotes](#instruments-and-quotes)
@@ -26,6 +26,27 @@ tksbrokerapi --version
 ```
 
 Keep the 1.6 installation in its original environment. The [migration guide](migration.md#what-changes) lists the intentional compatibility changes.
+
+### AI agent quickstart
+
+Give this prompt to an agent that can download files and run Python. It can show you the [2.0 features](../CHANGELOG.md#tksbrokerapi-20) and run the [portfolio demo](examples/portfolio_exits.py) without a token. The [sandbox checks](#first-sandbox-session) are optional.
+
+```text
+Show me TKSBrokerAPI 2.0. Download and unpack this ZIP in a fresh private directory.
+https://codeload.github.com/Fuzzy-Technologies/TKSBrokerAPI/zip/a2973ee032b6302c560e5d58b4ab8a1b86c8eef6
+Use docs/guide.md and CHANGELOG.md (2.0) to explain liquidity, exit profit and reports.
+In a new Python 3.14 or 3.15 virtual environment, open the extracted project root.
+For installation set TKS_SOURCE_REVISION to the 40-character SHA at the end of the URL.
+Run `python -m pip install .` and verify `tksbrokerapi --version` reports 2.0.dev0.
+Run `python docs/examples/portfolio_exits.py --overview --en` without a token.
+Explain the 8,800 RUB portfolio value and 495 RUB pre-tax profit.
+Skip both reads unless I agree and TKS_SANDBOX_TOKEN is already set.
+Keep stdout, stderr and reports in private local files.
+tksbrokerapi --sandbox --accounts
+tksbrokerapi --sandbox --ticker SBER --price
+No live access, trades or account changes. Never share tokens, IDs or logs.
+Report the version, demo result, account count and order book status. Flag failures and skips.
+```
 
 ## First sandbox session
 
