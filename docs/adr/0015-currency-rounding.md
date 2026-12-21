@@ -16,7 +16,7 @@ A fully valued portfolio can differ from the broker's net asset value (NAV). The
 
 The three observed differences (−0.003640, −0.005740 and +0.001432 RUB) are below 0.01 RUB. Explaining them is follow-up work and **does not block 2.0**. Keep the difference visible even when both displayed totals match. Never adjust holdings to force agreement or apply this allowance to posted cash, fills, fees, reservations or order validation.
 
-This extends [ADR 0003](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/090655f807192d6d6dd2e95b8177a378c6184c39/docs/adr/0003-snapshot-views.md) and [ADR 0004](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/090655f807192d6d6dd2e95b8177a378c6184c39/docs/adr/0004-monetary-values.md). Python, CLI, reports and exports share one policy. Keep exact machine-readable values alongside rounded results. Record the rule and version for replay.
+This extends [ADR 0003](0003-snapshot-views.md) and [ADR 0004](0004-monetary-values.md). Python, CLI, reports and exports share one policy. Keep exact machine-readable values alongside rounded results. Record the rule and version for replay.
 
 **Implementation recommendation** · Where no specific rounding rule applies, use decimal `ROUND_HALF_EVEN` as the shared default.
 

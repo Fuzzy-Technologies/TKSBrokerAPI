@@ -1,11 +1,15 @@
 """Check source checkout and source archive version derivation without broker dependencies."""
 
+import io
 import re
 import runpy
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
+import zipfile
+from email.parser import Parser
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +17,8 @@ import CheckPackageDocs as docs
 import pytest
 
 REVISION = "a" * 40
+DEVELOPMENT_VERSION = "2.0.dev281"
+STABLE_VERSION = "2.0.281"
 
 
 def ArchiveMetadata(version: str, revision: str = REVISION) -> str:
@@ -20,12 +26,14 @@ def ArchiveMetadata(version: str, revision: str = REVISION) -> str:
 
     source = "https://github.com/Fuzzy-Technologies/TKSBrokerAPI"
     card = (Path(__file__).resolve().parents[1] / "PACKAGE_README.md").read_text(encoding="utf-8")
+    reference = version if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) else revision
 
+    repository = f"{source}/tree/{revision}" if reference == version else source
     return (
         f"Name: tksbrokerapi\nVersion: {version}\nDescription-Content-Type: text/markdown\n"
-        f"Project-URL: Homepage, {source}/blob/{revision}/README.md\n"
-        f"Project-URL: Source, {source}\nProject-URL: Releases, {source}/releases\n\n"
-        + card.replace("@SOURCE_REVISION@", revision)
+        f"Project-URL: Homepage, {source}/blob/{reference}/README.md\n"
+        f"Project-URL: Source, {repository}\nProject-URL: Releases, {source}/releases\n\n"
+        + card.replace("@DOCUMENTATION_REF@", reference)
     )
 
 
@@ -107,11 +115,11 @@ def test_DevelopmentProjectLinks() -> None:
     """Check links in the proposed source tree even in shallow CI checkouts."""
 
     project = tomllib.loads((docs.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@DOCUMENTATION_REF@", REVISION)
     homepage = f"https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/{REVISION}/README.md"
     assert {"readme", "urls"} <= set(project["dynamic"]), "Static metadata cannot bind the eventual squash commit"
     docs.CheckLinks(
-        homepage, card, lambda _, path: (docs.ROOT / path).read_bytes(),
+        homepage, card, lambda _, path: (docs.ROOT / path).read_bytes(), version=DEVELOPMENT_VERSION,
     )
 
 
@@ -137,14 +145,16 @@ def test_ReleaseNotesShareTheCompatibilityPolicy(path: str, target: str) -> None
 def test_PackageLinksStayWithTheirEdition(english: str, russian: str) -> None:
     """Swapping two active destinations preserves the link set but sends readers to the wrong edition."""
 
-    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@DOCUMENTATION_REF@", REVISION)
     prefix = f"{docs.BLOB}/{REVISION}/"
     first, second = prefix + english, prefix + russian
     swapped = card.replace(first, "@FIRST@").replace(second, first).replace("@FIRST@", second)
     assert docs.ParseMarkdownNavigation(swapped) == docs.ParseMarkdownNavigation(card), "A target was lost"
 
     with pytest.raises(ValueError, match="package navigation"):
-        docs.CheckLinks(prefix + "README.md", swapped, lambda _, path: (docs.ROOT / path).read_bytes())
+        docs.CheckLinks(
+            prefix + "README.md", swapped, lambda _, path: (docs.ROOT / path).read_bytes(), version=DEVELOPMENT_VERSION,
+        )
 
 
 @pytest.mark.parametrize("guide", ["docs/guide.md", "docs/ru/guide.md"])
@@ -152,11 +162,14 @@ def test_PackageLinksStayWithTheirEdition(english: str, russian: str) -> None:
 def test_PackageGuideRequiresTheBuildRevision(guide: str, revision: str) -> None:
     """Reject a guide from a moving branch or another release even if its path matches."""
 
-    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@DOCUMENTATION_REF@", REVISION)
     redirected = card.replace(f"/{REVISION}/{guide}", f"/{revision}/{guide}")
 
     with pytest.raises(ValueError, match="package navigation"):
-        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", redirected, lambda _, path: (docs.ROOT / path).read_bytes())
+        docs.CheckLinks(
+            f"{docs.BLOB}/{REVISION}/README.md", redirected, lambda _, path: (docs.ROOT / path).read_bytes(),
+            version=DEVELOPMENT_VERSION,
+        )
 
 
 @pytest.mark.parametrize(("path", "target"), [
@@ -185,10 +198,10 @@ def test_PinnedReleaseNotesRequireDirectNavigation(path: str, target: str) -> No
 
         return content
 
-    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@DOCUMENTATION_REF@", REVISION)
 
     with pytest.raises(ValueError, match=re.escape(f"{path} -> {target}")):
-        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read, version=DEVELOPMENT_VERSION)
 
 
 @pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
@@ -206,10 +219,10 @@ def test_PinnedReleaseNotesRejectRenamedSection(path: str) -> None:
 
         return content
 
-    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@DOCUMENTATION_REF@", REVISION)
 
     with pytest.raises(ValueError, match=r"CHANGELOG.md.*migration.md#"):
-        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read, version=DEVELOPMENT_VERSION)
 
 
 @pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md", "docs/guide.md", "docs/ru/guide.md"])
@@ -234,10 +247,10 @@ def test_PinnedGuidesShowTheSharedArchitecture(path: str, damage: str) -> None:
 
         return re.sub(rb"^!\[.+$", rb"<!-- \g<0> -->", content, flags=re.MULTILINE)
 
-    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@DOCUMENTATION_REF@", REVISION)
 
     with pytest.raises(ValueError, match=path + r".*architecture.svg"):
-        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read, version=DEVELOPMENT_VERSION)
 
 
 @pytest.mark.parametrize("content", [b"", b"<html>Missing graphic</html>", b"<svg>"])
@@ -251,10 +264,10 @@ def test_PinnedArchitectureMustBeAnSvg(content: bytes) -> None:
 
         return content if name == "docs/media/TKSBrokerAPI-architecture.svg" else (docs.ROOT / name).read_bytes()
 
-    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@SOURCE_REVISION@", REVISION)
+    card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace("@DOCUMENTATION_REF@", REVISION)
 
     with pytest.raises(ValueError, match=r"architecture.svg"):
-        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read)
+        docs.CheckLinks(f"{docs.BLOB}/{REVISION}/README.md", card, Read, version=DEVELOPMENT_VERSION)
 
 
 @pytest.mark.parametrize("path", ["docs/migration.md", "docs/ru/migration.md"])
@@ -283,22 +296,32 @@ def test_PinnedGuideRequiresAnActiveLink(path: str, replacement: bytes) -> None:
 
     with pytest.raises(ValueError, match=path + " -> "):
         card = (docs.ROOT / "PACKAGE_README.md").read_text(encoding="utf-8").replace(
-            "@SOURCE_REVISION@", REVISION,
+            "@DOCUMENTATION_REF@", REVISION,
         )
-        docs.CheckLinks(homepage, card, Read)
+        docs.CheckLinks(homepage, card, Read, version=DEVELOPMENT_VERSION)
 
 
-def test_BuildRendersOneSelectedRevision(checkout):
-    """Bind every package-owned link to the same explicit source commit."""
+@pytest.mark.parametrize(("branch", "reference"), [("develop", REVISION), ("master", STABLE_VERSION)])
+def test_BuildRendersOneDocumentationReference(checkout, monkeypatch, branch, reference):
+    """Render the selected source SHA for development and the exact built version for stable."""
 
-    checkout()
+    monkeypatch.setenv("GITHUB_REF", f"refs/heads/{branch}")
+    monkeypatch.setenv("GITHUB_RUN_NUMBER", "81")
+    version = checkout()
     recorded = checkout.recorded
     card = recorded["long_description"]
     urls = recorded["project_urls"]
 
-    assert "@SOURCE_REVISION@" not in card, "The distribution retained the source placeholder"
-    assert set(re.findall(r"/[a-f0-9]{40}/", card)) == {f"/{REVISION}/"}, "Package links diverged"
-    assert urls["Homepage"].endswith(f"/{REVISION}/README.md"), "Homepage did not use the build revision"
+    assert "@DOCUMENTATION_REF@" not in card, "The distribution retained the documentation placeholder"
+    assert card.count(f"/{reference}/") == 9, "Package links diverged"
+    assert urls["Homepage"].endswith(f"/{reference}/README.md"), "Homepage and card disagree"
+    if branch == "master":
+        assert urls["Source"] == f"{docs.SOURCE}/tree/{REVISION}"
+        assert REVISION not in card, "The stable package card exposed its internal provenance SHA"
+
+    docs.CheckLinks(
+        urls["Homepage"], card, lambda _, path: (docs.ROOT / path).read_bytes(), version=version, source=urls["Source"],
+    )
 
 
 @pytest.mark.parametrize("guide", ["docs/guide.md", "docs/ru/guide.md"])
@@ -309,22 +332,105 @@ def test_RejectMissingPackageGuideBeforeBuild(checkout, guide: str) -> None:
     lines = template.read_text(encoding="utf-8").splitlines(keepends=True)
     template.write_text("".join(line for line in lines if f"/{guide})" not in line), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="immutable revision placeholders"):
+    with pytest.raises(ValueError, match="documentation reference placeholders"):
         checkout()
 
 
-def test_SourceArchivePreservesDocumentationRevision(checkout, monkeypatch):
-    """A wheel rebuilt without Git must retain the sdist's reviewed documentation pin."""
+@pytest.mark.parametrize("version", [DEVELOPMENT_VERSION, STABLE_VERSION])
+def test_SourceArchivePreservesDocumentationRevision(checkout, monkeypatch, version):
+    """A wheel rebuilt without Git must retain the sdist's card and source pin."""
 
     archive_revision = "b" * 40
-    Path("PKG-INFO").write_text(ArchiveMetadata("2.0.dev281", archive_revision), encoding="utf-8")
+    metadata = ArchiveMetadata(version, archive_revision)
+    Path("PKG-INFO").write_text(metadata, encoding="utf-8")
     monkeypatch.setenv("TKS_SOURCE_REVISION", "c" * 40)
     checkout()
 
-    assert archive_revision in checkout.recorded["long_description"], "The sdist documentation pin changed"
-    assert checkout.recorded["project_urls"]["Homepage"].endswith(
-        f"/{archive_revision}/README.md",
-    ), "The sdist homepage changed"
+    assert checkout.recorded["long_description"] == metadata.split("\n\n", 1)[1], "The sdist card changed"
+    reference = version if version == STABLE_VERSION else archive_revision
+    assert checkout.recorded["project_urls"]["Homepage"].endswith(f"/{reference}/README.md")
+    if version == STABLE_VERSION:
+        assert checkout.recorded["project_urls"]["Source"].endswith(f"/tree/{archive_revision}")
+
+
+@pytest.mark.parametrize("reference", [REVISION, "2.0.280", "master"])
+def test_SourceArchiveRejectsWrongStableTag(checkout, reference):
+    """A stable sdist cannot redirect its card away from its own release tag."""
+
+    metadata = ArchiveMetadata(STABLE_VERSION).replace(f"/{STABLE_VERSION}/docs/media/", f"/{reference}/docs/media/")
+    Path("PKG-INFO").write_text(metadata, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"documentation links must use exactly 2\.0\.281"):
+        checkout()
+
+
+@pytest.mark.parametrize("field", ["Homepage", "Source"])
+def test_StablePackageCannotSwapSourceAndDocumentation(checkout, field):
+    """Keep the tag on the public homepage and the immutable build reference on the source link."""
+
+    metadata = ArchiveMetadata(STABLE_VERSION)
+    if field == "Homepage":
+        metadata = metadata.replace(f"/blob/{STABLE_VERSION}/README.md", f"/blob/{REVISION}/README.md", 1)
+    else:
+        metadata = metadata.replace(f"/tree/{REVISION}", f"/tree/{STABLE_VERSION}", 1)
+    Path("PKG-INFO").write_text(metadata, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Package URLs"):
+        checkout()
+
+
+@pytest.fixture
+def pinned_documents(monkeypatch):
+    """Provide documentation only at the SHA advertised by the source metadata."""
+
+    def Read(revision: str, name: str) -> bytes:
+        assert revision == REVISION, "The verifier read the display tag instead of the package source"
+        return (docs.ROOT / name).read_bytes()
+
+    monkeypatch.setattr(docs, "ReadPinned", Read)
+
+
+@pytest.mark.parametrize("damaged", [None, "wheel", "sdist"])
+def test_ArchivesVerifyStableTagAndSource(tmp_path, damaged):
+    """Check the public tag in both archive formats and read its targets from the pinned source."""
+
+    name = f"tksbrokerapi-{STABLE_VERSION}"
+    wheel = tmp_path / f"{name}-py3-none-any.whl"
+    sdist = tmp_path / f"{name}.tar.gz"
+    metadata = ArchiveMetadata(STABLE_VERSION).encode()
+    wrong_tag = metadata.replace(f"/{STABLE_VERSION}/docs/guide.md".encode(), b"/2.0.280/docs/guide.md")
+
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(f"{name}.dist-info/METADATA", wrong_tag if damaged == "wheel" else metadata)
+
+    with tarfile.open(sdist, "w:gz") as archive:
+        content = wrong_tag if damaged == "sdist" else metadata
+        member = tarfile.TarInfo(f"{name}/PKG-INFO")
+        member.size = len(content)
+        archive.addfile(member, io.BytesIO(content))
+
+    if damaged:
+        with pytest.raises(ValueError, match=r"package navigation at 2\.0\.281"):
+            docs.CheckArchives([wheel, sdist], REVISION)
+    else:
+        assert docs.CheckArchives([wheel, sdist], REVISION) == (STABLE_VERSION, REVISION)
+
+
+@pytest.mark.parametrize("reference", [STABLE_VERSION, REVISION, "2.0.280", "master"])
+def test_InstalledDocumentationVerifiesStableLogoTag(monkeypatch, pinned_documents, capsys, reference):
+    """Installed metadata must use the exact numeric release tag for its logo."""
+
+    metadata = ArchiveMetadata(STABLE_VERSION).replace(f"/{STABLE_VERSION}/docs/media/", f"/{reference}/docs/media/")
+    package = Parser().parsestr(metadata)
+    package["Description"] = package.get_payload()
+    monkeypatch.setattr(docs, "metadata", lambda _: package)
+
+    if reference == STABLE_VERSION:
+        docs.Main()
+        assert capsys.readouterr().out == f"Verified package {STABLE_VERSION} documentation at {REVISION}\n"
+    else:
+        with pytest.raises(SystemExit, match=r"PNG logo at 2\.0\.281"):
+            docs.Main()
 
 
 @pytest.mark.parametrize("revision", ["", "abc", "A" * 40, "g" * 40, "a" * 41])

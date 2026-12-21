@@ -18,11 +18,17 @@ Give the prompt to an agent that can download files and run Python. It installs 
 
 Imagine you own **80 shares** worth **110 RUB** each. What happens if you sell **50**? The [portfolio demo](docs/examples/portfolio_exits.py) uses sample data and never sends an order.
 
-Activate a fresh Python 3.14 or 3.15 virtual environment. Run these commands from the root of a clean 2.0 Git checkout.
+In a fresh Python 3.14 or 3.15 virtual environment, install the latest stable **2.0** wheel from [PyPI](https://pypi.org/project/tksbrokerapi/#files) and print its exact version.
 
 ```sh
-python -m pip install .
-python docs/examples/portfolio_exits.py --overview --en
+python -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+python -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
+```
+
+Open [GitHub Releases](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases), select the tag matching that version and unpack **Source code (zip)**. Run the example from the unpacked project root. It uses the installed wheel.
+
+```sh
+python -I docs/examples/portfolio_exits.py --overview --en
 ```
 
 | What the demo shows | Calculation | Result |
@@ -36,11 +42,11 @@ python docs/examples/portfolio_exits.py --overview --en
 
 | Question | What TKSBrokerAPI gives you |
 | --- | --- |
-| Can I sell four lots if there are bids for only three? | [Order book depth](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/a2973ee032b6302c560e5d58b4ab8a1b86c8eef6/docs/order-book-depth.md) shows the shortfall and estimates proceeds and slippage for the three visible lots. |
-| How much could I earn on a partial sale? | [Exit estimates](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/a2973ee032b6302c560e5d58b4ab8a1b86c8eef6/docs/portfolio-exits.md) compare the broker's profit figure with your estimated profit after commissions. |
-| When would a trailing stop trigger? | [Trailing stops](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/a2973ee032b6302c560e5d58b4ab8a1b86c8eef6/docs/trailing.md) track a fixed or volatility-based gap. Your strategy decides whether to place an order. |
-| How do two bonds compare? | [Bond reports](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/a2973ee032b6302c560e5d58b4ab8a1b86c8eef6/docs/bond-reports.md) show upcoming coupons and effective yield to maturity when cash flows are available. |
-| Can I reproduce yesterday's report? | [Offline reports](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/a2973ee032b6302c560e5d58b4ab8a1b86c8eef6/docs/overview.md) turn a saved snapshot into Excel, Markdown and JSON without another broker request. |
+| Can I sell four lots if there are bids for only three? | [Order book depth](docs/order-book-depth.md) shows the shortfall and estimates proceeds and slippage for the three visible lots. |
+| How much could I earn on a partial sale? | [Exit estimates](docs/portfolio-exits.md) compare the broker's profit figure with your estimated profit after commissions. |
+| When would a trailing stop trigger? | [Trailing stops](docs/trailing.md) track a fixed or volatility-based gap. Your strategy decides whether to place an order. |
+| How do two bonds compare? | [Bond reports](docs/bond-reports.md) show upcoming coupons and effective yield to maturity when cash flows are available. |
+| Can I reproduce yesterday's report? | [Offline reports](docs/overview.md) turn a saved snapshot into Excel, Markdown and JSON without another broker request. |
 | Can I test the whole workflow with virtual funds? | [Sandbox tools](docs/sandbox-lifecycle.md) let you open and fund a practice account, [test orders](docs/guide.md#trading), check the balance and close the account. |
 
 ## From a terminal command to a Python strategy

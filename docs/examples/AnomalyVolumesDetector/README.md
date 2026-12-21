@@ -2,7 +2,7 @@
 
 [Документация на русском](#Детектор-аномальных-объёмов)
 
-<a href="../../1.x/README.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README.md" target="_blank"><img src="../../media/TKSBrokerAPI-Logo.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -17,7 +17,7 @@
 
 ## Description
 
-**[Anomaly Volumes Detector](https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/AnomalyVolumesDetector)** is a simple Telegram bot, based on the TKSBrokerAPI platform, for detecting anomaly volumes in Buyers and Sellers orders.
+**[Anomaly Volumes Detector](./TKSAVDetector.py)** is a simple Telegram bot, based on the TKSBrokerAPI platform, for detecting anomaly volumes in Buyers and Sellers orders.
 
 The bot monitors the volumes of Buyers and Sellers in the orders book (DOM), looks for anomalies in the number series of volumes and notifies in Telegram. The notification contains: the current price and prices with anomaly volumes.
 
@@ -25,7 +25,7 @@ The detector uses read-only broker data. Its sole action is sending a Telegram a
 
 The following screenshot illustrates the Depth of Market with the volumes of offers of buyers and sellers, which a trader can visually take as anomalies:
 
-<a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-EN.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README.md#module-import" target="_blank"><img src="../../media/AnomalyVolumes-example-EN.png" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Concept
 
@@ -35,7 +35,7 @@ Main steps:
 
 - Parallel threads read the selected instruments' order books at the configured depth (`depth <= 50`).
 
-- For each order book, it searches for all current anomalies in the volumes of Sellers and Buyers (filtering by [Hampel method](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample_EN.ipynb) along the entire length of the current DOM).
+- For each order book, it searches for all current anomalies in the volumes of Sellers and Buyers (filtering by [Hampel method](../HampelFilteringExample_EN.ipynb) along the entire length of the current DOM).
 
 - If the list of anomalies is not empty, then script generates a human-readable message, for example:
     ```
@@ -65,7 +65,7 @@ Main steps:
 
 - Connect to the specified TG-bot by token and send a notification through it.
 
-  <a href="../../1.x/README.md#module-import" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-EN.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README.md#module-import" target="_blank"><img src="../../media/AnomalyVolumesDetector-TG-example-EN.jpg" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Bot launch
 
@@ -73,18 +73,22 @@ Create the local file from [the empty credential template](./secrets.example.yam
 
 All parameters are configured in two configuration files: [`config.yaml`](./config.yaml) and `secrets.yaml`, which must be present next to the script [`TKSAVDetector.py`](./TKSAVDetector.py).
 
-Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` sends all requests to the sandbox.
+Use a fresh Python 3.14 or 3.15 environment for 2.0. The default `sandbox: true` in `config.yaml` sends all requests to the sandbox.
 
-For 2.0, set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` before launch. In an existing `secrets.yaml`, change `userToken: ""` to `userToken: null`. Install the package from the same checkout as the example.
+For 2.0, set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` before launch. In an existing `secrets.yaml`, change `userToken: ""` to `userToken: null`.
+
+Install the stable wheel and check its version.
+
+```sh
+python3 -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+python3 -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
+```
+
+Find the [release with the same tag](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases), unpack **Source code (zip)** and start in the extracted project root.
 
 ```commandline
-git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
-cd TKSBrokerAPI
-git branch
-git checkout develop
-git pull
-cd ./docs/examples/AnomalyVolumesDetector
-python3 -m pip install ../../.. -r requirements.txt
+cd docs/examples/AnomalyVolumesDetector
+python3 -m pip install -r requirements.txt
 python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```
@@ -147,7 +151,7 @@ Keep HTTP request tracing disabled because Telegram embeds the bot token in the 
 
 [See doc in English](#Anomaly-Volumes-Detector)
 
-<a href="../../1.x/README_RU.md" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/TKSBrokerAPI-Logo.png?raw=true" alt="TKSBrokerAPI-Logo" width="780" /></a>
+<a href="../../1.x/README_RU.md" target="_blank"><img src="../../media/TKSBrokerAPI-Logo.png" alt="TKSBrokerAPI-Logo" width="780" /></a>
 
 **T**echnologies · **K**nowledge · **S**cience
 
@@ -162,7 +166,7 @@ Keep HTTP request tracing disabled because Telegram embeds the bot token in the 
 
 ## Описание
 
-**[Детектор аномальных объёмов](https://github.com/Tim55667757/TKSBrokerAPI/tree/develop/docs/examples/AnomalyVolumesDetector)** — это простой Телеграм бот для анализа объёмов спроса и предложения покупателей и продавцов.
+**[Детектор аномальных объёмов](./TKSAVDetector.py)** — это простой Телеграм бот для анализа объёмов спроса и предложения покупателей и продавцов.
 
 Бот следит за объёмами покупателей и продавцов в биржевом стакане, ищет аномалии в числовом ряду объёмов и оповещает о них в Телеграм. Оповещение содержит: текущую цену инструмента и цены с аномальными объёмами.
 
@@ -170,7 +174,7 @@ Keep HTTP request tracing disabled because Telegram embeds the bot token in the 
 
 Следующий скриншот иллюстрирует стакан цен с объёмами предложений продавцов и покупателей, которые трейдер визуально может принять за аномалии:
 
-<a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumes-example-RU.png?raw=true" alt="AnomalyVolumes-example" width="700" /></a>
+<a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="../../media/AnomalyVolumes-example-RU.png" alt="AnomalyVolumes-example" width="700" /></a>
 
 ### Концепция
 
@@ -180,7 +184,7 @@ Keep HTTP request tracing disabled because Telegram embeds the bot token in the 
 
 - Параллельные потоки читают стаканы выбранных инструментов с заданной глубиной (`depth <= 50`).
 
-- Для каждого стакана скрипт ищет все текущие аномалии в объёмах продавцов и покупателей (фильтрация [методом Хампеля](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample.ipynb) по всей длине текущего стакана).
+- Для каждого стакана скрипт ищет все текущие аномалии в объёмах продавцов и покупателей (фильтрация [методом Хампеля](../HampelFilteringExample.ipynb) по всей длине текущего стакана).
 
 - Если список аномалий по инструменту получился не пустой, то скрипт формирует оповещение, например, такого вида:
     ```
@@ -210,7 +214,7 @@ Keep HTTP request tracing disabled because Telegram embeds the bot token in the 
 
 - Скрипт подключается к указанному ТГ-боту по токену и отправляет через него оповещение.
 
-  <a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="https://github.com/Tim55667757/TKSBrokerAPI/blob/develop/docs/media/AnomalyVolumesDetector-TG-example-RU.jpg?raw=true" alt="AnomalyVolumesDetector-example" width="307" /></a>
+  <a href="../../1.x/README_RU.md#как-python-api-через-импорт-модуля-tksbrokerapi" target="_blank"><img src="../../media/AnomalyVolumesDetector-TG-example-RU.jpg" alt="AnomalyVolumesDetector-example" width="307" /></a>
 
 ### Запуск бота
 
@@ -218,18 +222,22 @@ Keep HTTP request tracing disabled because Telegram embeds the bot token in the 
 
 Все параметры настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и `secrets.yaml`, которые должны присутствовать рядом со скриптом [`TKSAVDetector.py`](./TKSAVDetector.py).
 
-Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы.
+Для 2.0 создайте отдельное окружение с Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы.
 
-Для запуска в 2.0 задайте `TKS_SANDBOX_TOKEN` и `TKS_ACCOUNT_ID`. Если уже есть файл `secrets.yaml`, замените в нём `userToken: ""` на `userToken: null`. Установите пакет из той же версии репозитория, что и пример.
+Для запуска в 2.0 задайте `TKS_SANDBOX_TOKEN` и `TKS_ACCOUNT_ID`. Если уже есть файл `secrets.yaml`, замените в нём `userToken: ""` на `userToken: null`.
+
+Установите стабильный wheel и проверьте его версию.
+
+```sh
+python3 -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+python3 -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
+```
+
+Откройте [релиз с тем же тегом](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases), распакуйте **Source code (zip)** и перейдите в корень архива.
 
 ```commandline
-git clone https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
-cd TKSBrokerAPI
-git branch
-git checkout develop
-git pull
-cd ./docs/examples/AnomalyVolumesDetector
-python3 -m pip install ../../.. -r requirements.txt
+cd docs/examples/AnomalyVolumesDetector
+python3 -m pip install -r requirements.txt
 python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSAVDetector.py config.yaml secrets.yaml
 ```

@@ -136,13 +136,15 @@ export SANDBOX_LIFECYCLE_RECEIPT="$receipt_dir/open.json"
 SANDBOX_LIFECYCLE=true .venv-python3.14/bin/python -I -B tests/installed_lifecycle.py --authorized-sandbox
 ```
 
-The [probe](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/759d3ead9227964a257be89d4dcb6212996acb81/tests/installed_lifecycle.py) requires a fresh idle account with
+Use the files in `tests/` from the [release archive](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases) tagged with the installed wheel version.
+
+The probe `installed_lifecycle.py` requires a fresh idle account with
 confirmed zero RUB and complete inventories. It checks Python funding, CLI funding,
 both portfolio views and confirmed CLI closure. It places no orders. A report failure
 still permits cleanup after rechecking ownership and inactivity. On uncertainty,
 `FAIL_LIFECYCLE_UNRESOLVED_CLEANUP` requires private read-only reconciliation.
 Only `PASS_SANDBOX_LIFECYCLE` confirms the sequence. Run the separate
-[trading checks](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/104f68babdfec9947af32f5657daa1421c1e365c/tests/sandbox_trade_smoke.py) under their own approval.
+trading checks `sandbox_trade_smoke.py` under their own approval.
 
 A failed local run prints one fixed diagnostic line before its final result
 code. For example, `LIFECYCLE_STAGE FIRST_PAY_RESPONSE WRITE DISPATCHED_UNACKNOWLEDGED CLEANUP SKIPPED`
@@ -160,7 +162,7 @@ after account creation, reconcile privately before starting another run.
 
 ## Coverage and evidence
 
-Use the [21-method matrix dated 2026-12-16](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/759d3ead9227964a257be89d4dcb6212996acb81/tests/tinvest-sandbox-contract.md#capability-matrix).
+Use the 21-method matrix dated 2026-12-16 `tinvest-sandbox-contract.md`.
 The four lifecycle rows are release requirements. The seven reads and estimates
 belong to [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477)
 and the ten order operations to [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).

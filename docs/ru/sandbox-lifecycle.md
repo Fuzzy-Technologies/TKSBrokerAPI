@@ -144,13 +144,15 @@ export SANDBOX_LIFECYCLE_RECEIPT="$receipt_dir/open.json"
 SANDBOX_LIFECYCLE=true .venv-python3.14/bin/python -I -B tests/installed_lifecycle.py --authorized-sandbox
 ```
 
-[Проверка](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/759d3ead9227964a257be89d4dcb6212996acb81/tests/installed_lifecycle.py) требует новый счёт без торговых операций с подтверждённым нулевым остатком RUB и полные списки.
+Возьмите файлы из каталога `tests/` в [архиве релиза](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases) с тем же номером, что у установленного wheel.
+
+Проверка `installed_lifecycle.py` требует новый счёт без торговых операций с подтверждённым нулевым остатком RUB и полные списки.
 Она сверяет пополнения через Python и CLI, оба представления портфеля
 и закрытие с подтверждением через CLI. Заявки не выставляются.
 При сбое отчёта закрытие возможно после повторной проверки принадлежности
 счёта и отсутствия активности. При `FAIL_LIFECYCLE_UNRESOLVED_CLEANUP`
 проверьте состояние только чтением в закрытом контуре. Успех подтверждает
-только `PASS_SANDBOX_LIFECYCLE`. Для [проверки торговых операций](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/104f68babdfec9947af32f5657daa1421c1e365c/tests/sandbox_trade_smoke.py)
+только `PASS_SANDBOX_LIFECYCLE`. Для проверки торговых операций `sandbox_trade_smoke.py`
 требуется отдельное разрешение.
 
 При локальном сбое перед итоговым кодом выводится одна строка диагностики.
@@ -170,7 +172,7 @@ SANDBOX_LIFECYCLE=true .venv-python3.14/bin/python -I -B tests/installed_lifecyc
 
 ## Покрытие и результаты
 
-Используйте [матрицу 21 метода от 16.12.2026](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/759d3ead9227964a257be89d4dcb6212996acb81/tests/tinvest-sandbox-contract.md#capability-matrix).
+Используйте матрицу 21 метода от 16.12.2026 `tinvest-sandbox-contract.md`.
 Четыре операции управления счетами обязательны для релиза. За семь методов
 чтения и оценки отвечает [#477](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/477),
 за десять операций с заявками отвечает [#478](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/478).

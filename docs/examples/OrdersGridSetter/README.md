@@ -41,14 +41,22 @@ Create the local file from [the empty credential template](./secrets.example.yam
 
 All parameters for order grid are configured in two configuration files: [`config.yaml`](./config.yaml) and `secrets.yaml`, which must be present next to the script [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). All configuration parameters are commented in detail. In fact, the parameters are the same as the command parameters for opening orders using the TKSBrokerAPI platform, only they are applied at once to many specified instruments. See also: "[How to parametrize and open a pending limit or stop order using the TKSBrokerAPI platform](../../1.x/README.md#open-a-pending-limit-or-stop-order)".
 
-Use Python 3.12 or 3.13 for the 1.6 checkout and 3.14 or 3.15 for 2.0. The default `sandbox: true` in `config.yaml` sends all requests to the sandbox. Keep `testMode: True` for a dry run.
+Use a fresh Python 3.14 or 3.15 environment for 2.0. The default `sandbox: true` in `config.yaml` sends all requests to the sandbox. Keep `testMode: True` for a dry run.
 
-For 2.0, set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` before launch. In an existing `secrets.yaml`, change `userToken: ""` to `userToken: null`. Install the package from the same checkout as the example.
+For 2.0, set `TKS_SANDBOX_TOKEN` and `TKS_ACCOUNT_ID` before launch. In an existing `secrets.yaml`, change `userToken: ""` to `userToken: null`.
+
+Install the stable wheel and check its version.
+
+```sh
+python3 -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+python3 -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
+```
+
+Find the [release with the same tag](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases), unpack **Source code (zip)** and start in the extracted project root.
 
 ```commandline
-git clone --branch develop https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
-cd TKSBrokerAPI/docs/examples/OrdersGridSetter
-python3 -m pip install ../../.. -r requirements.txt
+cd docs/examples/OrdersGridSetter
+python3 -m pip install -r requirements.txt
 python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 ```
@@ -166,14 +174,22 @@ If the scenario was useful to you, you can donate authors using the link: https:
 
 Все параметры для сетки ордеров настраиваются в двух конфигурационных файлах: [`config.yaml`](./config.yaml) и `secrets.yaml`, которые должны присутствовать рядом со скриптом [`TKSOrdersGridSetter.py`](./TKSOrdersGridSetter.py). Все параметры конфигурации подробно прокомментированы. По сути, параметры такие же, как и параметры команды для открытия ордеров с помощью платформы TKSBrokerAPI, только они применяются сразу для множества заданных инструментов. Смотрите также: "[Как параметризовать и открыть отложенный лимит или стоп-ордер с помощью платформы TKSBrokerAPI](../../1.x/README_RU.md#открыть-отложенный-лимитный-или-стоп-ордер)".
 
-Для пробного запуска оставьте `testMode: True`. Для версии 1.6 используйте Python 3.12 или 3.13, для 2.0 — Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы.
+Для пробного запуска оставьте `testMode: True`. Для 2.0 создайте отдельное окружение с Python 3.14 или 3.15. По умолчанию параметр `sandbox: true` в `config.yaml` направляет все запросы на сервер песочницы.
 
-Для запуска в 2.0 задайте `TKS_SANDBOX_TOKEN` и `TKS_ACCOUNT_ID`. Если уже есть файл `secrets.yaml`, замените в нём `userToken: ""` на `userToken: null`. Установите пакет из той же версии репозитория, что и пример.
+Для запуска в 2.0 задайте `TKS_SANDBOX_TOKEN` и `TKS_ACCOUNT_ID`. Если уже есть файл `secrets.yaml`, замените в нём `userToken: ""` на `userToken: null`.
+
+Установите стабильный wheel и проверьте его версию.
+
+```sh
+python3 -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
+python3 -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
+```
+
+Откройте [релиз с тем же тегом](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases), распакуйте **Source code (zip)** и перейдите в корень архива.
 
 ```commandline
-git clone --branch develop https://github.com/Fuzzy-Technologies/TKSBrokerAPI.git
-cd TKSBrokerAPI/docs/examples/OrdersGridSetter
-python3 -m pip install ../../.. -r requirements.txt
+cd docs/examples/OrdersGridSetter
+python3 -m pip install -r requirements.txt
 python3 -c "from pathlib import Path; p = Path('secrets.yaml'); p.exists() or p.open('xb').write(Path('secrets.example.yaml').read_bytes())"
 python3 TKSOrdersGridSetter.py config.yaml secrets.yaml
 ```

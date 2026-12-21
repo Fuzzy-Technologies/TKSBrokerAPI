@@ -18,7 +18,9 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "Fuzzy-Technologies/TKSBrokerAPI"
-BLOB = f"https://github.com/{REPOSITORY}/blob"
+SOURCE = f"https://github.com/{REPOSITORY}"
+BLOB = f"{SOURCE}/blob"
+RAW = f"https://raw.githubusercontent.com/{REPOSITORY}"
 LOGO = "docs/media/TKSBrokerAPI-Logo-neon.png"
 ARCHITECTURE = "docs/media/TKSBrokerAPI-architecture.svg"
 
@@ -108,27 +110,39 @@ def CheckArchitecture(content: bytes) -> None:
         raise ValueError(f"Expected an SVG document at {ARCHITECTURE}")
 
 
-def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> str:
-    """Follow both editions from the package description to their local guides, API and release notes."""
+def CheckLinks(
+    homepage: str, card: str, read: Callable[[str, str], bytes], *, version: str, source: str = SOURCE,
+) -> str:
+    """Check release links against the exact source used to build the package."""
 
-    pin = re.fullmatch(re.escape(BLOB) + r"/([a-f0-9]{40})/README\.md", homepage)
+    build = re.fullmatch(r"[0-9]+\.[0-9]+\.(dev)?[0-9]+", version)
 
-    if not pin:
-        raise ValueError("The package homepage must pin the English README to a full commit SHA")
+    if not build:
+        raise ValueError("Expected a numeric release or development package version")
+
+    if build[1]:
+        pin = re.fullmatch(re.escape(BLOB) + r"/([a-f0-9]{40})/README\.md", homepage)
+        if not pin or source != SOURCE:
+            raise ValueError("The development homepage must pin the English README to a full commit SHA")
+    else:
+        pin = re.fullmatch(re.escape(SOURCE) + r"/tree/([a-f0-9]{40})", source)
+        if not pin or homepage != f"{BLOB}/{version}/README.md":
+            raise ValueError("The stable homepage must use the release tag and Source must pin the build commit")
 
     revision = pin[1]
-    raw = f"https://raw.githubusercontent.com/{REPOSITORY}/{revision}/{LOGO}"
+    reference = revision if build[1] else version
+    raw = f"{RAW}/{reference}/{LOGO}"
 
     navigation: list[set[str]] = []
-    _, images = ParseMarkdownNavigation(card, link_lists=navigation)
+    card_links, images = ParseMarkdownNavigation(card, link_lists=navigation)
 
     if ("TKSBrokerAPI Logo", raw) not in images or not read(revision, LOGO).startswith(b"\x89PNG\r\n\x1a\n"):
-        raise ValueError(f"Missing pinned PNG logo at {revision}")
+        raise ValueError(f"Missing package PNG logo at {reference}")
 
     CheckArchitecture(read(revision, ARCHITECTURE))
 
     # A global set of destinations cannot detect a swap between the two editions.
-    prefix = f"{BLOB}/{revision}/"
+    prefix = f"{BLOB}/{reference}/"
     editions = [
         {"README.md", "docs/guide.md", "docs/migration.md", "CHANGELOG.md"},
         {"docs/1.x/README_RU.md", "docs/ru/guide.md", "docs/ru/migration.md", "docs/ru/CHANGELOG.md"},
@@ -140,7 +154,13 @@ def CheckLinks(homepage: str, card: str, read: Callable[[str, str], bytes]) -> s
 
     if [group for group in groups if group] != editions:
         actual = [sorted(group) for group in groups if group]
-        raise ValueError(f"Expected English then Russian package navigation at {revision}, got {actual}")
+        raise ValueError(f"Expected English then Russian package navigation at {reference}, got {actual}")
+
+    card_urls = card_links | {src for _, src in images}
+    repository_urls = {url for url in card_urls if url.startswith((f"{BLOB}/", f"{SOURCE}/tree/", f"{RAW}/"))}
+
+    if repository_urls != {prefix + target for target in routes} | {raw}:
+        raise ValueError(f"Package documentation links must use exactly {reference}")
 
     links = {
         "README.md": (
@@ -250,22 +270,26 @@ def CheckArchives(paths: list[Path], expected_revision: str) -> tuple[str, str]:
         fields, description = _ArchiveMetadata(path)
         urls = fields.get_all("Project-URL", [])
         homepage, = [value.removeprefix("Homepage, ") for value in urls if value.startswith("Homepage, ")]
+        versions = fields.get_all("Version", ())
 
         if (
-            fields.get("Name", "").casefold() != "tksbrokerapi" or not fields.get("Version")
+            fields.get("Name", "").casefold() != "tksbrokerapi" or len(versions) != 1
             or fields.get("Description-Content-Type") != "text/markdown"
         ):
             raise ValueError(f"Incomplete package metadata in {path.name}")
 
+        version, = versions
+        source, = [url.removeprefix("Source, ") for url in urls if url.startswith("Source, ")]
         revision = CheckLinks(
             homepage, description,
             lambda selected, name: (ROOT / name).read_bytes() if selected == expected_revision else b"",
+            version=version, source=source,
         )
 
         if revision != expected_revision:
             raise ValueError(f"{path.name} does not identify the selected source revision")
 
-        records.append((fields["Version"], description, tuple(urls)))
+        records.append((version, description, tuple(urls)))
 
     if records[0] != records[1]:
         raise ValueError("Wheel and source archive documentation metadata differ")
@@ -280,7 +304,9 @@ def Main() -> None:
         package = metadata("tksbrokerapi")
         urls = package.get_all("Project-URL", ())
         homepage, = [url.removeprefix("Homepage, ") for url in urls if url.startswith("Homepage, ")]
-        revision = CheckLinks(homepage, package["Description"], ReadPinned)
+        version, = package.get_all("Version", ())
+        source, = [url.removeprefix("Source, ") for url in urls if url.startswith("Source, ")]
+        revision = CheckLinks(homepage, package["Description"], ReadPinned, version=version, source=source)
 
     except (PackageNotFoundError, ValueError, KeyError, OSError) as error:
         raise SystemExit(str(error)) from None
@@ -288,7 +314,7 @@ def Main() -> None:
     except ModuleNotFoundError:
         raise SystemExit("Install markdown-it-py from requirements-tools.txt before checking package links.") from None
 
-    print(f"Verified package {package['Version']} documentation at {revision}")
+    print(f"Verified package {version} documentation at {revision}")
 
 
 if __name__ == "__main__":
