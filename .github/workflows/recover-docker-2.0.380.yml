@@ -7,13 +7,59 @@ on:
 permissions: {}
 
 jobs:
-  recover:
-    name: Recover Docker Hub 2.0.380 from run 180
-    if: >-
+  verify:
+    name: Verify Docker archive from run 180
+    if: &eligible >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
       github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' &&
       github.ref == 'refs/heads/master' && github.ref_protected &&
       github.actor_id == '7660870'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env: &release
+      RELEASE_VERSION: '2.0.380'
+      SOURCE_SHA: aff953060b856d6aaaa820f56c7c9f2a917257e8
+      ORIGINAL_LATEST: sha256:78008fb06f7be48f66ea58e39343a5ce18f0f33c3becd624c388b5cc11bb2f3d
+    steps:
+      - &checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - &archive
+        name: Download the original image
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50983235282'
+          artifact-ids: '17516246972'
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-image
+
+      - &candidate
+        name: Check image identity and CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-image"
+          echo 'f3a1d7a685d3bca404d4ccd79762bd4d8a835a4b26684d42ccc59c889e033710  release-image.tar' | sha256sum --check
+          cd "$GITHUB_WORKSPACE"
+          docker image load --input "$RUNNER_TEMP/release-image/release-image.tar"
+          # The candidate tag names the OCI index, including the attestation.
+          expected=sha256:9f526de92541f55d8e5b31e84e6a44ef4b6dcc82c20a4c11f96c78b5ecfb9a9d
+          observed=$(docker image inspect --format '{{.Id}}' tksbrokerapi:candidate)
+          echo "Loaded candidate $observed, expected index $expected"
+          test "$observed" = "$expected"
+          bash .github/scripts/check_docker_cli.sh tksbrokerapi:candidate "$RELEASE_VERSION"
+
+  recover:
+    name: Recover Docker Hub 2.0.380 from run 180
+    needs: verify
+    if: *eligible
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production-release
@@ -26,10 +72,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      RELEASE_VERSION: '2.0.380'
-      SOURCE_SHA: aff953060b856d6aaaa820f56c7c9f2a917257e8
-      ORIGINAL_LATEST: sha256:78008fb06f7be48f66ea58e39343a5ce18f0f33c3becd624c388b5cc11bb2f3d
+    env: *release
     steps:
       - name: Require this owner's approval, the original tag and the failed delivery
         env:
@@ -52,10 +95,7 @@ jobs:
           test "$(gh api "$repo/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" = "$SOURCE_SHA"
           test "$(gh api "$repo/git/ref/heads/master" --jq .object.sha)" = "$GITHUB_SHA"
 
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          persist-credentials: false
+      - *checkout
 
       - name: Download the original distributions
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
@@ -65,35 +105,24 @@ jobs:
           artifact-ids: '17514544265'
           merge-multiple: true
 
-      - name: Download the original image
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          github-token: ${{ github.token }}
-          run-id: '50983235282'
-          artifact-ids: '17516246972'
-          merge-multiple: true
-          path: ${{ runner.temp }}/release-image
+      - *archive
 
       - name: Match the approved receipt and both public PyPI hashes
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(cat BUILD.txt)" = "$(printf 'version=%s\ncommit=%s\nrun_id=50983235282' "$RELEASE_VERSION" "$SOURCE_SHA")"
-          cd "$RUNNER_TEMP/release-image"
-          echo 'f3a1d7a685d3bca404d4ccd79762bd4d8a835a4b26684d42ccc59c889e033710  release-image.tar' | sha256sum --check
-          cd "$GITHUB_WORKSPACE"
           sha256sum --check <<'HASHES'
           8c97a0ce4fce2fd60de257512f271e3d9cc75112a7535c748ce87ca7ff281c15  dist/tksbrokerapi-2.0.380-py3-none-any.whl
           82efc4be174fbd2f29c9e97661eb4f014f41589e97b1b2d17f08c6eb584cbd39  dist/tksbrokerapi-2.0.380.tar.gz
           HASHES
           python3 -I .github/scripts/check_development_pypi.py stable-verify
 
-      - name: Check image identity, CLI and unused destination
+      - *candidate
+
+      - name: Check unused destination and prior latest
         run: |
           set -euo pipefail
-          docker image load --input "$RUNNER_TEMP/release-image/release-image.tar"
-          test "$(docker image inspect --format '{{.Id}}' tksbrokerapi:candidate)" = 'sha256:2c2959f2e4594ad3f01f305607c319386509f37a7626c3a97bb0a384826b0df7'
-          bash .github/scripts/check_docker_cli.sh tksbrokerapi:candidate "$RELEASE_VERSION"
           bash .github/scripts/development_image.sh stable-preflight
           grep -Fxq "latest=$ORIGINAL_LATEST" "$GITHUB_OUTPUT"
 

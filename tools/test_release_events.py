@@ -356,8 +356,12 @@ def test_DockerRecoveryRequiresOwnerAndProtectedMaster():
     """Keep the one-off recovery behind the same protected environment as publication."""
 
     assert RECOVERY["on"] == {"workflow_dispatch": ""} and RECOVERY["permissions"] == {}
-    assert set(RECOVERY["jobs"]) == {"recover"}
+    assert set(RECOVERY["jobs"]) == {"verify", "recover"}
+    preview = RECOVERY["jobs"]["verify"]
     job = RECOVERY["jobs"]["recover"]
+    assert job["needs"] == "verify" and preview["if"] == job["if"]
+    assert "environment" not in preview and "secrets." not in str(preview)
+    assert preview["permissions"] == job["permissions"]
     assert job["environment"] == "production-release"
     assert job["concurrency"] == JOBS["publish"]["concurrency"]
     assert job["permissions"] == {"contents": "read", "actions": "read"}
@@ -376,7 +380,9 @@ def test_DockerRecoveryUsesOriginalArtifactsOnly():
     job = RECOVERY["jobs"]["recover"]
     assert job["env"]["SOURCE_SHA"] == "aff953060b856d6aaaa820f56c7c9f2a917257e8"
     assert job["env"]["RELEASE_VERSION"] == "2.0.380"
-    gate, checkout, packages, image, receipt, candidate, refs, login, publish, cleanup = job["steps"]
+    gate, checkout, packages, image, receipt, candidate, preflight, refs, login, publish, cleanup = job["steps"]
+    preview = RECOVERY["jobs"]["verify"]
+    assert preview["steps"] == [checkout, image, candidate] and preview["env"] == job["env"]
     assert all("if" not in step and "continue-on-error" not in step for step in job["steps"][:-1])
     assert "/approvals" in gate["run"] and "/actions/jobs/157399952893" in gate["run"]
     assert checkout["with"] == {"ref": "${{ env.SOURCE_SHA }}", "persist-credentials": "false"}
@@ -384,10 +390,12 @@ def test_DockerRecoveryUsesOriginalArtifactsOnly():
         assert step["with"]["run-id"] == "50983235282" and step["with"]["artifact-ids"] == artifact
         assert step["with"]["github-token"] == "${{ github.token }}"
 
-    assert receipt["run"].count("sha256sum --check") == 2
+    assert "sha256sum --check" in receipt["run"]
     assert "check_development_pypi.py stable-verify" in receipt["run"]
-    assert "docker image load" in candidate["run"] and "check_docker_cli.sh" in candidate["run"]
-    assert "stable-preflight" in candidate["run"] and "latest=$ORIGINAL_LATEST" in candidate["run"]
+    commands = candidate["run"]
+    assert commands.index("sha256sum --check") < commands.index("docker image load")
+    assert commands.index("docker image inspect") < commands.index("check_docker_cli.sh")
+    assert "stable-preflight" in preflight["run"] and "latest=$ORIGINAL_LATEST" in preflight["run"]
     assert "heads/master" in refs["run"] and "tags/$RELEASE_VERSION" in refs["run"]
     assert str(RECOVERY).count("secrets.") == 2
     assert login["env"] == {
@@ -395,6 +403,36 @@ def test_DockerRecoveryUsesOriginalArtifactsOnly():
     }
     assert "docker build" not in str(RECOVERY) and "stable-publish" in publish["run"]
     assert cleanup["if"] == "always()" and cleanup["run"] == "docker logout"
+
+
+@LINUX_RUNNER
+@pytest.mark.parametrize(("identity", "passes"), [
+    ("sha256:9f526de92541f55d8e5b31e84e6a44ef4b6dcc82c20a4c11f96c78b5ecfb9a9d", True),
+    ("sha256:2c2959f2e4594ad3f01f305607c319386509f37a7626c3a97bb0a384826b0df7", False),
+    ("sha256:8ae2994101ffb1a1b27b1e5d307a472d98d1743951736fd419709d42ceea8f16", False),
+    ("", False),
+])
+def test_RecoveryChecksTheTaggedIndexBeforeRunningTheImage(tmp_path, identity, passes):
+    """Run 180 exported an OCI index with a platform manifest and a separate attestation."""
+
+    job = RECOVERY["jobs"]["recover"]
+    step, = [item["run"] for item in job["steps"] if "docker image load" in item.get("run", "")]
+    script = """
+    docker() {
+        case "$1 $2" in
+            "image load") return 0 ;;
+            "image inspect") echo "$IDENTITY" ;;
+            *) return 1 ;;
+        esac
+    }
+    sha256sum() { cat >/dev/null; }
+    bash() { [[ "$1" == .github/scripts/check_docker_cli.sh ]] && touch "$RUNNER_TEMP/cli"; }
+    """
+    (tmp_path / "release-image").mkdir()
+    env = {**job["env"], "IDENTITY": identity, "RUNNER_TEMP": str(tmp_path), "GITHUB_WORKSPACE": str(tmp_path)}
+    result = subprocess.run(["bash", "-c", script + step], cwd=tmp_path, env=env, capture_output=True, check=False)
+    assert (result.returncode == 0) is passes, result.stderr
+    assert (tmp_path / "cli").exists() is passes
 
 
 @pytest.mark.parametrize(("ref", "accounts", "trade", "expected"), [
