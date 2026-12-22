@@ -31,6 +31,7 @@ WORKFLOWS = {
     for path in WORKFLOW_DIR.iterdir() if path.suffix in (".yaml", ".yml")
 }
 PACKAGE = WORKFLOWS["python-package-ci-cd.yml"]
+RECOVERY = WORKFLOWS["recover-docker-2.0.380.yml"]
 QUALITY = WORKFLOWS["quality.yml"]
 MATRIX = WORKFLOWS["rest-compatibility.yml"]
 JOBS = PACKAGE["jobs"]
@@ -341,10 +342,59 @@ def test_RegistryWritesStayInApprovedJobs():
 
     for name, workflow in WORKFLOWS.items():
         for job, spec in workflow.get("jobs", {}).items():
-            if any(WRITE.search(step.get("run", "")) for step in spec.get("steps", [])):
+            writes = [step["run"] for step in spec.get("steps", []) if WRITE.search(step.get("run", ""))]
+            if workflow is RECOVERY and job == "recover":
+                assert writes == ["bash .github/scripts/development_image.sh stable-publish"]
+
+            elif writes:
                 assert workflow is PACKAGE and job in ("publish", "publish-development"), (
                     f"Unexpected registry write in {name} job {job}"
                 )
+
+
+def test_DockerRecoveryRequiresOwnerAndProtectedMaster():
+    """Keep the one-off recovery behind the same protected environment as publication."""
+
+    assert RECOVERY["on"] == {"workflow_dispatch": ""} and RECOVERY["permissions"] == {}
+    assert set(RECOVERY["jobs"]) == {"recover"}
+    job = RECOVERY["jobs"]["recover"]
+    assert job["environment"] == "production-release"
+    assert job["concurrency"] == JOBS["publish"]["concurrency"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    valid = {**SESSION, "github.ref": MASTER}
+    assert _Enabled(job["if"], valid)
+    for key, value in {
+        "github.ref": DEVELOP, "github.ref_protected": False, "github.actor_id": "1",
+        "github.event_name": "pull_request", "github.run_attempt": "2", "github.repository": "fork/TKSBrokerAPI",
+    }.items():
+        assert not _Enabled(job["if"], {**valid, key: value}), key
+
+
+def test_DockerRecoveryUsesOriginalArtifactsOnly():
+    """Verify run 180, the receipt and PyPI before exposing either Docker credential."""
+
+    job = RECOVERY["jobs"]["recover"]
+    assert job["env"]["SOURCE_SHA"] == "aff953060b856d6aaaa820f56c7c9f2a917257e8"
+    assert job["env"]["RELEASE_VERSION"] == "2.0.380"
+    gate, checkout, packages, image, receipt, candidate, refs, login, publish, cleanup = job["steps"]
+    assert all("if" not in step and "continue-on-error" not in step for step in job["steps"][:-1])
+    assert "/approvals" in gate["run"] and "/actions/jobs/157399952893" in gate["run"]
+    assert checkout["with"] == {"ref": "${{ env.SOURCE_SHA }}", "persist-credentials": "false"}
+    for step, artifact in ((packages, "17514544265"), (image, "17516246972")):
+        assert step["with"]["run-id"] == "50983235282" and step["with"]["artifact-ids"] == artifact
+        assert step["with"]["github-token"] == "${{ github.token }}"
+
+    assert receipt["run"].count("sha256sum --check") == 2
+    assert "check_development_pypi.py stable-verify" in receipt["run"]
+    assert "docker image load" in candidate["run"] and "check_docker_cli.sh" in candidate["run"]
+    assert "stable-preflight" in candidate["run"] and "latest=$ORIGINAL_LATEST" in candidate["run"]
+    assert "heads/master" in refs["run"] and "tags/$RELEASE_VERSION" in refs["run"]
+    assert str(RECOVERY).count("secrets.") == 2
+    assert login["env"] == {
+        "DOCKER_USERNAME": "${{ secrets.DOCKERHUB_USERNAME }}", "DOCKER_TOKEN": "${{ secrets.DOCKERHUB_TOKEN }}",
+    }
+    assert "docker build" not in str(RECOVERY) and "stable-publish" in publish["run"]
+    assert cleanup["if"] == "always()" and cleanup["run"] == "docker logout"
 
 
 @pytest.mark.parametrize(("ref", "accounts", "trade", "expected"), [

@@ -1,0 +1,123 @@
+# Partial release #205. Only the Docker step of run 180 was skipped.
+name: Recover Docker Hub 2.0.380
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  recover:
+    name: Recover Docker Hub 2.0.380 from run 180
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+      github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      github.actor_id == '7660870'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production-release
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_VERSION: '2.0.380'
+      SOURCE_SHA: aff953060b856d6aaaa820f56c7c9f2a917257e8
+      ORIGINAL_LATEST: sha256:78008fb06f7be48f66ea58e39343a5ce18f0f33c3becd624c388b5cc11bb2f3d
+    steps:
+      - name: Require this owner's approval, the original tag and the failed delivery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e '
+            any(.[]; .state == "approved" and .user.type == "User" and .user.id == 7660870 and
+              any(.environments[]?; .name == "production-release"))' >/dev/null
+          gh api "$repo/actions/runs/50983235282" | jq -e --arg sha "$SOURCE_SHA" '
+            .path == ".github/workflows/python-package-ci-cd.yml" and .event == "workflow_dispatch" and
+            .head_branch == "master" and .head_sha == $sha and .run_attempt == 1 and
+            .conclusion == "failure"' >/dev/null
+          gh api "$repo/actions/jobs/157399952893" | jq -e '
+            .run_id == 50983235282 and .conclusion == "failure" and
+            ([.steps[] | select(.name == "Publish the checked distributions to PyPI") | .conclusion] == ["success"]) and
+            ([.steps[] | select(.name == "Match both public PyPI hashes to the approved distributions") | .conclusion] == ["failure"]) and
+            ([.steps[] | select(.name == "Publish the versioned image and verify it before updating latest") | .conclusion] == ["skipped"])' >/dev/null
+          test "$(gh api "$repo/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" = "$SOURCE_SHA"
+          test "$(gh api "$repo/git/ref/heads/master" --jq .object.sha)" = "$GITHUB_SHA"
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Download the original distributions
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50983235282'
+          artifact-ids: '17514544265'
+          merge-multiple: true
+
+      - name: Download the original image
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50983235282'
+          artifact-ids: '17516246972'
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-image
+
+      - name: Match the approved receipt and both public PyPI hashes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(cat BUILD.txt)" = "$(printf 'version=%s\ncommit=%s\nrun_id=50983235282' "$RELEASE_VERSION" "$SOURCE_SHA")"
+          cd "$RUNNER_TEMP/release-image"
+          echo 'f3a1d7a685d3bca404d4ccd79762bd4d8a835a4b26684d42ccc59c889e033710  release-image.tar' | sha256sum --check
+          cd "$GITHUB_WORKSPACE"
+          sha256sum --check <<'HASHES'
+          8c97a0ce4fce2fd60de257512f271e3d9cc75112a7535c748ce87ca7ff281c15  dist/tksbrokerapi-2.0.380-py3-none-any.whl
+          82efc4be174fbd2f29c9e97661eb4f014f41589e97b1b2d17f08c6eb584cbd39  dist/tksbrokerapi-2.0.380.tar.gz
+          HASHES
+          python3 -I .github/scripts/check_development_pypi.py stable-verify
+
+      - name: Check image identity, CLI and unused destination
+        run: |
+          set -euo pipefail
+          docker image load --input "$RUNNER_TEMP/release-image/release-image.tar"
+          test "$(docker image inspect --format '{{.Id}}' tksbrokerapi:candidate)" = 'sha256:2c2959f2e4594ad3f01f305607c319386509f37a7626c3a97bb0a384826b0df7'
+          bash .github/scripts/check_docker_cli.sh tksbrokerapi:candidate "$RELEASE_VERSION"
+          bash .github/scripts/development_image.sh stable-preflight
+          grep -Fxq "latest=$ORIGINAL_LATEST" "$GITHUB_OUTPUT"
+
+      - name: Confirm protected master and release tag immediately before login
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/master" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" = "$SOURCE_SHA"
+
+      - name: Sign in only to Docker Hub
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKER_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$DOCKER_USERNAME" && test -n "$DOCKER_TOKEN" || exit 1
+          printf '%s' "$DOCKER_TOKEN" | docker login --username "$DOCKER_USERNAME" --password-stdin
+
+      - name: Publish and pull back 2.0.380 before updating latest
+        run: bash .github/scripts/development_image.sh stable-publish
+
+      - name: Clear Docker credentials
+        if: always()
+        run: docker logout
