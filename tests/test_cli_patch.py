@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 from openpyxl import load_workbook
 
+from tests.order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 
 
@@ -31,7 +32,8 @@ def sandbox_requests(monkeypatch, tmp_path):
         """Capture each synthetic request in dispatch order."""
 
         assert url.startswith("https://sandbox-invest-public-api.tbank.ru/rest/")
-        submitted.append((url.rsplit("/", 1)[-1], json.loads(client.body)))
+        payload = kwargs.get("_internalBody", client.body)
+        submitted.append((url.rsplit("/", 1)[-1], payload if isinstance(payload, dict) else json.loads(payload)))
 
         return responses.pop(0)
 
@@ -57,6 +59,24 @@ def sandbox_cli(sandbox_requests, monkeypatch):
     monkeypatch.setattr(broker.TinkoffBrokerServer, "GetCurrentPrices", lambda *args, **kwargs: {"closePrice": 100, "lastPrice": 100})
 
     return sandbox_requests
+
+
+@pytest.fixture
+def cli_traders(monkeypatch):
+    """Observe the live CLI client after it finishes handling the synthetic order."""
+
+    clients = []
+    initialize = broker.TinkoffBrokerServer.__init__
+
+    def Initialize(client, *args, **kwargs):
+        """Construct the normal trader and retain it for the pause assertions."""
+
+        initialize(client, *args, **kwargs)
+        clients.append(client)
+
+    monkeypatch.setattr(broker.TinkoffBrokerServer, "__init__", Initialize)
+
+    return clients
 
 
 @pytest.mark.parametrize(("args", "depth"), [
@@ -94,7 +114,7 @@ def test_InvalidInputNeverSucceeds(sandbox_cli, args):
     (["--buy"], {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, True),
     (["--buy", "1"], {
         "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
-        "lotsExecuted": "1", "stages": [{"tradeId": "trade-A", "quantity": "1"}],
+        "lotsExecuted": "1",
     }, True),
     (["--sell"], {"orderId": "rejected", "executionReportStatus": "EXECUTION_REPORT_STATUS_REJECTED"}, False),
     (["--trade", "Buy"], {"code": 3, "message": "declined"}, False),
@@ -173,15 +193,19 @@ def test_PartialFillAndRejectedProtection(sandbox_cli):
     """Report the partial fill and end the command immediately after a rejected take profit."""
 
     run, submitted, responses = sandbox_cli
+    entry = {
+        "orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1",
+    }
+    state = OrderExample("GetOrderState")["OrderState"]
+    state.update(entry, lotsRequested="3", figi="TEST-FIGI")
+    del state["orderRequestId"]
     responses.extend([
-        {
-            "orderId": "partial", "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL", "lotsExecuted": "1",
-            "stages": [{"tradeId": "trade-A", "quantity": "1"}],
-        },
+        entry, state,
         {"code": 3, "message": "declined"},
     ])
     assert run("--buy", "3", "105", "95") == 64, "The CLI hid incomplete protection"
-    assert [request["quantity"] for _, request in submitted] == ["3", "1"], "The CLI continued after a refusal"
+    assert [route for route, _ in submitted] == ["PostOrder", "GetOrderState", "PostStopOrder"]
+    assert [submitted[i][1]["quantity"] for i in (0, 2)] == ["3", "1"], "The CLI continued after a refusal"
     assert submitted[-1][1]["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT", "The CLI changed stop order"
 
 
@@ -206,8 +230,9 @@ def test_CliCancellationBatchExitCode(sandbox_cli, monkeypatch, capsys, stop, sc
     first = {
         "absent": {}, "conflict": {**timestamp, field: "b"}, "wrong-kind": {**timestamp, other: "a"},
         "foreign": {**timestamp, "accountId": "foreign"},
-    }.get(scenario, {**timestamp, field: "a"})
-    responses.extend([first, {**timestamp, field: "c" if scenario == "late-conflict" else "b"}, timestamp])
+    }.get(scenario, timestamp)
+    second = {**timestamp, field: "c"} if scenario == "late-conflict" else timestamp
+    responses.extend([first, second, timestamp])
     arguments = {
         "duplicate": ["a", "b", "a"], "missing": ["missing", "a"], "late-missing": ["a", "missing", "b"],
     }.get(scenario, targets)
@@ -457,18 +482,80 @@ def test_MainRejectsLossyLotConversion(sandbox_cli, lots):
     assert not submitted, "Main converted an invalid quantity to a valid integer"
 
 
-@pytest.mark.parametrize("args", [["--buy"], ["--sell"], ["--trade", "Buy"], ["--trade", "Sell"]])
+@pytest.mark.parametrize(("args", "side"), [
+    (["--buy"], "BUY"), (["--sell"], "SELL"), (["--trade", "Buy"], "BUY"), (["--trade", "Sell"], "SELL"),
+])
 @pytest.mark.parametrize("size", [[], ["1"], ["2"]])
-def test_CliMarketLots(sandbox_cli, args, size):
-    """Only omitted sizes may default to one lot."""
+def test_CliMarketLots(sandbox_cli, cli_traders, args, side, size):
+    """A stage-free market fill succeeds once for every alias and supported size form."""
 
     run, submitted, responses = sandbox_cli
-    responses.append({
-        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
-        "lotsExecuted": (size or ["1"])[0], "stages": [{"tradeId": "trade-A", "quantity": (size or ["1"])[0]}],
-    })
-    assert run(*args, *size) == 0
-    assert [payload["quantity"] for _, payload in submitted] == (size or ["1"])
+    quantity = (size or ["1"])[0]
+    receipt = OrderExample("PostOrder_minimal")["PostOrderResponse"]
+    receipt["lotsExecuted"] = quantity
+    responses.append(receipt)
+    assert run(*args, *size) == 0, "A confirmed plain fill reported an incomplete operation"
+    assert len(cli_traders) == 1 and not cli_traders[0].Paused, "A confirmed plain fill paused the client"
+    assert [(route, payload["direction"], payload["quantity"]) for route, payload in submitted] == [
+        ("PostOrder", f"ORDER_DIRECTION_{side}", quantity),
+    ], "The CLI read back, replayed or changed a plain fill"
+    assert not responses, "The synthetic acknowledgement was discarded"
+
+
+@pytest.mark.parametrize(("status", "executed"), [("NEW", "0"), ("FILL", "2")], ids=["resting", "filled"])
+def test_CliLimitStatus(sandbox_cli, cli_traders, status: str, executed: str) -> None:
+    """Preserve the accepted limit order outcome whether it rests or fills immediately."""
+
+    run, submitted, responses = sandbox_cli
+    receipt = OrderExample("PostOrder_limit")["PostOrderResponse"]
+    receipt.update(figi="TEST-FIGI", executionReportStatus=f"EXECUTION_REPORT_STATUS_{status}", lotsExecuted=executed, lotsRequested="2")
+    del receipt["orderRequestId"]
+    responses.append(receipt)
+    assert run("--buy-limit", "2", "105") == 0, "A consistent limit order was reported incomplete"
+    assert len(cli_traders) == 1 and not cli_traders[0].Paused, "The accepted limit order paused the client"
+    assert [(route, body["quantity"], body["orderType"], body["price"]) for route, body in submitted] == [
+        ("PostOrder", "2", "ORDER_TYPE_LIMIT", {"units": "105", "nano": 0}),
+    ], "The limit order was changed, repeated or read unnecessarily"
+
+
+@pytest.mark.parametrize(("case", "expected", "paused"), [
+    ("both-confirmed", 0, False), ("sl-confirmed", 0, False), ("partial-confirmed", 70, False),
+    ("read-conflict", 70, True), ("tp-unresolved", 64, True), ("sl-unresolved", 64, True),
+])
+def test_CliRequestedProtectionUsesSeparateReadback(sandbox_cli, cli_traders, case: str, expected: int, paused: bool) -> None:
+    """Report entry and protection outcomes separately and bound protection by executed lots."""
+
+    run, submitted, responses = sandbox_cli
+    executed = "1" if case == "partial-confirmed" else "2"
+    status = "PARTIALLYFILL" if case == "partial-confirmed" else "FILL"
+    entry = OrderExample("PostOrder_minimal")["PostOrderResponse"]
+    entry.update(executionReportStatus=f"EXECUTION_REPORT_STATUS_{status}", lotsExecuted=executed)
+    state = OrderExample("GetOrderState")["OrderState"]
+    state.update(entry, lotsRequested="2", figi="TEST-FIGI")
+    state["stages"][0]["quantity"] = executed
+    del state["orderRequestId"]
+
+    if case == "read-conflict":
+        state["orderId"] = "foreign"
+
+    responses.extend([entry, state])
+
+    tp = ("STOP_ORDER_TYPE_TAKE_PROFIT", {"stopOrderId": "profit"})
+    sl = ("STOP_ORDER_TYPE_STOP_LOSS", {"stopOrderId": "loss"})
+    stops = {
+        "read-conflict": [], "tp-unresolved": [(tp[0], {})], "sl-unresolved": [tp, (sl[0], {})], "sl-confirmed": [sl],
+    }.get(case, [tp, sl])
+    responses.extend(reply for _, reply in stops)
+    routes = ["PostOrder", "GetOrderState"] + ["PostStopOrder"] * len(stops)
+    assert run("--buy", "2", "0" if case == "sl-confirmed" else "105", "95") == expected, "The CLI misclassified entry or protection evidence"
+    assert len(cli_traders) == 1 and cli_traders[0].Paused is paused, "Protection left an incorrect pause state"
+    assert [route for route, _ in submitted] == routes and not responses, "The command repeated or skipped a broker operation"
+    assert submitted[1][1] == {
+        "accountId": "example-account", "orderId": entry["orderId"], "orderIdType": "ORDER_ID_TYPE_EXCHANGE",
+    }, "Readback did not target the submitted exchange order"
+    assert [(body["stopOrderType"], body["quantity"]) for _, body in submitted[2:]] == [
+        (kind, executed) for kind, _ in stops
+    ], "Protection differed from the requested stop types or executed lots"
 
 
 def test_VersionCannotHideInvalidOrder(sandbox_cli):
@@ -532,15 +619,30 @@ def test_RejectInvalidCloseScopeBeforeDispatch(monkeypatch, capsys, scope):
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "2"}, 64),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}, 0),
     ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, 70),
+    ({"orderId": "id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
+      "executedOrderPrice": {"currency": "usd", "units": "100", "nano": 0}}, 70),
     ({"stopOrderId": "wrong"}, 64), ({"code": 3}, 64), ({}, 64),
 ])
-def test_DispatchResult(sandbox_cli, receipt, expected):
+def test_DispatchResult(sandbox_cli, cli_traders, receipt, expected):
     """Distinguish a definitive rejection from a contradictory receipt without replay."""
 
     run, submitted, responses = sandbox_cli
     responses.append(receipt)
     assert run("--buy") == expected, "The command misclassified a broker receipt"
-    assert len(submitted) == 1 and not responses, "The write was repeated or skipped"
+    assert len(cli_traders) == 1 and cli_traders[0].Paused is (expected in (64, 70)), "The client misclassified the pause"
+    assert [route for route, _ in submitted] == ["PostOrder"] and not responses, "The write was repeated or skipped"
+
+
+def test_CliPlainPartialFillKeepsPause(sandbox_cli, cli_traders) -> None:
+    """Keep an incomplete market fill visible and stop before another broker operation."""
+
+    run, submitted, responses = sandbox_cli
+    receipt = OrderExample("PostOrder_minimal")["PostOrderResponse"]
+    receipt.update(executionReportStatus="EXECUTION_REPORT_STATUS_PARTIALLYFILL", lotsRequested="2")
+    responses.append(receipt)
+    assert run("--sell", "2") == 70, "A partial execution was reported as complete"
+    assert len(cli_traders) == 1 and cli_traders[0].Paused, "An incomplete market execution cleared the pause"
+    assert [route for route, _ in submitted] == ["PostOrder"] and not responses, "The partial execution triggered a write"
 
 
 @pytest.mark.parametrize(("reply", "status"), [

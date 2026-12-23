@@ -1,0 +1,20 @@
+{
+  "PostOrderRequest": {
+    "accountId": "fixture-account",
+    "instrumentId": "SYNTHETIC",
+    "quantity": "1",
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_MARKET",
+    "orderId": "00000000-0000-4000-8000-000000000001"
+  },
+  "PostOrderResponse": {
+    "orderId": "market",
+    "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+    "lotsRequested": "1",
+    "lotsExecuted": "1",
+    "figi": "SYNTHETIC",
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_MARKET",
+    "orderRequestId": "00000000-0000-4000-8000-000000000001"
+  }
+}

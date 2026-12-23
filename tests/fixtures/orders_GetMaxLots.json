@@ -1,0 +1,16 @@
+{
+  "GetMaxLotsRequest": {
+    "accountId": "fixture-account",
+    "instrumentId": "00000000-0000-0000-0000-000000000065"
+  },
+  "GetMaxLotsResponse": {
+    "currency": "rub",
+    "buyLimits": {
+      "buyMaxLots": "3",
+      "buyMaxMarketLots": "3"
+    },
+    "sellLimits": {
+      "sellMaxLots": "3"
+    }
+  }
+}

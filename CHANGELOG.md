@@ -54,6 +54,7 @@ Install the matching 2.0 package and run `python docs/examples/portfolio_exits.p
 * **Breaking** · Use Python 3.14 or 3.15. Review [lot validation, CLI price arguments, file logging and indicator changes](docs/migration.md#what-changes) before switching environments.
 * **Breaking** · [Update sandbox launchers](docs/migration.md#sandbox-credentials) to use `TKS_SANDBOX_TOKEN`. Live access still uses `TKS_API_TOKEN`. Omit the Python token argument or pass `None` to use the selected environment. An explicit empty string now fails.
 * **Breaking** · [Overview](docs/migration.md#what-changes) compares bond stops in cash per bond and omits unsupported futures return percentages.
+* **Compatible** · [#700](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/issues/700) fixes a false CLI exit `70` after a fully confirmed market order without TP or SL. If you used the withdrawn 2.0.380 build, [check the original order](docs/exit-codes.md) before taking further action.
 * **Breaking** · `fill_protection_policy` defaults to `protect_then_pause`, which permits one requested, validated protective order for a coherent fill with no breakdown before pausing. Choose `strict_halt` to pause before protection. Both policies stop before protection on invalid supplied details. See [fill and protection policy](docs/order-prices.md#choose-how-to-handle-missing-fill-details).
 
 

@@ -56,6 +56,15 @@ The CLI returns a nonzero exit code.
 
 ### Choose how to handle missing fill details
 
+For a classic market entry without TP or SL, a consistent full fill with an
+explicit matching `lotsExecuted` completes without another request. The
+[submission receipt](https://developer.tbank.ru/invest/api/orders-service-post-order)
+does not include individual executions. With protection requested, the client
+uses the exchange order ID to read [the original order](https://developer.tbank.ru/invest/api/orders-service-get-order-state)
+in the same account and environment. It checks `OrderState.stages` against
+the confirmed lots before placing stops. A partial fill cannot increase the
+protected quantity beyond the executed lots.
+
 Pass the keyword-only `fill_protection_policy` to `TinkoffBrokerServer` for
 `Trade`, `Buy` and `Sell`, or to `ExecutionBatch` for `Execute`. Both constructors
 accept the strings below or a `FillProtectionPolicy` member from
@@ -72,10 +81,13 @@ protection. Neither the requested quantity nor the sum of individual executions
 can replace it. A repeated broker order ID, including on a refusal, requires
 reconciliation. See the [CLI outcomes](exit-codes.md).
 
-Both policies pause before protection when any supplied breakdown is invalid or
-contradictory. An empty breakdown accompanying a positive fill counts as
-invalid. A coherent aggregate fill remains confirmed. The pause also applies to
-entries submitted without protection. If the aggregate acknowledgement itself
+An absent or empty `OrderState.stages` means the broker supplied no execution
+details. For requested protection, use the policy above. A legacy adapter
+that adds an explicit empty breakdown to a positive submission receipt
+supplies invalid evidence. Invalid or contradictory evidence pauses even
+an unprotected entry. The confirmed aggregate quantity remains visible.
+A multi-instrument close or a close restricted by reservations still pauses
+on missing details. If the aggregate acknowledgement itself
 is invalid or conflicts with the request, the order outcome stays unresolved and
 the client or batch blocks further order submissions.
 

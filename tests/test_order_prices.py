@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import pytest
 import requests
 
+from tests.order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.domain.rounding import CurrencyRule
 
@@ -43,19 +44,28 @@ def recorded_orders(monkeypatch, tmp_path):
         assert request.method == "POST"
         assert urlsplit(request.url).netloc == "sandbox-invest-public-api.tbank.ru"
         method = request.url.rsplit("/", 1)[-1]
-        assert method in {"PostOrder", "PostStopOrder"}
+        assert method in {"PostOrder", "PostStopOrder", "GetOrderState"}
         submitted.append((method, json.loads(request.body)))
         response = requests.Response()
         response.request = request
         response.url = request.url
         response.status_code = 200
-        quantity = submitted[-1][1]["quantity"]
-        receipt = {
-            "orderId": "entry", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": quantity,
-            "stages": [{"tradeId": "trade-A", "quantity": quantity}],
-        }
+        if method == "PostOrder":
+            receipt = OrderExample("PostOrder_minimal")["PostOrderResponse"]
+            receipt["lotsExecuted"] = submitted[-1][1]["quantity"]
 
-        if method == "PostStopOrder":
+        elif method == "GetOrderState":
+            previous_method, entry = submitted[-2]
+            assert previous_method == "PostOrder", "Readback did not follow the original entry"
+            assert submitted[-1][1] == {
+                "accountId": entry["accountId"], "orderId": "market", "orderIdType": "ORDER_ID_TYPE_EXCHANGE",
+            }, "Protection read another exchange order"
+            receipt = OrderExample("GetOrderState")["OrderState"]
+            receipt.update(figi=entry["instrumentId"], direction=entry["direction"], orderRequestId=entry["orderId"],
+                           lotsRequested=entry["quantity"], lotsExecuted=entry["quantity"])
+            receipt["stages"][0]["quantity"] = entry["quantity"]
+
+        else:
             receipt = {"stopOrderId": f"protection-{len(submitted)}"}
 
         response._content = json.dumps(receipt).encode("utf-8")
@@ -240,8 +250,8 @@ def test_ProtectiveStopPrices(recorded_orders):
 
     _, run, _, submitted = recorded_orders
     assert run("--buy", "1", "0.00001") == 0
-    assert [method for method, _ in submitted] == ["PostOrder", "PostStopOrder"]
-    assert submitted[1][1]["price"] == submitted[1][1]["stopPrice"] == {"units": "0", "nano": 10_000}
+    assert [method for method, _ in submitted] == ["PostOrder", "GetOrderState", "PostStopOrder"]
+    assert submitted[2][1]["price"] == submitted[2][1]["stopPrice"] == {"units": "0", "nano": 10_000}
 
 
 @pytest.mark.parametrize("args", [
@@ -454,7 +464,7 @@ def test_FuturesProtectionRechecksPriceUnits(recorded_orders, monkeypatch) -> No
     monkeypatch.setattr(client, "SearchByFIGI", lambda **kwargs: {**instrument, "type": "Shares"})
     receipt = client.Buy(1, tp="101.5")
     assert receipt["lotsExecuted"] == "1" and client.Paused, "A disputed unit must preserve the fill and pause"
-    assert [name for name, _ in submitted] == ["PostOrder"], "A stale trigger reached the broker"
+    assert [name for name, _ in submitted] == ["PostOrder", "GetOrderState"], "A stale trigger reached the broker"
     assert "priceType" not in submitted[0][1], "An unpriced market entry acquired a unit"
 
 
@@ -572,6 +582,6 @@ def test_ExplicitProtectionExpiry(recorded_orders):
 
     _, run, _, submitted = recorded_orders
     assert run("--sell", "1", "95", "105", "2037-01-15 12:00:00") == 0
-    assert [method for method, _ in submitted] == ["PostOrder", "PostStopOrder", "PostStopOrder"]
-    first, second = (body["expireDate"] for _, body in submitted[1:])
+    assert [method for method, _ in submitted] == ["PostOrder", "GetOrderState", "PostStopOrder", "PostStopOrder"]
+    first, second = (body["expireDate"] for _, body in submitted[2:])
     assert first == second and first.endswith("Z"), "Protection lost its explicit UTC deadline"

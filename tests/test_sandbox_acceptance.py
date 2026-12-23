@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from tests.order_contract_fixtures import OrderExample
 from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
 
 HERE = Path(__file__).parent
@@ -1416,9 +1417,12 @@ def actual_order_builder(monkeypatch, tmp_path):
             body = json.loads(request.body)
             sent.append((request.url.rsplit("/", 1)[-1], body["instrumentId"], body["direction"]))
             data = {
-                **receipt, "orderRequestId": body["orderId"], "accountId": "temporary",
-                "instrumentUid": instrument["uid"], "figi": instrument["figi"],
+                **receipt, "orderRequestId": body["orderId"],
             }
+
+            if request.url.endswith("/PostOrder"):
+                data.update(instrumentUid=instrument["uid"], figi=instrument["figi"])
+
             response = requests.Response()
             response.request = request
             response.url = request.url
@@ -1443,12 +1447,11 @@ def test_ActualOrderBuilderUsesFigiAndCorrectDirection(actual_order_builder, sid
     stop = kind == "Stop"
     expected = ("STOP_" if stop else "") + "ORDER_DIRECTION_" + side.upper()
     identifier = "stopOrderId" if stop else "orderId"
-    receipt = {identifier: "exchange", "direction": expected}
+    receipt = {identifier: "exchange"}
 
     if not stop:
         receipt.update(
-            executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsRequested="1", lotsExecuted="1",
-            stages=[{"tradeId": "execution", "quantity": "1", "price": {"currency": "rub", "units": "1", "nano": 0}}],
+            executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsRequested="1", lotsExecuted="1", direction=expected,
         )
 
     client, instrument, sent = actual_order_builder(receipt)
@@ -1482,7 +1485,7 @@ def test_ActualCancellationSendsOnlyConfirmedExchangeId(monkeypatch, actual_orde
         response.request = request
         response.url = request.url
         response.status_code = 200
-        response._content = json.dumps({"time": "2026-01-02T03:04:05Z", field: "owned"}).encode()
+        response._content = b'{"time":"2026-01-02T03:04:05Z"}'
         response._content_consumed = True
 
         return response
@@ -1516,27 +1519,77 @@ def test_ExplicitExchangeIdTypeIsAllowed(monkeypatch):
     assert json.loads(transport.call_args.args[1].body) == body
 
 
-def test_MarketRoundTripStopsOnOmittedStages(monkeypatch, actual_order_builder):
-    """The default pauses a coherent aggregate-only fill before the smoke runner can sell."""
+def test_MarketRoundTripReconcilesEachStageFreeAcknowledgement(monkeypatch, actual_order_builder):
+    """Replay both market fills and independently verify each exchange order before continuing."""
 
-    client, instrument, sent = actual_order_builder({
-        "orderId": "exchange", "direction": "ORDER_DIRECTION_BUY",
-        "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "1", "lotsExecuted": "1",
-    })
-    rpc = Mock(return_value={"marketOrderAvailableFlag": True})
-    monkeypatch.setattr(smoke, "rpc", rpc)
+    client, instrument, _ = actual_order_builder({})
+    figi, uid = instrument["figi"], instrument["uid"]
+    expected_routes = [
+        "MarketDataService/GetTradingStatus", "OrdersService/PostOrder", "OrdersService/GetOrderState",
+        "OrdersService/PostOrder", "OrdersService/GetOrderState",
+    ]
+    calls = []
+    fills = {}
+    reconciled = []
+    held = 0
 
-    with smoke.TradeScope("temporary", set()):
-        with pytest.raises(RuntimeError, match="Market order rejected"):
-            smoke.market_round_trip(client, instrument)
+    def Send(adapter, request, **kwargs):
+        """Return canonical receipts and track the synthetic position below the request guard."""
 
-        assert client.Paused and client._order_submission_failed
+        nonlocal held
+        route = request.url.removeprefix(smoke.PREFIX)
+        body = json.loads(request.body)
+        assert route == expected_routes[len(calls)], "The round trip read, submitted or replayed an unexpected operation"
+        calls.append(route)
 
-        with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
-            client.Sell(lots=1)
+        if route == "MarketDataService/GetTradingStatus":
+            assert body == {"instrumentId": figi}
+            reply = {"marketOrderAvailableFlag": True}
 
-    rpc.assert_called_once_with(client, "MarketDataService/GetTradingStatus", instrumentId="SYNTHETIC")
-    assert sent == [("PostOrder", "SYNTHETIC", "ORDER_DIRECTION_BUY")]
+        elif route == "OrdersService/PostOrder":
+            if fills:
+                assert reconciled == ["buy-order"] and held == 1, "A sale occurred before the purchase was independently confirmed"
+                side, exchange_id, change = "SELL", "sell-order", -1
+
+            else:
+                side, exchange_id, change = "BUY", "buy-order", 1
+
+            assert body == {
+                "accountId": "temporary", "instrumentId": figi, "orderType": "ORDER_TYPE_MARKET",
+                "direction": f"ORDER_DIRECTION_{side}", "quantity": "1", "orderId": body["orderId"],
+            }, "A market entry changed account, instrument, price type, side or size"
+            reply = OrderExample("PostOrder")["PostOrderResponse"]
+            reply.update(orderId=exchange_id, orderRequestId=body["orderId"], direction=body["direction"], figi=figi, instrumentUid=uid)
+            fills[exchange_id] = reply
+            held += change
+
+        else:
+            exchange_id = "sell-order" if reconciled else "buy-order"
+            assert body == {"accountId": "temporary", "orderId": exchange_id}, "Readback targeted another exchange order"
+            reply = OrderExample("GetOrderState")["OrderState"]
+            reply.update(fills[exchange_id])
+            reply["stages"][0]["tradeId"] = f"fill-{exchange_id}"
+            reconciled.append(exchange_id)
+
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = 200
+        response._content = json.dumps(reply).encode()
+        response._content_consumed = True
+
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
+    evidence = smoke.TradeEvidence()
+
+    with smoke.TradeScope("temporary", set(), {figi: (figi, uid)}, evidence=evidence):
+        smoke.market_round_trip(client, instrument)
+
+    assert calls == expected_routes and reconciled == ["buy-order", "sell-order"], "Both original fills require readback"
+    assert held == 0 and not client.Paused and not client._order_submission_failed, "The round trip left open exposure or a pause"
+    assert len(evidence.request_ids) == 2 and not evidence.unresolved, "Mutations share a request key or lack a receipt"
+    assert evidence.owned == {("orderId", key): row["orderRequestId"] for key, row in fills.items()}, "Exchange IDs lost their original request keys"
 
 
 def test_ExplicitZeroRubBeforeTradingAndClosure(sandbox):

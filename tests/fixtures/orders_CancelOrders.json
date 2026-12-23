@@ -1,0 +1,14 @@
+{
+  "CancelOrdersRequest": {
+    "accountId": "fixture-account",
+    "idempotencyKey": "70232c66-d570-4bf8-ac09-00aa7f753c39",
+    "orderId": [
+      "00000000-0000-4000-8000-000000000001"
+    ],
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderIdType": "ORDER_ID_TYPE_REQUEST"
+  },
+  "CancelOrdersResponse": {
+    "orderRequestId": "70232c66-d570-4bf8-ac09-00aa7f753c39"
+  }
+}

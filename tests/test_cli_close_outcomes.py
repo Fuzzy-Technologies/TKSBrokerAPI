@@ -158,7 +158,22 @@ def test_ExplicitCloseFailsBeforeDispatchForUnusablePosition(
     assert capsys.readouterr().err.startswith(f"{int(expected)} {expected.name} ")
 
 
-_FILLED = {
+def test_UnreservedSingleCloseAcceptsAggregateFill(CloseCli, capsys: pytest.CaptureFixture[str]) -> None:
+    """Complete a single unreserved close when its PostOrder acknowledgement confirms every lot."""
+
+    run, calls, replies, stats = CloseCli
+    stats["Shares"] = [Position("FREE", 2)]
+    replies.append({
+        "orderId": "closed", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "2", "lotsExecuted": "2",
+    })
+    assert run("--close-trade", "--ticker", "FREE") == ExitCode.OK, "A confirmed, unreserved single close was reported incomplete"
+    assert [(method, payload["instrumentId"], payload["quantity"], payload["direction"]) for method, payload in calls] == [
+        ("PostOrder", "TEST-FREE", "2", "ORDER_DIRECTION_SELL"),
+    ], "The command repeated or changed the close"
+    assert not replies and not capsys.readouterr().err, "The command did not consume the successful receipt"
+
+
+_LEGACY_FILLED = {
     "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "2", "lotsExecuted": "2",
     "stages": [{"tradeId": "trade-A", "quantity": "2", "price": {"units": "100", "nano": 0, "currency": "rub"}}],
 }
@@ -178,12 +193,12 @@ def test_CloseReportsPartialWhenFollowUpBuyCannotProceed(
     stats["Shares"] = [Position("FREE", 2)]
     stats["Futures"] = [Position("FUTURE", 2) | {"direction": "Short", "lots": -2, "volume": -2}]
     status = "FILL" if executed == "2" else "PARTIALLYFILL"
-    first = _FILLED | {
+    first = _LEGACY_FILLED | {
         "executionReportStatus": f"EXECUTION_REPORT_STATUS_{status}",
         "lotsExecuted": executed,
-        "stages": [_FILLED["stages"][0] | {"quantity": executed}],
+        "stages": [_LEGACY_FILLED["stages"][0] | {"quantity": executed}],
     }
-    second = _FILLED | {"orderId": "unsubmitted", "stages": [_FILLED["stages"][0] | {"tradeId": "trade-B"}]}
+    second = _LEGACY_FILLED | {"orderId": "unsubmitted", "stages": [_LEGACY_FILLED["stages"][0] | {"tradeId": "trade-B"}]}
     replies.extend((first, second))
 
     assert run(*command) == ExitCode.CONNECTOR_PARTIAL, "The CLI hid an incomplete close sequence"
@@ -197,12 +212,12 @@ def test_CloseReportsPartialWhenFollowUpBuyCannotProceed(
 
 
 @pytest.mark.parametrize(("changes", "receipt", "expected", "ordered"), [
-    ({}, _FILLED, ExitCode.PLATFORM_PARTIAL, "OK, PLATFORM_CONTEXT_INVALID"),
-    ({"availableLots": 3}, _FILLED, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_INVALID_RESPONSE"),
+    ({}, _LEGACY_FILLED, ExitCode.PLATFORM_PARTIAL, "OK, PLATFORM_CONTEXT_INVALID"),
+    ({"availableLots": 3}, _LEGACY_FILLED, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_INVALID_RESPONSE"),
     ({}, {"orderId": "accepted", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"},
      ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
-    ({}, {key: value for key, value in _FILLED.items() if key != "stages"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
-    ({}, {key: value for key, value in _FILLED.items() if key != "lotsExecuted"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
+    ({}, {key: value for key, value in _LEGACY_FILLED.items() if key != "stages"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
+    ({}, {key: value for key, value in _LEGACY_FILLED.items() if key != "lotsExecuted"}, ExitCode.CONNECTOR_PARTIAL, "OK, CONNECTOR_PARTIAL"),
     ({}, {}, ExitCode.CONNECTOR_WRITE_UNRESOLVED, ""),
 ])
 def test_ExplicitCloseKeepsMixedOutcomes(
