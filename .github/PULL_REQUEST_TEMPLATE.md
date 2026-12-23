@@ -6,10 +6,18 @@ Describe the observable change, compatibility impact and any migration steps.
 
 ## Verification
 
-Record the tested commit, runtime, commands, expected result and short actual result. Identify skipped checks and remaining risks. Use synthetic data only.
+Follow the [independent testing roles](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/blob/develop/DEVELOPMENT_PROTOCOL.md#independent-testing-roles). Use distinct participants for behavior changes. For documentation-only changes, explain any inapplicable checks. Use synthetic data only.
+
+| Record | Responsible participant | Evidence or link |
+| --- | --- | --- |
+| Implementation | | Candidate SHA and affected behavior |
+| Unit and regression tests | | Contract, fixtures, commands, expected and actual results, failure before the fix when applicable |
+| Functional acceptance | | Tested SHA, artifact digest if applicable, platform, scenarios, verdict, skips and risks |
+| CI | | Required checks for the final candidate |
 
 - [ ] Target the intended branch and set owner, labels and milestone.
 - [ ] Check the task criteria and relevant failure paths.
+- [ ] Confirm that the unit-test author was independent of implementation and a third participant recorded functional acceptance separately. Recheck affected cases after changes.
 - [ ] Mark the final candidate ready and link the successful CI runs for its head and base before merge. Return to draft and mark ready again after changes.
 - [ ] Link the evidence from the issue and update its parent.
 
