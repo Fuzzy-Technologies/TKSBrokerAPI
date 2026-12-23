@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from tests.order_contract_fixtures import OrderExample
+from order_contract_fixtures import OrderExample
 from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
 
 HERE = Path(__file__).parent

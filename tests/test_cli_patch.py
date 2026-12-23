@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 from openpyxl import load_workbook
 
-from tests.order_contract_fixtures import OrderExample
+from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 
 

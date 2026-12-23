@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import pytest
 import requests
 
-from tests.order_contract_fixtures import OrderExample
+from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.domain.rounding import CurrencyRule
 

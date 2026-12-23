@@ -10,7 +10,7 @@ from uuid import UUID
 import pytest
 import requests
 
-from tests.order_contract_fixtures import OrderExample
+from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.account_discovery import AccountSelectionError
 from tksbrokerapi.connectors.contract import Capability, Operation

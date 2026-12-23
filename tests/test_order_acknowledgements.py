@@ -7,7 +7,7 @@ from unittest.mock import Mock, call
 import pytest
 import requests
 
-from tests.order_contract_fixtures import OrderExample
+from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.execution import FillProtectionPolicy
 from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
