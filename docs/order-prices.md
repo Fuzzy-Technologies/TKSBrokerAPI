@@ -96,10 +96,15 @@ between the entry and the protective order stops the sequence. The entry
 remains visible and unconfirmed protection does not count as coverage.
 
 Check `Paused` and reconcile the original order, fills and active stops before
-opening a fresh session. The `Trade` receipt describes the entry. When fill
-details are incomplete, the pause warning reports filled lots and lots without
-confirmed protection. With `ExecutionBatch`, inspect `FilledLots`, `ExposedLots`
-and `UnresolvedLots`. A balance refresh alone cannot reconcile the order.
+opening a fresh session. The `Trade` receipt describes the entry. After a
+confirmed fill, the pause warning reports the filled lots and the outcome of
+each requested stop. For example, `TP acknowledged, SL not submitted` means the
+broker acknowledged take profit and the client did not send a stop loss.
+An `unconfirmed` stop may still exist. Check the broker's active stops before
+taking further action.
+
+With `ExecutionBatch`, inspect `FilledLots`, `ExposedLots` and `UnresolvedLots`.
+A balance refresh alone cannot reconcile the order.
 
 ## Verify the account before continuing
 

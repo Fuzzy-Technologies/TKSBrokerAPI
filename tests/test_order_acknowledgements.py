@@ -79,10 +79,31 @@ def StateExample(receipt: dict, requested: int) -> dict:
     return state
 
 
+def AssertProtectionPause(caplog: pytest.LogCaptureFixture, *, filled: int, tp: str | None = None, sl: str | None = None) -> None:
+    """Require the operator's pause warning to distinguish the requested protection legs."""
+
+    warnings = [record.getMessage() for record in caplog.records
+                if record.levelname == "WARNING" and record.getMessage().startswith("Trading paused")]
+    assert len(warnings) == 1, "A single trade must emit one protection pause warning"
+    warning = warnings[0]
+    assert f"[{filled}] filled lots" in warning, "The warning lost the confirmed fill quantity"
+    assert "[0] lots without confirmed protection" not in warning and "0 lots without confirmed protection" not in warning, (
+        "A missing protection leg was presented as zero remaining exposure"
+    )
+    assert "Reconcile the original order, position and active stops" in warning, "The warning lost recovery guidance"
+
+    if "acknowledged" not in (tp, sl):
+        assert f"[{filled}] lots without confirmed protection" in warning, "The warning lost the unprotected exposure"
+
+    for leg, expected in (("TP", tp), ("SL", sl)):
+        statuses = [status for status in ("acknowledged", "not submitted", "unconfirmed") if f"{leg} {status}" in warning]
+        assert statuses == ([expected] if expected is not None else []), f"Incorrect {leg} status in {warning!r}"
+
+
 @pytest.mark.parametrize("trader", [{}, {"fill_protection_policy": "strict_halt"}], indirect=True)
 @pytest.mark.parametrize("side", ["Buy", "Sell"])
 @pytest.mark.parametrize("lots", [1, 3])
-def test_ProtectionUsesSeparateMatchingOrderState(trader, monkeypatch, side: str, lots: int) -> None:
+def test_ProtectionUsesSeparateMatchingOrderState(trader, monkeypatch, caplog, side: str, lots: int) -> None:
     """Read the exact exchange order and protect its confirmed quantity once per requested stop."""
 
     entry = OrderExample("PostOrder")["PostOrderResponse"]
@@ -92,6 +113,7 @@ def test_ProtectionUsesSeparateMatchingOrderState(trader, monkeypatch, side: str
     sent = Record(monkeypatch, (200, entry), (200, state), (200, {"stopOrderId": "profit"}), (200, {"stopOrderId": "loss"}))
     assert trader.Trade(side, lots=lots, tp=2, sl=1, request_id=_KEY) == entry, "The readback replaced the primary receipt"
     assert not trader.Paused, "Two matching stop acknowledgements left the client paused"
+    assert "Trading paused" not in caplog.text, "Complete protection emitted a pause warning"
     assert [route for route, _ in sent] == ["PostOrder", "GetOrderState", "PostStopOrder", "PostStopOrder"]
     assert sent[0][1]["orderId"] == _KEY, "The entry lost its request key"
     assert sent[1][1] == {"accountId": "fixture", "orderId": entry["orderId"], "orderIdType": "ORDER_ID_TYPE_EXCHANGE"}
@@ -223,7 +245,7 @@ def test_InconsistentFillCannotTriggerProtection(trader, monkeypatch, change):
 @pytest.mark.parametrize("operation", ["Buy", "Sell"])
 @pytest.mark.parametrize("lots", [1, 3])
 @pytest.mark.parametrize("readback", ["omitted-stages", "empty-stages", "unavailable"])
-def test_AggregateOnlyTradeProtectionIsBoundedByPolicy(trader, monkeypatch, operation, lots, readback):
+def test_AggregateOnlyTradeProtectionIsBoundedByPolicy(trader, monkeypatch, caplog, operation, lots, readback):
     """Use at most one validated stop at the confirmed quantity and pause the classic client."""
 
     entry = _FILL if lots == 1 else {**_FILL, "executionReportStatus": "EXECUTION_REPORT_STATUS_PARTIALLYFILL"}
@@ -250,6 +272,57 @@ def test_AggregateOnlyTradeProtectionIsBoundedByPolicy(trader, monkeypatch, oper
         stop = sent[2][1]
         assert stop["quantity"] == "1" and stop["stopOrderType"] == "STOP_ORDER_TYPE_TAKE_PROFIT"
         assert stop["direction"] == ("STOP_ORDER_DIRECTION_SELL" if operation == "Buy" else "STOP_ORDER_DIRECTION_BUY")
+
+    AssertProtectionPause(caplog, filled=1, tp="acknowledged" if contain else "not submitted", sl="not submitted")
+
+
+@pytest.mark.parametrize("trader", [{"fill_protection_policy": "strict_halt"}], indirect=True)
+@pytest.mark.parametrize(("tp", "sl", "expected"), [(1, 0, "TP"), (0, .5, "SL")])
+def test_StrictHaltDescribesOnlyTheRequestedStop(trader, monkeypatch, caplog, tp: float, sl: float, expected: str) -> None:
+    """Report an unsubmitted single leg when strict halt disallows aggregate fallback."""
+
+    entry = OrderExample("PostOrder")["PostOrderResponse"]
+    entry.update(orderRequestId=_KEY, lotsRequested="1", lotsExecuted="1")
+    state = StateExample(entry, 1)
+    del state["stages"]
+    sent = Record(monkeypatch, (200, entry), (200, state))
+
+    assert trader.Trade("Buy", tp=tp, sl=sl, request_id=_KEY) == entry and trader.Paused, "Strict halt lost the fill or pause"
+    assert [route for route, _ in sent] == ["PostOrder", "GetOrderState"], "Strict halt allowed a protective write"
+    AssertProtectionPause(caplog, filled=1, **{expected.lower(): "not submitted"})
+
+
+@pytest.mark.parametrize("first_acknowledged", [False, True])
+@pytest.mark.parametrize("failure", [
+    pytest.param((400, {"code": 3, "message": "declined"}), id="rejected"),
+    pytest.param(requests.ReadTimeout("synthetic reply lost"), id="lost-acknowledgement"),
+])
+def test_ProtectionPauseIdentifiesTheAttemptedStop(trader, monkeypatch, caplog, first_acknowledged: bool, failure) -> None:
+    """Distinguish a failed attempt from both an acknowledged leg and an unsent leg."""
+
+    entry = OrderExample("PostOrder")["PostOrderResponse"]
+    entry.update(orderRequestId=_KEY, lotsRequested="1", lotsExecuted="1")
+    state = StateExample(entry, 1)
+    first = [(200, {"stopOrderId": "profit"})] if first_acknowledged else []
+    sent = Record(monkeypatch, (200, entry), (200, state), *first, failure)
+    trader._cli_writes = broker._cli_status.WriteEvidence()
+
+    assert trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY) == entry, "A failed stop replaced the primary acknowledgement"
+    assert trader.Paused and trader._order_submission_failed, "A failed stop left further writes enabled"
+    assert trader._cli_writes.Result() == 64, "The failed stop lost the unresolved-write exit code"
+
+    with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
+        trader.Buy()
+
+    assert [route for route, _ in sent] == [
+        "PostOrder", "GetOrderState", *(["PostStopOrder"] if first_acknowledged else []), "PostStopOrder",
+    ], "A failed stop triggered a retry or another order"
+    stop_types = ["STOP_ORDER_TYPE_TAKE_PROFIT", "STOP_ORDER_TYPE_STOP_LOSS"]
+    assert [body["stopOrderType"] for _, body in sent[2:]] == stop_types[:2 if first_acknowledged else 1]
+    AssertProtectionPause(
+        caplog, filled=1, tp="acknowledged" if first_acknowledged else "unconfirmed",
+        sl="unconfirmed" if first_acknowledged else "not submitted",
+    )
 
 
 @pytest.mark.parametrize("trader", [{}, {"fill_protection_policy": "strict_halt"}], indirect=True)
@@ -432,7 +505,7 @@ def test_AccountSwitchCannotSendProtectionInAnotherAccount(trader, monkeypatch, 
         expected.append(("GetOrderState", "fixture"))
 
     assert [(method, payload["accountId"]) for method, payload in sent] == expected
-    assert "[1] lots without confirmed protection" in caplog.text
+    AssertProtectionPause(caplog, filled=1, tp="not submitted", sl="not submitted")
 
     with pytest.raises(broker.UnresolvedOrder, match="Trading paused"):
         trader.BuyStop(1, .5)
@@ -712,7 +785,7 @@ def test_PreviousStopAcknowledgementCannotCoverAnotherTrade(trader, monkeypatch,
     trader.ticker = "NEXT"
     assert trader.Buy(tp=1, sl=.5) == next_fill and trader.Paused
     assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder", "PostOrder", "PostStopOrder"]
-    assert "[1] lots without confirmed protection" in caplog.text, "The stale stop reduced exposure"
+    AssertProtectionPause(caplog, filled=1, tp="unconfirmed", sl="not submitted")
 
 
 def test_InvalidReceiptEncodingCannotConfirmFill(trader, monkeypatch):
@@ -975,7 +1048,7 @@ def test_MalformedProtectionCannotAuthorizeAnotherWrite(trader, monkeypatch, cap
 @pytest.mark.parametrize("change", [
     {"executionReportStatus": "UNKNOWN"}, {"executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"},
     {"lotsExecuted": "1"}, {"lotsRequested": "2"},
-    {"stopOrderId": _LEGACY_DETAILED_FILL["orderId"]}, {"stopOrderType": "STOP_ORDER_TYPE_STOP_LOSS"},
+    {"stopOrderId": _LEGACY_DETAILED_FILL["orderId"]}, {"stopOrderType": "STOP_ORDER_TYPE_STOP_LOSS"}, {"accountId": "other"},
 ])
 def test_ContradictoryStopDoesNotConfirmProtection(trader, monkeypatch, caplog, change):
     """A stop ID cannot prove protection when the receipt contradicts the request or reports a fill."""
@@ -984,7 +1057,7 @@ def test_ContradictoryStopDoesNotConfirmProtection(trader, monkeypatch, caplog, 
 
     assert trader.Trade("Buy", tp=1, sl=.5, request_id=_KEY) == _LEGACY_DETAILED_FILL and trader.Paused
     assert [method for method, _ in sent] == ["PostOrder", "PostStopOrder"], "An uncertain stop triggered a write"
-    assert "[1] lots without confirmed protection" in caplog.text, "The contradictory stop reduced exposure"
+    AssertProtectionPause(caplog, filled=1, tp="unconfirmed", sl="not submitted")
 
 
 @pytest.mark.parametrize("change", [

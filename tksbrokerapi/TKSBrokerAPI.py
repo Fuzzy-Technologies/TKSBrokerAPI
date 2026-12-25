@@ -98,7 +98,7 @@ import unicodedata
 from contextvars import ContextVar as _ContextVar
 from copy import copy as _copy, deepcopy as _deepcopy
 from datetime import UTC, datetime as _datetime
-from typing import cast
+from typing import TextIO as _TextIO, cast
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentError, ArgumentTypeError, Namespace
@@ -5303,6 +5303,7 @@ class TinkoffBrokerServer:
                         uLogger.info(f"{label}: [{amount:.4f} {response[field].get('currency', '')}]")
 
             stops = [(kind, price) for kind, price in (("TP", tp), ("SL", sl)) if price > 0]
+            protection_statuses = {kind: "not submitted" for kind, _ in stops}
 
             if needs_protection and breakdown is _FillBreakdown.MISSING:
                 breakdown = self._ReadOrderFillBreakdown(response, body, instrument, filled, server)
@@ -5338,7 +5339,6 @@ class TinkoffBrokerServer:
                 if self._cli_writes is not None:
                     self._cli_writes.IncompleteProtection()
 
-            covered = 0
             finished = False
 
             try:
@@ -5368,16 +5368,13 @@ class TinkoffBrokerServer:
                     stop_reply = self._PostStopOrder(
                         instrument, body["accountId"], server, operation=protection_side,
                         lots=filled, target_price=price, limit_price=price, stop_type=stop_type,
-                        expires_at=_StopExpiry(expDate),
+                        expires_at=_StopExpiry(expDate), protection_statuses=protection_statuses,
                     )
 
                     if _OrderUnconfirmed(stop_reply, "stopOrderId"):
                         self._PauseTrade()
-                        uLogger.warning(f"{stop_type} protection is unconfirmed for [{filled}] filled lots.")
 
                         break
-
-                    covered = filled
 
                 finished = True
 
@@ -5391,8 +5388,14 @@ class TinkoffBrokerServer:
 
                 if self.Paused:
                     if needs_protection:
+                        exposure = f"[{filled}] filled lots"
+
+                        if filled and "acknowledged" not in protection_statuses.values():
+                            exposure += f" and [{filled}] lots without confirmed protection"
+
+                        outcomes = ", ".join(f"{kind} {outcome}" for kind, outcome in protection_statuses.items())
                         uLogger.warning(
-                            f"Trading paused with [{filled}] filled lots and [{filled - covered}] lots without confirmed protection. "
+                            f"Trading paused with {exposure}. {outcomes}. "
                             "Reconcile the original order, position and active stops."
                         )
 
@@ -5802,9 +5805,9 @@ class TinkoffBrokerServer:
 
     def _PostStopOrder(
         self, instrument: dict, account_id: str, server: str, *, operation: str, lots: int, target_price: Decimal,
-        limit_price: Decimal, stop_type: str, expires_at: str,
+        limit_price: Decimal, stop_type: str, expires_at: str, protection_statuses: dict[str, str] | None = None,
     ) -> dict:
-        """Submit a stop using the supplied account and instrument scope."""
+        """Submit a scoped stop and record its outcome for a parent trade when requested."""
 
         in_points = _OrderPriceClass(instrument) in ("bond", "future")
         quote_unit = "points" if in_points else instrument["currency"]
@@ -5841,9 +5844,22 @@ class TinkoffBrokerServer:
         if str(self.accountId) != account_id or self.server != server:
             raise UnresolvedOrder("Account or endpoint changed while preparing a stop order.")
 
-        response, accepted = self._DispatchOrder(url, body, instrument, "stopOrderId")
+        if protection_statuses is not None:
+            protection_statuses[stop_type] = "unconfirmed"
+
+        try:
+            response, accepted = self._DispatchOrder(url, body, instrument, "stopOrderId")
+
+        except _OrderScopeChanged:
+            if protection_statuses is not None:
+                protection_statuses[stop_type] = "not submitted"
+
+            raise
 
         if accepted:
+            if protection_statuses is not None:
+                protection_statuses[stop_type] = "acknowledged"
+
             expiry_label = (
                 datetime.strptime(expires_at, TKS_DATE_TIME_FORMAT_EXT).strftime(TKS_PRINT_DATE_TIME_FORMAT)
                 if expires_at else TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED"]
@@ -8252,6 +8268,21 @@ def Main(**kwargs):
     raise SystemExit(DebugWrapper(ParseArgs()))
 
 
+def _TextForStream(text: str, fallback: str, stream: _TextIO | None) -> str:
+    """Use fallback text when the destination encoding cannot represent the preferred text."""
+
+    encoding = getattr(stream, "encoding", None)
+
+    if encoding:
+        try:
+            text.encode(encoding)
+
+        except UnicodeEncodeError:
+            return fallback
+
+    return text
+
+
 def DebugWrapper(args: Args | Namespace) -> int:
     """Run one legacy command from `Args` or `ParseArgs()` with isolated diagnostics.
 
@@ -8294,6 +8325,7 @@ def DebugWrapper(args: Args | Namespace) -> int:
 
     notice = ""
     exit_code = _ExitCode.PLATFORM_ERROR
+    debug_stream = uLog.streamHandler.stream if args.version else None
 
     try:
         start = datetime.now(tzutc())
@@ -8301,9 +8333,12 @@ def DebugWrapper(args: Args | Namespace) -> int:
         if args.more:
             uLogger.debug("=-" * 50)
 
-        uLogger.debug("🚀 TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
-                      start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                      start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
+        start_decoration = _TextForStream("🚀 ", "", debug_stream)
+        uLogger.debug(
+            f"{start_decoration}TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
+            start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
+            start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
+        )
 
         try:
             writes = _cli_status.WriteEvidence()
@@ -8344,10 +8379,14 @@ def DebugWrapper(args: Args | Namespace) -> int:
 
         finally:
             finish = datetime.now(tzutc())
-            uLogger.debug("🕒 TKSBrokerAPI Platform work duration: [%s]", finish - start)
-            uLogger.debug("🛬 TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
-                          finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                          finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
+            duration_decoration = _TextForStream("🕒 ", "", debug_stream)
+            finish_decoration = _TextForStream("🛬 ", "", debug_stream)
+            uLogger.debug(f"{duration_decoration}TKSBrokerAPI Platform work duration: [%s]", finish - start)
+            uLogger.debug(
+                f"{finish_decoration}TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
+                finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
+                finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
+            )
 
             if args.more:
                 uLogger.debug("=-" * 50)
@@ -8493,7 +8532,9 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
     except Exception:
         buildVersion = __version__ + ".dev0"  # if an errors occurred then also set version as major.minor.dev0
 
-    uLogger.debug("⚙️ TKSBrokerAPI Platform version used: v{}".format(buildVersion))
+    debug_stream = uLog.streamHandler.stream if args.version else None
+    version_decoration = _TextForStream("⚙️ ", "", debug_stream)
+    uLogger.debug(f"{version_decoration}TKSBrokerAPI Platform version used: v{buildVersion}")
     if args.more:
         uLogger.debug("Host CPU count: [{}]".format(CPU_COUNT))
 
@@ -8516,10 +8557,12 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     try:
         if args.version:
-            print(
-                f"⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
-                f"\n\nTechnologies · Knowledge · Science"
-            )
+            version_line = f"TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
+            print(_TextForStream(
+                f"⚙️ {version_line}\n\nTechnologies · Knowledge · Science",
+                f"{version_line}\n\nTechnologies | Knowledge | Science",
+                sys.stdout,
+            ))
             uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
 
         else:

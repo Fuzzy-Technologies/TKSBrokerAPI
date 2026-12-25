@@ -189,6 +189,29 @@ def test_MissingPartialCountCannotBeReconstructedFromOneStage(sandbox_cli) -> No
     assert [route for route, _ in submitted] == ["PostOrder"], "A partial stage authorized protection"
 
 
+def test_ClassicCliPausesWithAggregateProtection(sandbox_cli, cli_traders) -> None:
+    """Keep the partial exit code and single protective write for a classic CLI fallback."""
+
+    run, submitted, responses = sandbox_cli
+    entry = OrderExample("PostOrder")["PostOrderResponse"]
+    entry.update(orderId="aggregate", lotsRequested="2", lotsExecuted="2", figi="TEST-FIGI")
+    del entry["orderRequestId"]
+    state = OrderExample("GetOrderState")["OrderState"]
+    state.update(entry)
+    del state["stages"], state["orderRequestId"]
+    responses.extend([entry, state, {"stopOrderId": "profit"}])
+
+    assert run("--buy", "2", "105", "95") == 70, "Classic aggregate protection changed the partial exit code"
+    assert len(cli_traders) == 1 and cli_traders[0].Paused, "The CLI did not retain the aggregate fill pause"
+    assert [route for route, _ in submitted] == ["PostOrder", "GetOrderState", "PostStopOrder"], (
+        "Aggregate protection retried or submitted the second leg"
+    )
+    stop = submitted[2][1]
+    assert (stop["stopOrderType"], stop["quantity"]) == ("STOP_ORDER_TYPE_TAKE_PROFIT", "2"), (
+        "The fallback changed the first protective leg or its confirmed quantity"
+    )
+
+
 def test_PartialFillAndRejectedProtection(sandbox_cli):
     """Report the partial fill and end the command immediately after a rejected take profit."""
 
