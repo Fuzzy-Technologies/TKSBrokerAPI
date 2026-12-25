@@ -2855,8 +2855,8 @@ All methods in TKSBrokerAPI ([api-doc](https://fuzzy-technologies.com/TKSBrokerA
 How to use them in Jupyter Notebook, on the example of the problem of filtering abnormal price outliers, see here: [HampelFilteringExample_EN.ipynb](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample_EN.ipynb).
 
 See also:
-- [How to quickly find anomalies in number series using the Hampel method](https://forworktests.blogspot.com/2023/01/how-to-quickly-find-anomalies-in-number.html).
-- (RU) [How to receive and expand stock data using TKSBrokerAPI — the platform for automation of trading scenarios](https://forworktests.blogspot.com/2022/11/tksbrokerapi.html)
+- [Fast anomaly detection in numerical sequences with a modified Hampel filter](https://fuzzy-technologies.com/articles/2024-12-01-modified-hampel-filter/).
+- [Data collection and enrichment in the TKSBrokerAPI overview](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/).
 - [Python script example: how to use Hampel Filter to determine anomalies in time series](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/tree/develop/docs/examples/TestAnomalyFilter.py)
 
 

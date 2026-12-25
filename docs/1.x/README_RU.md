@@ -2884,8 +2884,8 @@ TKSBrokerAPI.py     L:1922 INFO    [2022-08-23 17:35:59,958] Statistics of clien
 Как использовать их в ноутбуках, на примере задачи фильтрации аномальных выбросов цен, смотрите тут: [HampelFilteringExample.ipynb](https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample.ipynb).
 
 Статьи по теме:
-- [Как быстро найти аномалии в числовых рядах с помощью метода Хампеля](https://forworktests.blogspot.com/2022/12/blog-post.html).
-- [Получаем и расширяем биржевые данные с помощью TKSBrokerAPI — платформы для автоматизации торговых сценариев](https://forworktests.blogspot.com/2022/11/tksbrokerapi.html)
+- [Быстрый поиск аномалий в числовых рядах при помощи модифицированного метода Хампеля](https://fuzzy-technologies.com/ru/articles/2024-12-01-modified-hampel-filter/).
+- [Обогащение и анализ данных в обзоре TKSBrokerAPI](https://fuzzy-technologies.com/ru/TKSBrokerAPI-Overview/).
 - (EN) [Пример скрипта на Python: как использовать фильтр Хампеля для фильтрации аномалий во временных рядах](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/tree/develop/docs/examples/TestAnomalyFilter.py)
 
 

@@ -199,11 +199,23 @@ known.
 
 ```
 
+### Touches between closes
+
+For an upper target, compare each future candle’s `High` with the level. For a
+lower target, use `Low`. Apply the same equality rule and use only candles
+fully inside the forecast window. Keep intrabar hits separate from the
+close-only labels returned by `ObserveFirstPassage`.
+
+For example, in the [POSI sample](media/POSI_15min.csv), the 12:45 candle
+closed at 1,077.8. A target 0.5% higher was 1,083.189. The next two candles
+closed at 1,080.0 and 1,081.8, but the second had a high of 1,084.8.
+The price reached the target even though both closes missed it.
+
 ## Research and assumptions
 
 T. M. Gilmullin and M. F. Gilmullin describe the original return and volatility
 model in their [2025 paper](https://moitvivt.ru/ru/journal/pdf?id=1905).
-See also [Timur Gilmullin’s walkthrough](https://teletype.in/@tgilmullin/target-probability).
+The authors explain the method with examples in [Will the price reach its target? Estimating probability instead of guessing](https://fuzzy-technologies.com/articles/2025-04-22-target-probability/).
 The continuous touch estimate adds the [reflection principle for Brownian motion with drift](https://almostsuremath.com/2023/04/18/the-maximum-of-brownian-motion-and-the-reflection-principle/).
 The aligned models pool the timeframes by inverse deviation. The original
 two-series estimator uses a different blend.

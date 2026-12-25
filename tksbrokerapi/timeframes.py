@@ -450,8 +450,9 @@ def EstimateFirstPassageProbability(
     M.F. Gilmullin, `Statistical Estimation of the Probability of Reaching a
     Target Price Considering Volatility and Returns Across Different Timeframes
     <https://moitvivt.ru/ru/journal/pdf?id=1905>`_ (DOI 10.26102/2310-6018/2025.49.2.030).
-    See also `Will the Price Hit the Target: Assessing Probability Instead of
-    Guessing <https://teletype.in/@tgilmullin/target-probability>`_ (in Russian).
+    See the authors’ walkthrough of target probability in
+    `English <https://fuzzy-technologies.com/articles/2025-04-22-target-probability/>`_ and
+    `Russian <https://fuzzy-technologies.com/ru/articles/2025-04-22-target-probability/>`_.
     First passage extends the per-frame terminal tail with the Brownian
     reflection principle and pools frames by inverse horizon deviation.
     """
@@ -539,7 +540,12 @@ def ObserveFirstPassage(
     origin: datetime, interval: timedelta, horizon: timedelta, inclusive: bool = True,
     include_origin: bool = True,
 ) -> FirstPassageObservation:
-    """Label sampled closes without inferring a cross inside a missing interval."""
+    """Label sampled closes without inferring a cross inside a missing interval.
+
+    A missed close does not rule out an intrabar touch. For a separate
+    intrabar check, compare the upper target with candle highs or the
+    lower target with candle lows over the same forecast window.
+    """
 
     _Duration(interval)
     _Duration(horizon)
