@@ -1,15 +1,18 @@
 """Regression checks for the 1.x CLI, order receipts and instrument workbook."""
 
 import json
+import logging
 import sys
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from openpyxl import load_workbook
-
 from order_contract_fixtures import OrderExample
+
 from tksbrokerapi import TKSBrokerAPI as broker
 
 
@@ -59,6 +62,28 @@ def sandbox_cli(sandbox_requests, monkeypatch):
     monkeypatch.setattr(broker.TinkoffBrokerServer, "GetCurrentPrices", lambda *args, **kwargs: {"closePrice": 100, "lastPrice": 100})
 
     return sandbox_requests
+
+
+@pytest.fixture
+def redirected_cli(sandbox_cli, tmp_path, monkeypatch, capsys, encoding):
+    """Use the CLI entry point with a strict stdout and optional file diagnostics."""
+
+    run, submitted, responses = sandbox_cli
+    output = tmp_path / "stdout.txt"
+    log_path = tmp_path / "trade.log"
+
+    def Run(*args: str) -> tuple[int, str, str, str]:
+        """Read both console channels and the UTF-8 diagnostic file after the CLI exits."""
+
+        with monkeypatch.context() as redirect, output.open("w", encoding=encoding, errors="strict") as stdout:
+            redirect.setattr(sys, "stdout", stdout)
+            redirect.setattr(broker.uLog.streamHandler, "stream", stdout)
+            redirect.setattr(logging, "raiseExceptions", True)
+            status = run("--log-file", str(log_path), *args)
+
+        return status, output.read_text(encoding=encoding), capsys.readouterr().err, log_path.read_text(encoding="utf-8")
+
+    return Run, submitted, responses
 
 
 @pytest.fixture
@@ -581,6 +606,165 @@ def test_CliRequestedProtectionUsesSeparateReadback(sandbox_cli, cli_traders, ca
     ], "Protection differed from the requested stop types or executed lots"
 
 
+def AssertRedirectedTradeOutput(
+    stdout: str, stderr: str, log: str, encoding: str, records: list[tuple[str, str]],
+) -> None:
+    """Require every trading record to reach both destinations with their supported decoration."""
+
+    missing = [message for _, message in records if stdout.count(message) != 1]
+    errors = [error for error in ("--- Logging error ---", "UnicodeEncodeError", "Traceback") if error in stderr]
+    assert not missing and not errors, f"Redirected stdout lost or duplicated records: {missing}. Errors on stderr: {errors}"
+
+    for symbol, message in records:
+        decorated = f"{symbol} {message}"
+        assert log.count(decorated) == 1, f"The UTF-8 file lost or duplicated {decorated!r}"
+
+        if encoding == "utf-8":
+            assert stdout.count(decorated) == 1, f"UTF-8 stdout lost or duplicated {decorated!r}"
+
+
+@pytest.mark.parametrize("encoding", ["cp1251", "utf-8"])
+@pytest.mark.parametrize(("expected", "verbose"), [(0, False), (0, True), (64, False), (70, False)])
+def test_RedirectedCliProtectedMarketOrder(redirected_cli, cli_traders, encoding: str, expected: int, verbose: bool) -> None:
+    """Preserve fill and protection evidence for successful, unresolved and partially protected entries."""
+
+    run, submitted, responses = redirected_cli
+    entry = OrderExample("PostOrder_minimal")["PostOrderResponse"]
+    state = OrderExample("GetOrderState")["OrderState"]
+    state.update(figi="TEST-FIGI")
+    del state["orderRequestId"]
+
+    if expected == 70:
+        del state["stages"]
+
+    stop = OrderExample("PostStopOrder")["PostStopOrderResponse"]
+    responses.extend([entry, state, {} if expected == 64 else dict(stop, stopOrderId="profit-stop")])
+
+    if expected == 0:
+        responses.append(dict(stop, stopOrderId="loss-stop"))
+
+    options = ["--more", "--verbosity", "10"] if verbose else []
+    status, stdout, stderr, log = run("--buy", "1", "105", "95", *options)
+    assert status == expected, "Redirected diagnostics changed the exit code"
+    assert len(cli_traders) == 1 and cli_traders[0].Paused is (expected != 0), "The entry left an incorrect pause state"
+    routes = ["PostOrder", "GetOrderState", "PostStopOrder"] + ["PostStopOrder"] * int(expected == 0)
+    assert [route for route, _ in submitted] == routes and not responses, "The CLI replayed or skipped a broker operation"
+    assert submitted[1][1]["orderId"] == "market", "Readback did not target the entry order"
+    stops = [("STOP_ORDER_TYPE_TAKE_PROFIT", "1")]
+
+    if expected == 0:
+        stops.append(("STOP_ORDER_TYPE_STOP_LOSS", "1"))
+
+    assert [(body["stopOrderType"], body["quantity"]) for _, body in submitted[2:]] == stops, (
+        "Protection changed the requested order types or filled quantity"
+    )
+
+    records = [("🛒", "[Buy] market order [market], ticker [DEMO], status [EXECUTION_REPORT_STATUS_FILL], filled [1/1] lots.")]
+
+    if expected != 64:
+        records.append(("🔔", "Stop-order [profit-stop] was created"))
+
+    if expected == 0:
+        records.append(("🔔", "Stop-order [loss-stop] was created"))
+
+    if verbose:
+        records.extend([
+            ("🚀", "TKSBrokerAPI Platform started at"),
+            ("🛒", "Opening [Buy] market order"),
+            ("🕒", "TKSBrokerAPI Platform work duration"),
+            ("🛬", "TKSBrokerAPI Platform finished"),
+        ])
+
+    AssertRedirectedTradeOutput(stdout, stderr, log, encoding, records)
+
+    if verbose:
+        assert stdout.count("Creating stop-order:") == 2, "Verbose output lost a protective stop submission record"
+        assert "summary code is 0" in stdout, "Verbose output lost the completion status"
+
+    if expected == 0:
+        assert not stderr, "A successful trade emitted an error diagnostic"
+
+    else:
+        code = "64 CONNECTOR_WRITE_UNRESOLVED" if expected == 64 else "70 CONNECTOR_PARTIAL"
+        assert stderr.startswith(code), "The CLI lost the failure classification"
+
+
+@pytest.mark.parametrize("encoding", ["cp1251", "utf-8"])
+@pytest.mark.parametrize("operation", ["limit", "cancel"])
+def test_RedirectedCliAdjacentOrderOutput(redirected_cli, encoding: str, operation: str) -> None:
+    """Keep the adjacent limit placement and cancellation receipts visible under redirection."""
+
+    run, submitted, responses = redirected_cli
+
+    if operation == "limit":
+        receipt = OrderExample("PostOrder_limit")["PostOrderResponse"]
+        receipt.update(figi="TEST-FIGI")
+        del receipt["orderRequestId"]
+        responses.append(receipt)
+        options = ["--buy-limit", "1", "105"]
+        routes = ["PostOrder"]
+        records = [("📋", "Limit-order [limit], ticker [DEMO]")]
+
+    else:
+        responses.extend([
+            OrderExample("GetOrders")["GetOrdersResponse"],
+            {"stopOrders": []},
+            OrderExample("CancelOrder")["CancelOrderResponse"],
+        ])
+        options = ["--close-orders", "limit"]
+        routes = ["GetOrders", "GetStopOrders", "CancelOrder"]
+        records = [("❎", "Pending order with ID [limit] was successfully cancelled.")]
+
+    status, stdout, stderr, log = run(*options)
+    assert status == 0, "Redirected diagnostics changed the order exit code"
+    assert [route for route, _ in submitted] == routes and not responses, "The CLI replayed or skipped a broker operation"
+    AssertRedirectedTradeOutput(stdout, stderr, log, encoding, records)
+    assert not stderr, "A successful order command emitted an error diagnostic"
+
+    if operation == "limit":
+        assert "broker status [EXECUTION_REPORT_STATUS_NEW]" in stdout, "Limit receipt lost its status"
+
+
+def test_RedirectedSdkInstrumentReport(sandbox_requests, tmp_path, monkeypatch, capsys, caplog) -> None:
+    """Keep the instrument name distinguishable on CP1251 and intact in UTF-8 sinks."""
+
+    _, submitted, responses = sandbox_requests
+    name = "Тестовая 🦄漢 компания"
+    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "type": "Shares", "name": name}
+    responses.append({"tradingStatus": "SECURITY_TRADING_STATUS_NORMAL_TRADING"})
+    client = broker.TinkoffBrokerServer(token="synthetic", accountId="example-account", sandbox=True)
+    output = tmp_path / "sdk-stdout.txt"
+    log_path = tmp_path / "sdk.log"
+    report_path = tmp_path / "instrument.md"
+    client.infoFile = str(report_path)
+    handler = broker.uLog.EnableLogger(log_path)
+
+    try:
+        with monkeypatch.context() as redirect, output.open("w", encoding="cp1251", errors="strict") as stdout:
+            redirect.setattr(sys, "stdout", stdout)
+            redirect.setattr(broker.uLog.streamHandler, "stream", stdout)
+            redirect.setattr(logging, "raiseExceptions", True)
+            report = client.ShowInstrumentInfo(instrument)
+
+    finally:
+        broker.uLog.DisableLogger(handler)
+
+    assert submitted == [("GetTradingStatus", {"instrumentId": "TEST-FIGI"})] and not responses, (
+        "Report rendering changed the instrument lookup"
+    )
+    assert instrument["name"] == name and name in report, "Console adaptation changed the instrument name or report"
+    assert report_path.read_text(encoding="utf-8") == report, "The saved report differs from the original"
+    notice = "Info about instrument with ticker [DEMO] and FIGI [TEST-FIGI] saved to file"
+    log = log_path.read_text(encoding="utf-8")
+    assert report in log and f"📄 {notice}" in log, "The UTF-8 log lost or changed the report or file notice"
+    assert report in caplog.messages, "Console adaptation changed the shared log record"
+
+    console = output.read_text(encoding="cp1251")
+    display_name = name.encode("cp1251", errors="backslashreplace").decode("cp1251")
+    assert display_name in console and notice in console, "CP1251 console lost the instrument identity or report notice"
+    assert not capsys.readouterr().err, "The SDK report emitted an error diagnostic"
+
+
 def test_VersionCannotHideInvalidOrder(sandbox_cli):
     """An invalid trading request must not be reported as a successful version lookup."""
 
@@ -716,6 +900,42 @@ def test_MixedCommandDiagnostics(sandbox_cli, monkeypatch, capsys):
     streams = capsys.readouterr()
     assert "70 CONNECTOR_PARTIAL" in streams.err and "[OK, CONNECTOR_PARTIAL]" in streams.err
     assert len(submitted) == 3 and not responses
+
+
+@pytest.mark.parametrize("has_encoding", [False, True], ids=["missing-encoding", "non-string-encoding"])
+def test_CliConsoleWithoutTextEncoding(sandbox_cli, monkeypatch, capsys, has_encoding: bool) -> None:
+    """Keep receipts and safe failure diagnostics on console streams with no named codec."""
+
+    run, submitted, responses = sandbox_cli
+    output = StringIO()
+    console = SimpleNamespace(write=output.write, flush=output.flush)
+
+    if has_encoding:
+        console.encoding = object()
+
+    responses.extend([
+        OrderExample("GetOrders")["GetOrdersResponse"],
+        {"stopOrders": []},
+        OrderExample("CancelOrder")["CancelOrderResponse"],
+    ])
+
+    with monkeypatch.context() as redirect:
+        redirect.setattr(sys, "stdout", console)
+        redirect.setattr(broker.uLog.streamHandler, "stream", console)
+        redirect.setattr(logging, "raiseExceptions", True)
+        status = run("--close-orders", "limit", "private-target")
+
+    stdout = output.getvalue()
+    stderr = capsys.readouterr().err
+    assert status == 10 and "10 PLATFORM_PARTIAL" in stderr, "The partial cancellation lost its status"
+    assert [route for route, _ in submitted] == ["GetOrders", "GetStopOrders", "CancelOrder"] and not responses, (
+        "The command repeated a cancellation or attempted the missing target"
+    )
+    receipt = "❎ Pending order with ID [limit] was successfully cancelled."
+    assert receipt in stdout and "--- Logging error ---" not in stderr and "Traceback" not in stderr, (
+        "The console stream lost the receipt or generated an exception diagnostic"
+    )
+    assert "private-target" not in stdout + stderr, "The missing target reached command diagnostics"
 
 
 @pytest.mark.parametrize(("targets", "receipt", "expected"), [

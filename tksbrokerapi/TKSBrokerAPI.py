@@ -8325,7 +8325,6 @@ def DebugWrapper(args: Args | Namespace) -> int:
 
     notice = ""
     exit_code = _ExitCode.PLATFORM_ERROR
-    debug_stream = uLog.streamHandler.stream if args.version else None
 
     try:
         start = datetime.now(tzutc())
@@ -8333,9 +8332,8 @@ def DebugWrapper(args: Args | Namespace) -> int:
         if args.more:
             uLogger.debug("=-" * 50)
 
-        start_decoration = _TextForStream("🚀 ", "", debug_stream)
         uLogger.debug(
-            f"{start_decoration}TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
+            "🚀 TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
             start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
             start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
         )
@@ -8379,11 +8377,9 @@ def DebugWrapper(args: Args | Namespace) -> int:
 
         finally:
             finish = datetime.now(tzutc())
-            duration_decoration = _TextForStream("🕒 ", "", debug_stream)
-            finish_decoration = _TextForStream("🛬 ", "", debug_stream)
-            uLogger.debug(f"{duration_decoration}TKSBrokerAPI Platform work duration: [%s]", finish - start)
+            uLogger.debug("🕒 TKSBrokerAPI Platform work duration: [%s]", finish - start)
             uLogger.debug(
-                f"{finish_decoration}TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
+                "🛬 TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
                 finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
                 finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
             )
@@ -8532,9 +8528,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
     except Exception:
         buildVersion = __version__ + ".dev0"  # if an errors occurred then also set version as major.minor.dev0
 
-    debug_stream = uLog.streamHandler.stream if args.version else None
-    version_decoration = _TextForStream("⚙️ ", "", debug_stream)
-    uLogger.debug(f"{version_decoration}TKSBrokerAPI Platform version used: v{buildVersion}")
+    uLogger.debug(f"⚙️ TKSBrokerAPI Platform version used: v{buildVersion}")
     if args.more:
         uLogger.debug("Host CPU count: [{}]".format(CPU_COUNT))
 

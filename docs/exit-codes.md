@@ -6,6 +6,8 @@ Capture the integer immediately after the command. A failure diagnostic on stder
 
 Before dispatch, an off-grid price returns `2`. Check the tick in the request units. Bond limits use clean money per bond. Bond stops and futures prices use points. A disabled side or order type returns `6`. Check BUY or SELL availability for the primary and protective orders. An unresolved write still returns `64`. Never replay it.
 
+A logging error alone cannot tell you whether the broker received an order. If an earlier build printed `UnicodeEncodeError` on Windows, check the original order, position and active stops before taking further action. Redirected CP1251 output now keeps confirmation text and IDs even when it cannot display the icons.
+
 | Code | Symbol | Source | Command | Example | Next action | Retry |
 | --- | --- | --- | --- | --- | --- | --- |
 | 0 | `OK` | Command | `--buy` | Accepted, unfilled | Check execution separately | No replay |
