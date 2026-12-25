@@ -143,6 +143,7 @@ def _CopyGuides(reference: Path) -> None:
     _CopyDesign(reference / "docs")
 
     articles = (
+        "timeframes.md", "ru/timeframes.md",
         "order-book-depth.md", "portfolio-exits.md", "trailing.md", "bond-reports.md", "ru/bond-reports.md",
         "overview.md", "fund-economics.md", "exit-profit.md", "renderers.md", "projection-serialization.md",
     )

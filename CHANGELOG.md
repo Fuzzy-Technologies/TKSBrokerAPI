@@ -33,6 +33,7 @@ Install the matching 2.0 package and run `python docs/examples/portfolio_exits.p
 
 #### Added
 
+* **Compatible** · Estimate the [probability of touching a price level](docs/timeframes.md) before or at a deadline, in either direction. A move from 100 to 106 and back to 102 counts as a touch of 105 even though the final price is lower. The existing end-of-horizon estimates are unchanged.
 * **Compatible** · [Manage sandbox accounts](docs/sandbox-lifecycle.md) through Python or the CLI. Open a practice account, verify repeated deposits and confirm closure. Supply the account ID explicitly for deposits and closure.
 * **Compatible** · Check [data coverage and NAV reconciliation](docs/migration.md#monetary-results-and-nav) separately. With complete, comparable RUB data, a nonzero difference below one kopeck is reported separately. Exactly one kopeck in either direction is a mismatch.
 * **Compatible** · Open a T-Invest session with `TInvest` from `tksbrokerapi.TKSBrokerAPI` and call [`ReadPortfolio()`](docs/migration.md#after--read-a-20-snapshot) to get holdings in instrument units.

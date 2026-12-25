@@ -86,4 +86,6 @@ Use `--ticker` or `--figi` with `--history START END` to request OHLCV candles. 
 
 ## Python walkthroughs
 
+[Will the price touch 105 in the next 30 minutes?](timeframes.md) Compare that probability with the chance of finishing at or above 105. The offline example uses two timeframes and shows how to handle a missing observation.
+
 Start with the [offline connector example](migration.md#try-the-connector-offline) and the [export example](migration.md#export-the-same-observation). For an order-capable strategy, read the [step-by-step script](examples/scenario1.py) and [class-based version](examples/scenario1a.py). The archived guides retain the original [Jupyter walkthrough](1.x/README.md#using-in-jupyter-notebook) and [Anomaly Volumes Detector](1.x/README.md#anomaly-volumes-detector) documentation.

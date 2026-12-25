@@ -1,9 +1,55 @@
-# Terminal probabilities across timeframes
+# Will the price touch the target before the deadline?
 
-`EstimateTargetReachabilityMulti` estimates the upper-tail event $S_T \ge K$
-at one elapsed horizon. It returns a probability and a label on the historical
-Universal Fuzzy Scale. The existing two-series `TradeRoutines.EstimateTargetReachability`
-retains its own aggregation and defaults under [ADR 0002](adr/0002-target-probability.md).
+[Русский](ru/timeframes.md) · [User guide](guide.md) · [Python API](../tksbrokerapi/timeframes.py)
+
+A price rises from 100 to 106, then closes at 102. It reached 105 during
+the period. It finished below 105. Choose the event before running a forecast.
+
+| Question | Python call | Result |
+| --- | --- | --- |
+| Will the price reach the upper or lower level at least once by the deadline? | `EstimateFirstPassageProbability` | Probability in [0, 1] or `None` with a reason |
+| Will the final price be at or above the target? | `EstimateTargetReachabilityMulti` | Probability and fuzzy label |
+| Did the sampled prices reach the level? | `ObserveFirstPassage` | Separate `touched` and `terminal` labels, each possibly unknown |
+
+The original two-series `TradeRoutines.EstimateTargetReachability` keeps its
+own aggregation, trust adjustments and return values under [ADR 0002](adr/0002-target-probability.md).
+Its existing keyword arguments still configure the Hampel filter.
+
+## Compare two forecasts offline
+
+Six future five-minute bars span the same half hour as two future
+fifteen-minute bars. Both synthetic histories end at 12:00 UTC. From 101,
+what is the chance of reaching 105 by 12:30?
+
+```python
+>>> from datetime import UTC, datetime, timedelta
+>>> from tksbrokerapi.timeframes import (
+...     Timeframe, EstimateFirstPassageProbability, EstimateTargetReachabilityMulti,
+...     ObserveFirstPassage, ObserveTarget,
+... )
+>>> origin = datetime(2026, 1, 2, 12, tzinfo=UTC)
+>>> frames = (
+...     Timeframe((100, 103, 99, 104, 100, 102, 101), origin, timedelta(minutes=5), 6),
+...     Timeframe((96, 99, 102, 100, 104, 101), origin, timedelta(minutes=15), 2),
+... )
+>>> estimate = EstimateFirstPassageProbability(
+...     frames, current_price=101, target_price=105, price_unit="RUB/share",
+...     direction="above", model="drifted-log-brownian",
+... )
+>>> probability, label = EstimateTargetReachabilityMulti(frames, current_price=101, target_price=105)
+>>> print(estimate.reason if estimate.probability is None else f"{estimate.probability:.2%}")
+62.75%
+>>> print(f"{probability:.2%}", label)
+35.76% Low
+
+```
+
+The higher figure includes paths that touch 105 and then retreat.
+Use `direction="below"` for a lower level. For a strategy that requires a
+touch forecast, skip the decision when `estimate.probability is None` and
+record `estimate.reason`. A probability of zero is a valid result.
+Apply Hurst and phase filters separately to signal quality. The estimator
+never uses these filters or places an order.
 
 ## Aligned inputs
 
@@ -22,41 +68,29 @@ Prices are finite positive binary64 analytical values or exactly representable
 integers. Invalid data, duplicate intervals, different origins or unequal
 elapsed horizons raise `ValueError`. No timeframe is silently dropped.
 
-```python
->>> from datetime import UTC, datetime, timedelta
->>> from tksbrokerapi.timeframes import Timeframe, EstimateTargetReachabilityMulti, ObserveTarget
->>> origin = datetime(2026, 1, 2, 12, tzinfo=UTC)
->>> frames = (
-...     Timeframe((100, 103, 99, 104, 100, 102, 101), origin, timedelta(minutes=5), 6),
-...     Timeframe((96, 101, 100, 105, 97, 103), origin, timedelta(minutes=15), 2),
-...     Timeframe((115, 111, 114, 102, 105, 101), origin, timedelta(minutes=30), 1),
-... )
->>> probability, label = EstimateTargetReachabilityMulti(frames, current_price=101, target_price=105)
->>> round(probability, 8), label
-(0.29863577, 'Low')
-
-```
-
 ## Model and aggregation
 
-For frame $i$ let $h_i$ be the number of forecast bars and $\Delta_i$ their
-duration. Every $h_i \Delta_i$ must equal $T$. Estimate $\mu_i$ as the mean of
-the $n_i$ adjacent log returns $r_j=\log(C_j/C_{j-1})$. Use the historical
-effective drift convention and a nonnegative integer $d$ (`ddof`, default 2).
-Require $n_i>d$ and nonconstant returns.
+For each timeframe, multiply the bar count `h` by the bar duration. This
+must give the same elapsed horizon for every frame. For `n` adjacent pairs
+of closes, compute log returns `r = ln(new / previous)` and their mean `μ`.
+Use a nonnegative integer `d` (`ddof`, default 2), with `n > d` and
+nonconstant returns. Write `K` for the target, `S₀` for the spot price and
+`Φ` for the standard normal cumulative distribution function.
 
-$$
-\sigma_i^2 = \frac{\sum_j(r_j-\mu_i)^2}{n_i-d}, \qquad
-s_i = \sigma_i\sqrt{h_i}, \qquad
-p_i = 1-\Phi\left(\frac{\log(K/S_0)-h_i(\mu_i-\sigma_i^2/2)}{s_i}\right).
-$$
+```text
+σ² = Σ(r − μ)² / (n − d)
+s  = σ √h
+m  = μ − σ²/2
+p  = Φ((m h − ln(K / S₀)) / s)
+```
 
-Here $\Phi$ is the standard normal CDF. The implementation uses `erfc` to
-preserve small upper tails. Pool all $N \ge 1$ frames once in interval order.
+The implementation uses `erfc` to preserve small upper tails. Pool all
+frames once in interval order, with one weight per timeframe.
 
-$$
-p=\frac{\sum_i p_i/s_i}{\sum_i 1/s_i}.
-$$
+```text
+weightᵢ = 1 / sᵢ
+pooled probability = Σ(weightᵢ × pᵢ) / Σ(weightᵢ)
+```
 
 Inverse horizon deviation gives a narrower forecast more influence at the
 same elapsed time. Opposing estimates offset each other. This convex pool
@@ -81,8 +115,95 @@ Prices between observations remain unknown.
 
 ```
 
-The [synthetic regression](../tests/test_timeframes.py) fixes the average
-signed error $\operatorname{mean}(p-y)$ and Brier score
-$\operatorname{mean}((p-y)^2)$ for terminal labels $y$ at seven thresholds.
+The synthetic regression suite fixes the average
+signed error `mean(p − y)` and Brier score `mean((p − y)²)` for terminal
+labels `y` at seven thresholds.
 These diagnostics detect numerical or labeling drift on repeated inputs.
 They establish no empirical calibration on market data.
+
+## First-passage model
+
+`EstimateFirstPassageProbability` estimates whether a continuous modeled path
+crosses one declared barrier by the aligned horizon. It does not rename or
+modify either terminal estimator. Callers must provide the price unit, the
+`above` or `below` direction and the exact model name
+`drifted-log-brownian`. The result repeats the threshold, unit, equality and
+origin policies, UTC origin, elapsed horizon, observation basis and model
+coverage. An unsupported model returns `probability=None` with a reason. For a supported
+model, a qualifying included origin settles the event immediately. Otherwise,
+insufficient or constant returns in any frame make the estimate unavailable.
+Malformed inputs raise `ValueError`.
+
+Coverage is `1.0` only when the declared model covers the complete horizon or
+the event is already determined at an included origin. An unavailable result
+has model coverage `0.0` and states that no path model was evaluated, even
+when its sampled history was complete.
+
+For an upper target above spot, write `a = ln(K / S₀)`. For a lower
+target below spot use `a = ln(S₀ / K)` and reverse the sign of `m`.
+Measure time in bars on each timeframe. The oriented log-price change
+`X(t) = m t + σ W(t)` follows Brownian motion with drift. By reflection,
+the chance of reaching distance `a > 0` by the end of bar `h` is
+
+```text
+P(touch) = Φ((m h − a) / s) + exp(2 m a / σ²) × Φ((−m h − a) / s)
+```
+
+The first term is the matching terminal probability. The second is a
+nonnegative reflection correction, so the first-passage probability cannot be
+smaller under the same model, direction, equality convention and horizon.
+Both estimates use the same return statistics and inverse-deviation weights.
+The code evaluates the correction in scaled form to avoid overflowing the
+exponential or rounding away very small probabilities before pooling.
+
+Keep the fitted model, price, origin and crossing rules fixed. Extending the
+horizon while retaining all earlier observations cannot lower the probability
+of a touch. At the same horizon, moving an upper target higher or a lower
+target lower cannot raise it. Both comparisons allow equality. Refitting on
+new candles changes the model, so these checks no longer apply.
+
+For a nondegenerate continuous process, strict and inclusive crossing have the
+same probability after the origin. A path starting on the boundary crosses it
+immediately with probability one. The flags still declare the event contract,
+control whether an already qualifying origin settles the result directly and
+change the sampled observation labels below.
+
+The continuous model estimates what could happen between closes. Only observations
+can confirm a crossing. The caller decides how to use the estimate. A seeded independent simulation uses Gaussian
+endpoints plus conditional Brownian-bridge crossing probabilities to validate
+the closed form on held-out synthetic paths. That numerical oracle does not
+establish empirical market calibration.
+
+## Observed first-passage labels
+
+`ObserveFirstPassage` labels sampled closes without filling gaps. It supports
+upper and lower targets, inclusive and exclusive boundaries and optional
+inclusion of the origin. A known qualifying sample makes `touched=True` even
+when another sample is missing. If no known sample qualifies and any relevant
+sample is missing, `touched=None`. A known terminal sample still produces its
+own terminal label. Coverage is the fraction of relevant samples that are
+known.
+
+```python
+>>> def Observe(prices):
+...     return ObserveFirstPassage(
+...         prices, 105, price_unit="RUB/share", direction="above",
+...         origin=origin, interval=timedelta(minutes=15), horizon=frames[0].horizon,
+...     )
+>>> hit = Observe((100, 106, 102))
+>>> hit.touched, hit.terminal
+(True, False)
+>>> observed = Observe((100, None, 102))
+>>> observed.terminal, observed.touched, round(observed.coverage, 3)
+(False, None, 0.667)
+
+```
+
+## Research and assumptions
+
+T. M. Gilmullin and M. F. Gilmullin describe the original return and volatility
+model in their [2025 paper](https://moitvivt.ru/ru/journal/pdf?id=1905).
+See also [Timur Gilmullin’s walkthrough](https://teletype.in/@tgilmullin/target-probability).
+The continuous touch estimate adds the [reflection principle for Brownian motion with drift](https://almostsuremath.com/2023/04/18/the-maximum-of-brownian-motion-and-the-reflection-principle/).
+The aligned models pool the timeframes by inverse deviation. The original
+two-series estimator uses a different blend.
