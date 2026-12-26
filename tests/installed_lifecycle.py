@@ -19,7 +19,7 @@ from contextlib import (
 )
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from importlib.metadata import distribution
@@ -52,6 +52,7 @@ NATIVE_POSITIONS = "SandboxService/GetSandboxPositions"
 NATIVE_PORTFOLIO = "SandboxService/GetSandboxPortfolio"
 POSITION_ROUTES = {NATIVE_POSITIONS, "OperationsService/GetPositions"}
 POSITION_GROUPS = {"blocked", "securities", "futures", "options"}
+POSITION_FIELDS = {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS
 PORTFOLIOS = {"OperationsService/GetPortfolio", NATIVE_PORTFOLIO}
 PORTFOLIO_GROUPS = {"virtualPositions", "blocked", "blockedGuarantee"}
 PORTFOLIO_TOTALS = {
@@ -160,17 +161,22 @@ def ZeroPortfolioField(value: object, *, money: bool) -> bool:
     )
 
 
-def EmptyPositions(payload: object, account_id: str) -> bool:
-    """Require an explicit empty cash list from a complete, idle account read."""
+def IdlePositions(payload: object, account_id: str) -> bool:
+    """Verify scope, complete limits and explicit absence of holdings and reservations."""
 
     return (
         type(payload) is dict and payload.get("accountId") == account_id
         and payload.get("brokerAccountId", account_id) == account_id
-        and set(payload) <= {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS
-        and payload.get("limitsLoadingInProgress") is False and payload.get("money") == []
+        and set(payload) <= POSITION_FIELDS and payload.get("limitsLoadingInProgress") is False
         and ZeroBlocked(payload.get("blocked"))
         and all(payload.get(group, []) == [] for group in POSITION_GROUPS - {"blocked"})
     )
+
+
+def EmptyPositions(payload: object, account_id: str) -> bool:
+    """Require an explicit empty cash list from a complete, idle account read."""
+
+    return type(payload) is dict and payload.get("money") == [] and IdlePositions(payload, account_id)
 
 
 def ProtectedCI() -> bool:
@@ -278,7 +284,7 @@ class Scope:
             self.activity_conflict = True
             raise RuntimeError("Sandbox evidence incomplete")
 
-        Require(set(payload) <= {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS)
+        Require(set(payload) <= POSITION_FIELDS)
         Require(payload.get("limitsLoadingInProgress", False) is False)
         empty = expected == 0 and EmptyPositions(payload, key)
         cash = payload.get("money")
@@ -290,6 +296,22 @@ class Scope:
         Require(cash is not None and not self.activity_conflict)
 
         return empty
+
+    def VerifyLoadingPositions(self, payload: dict, expected: Decimal) -> None:
+        """Check every reported field without treating omitted loading data as a funded result."""
+
+        key = self.target
+        cash = payload.get("money", [])
+        valid_cash = type(cash) is list and (not cash or len(cash) == 1 and MatchesRub(cash[0], expected))
+
+        if (
+            payload.get("accountId") != key or payload.get("brokerAccountId", key) != key
+            or not set(payload) <= POSITION_FIELDS or payload.get("limitsLoadingInProgress") is not True
+            or not ZeroBlocked(payload.get("blocked", [])) or not valid_cash
+            or any(payload.get(group, []) != [] for group in POSITION_GROUPS - {"blocked"})
+        ):
+            self.activity_conflict = True
+            raise RuntimeError("Sandbox evidence incomplete")
 
     def VerifyPortfolio(self, payload: dict, *, for_first_pay: bool = False) -> None:
         """Check both portfolio routes for exact NAV, unreserved RUB and absence of other holdings."""
@@ -412,6 +434,7 @@ class Scope:
                     raise RuntimeError("Sandbox evidence incomplete")
 
                 if route == PAY and self.stage is Stage.FIRST_PAY_PREFLIGHT:
+                    Require(expected == 0)
                     self.first_pay_positions = deepcopy(self.native_positions)
 
     def Simulate(self, route: str, body: dict) -> dict:
@@ -429,12 +452,11 @@ class Scope:
             return {"accounts": list(rows.values())}
 
         if route == OPEN:
-            rows["fresh-480"] = {**Row("fresh-480", self.name), "closedDate": "1970-01-01T00:00:00.000000000+00:00"}
-
-            if self.empty_fixture:
-                # Exercise the reported broker lead and zero reserves in the same installed run.
-                opening = datetime.now(UTC) + timedelta(microseconds=750805)
-                rows["fresh-480"]["openedDate"] = opening.isoformat().replace("+00:00", "Z")
+            rows["fresh-480"] = {
+                **Row("fresh-480", self.name),
+                "openedDate": "2045-01-01T00:00:00.123456789Z" if self.empty_fixture else "2025-01-01T00:00:00Z",
+                "closedDate": "1970-01-01T00:00:00.000000000+00:00",
+            }
 
             return {"accountId": "fresh-480"}
 
@@ -586,16 +608,15 @@ class Scope:
                 elif self.pay_balance is not None:
                     observed = self.pay_balance if self.write_state is WriteState.ACKNOWLEDGED else self.idle_balance
 
-                checked = payload
+                if observed is not None:
+                    if first_pay_confirmation and payload.get("limitsLoadingInProgress") is True:
+                        self.VerifyLoadingPositions(payload, observed)
 
-                if first_pay_confirmation and payload.get("limitsLoadingInProgress") is True:
-                    # Check the other evidence while leaving the raw observation unavailable to the caller.
-                    checked = payload | {"limitsLoadingInProgress": False}
-
-                pending_empty = first_pay_confirmation and checked == self.first_pay_positions and EmptyPositions(checked, self.target)
-
-                if observed is not None and not pending_empty:
-                    self.PositionCash(checked, observed)
+                    elif not (
+                        first_pay_confirmation and IdlePositions(self.first_pay_positions, self.target)
+                        and EmptyPositions(payload, self.target)
+                    ):
+                        self.PositionCash(payload, observed)
 
             if route in PORTFOLIOS:
                 checking_first_zero = (

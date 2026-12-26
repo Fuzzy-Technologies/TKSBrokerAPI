@@ -94,6 +94,40 @@ def test_FirstDepositCrossChecksZeroAndConfirmsFreshCash(
     assert pay_clock.elapsed < 2, "Read-only refresh exceeded the confirmation budget"
 
 
+@pytest.mark.parametrize(("before", "zero_nav"), [
+    (PRISTINE | BEFORE, False), (PRISTINE | {"securities": []}, True),
+], ids=["explicit-zero-rub", "omitted-empty-holdings"])
+def test_FirstDepositRechecksEmptyCashAfterProvenZero(
+    monkeypatch: pytest.MonkeyPatch, pay_clock: Clock, before: dict, zero_nav: bool,
+) -> None:
+    """An exact receipt can outpace a scoped, loaded cash list on an idle account."""
+
+    portfolio = [ZERO_NAV] if zero_nav else []
+    calls = Record(monkeypatch, _Directory(FIRST), before, *portfolio, RECEIPT, PRISTINE, PRISTINE | AFTER)
+
+    with TInvest(sandbox=True, token="fixture") as trader:
+        receipt = trader.SandboxPayIn(accountId=FIRST, amount=ONE)
+
+    assert receipt.balance == Money("1", "RUB") and receipt.delta_matches is True, "The funded read must confirm exact cash from zero"
+    expected_calls = [LIST, POSITIONS, *([PORTFOLIO] if zero_nav else []), DEPOSIT, POSITIONS, POSITIONS]
+    assert [call for call, _ in calls] == expected_calls, "Only one pay-in and a scoped positions refresh were expected"
+    assert 0 < calls[-1][1] <= 2 and pay_clock.elapsed < 2, "The refresh exceeded the confirmation budget"
+
+
+def test_EmptyCashAfterDepositDoesNotProveStartingZero(monkeypatch: pytest.MonkeyPatch, pay_clock: Clock) -> None:
+    """A subsequent empty snapshot cannot fill in an absent starting cash list."""
+
+    unknown = {"accountId": FIRST, "blocked": [], "limitsLoadingInProgress": False}
+    calls = Record(monkeypatch, _Directory(FIRST), unknown, RECEIPT, PRISTINE, PRISTINE | AFTER)
+
+    with TInvest(sandbox=True, token="fixture") as trader:
+        receipt = trader.SandboxPayIn(accountId=FIRST, amount=ONE)
+
+    assert receipt.balance == Money("1", "RUB") and receipt.delta_matches is None, "Missing starting cash cannot become zero"
+    routes = [call for call, _ in calls]
+    assert routes[:4] == SEQUENCE and all(route == POSITIONS for route in routes[4:]), "Only a positions read may follow the pay-in"
+
+
 @pytest.mark.parametrize("portfolio", [
     {key: value for key, value in ZERO_NAV.items() if key != "totalAmountCurrencies"},
     ZERO_NAV | {"accountId": SECOND}, ZERO_NAV | {"totalAmountCurrencies": _Rub("0", 1)},

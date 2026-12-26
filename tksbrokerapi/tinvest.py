@@ -593,8 +593,8 @@ class TInvest:
     def OpenSandboxAccount(self, name: str | None = None) -> AccountRef:
         """Open one sandbox account and verify its new ID and access in a fresh directory.
 
-        A slightly future opening timestamp on the verified ID may require
-        one further read within the five-second confirmation window.
+        Confirmation uses the broker's account state and opening timestamp.
+        A complete, unchanged directory missing the receipt ID may be refreshed.
         Live mode and invalid names raise ValueError before I/O. Reconcile an
         unresolved RuntimeError with GetAccounts.
         Never retry blindly. Exiting the client leaves the account open.

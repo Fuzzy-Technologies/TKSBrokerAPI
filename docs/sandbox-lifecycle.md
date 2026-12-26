@@ -66,15 +66,24 @@ context and verify `sb.GetAccounts()`. Exiting a context only disposes the clien
 
 ## How to interpret confirmation
 
-If the opening time is slightly ahead of the local clock, the client waits
-for UTC to catch up and checks the account list again. Confirmation has a
-five-second budget. If the result is unresolved (CLI code `64`), use
-`--sandbox --accounts` to check the list. Do not open another account.
+The broker confirms the opening. The ID in the receipt must be new and
+appear in `GetAccounts` with status `OPEN`, full access and the requested
+name, if supplied. The client checks the format of `openedDate` and the
+consistency of the broker's dates. It accepts a valid opening time on
+either side of the computer's clock immediately.
+
+If the directory is unchanged and the new ID is still missing, the client
+can request the list up to two more times under the read retry policy.
+A conflicting entry stops confirmation. If the result is unresolved
+(CLI code `64`), check the list with `--sandbox --accounts`. Never repeat
+the opening request to verify it.
 
 An empty `money` list alone cannot establish the opening balance. When limits
 are loaded and there are no holdings or reservations, the client checks
 the same account's portfolio. Both cash and net assets must be zero RUB.
-If the post-deposit snapshot is delayed, the client retries only the read.
+If the first read after a confirmed deposit times out or shows that the
+balance is still loading, the client can read positions up to three more
+times within the next two seconds. It never resends the deposit.
 
 `delta_matches=False` indicates a discrepancy. `None` means the evidence
 is incomplete. The example uses a separate `ReadPositions()` call for `None`.
@@ -144,12 +153,10 @@ the acknowledged account ID, generated name and UTC time for private recovery.
 Keep the receipt out of logs and version control. The protected CI job keeps
 its receipt only in memory.
 
-If the broker timestamps the new account slightly ahead of local UTC, opening
-confirmation may wait for UTC to catch up and read the full directory once
-more within a five-second budget. The receipt ID must be new, the requested
-name must match, access must be full and the rest of the directory must
-remain unchanged. A conflict or timeout leaves the opening unresolved.
-Reconcile by reading only. Never resend an open, deposit or close request.
+Apply the [opening checks](#how-to-interpret-confirmation) before funding
+the account. The rest of the directory must remain unchanged. After a
+conflict or timeout, reconcile by reading only. Never resend an open,
+deposit or close request to check its outcome.
 
 An explicitly empty money list is accepted only for the new, verified account
 after both positions routes report empty cash and both portfolio routes report

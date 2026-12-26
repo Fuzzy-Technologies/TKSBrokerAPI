@@ -335,33 +335,41 @@ def test_FirstPayUsesTheCrossCheckedZeroOnly(delta, allow_empty, accepted):
             client.Pay(FIRST, FIRST, False)
 
 
-def test_FirstPayCannotUseAnEarlierOrIncompleteNativeObservation():
+@pytest.mark.parametrize("incomplete", [
+    None, {"accountId": "new", "limitsLoadingInProgress": False},
+    {"accountId": "new", "limitsLoadingInProgress": True},
+], ids=["no-response", "missing-cash", "loading"])
+def test_FirstPayCannotUseAnEarlierOrIncompleteNativeObservation(incomplete: dict | None) -> None:
     """The last transport guard rejects missing native evidence before the only pay-in."""
 
     scope = Scope(initial={}, target="new", name="run", allow_empty_pay=True, fixture={})
     current = {"new": Row("new", scope.name)}
     scope.Bind(current)
     body = {"accountId": scope.target, "amount": Rub(FIRST)}
+    scope.native_positions = incomplete
+    scope.idle_balance = Decimal(0)
+    scope.latest = deepcopy(current)
+    scope.permit = (PAY, body)
 
-    for incomplete in (None, {"accountId": scope.target, "limitsLoadingInProgress": False}):
-        scope.native_positions = incomplete
-        scope.idle_balance = Decimal(0)
-        scope.latest = deepcopy(current)
-        scope.permit = (PAY, body)
-
-        with pytest.raises(RuntimeError, match="Sandbox evidence incomplete"):
-            scope.Authorize(PAY, body)
+    with pytest.raises(RuntimeError, match="Sandbox evidence incomplete"):
+        scope.Authorize(PAY, body)
 
     assert scope.cash == 0 and scope.permit is None
 
 
 @pytest.mark.parametrize("outcome", [
     "funded", "loaded-then-funded", "still-empty", "foreign", "loading", "missing-status", "receipt-mismatch",
+    "explicit-zero-then-funded", "omitted-empty-holdings", "minimal-loading-then-funded", "minimal-loading-final",
+    "loading-new-holding", "loading-foreign-cash", "loading-reserved-cash",
 ])
 def test_ProbeRequiresFundedWireAfterFirstStaleRead(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
     """Only exact scoped first-payment evidence can advance the installed lifecycle."""
 
-    scope = Scope(initial={}, target="new", name="run", allow_empty_pay=True, empty_fixture=True, idle_balance=Decimal(0))
+    starts_empty = outcome != "explicit-zero-then-funded"
+    scope = Scope(
+        initial={}, target="new", name="run", allow_empty_pay=starts_empty, empty_fixture=starts_empty,
+        idle_balance=Decimal(0),
+    )
     scope.fixture = {"new": Row("new", scope.name)}
     scope.Bind(scope.fixture)
     scope.Begin(Stage.FIRST_PAY_PREFLIGHT)
@@ -371,6 +379,13 @@ def test_ProbeRequiresFundedWireAfterFirstStaleRead(monkeypatch: pytest.MonkeyPa
     simulate = Scope.Simulate
     writes = []
     post_reads = 0
+    first_replies = []
+    loading = {"accountId": scope.target, "limitsLoadingInProgress": True}
+    conflicting_groups = {
+        "loading-new-holding": {"securities": [{"figi": "synthetic-share", "balance": "1", "blocked": "0"}]},
+        "loading-foreign-cash": {"money": [Rub(FIRST) | {"currency": "usd"}]},
+        "loading-reserved-cash": {"blocked": [Rub(Decimal(1))]},
+    }
 
     def Inject(probe: Scope, route: str, body: dict) -> dict:
         """Model one stale native response and the selected follow-up observation."""
@@ -384,10 +399,19 @@ def test_ProbeRequiresFundedWireAfterFirstStaleRead(monkeypatch: pytest.MonkeyPa
             if outcome == "receipt-mismatch":
                 payload["balance"]["nano"] = 1
 
+        if route == NATIVE_POSITIONS and probe.stage is Stage.FIRST_PAY_PREFLIGHT and outcome == "omitted-empty-holdings":
+            payload["securities"] = []
+
         if route == NATIVE_POSITIONS and probe.stage is Stage.FIRST_PAY_RECONCILE:
             post_reads += 1
 
             if post_reads == 1:
+                if outcome in {"minimal-loading-then-funded", "minimal-loading-final"}:
+                    return loading
+
+                if outcome in conflicting_groups:
+                    return loading | conflicting_groups[outcome]
+
                 if outcome == "loaded-then-funded":
                     payload["limitsLoadingInProgress"] = True
 
@@ -415,11 +439,15 @@ def test_ProbeRequiresFundedWireAfterFirstStaleRead(monkeypatch: pytest.MonkeyPa
             session.trust_env = False
             session.post(PREFIX + LIST, json=ALL, headers=headers)
             session.post(PREFIX + NATIVE_POSITIONS, json=account, headers=headers)
-            session.post(PREFIX + NATIVE_PORTFOLIO, json=account, headers=headers)
-            session.post(PREFIX + PAY, json=account | {"amount": Rub(amount)}, headers=headers)
-            session.post(PREFIX + NATIVE_POSITIONS, json=account, headers=headers)
 
-            if outcome != "still-empty":
+            if starts_empty:
+                session.post(PREFIX + NATIVE_PORTFOLIO, json=account, headers=headers)
+
+            session.post(PREFIX + PAY, json=account | {"amount": Rub(amount)}, headers=headers)
+            first = session.post(PREFIX + NATIVE_POSITIONS, json=account, headers=headers)
+            first_replies.append(first.json())
+
+            if outcome not in {"still-empty", "minimal-loading-final"}:
                 session.post(PREFIX + NATIVE_POSITIONS, json=account, headers=headers)
 
         return SimpleNamespace(delta_matches=True, balance=SimpleNamespace(amount=amount, currency="RUB"))
@@ -428,7 +456,10 @@ def test_ProbeRequiresFundedWireAfterFirstStaleRead(monkeypatch: pytest.MonkeyPa
     client.broker.TInvest.return_value.__enter__.return_value.SandboxPayIn.side_effect = PayIn
 
     with scope.Transport():
-        if outcome in {"funded", "loaded-then-funded"}:
+        if outcome in {
+            "funded", "loaded-then-funded", "explicit-zero-then-funded", "omitted-empty-holdings",
+            "minimal-loading-then-funded",
+        }:
             client.Pay(FIRST, FIRST, False)
 
         else:
@@ -436,7 +467,12 @@ def test_ProbeRequiresFundedWireAfterFirstStaleRead(monkeypatch: pytest.MonkeyPa
                 client.Pay(FIRST, FIRST, False)
 
     assert writes == [PAY], "The probe must dispatch only the intended first pay-in"
-    assert post_reads == {"receipt-mismatch": 0, "still-empty": 1}.get(outcome, 2), "Probe ignored contradictory evidence"
+    terminal = {"still-empty", "minimal-loading-final"} | conflicting_groups.keys()
+    expected_reads = {"receipt-mismatch": 0, **dict.fromkeys(terminal, 1)}.get(outcome, 2)
+    assert post_reads == expected_reads, "Probe ignored contradictory evidence"
+
+    if outcome in {"minimal-loading-then-funded", "minimal-loading-final"}:
+        assert first_replies == [loading], "The probe must pass through the raw loading response before checking final cash"
 
 
 def test_PrivateReceiptSurvivesInterruptedVerification(tmp_path, monkeypatch, capsys):

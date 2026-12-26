@@ -246,22 +246,26 @@ def _VerifyZeroPortfolio(transport: HTTPTransport, account_id: str) -> None:
 
 def _ReadAfterPayment(
     transport: HTTPTransport, account_id: str, before: _Positions, expected: Fraction | None, *, verified_zero: bool,
-) -> _Positions | None:
-    """Refresh only temporarily unavailable or unchanged empty positions after a consistent receipt."""
+) -> tuple[_Positions | None, bool]:
+    """Refresh temporarily unavailable or idle empty positions and retain any strict idle requirement."""
 
+    idle_zero = verified_zero or (
+        before.money == 0 and _IsIdle(before) and _FirstPaymentActivityMatches(before) is True
+    )
+    require_idle = verified_zero
     deadline = None
     timeout = None
 
     for delay in (0.0, *_BALANCE_BACKOFF_SECONDS):
         if deadline is not None:
             if delay >= deadline - monotonic():
-                return None
+                break
 
             sleep(delay)
             remaining = deadline - monotonic()
 
             if remaining <= 0:
-                return None
+                break
 
             timeout = min(remaining, _BALANCE_READ_TIMEOUT_SECONDS)
 
@@ -280,31 +284,33 @@ def _ReadAfterPayment(
 
         else:
             if deadline is not None and monotonic() >= deadline:
-                return None
+                break
 
             if after.raw.get("limitsLoadingInProgress") is True:
                 if (
                     expected is None or (after.money is not None and after.money != expected)
                     or ("blocked" in after.raw and after.blocked != before.blocked)
-                    or (verified_zero and _FirstPaymentActivityMatches(after) is not True)
+                    or (idle_zero and _FirstPaymentActivityMatches(after) is not True)
                 ):
-                    return None
+                    break
 
-            elif expected is None or not verified_zero or after.raw != before.raw:
-                return after
+            elif expected is not None and idle_zero and after.raw.get("money") == [] and _IsIdle(after):
+                require_idle = True
+
+            else:
+                return after, require_idle
 
         if deadline is None:
             deadline = monotonic() + _CONFIRMATION_SECONDS
 
-    return None
+    return None, require_idle
 
 
 def _DeltaMatches(
-    before: _Positions, amount: Decimal, balance: Money, after: _Positions | None, *, verified_zero: bool,
+    before: _Positions, before_money: Fraction | None, amount: Decimal, balance: Money,
+    after: _Positions | None, *, require_idle: bool,
 ) -> bool | None:
     """Check known discrepancies first, using exact arithmetic independent of the caller's decimal context."""
-
-    before_money = Fraction() if verified_zero else before.money
 
     if before_money is not None and Fraction(balance.amount) - before_money != Fraction(amount):
         return False
@@ -318,7 +324,7 @@ def _DeltaMatches(
     if before.blocked != after.blocked:
         return False
 
-    if verified_zero:
+    if require_idle:
         activity_matches = _FirstPaymentActivityMatches(after)
 
         if activity_matches is not True:
@@ -401,12 +407,12 @@ def PayIn(
             expected = reported_balance
 
     try:
-        after = _ReadAfterPayment(transport, account_id, before, expected, verified_zero=verified_zero)
+        after, require_idle = _ReadAfterPayment(transport, account_id, before, expected, verified_zero=verified_zero)
 
     except Exception:  # noqa: BLE001 - An unavailable observation cannot invalidate a verified receipt.
-        after = None
+        after, require_idle = None, verified_zero
 
     if balance is None:
         raise SandboxUnresolved("Sandbox pay-in unresolved. Reconcile the account before taking further action.")
 
-    return SandboxPayInReceipt(balance, _DeltaMatches(before, amount, balance, after, verified_zero=verified_zero))
+    return SandboxPayInReceipt(balance, _DeltaMatches(before, before_money, amount, balance, after, require_idle=require_idle))
