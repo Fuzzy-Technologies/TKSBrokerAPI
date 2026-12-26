@@ -7,18 +7,20 @@ date. Coupon sequence numbers are synthetic and record dates are unavailable.
 import json
 import sys
 from copy import deepcopy
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, localcontext
 from functools import partial
 from itertools import pairwise
+from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
 import requests
 from openpyxl import load_workbook
 from test_bond_terms import _CAPTURE, _CONFIG, Recorder, _Listing
+from test_sandbox_accounts import _Record
 
-from tksbrokerapi import TKSBrokerAPI
+from tksbrokerapi import TKSBrokerAPI, UniLogger
 from tksbrokerapi.bond_reports import BondTable, LoadBondReport, RenderBondReport
 from tksbrokerapi.connectors.bonds import BondCatalogue
 from tksbrokerapi.connectors.tinvest.bond_report import ReadBondReport
@@ -33,6 +35,9 @@ _LONG = "BBG00R0Z4YW8"
 _ZERO_FIGI = "BBG0131NQLG8"
 _MATURITY_FIGI = "TCS00A10AHJ4"
 _MATURITY_ISIN = "RU000A10AHJ4"
+_CURRENCY_FIGI = "FIXTURE-COUPONS-FIGI"
+_CURRENCY_TICKER = "FIXTURE-COUPONS"
+_CURRENCY_SETTLEMENT = date(2026, 1, 1)
 
 
 def _Quote(value):
@@ -1382,3 +1387,134 @@ def test_PublicBondPaymentAndAccrualTotals(bond_api):
     assert row["lastPayments"] == Decimal("0.698")
     assert row["dirty_price"] == row["clean_price"] + Decimal("0.004")
     assert sum(broker.CreateBondsCalendar(table)["payOneBond"]) == Decimal("0.702")
+
+
+def _CurrencySchedule(known: int, unknown: int) -> dict[str, dict]:
+    """Generate synthetic consecutive coupons with a record date before each payment."""
+
+    dates = [date(2022, 1, 1) + timedelta(days=182 * number) for number in range(known + unknown + 1)]
+    case = _Bond(
+        _CURRENCY_FIGI, _CURRENCY_TICKER, "FIXTURE-ISIN", "99.50", "1.25", "29.92",
+        [day.isoformat() for day in dates],
+    )
+    case["listing"]["placementDate"] = f"{dates[0]}T00:00:00Z"
+
+    for index, event in enumerate(case["GetBondCoupons"]["events"]):
+        event["fixDate"] = f"{dates[index + 1] - timedelta(days=1)}T00:00:00Z"
+
+        if index >= known:
+            event["payOneBond"] = {"currency": "", "units": "0", "nano": 0}
+
+    return case
+
+
+def _CalendarValues(report: str) -> list[tuple[str, str, str]]:
+    """Read the public report's payment date, coupon number and value for the fixture listing."""
+
+    rows = (
+        line.strip("|").split("|") for line in report.splitlines() if line.startswith("|") and _CURRENCY_FIGI in line
+    )
+
+    return [(row[1].strip(), row[4].strip(), row[5].strip()) for row in rows]
+
+
+@pytest.mark.parametrize(("known", "unknown"), [(8, 39), (40, 0), (0, 11)], ids=["mixed", "all-known", "all-unknown"])
+def test_PublicCouponCalendarKeepsUndisclosedPayments(bond_api, tmp_path: Path, known: int, unknown: int) -> None:
+    """Make the dates and known cash available through the SDK table and saved report."""
+
+    broker, responses = bond_api
+    case = _CurrencySchedule(known, unknown)
+    responses[_CURRENCY_FIGI] = case
+    events = case["GetBondCoupons"]["events"]
+    target = tmp_path / "coupons.md"
+    broker.calendarFile = str(target)
+    broker.useHTMLReports = False
+    table = broker.ExtendBondsData(_CURRENCY_FIGI, settlement=_CURRENCY_SETTLEMENT)
+    row = table.iloc[0]
+    calendar = broker.CreateBondsCalendar(table)
+
+    assert calendar is not None, "Missing currency erased the entire calendar"
+    assert list(calendar["couponDate"]) == [event["couponDate"] for event in events], "Payment dates changed"
+    assert list(calendar["payOneBond"]) == [Decimal("29.92")] * known + [None] * unknown, "Scheduled cash changed"
+    assert list(calendar["payCurrency"]) == ["rub"] * known + [""] * unknown, "Report inferred a coupon currency"
+
+    if unknown:
+        assert row["schedule_reason"] == "unknown_coupon_amount", "Undisclosed cash lost its explanation"
+
+        for field in ("sumCoupons", "sumLastCoupons", "lastPayments", "yield_to_maturity_pct"):
+            assert row[field] is None, f"Undisclosed cash produced {field}"
+
+    else:
+        assert row["sumCoupons"] == Decimal("1196.80"), "Known coupons did not sum to their exact total"
+        assert row["yield_to_maturity_pct_status"] == "available", "Complete fixed cash flows lost their yield"
+
+    report = broker.ShowBondsCalendar(table)
+    assert target.read_text(encoding="utf-8") == report, "The saved SDK report differs from the returned report"
+    assert _CalendarValues(report) == [
+        (event["couponDate"][:10], event["couponNumber"], value)
+        for event, value in zip(events, ["29.92 rub"] * known + ["N/A"] * unknown, strict=True)
+    ], "The calendar report changed a date or payment"
+
+
+@pytest.mark.parametrize(("schedule", "expected"), [
+    ("mixed", 0), ("empty", 0), ("malformed", 68), ("foreign-empty", 68), ("partial-empty", 68),
+])
+def test_SandboxCalendarReportsCouponEvidence(
+    schedule: str, expected: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Exercise the parsed sandbox command through the HTTP boundary and default report file."""
+
+    case = _CurrencySchedule(8, 39)
+    listing = case["listing"]
+    events = case["GetBondCoupons"]["events"]
+    reply: dict[str, object] = {"events": [] if schedule.endswith("empty") else events}
+
+    if schedule == "malformed":
+        events[-1]["payOneBond"]["units"] = "invalid"
+
+    elif schedule == "foreign-empty":
+        reply["figi"] = "FOREIGN-COUPONS-FIGI"
+
+    elif schedule == "partial-empty":
+        reply["hasNext"] = True
+
+    catalogue = {kind: {} for kind in TKSBrokerAPI.TKS_INSTRUMENTS}
+    catalogue["Bonds"][_CURRENCY_TICKER] = listing
+    (tmp_path / "dump.sandbox.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
+    monkeypatch.setattr(UniLogger.streamHandler, "stream", sys.stdout)
+    _FreezeBondClock(monkeypatch, f"{_CURRENCY_SETTLEMENT}T00:00:00Z")
+    captured = _Record(monkeypatch, case["GetOrderBook"], reply)
+    monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--token", "fixture", "--calendar", _CURRENCY_TICKER])
+
+    with pytest.raises(SystemExit) as result:
+        TKSBrokerAPI.Main()
+
+    output = capsys.readouterr()
+    assert [request.url for request in captured] == [
+        f"{TKSBrokerAPI.TKS_SANDBOX_REST_URL}/tinkoff.public.invest.api.contract.v1.{route}"
+        for route in ("MarketDataService/GetOrderBook", "InstrumentsService/GetBondCoupons")
+    ], "The CLI did not receive the fixture on the requested sandbox route"
+    assert json.loads(captured[-1].body) == {
+        "instrumentId": _CURRENCY_FIGI, "from": listing["placementDate"], "to": listing["maturityDate"],
+    }, "The CLI read a different listing or date range"
+    assert result.value.code == expected, "The CLI reported the wrong status for the coupon schedule"
+    target = tmp_path / "calendar.md"
+
+    if schedule == "mixed":
+        values = [
+            (event["couponDate"][:10], event["couponNumber"], "29.92 rub" if index < 8 else "N/A")
+            for index, event in enumerate(events)
+        ]
+        assert target.is_file(), "The CLI did not save its calendar file"
+        assert _CalendarValues(output.out) == values and not output.err, "The console lost scheduled payments"
+        assert _CalendarValues(target.read_text(encoding="utf-8")) == values, "The saved report lost scheduled payments"
+
+    elif schedule == "empty":
+        assert "no data" in output.out.lower() and not output.err, "The CLI silently accepted an empty calendar"
+        assert not target.exists(), "An empty schedule created a calendar file"
+
+    else:
+        assert output.err.startswith("68 CONNECTOR_INVALID_RESPONSE "), "Invalid schedule diagnostics are missing"
+        assert not target.exists(), "A malformed schedule created a calendar file"

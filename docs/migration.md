@@ -231,6 +231,10 @@ For coupon income, `current_coupon_yield_pct` is the next coupon divided by the 
 
 The CLI saves a nonempty calendar as Markdown (`calendar.md` or `--output`). In Python, call `CreateBondsCalendar(extBonds, xlsx=True)` to export the calendar to Excel.
 
+For example, `tksbrokerapi --sandbox --calendar SU29027RMFS8` can show dated coupons before the broker reports their amounts. If a payment or its currency is missing, the date stays in the calendar. The amount appears as `N/A` in Markdown, `None` in the Python row and a blank cell in Excel. The SDK leaves totals and yields that depend on the missing cash flow unavailable.
+
+A valid empty calendar prints `No data`, returns `0` and leaves any previous file untouched. If an invalid schedule leaves no usable rows, the CLI returns [`68`](exit-codes.md). Check the command output before reusing a report file.
+
 ## Application setup and planned work
 
 - For the low-level connector, import `Authentication` from `tksbrokerapi.configuration`. Pass the same environment mapping to `Settings.Resolve` and `Authentication.TInvest(config, environ=env)`. The session environment determines which token variable to use. Obtain headers inside the trusted transport factory. Keep credentials out of exports.

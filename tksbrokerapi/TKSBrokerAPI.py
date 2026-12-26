@@ -7078,7 +7078,7 @@ class TinkoffBrokerServer:
                         extended information about bonds: main info, current prices, bond payment calendar,
                         coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param show: if True (the default), display a nonempty calendar and save the Markdown report when configured.
+        :param show: if True (the default), display the calendar or a no-data message and save a nonempty Markdown report when configured.
         :param onlyFiles: if True, suppress console output and write a nonempty calendar as Markdown and Excel.
                           With both options False, return the text without writing calendar files.
         :return: multilines text in Markdown format with bonds payment calendar as a table.
@@ -7151,6 +7151,9 @@ class TinkoffBrokerServer:
 
         else:
             infoText += "No data\n"
+
+            if show and not onlyFiles:
+                uLogger.info(infoText)
 
         return infoText
 
@@ -8685,6 +8688,15 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
                 else:
                     bondsData = trader.ExtendBondsData(instruments=args.calendar, xlsx=False)  # request list of given bonds
+
+                if (
+                    isinstance(bondsData, pd.DataFrame) and not any(bondsData.get("calendar", ()))
+                    and any(
+                        reason in ("invalid_coupon_schedule", "duplicate_coupon", "incomplete_coupon_schedule")
+                        for reason in bondsData.get("schedule_reason", ())
+                    )
+                ):
+                    raise IncompleteQuery("The broker did not return a valid coupon calendar")
 
                 trader.ShowBondsCalendar(extBonds=bondsData, show=True, onlyFiles=False)  # shows bonds payment calendar only
 
