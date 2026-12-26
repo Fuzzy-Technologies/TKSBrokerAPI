@@ -29,7 +29,7 @@ from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
 
 OPEN_ACCOUNT_ROUTE: Final = "SandboxService/OpenSandboxAccount"
 _CONTRACT: Final = "tinkoff.public.invest.api.contract.v1"
-_CONFIRMATION_SECONDS: Final = 2.0
+_CONFIRMATION_SECONDS: Final = 5.0
 _Rows = dict[str, dict[str, object]]
 
 

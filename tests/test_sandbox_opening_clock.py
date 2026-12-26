@@ -143,6 +143,8 @@ def test_GeneralDirectoryStrictlyUsesObservedUTC(offset: int, valid: bool, envir
 
 @pytest.mark.parametrize(("opening", "wait"), [
     (_OPENED_AT, 0.750805), ("2026-12-18T12:00:00.000000001Z", 0.000001),
+    ("2026-12-18T12:00:01.617Z", 1.617), ("2026-12-18T12:00:02.124Z", 2.124),
+    ("2026-12-18T12:00:02.143Z", 2.143),
 ])
 def test_OpenReconfirmsSameReceiptAfterUTCCatchup(
     monkeypatch: pytest.MonkeyPatch, clock: Clock, opening: str, wait: float,
@@ -160,12 +162,32 @@ def test_OpenReconfirmsSameReceiptAfterUTCCatchup(
     assert account == AccountRef("t-invest", Environment.SANDBOX, _NEW_ID)
     assert [call for call, _ in calls] == [_GET, _OPEN, _GET, _GET]
     assert clock.sleeps == pytest.approx([wait])
-    assert [timeout for _, timeout in calls] == pytest.approx([15, 15, 2, 2 - wait])
+    assert [timeout for _, timeout in calls] == pytest.approx([15, 15, 5, 5 - wait])
+
+
+def test_FirstDirectoryReadConsumesTheOpeningBudget(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> None:
+    """The skew check cannot spend a fresh timeout after a slow directory response."""
+
+    def Delayed() -> dict:
+        """Consume most of the opening confirmation budget before seeing the target."""
+
+        clock.Advance(4.5)
+        return {"accounts": [*_BEFORE["accounts"], {**_NEW, "openedDate": "2026-12-18T12:00:05.001Z"}]}
+
+    calls = Record(monkeypatch, _BEFORE, {"accountId": _NEW_ID}, Delayed)
+
+    with TInvest(sandbox=True, token="fixture") as client, pytest.raises(SandboxUnresolved, match="creation unresolved"):
+        client.OpenSandboxAccount(name=_NAME)
+
+    assert [call for call, _ in calls] == [_GET, _OPEN, _GET], "A first read exhausted the remaining catchup budget"
+    assert calls[-1][1] == pytest.approx(5), "The initial confirmation read must use the shared budget"
+    assert not clock.sleeps, "No catchup wait can fit before the original timeout"
 
 
 @pytest.mark.parametrize("invalid", [
     "wrong-id", "missing-name", "wrong-name", "closed", "read-only", "malformed-date", "large-offset",
-    "closed-date", "extra-account", "changed-baseline", "missing-baseline", "duplicate-id", "unexpected-envelope",
+    "deadline-offset", "closed-date", "extra-account", "changed-baseline", "missing-baseline", "duplicate-id",
+    "unexpected-envelope", "pending",
 ])
 def test_ConflictingFirstDirectoryNeverStartsWait(
     monkeypatch: pytest.MonkeyPatch, clock: Clock, invalid: str,
@@ -189,7 +211,9 @@ def test_ConflictingFirstDirectoryNeverStartsWait(
         case "malformed-date":
             new["openedDate"] = "2026-12-18T12:00:00.0000000001Z"
         case "large-offset":
-            new["openedDate"] = "2026-12-18T12:00:02.000001Z"
+            new["openedDate"] = "2026-12-18T12:00:05.000001Z"
+        case "deadline-offset":
+            new["openedDate"] = "2026-12-18T12:00:05Z"
         case "closed-date":
             new["closedDate"] = _OPENED_AT
         case "extra-account":
@@ -202,6 +226,8 @@ def test_ConflictingFirstDirectoryNeverStartsWait(
             after["accounts"].append(new.copy())
         case "unexpected-envelope":
             after["nextPageToken"] = "extra"
+        case "pending":
+            new["status"] = "ACCOUNT_STATUS_NEW"
 
     calls = Record(monkeypatch, _BEFORE, {"accountId": _NEW_ID}, after)
 
@@ -212,7 +238,7 @@ def test_ConflictingFirstDirectoryNeverStartsWait(
     assert clock.sleeps == []
 
 
-@pytest.mark.parametrize("change", ["date", "permission", "missing", "extra", "existing-date", "late"])
+@pytest.mark.parametrize("change", ["date", "permission", "missing", "extra", "existing-date", "deadline", "late"])
 def test_FreshReconfirmationMayNotChangeObservedEvidence(
     monkeypatch: pytest.MonkeyPatch, clock: Clock, change: str,
 ) -> None:
@@ -235,8 +261,9 @@ def test_FreshReconfirmationMayNotChangeObservedEvidence(
     def Reread() -> dict:
         """Model a final HTTP response that may arrive after the deadline."""
 
-        if change == "late":
-            clock.Advance(1.3)
+        if change in {"deadline", "late"}:
+            end = 5 if change == "deadline" else 5.001
+            clock.Advance(end - clock.elapsed)
 
         return fresh
 

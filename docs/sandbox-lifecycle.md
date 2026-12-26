@@ -20,6 +20,20 @@ from uuid import uuid4
 
 from tksbrokerapi.TKSBrokerAPI import TInvest
 
+
+def CheckCredit(aid: str, verified: bool | None, balance: Decimal, expected: Decimal) -> None:
+    """Stop on conflicting or incomplete evidence. Never repeat the credit."""
+    if verified is None:
+        with TInvest(sandbox=True, accountId=aid) as reader:
+            positions = reader.ReadPositions()
+        if positions.scope.account.account_id == aid and positions.value is not None:
+            rub = [item.amount for item in positions.value.money if item.currency == "RUB"]
+            print("Current RUB balance matches the receipt:", rub == [balance])
+        raise RuntimeError("Deposit change unverified. Reconcile before continuing.")
+    if not verified or balance != expected:
+        raise RuntimeError("Unexpected sandbox balance. Do not retry the deposit.")
+
+
 name = "qa-" + uuid4().hex[:20]
 with TInvest(sandbox=True) as sb:
     before = sb.GetAccounts()
@@ -33,25 +47,41 @@ with TInvest(sandbox=True) as sb:
     if (aid in existing or not after.complete or len(matches) != 1
             or matches[0].name != name or not matches[0].is_open):
         raise RuntimeError("Verify ownership before proceeding")
-    first = sb.SandboxPayIn(accountId=aid, amount=Decimal("100000.00"))
-    if first.delta_matches is not True:
-        raise RuntimeError("Reconcile the deposit")
+    first = sb.SandboxPayIn(accountId=aid, amount=Decimal("10000.25"))
+    CheckCredit(aid, first.delta_matches, first.balance.amount, Decimal("10000.25"))
 
 with TInvest(sandbox=True) as sb:
-    second = sb.SandboxPayIn(accountId=aid, amount=Decimal("2500.50"))
-    if (second.delta_matches is not True
-            or second.balance.amount - first.balance.amount != Decimal("2500.50")):
-        raise RuntimeError("Reconcile the deposit")
+    second = sb.SandboxPayIn(accountId=aid, amount=Decimal("10.50"))
+    CheckCredit(aid, second.delta_matches, second.balance.amount, Decimal("10010.75"))
 
 with TInvest(sandbox=True, accountId=aid) as sb:
     portfolio = sb.ReadPortfolio()
 ```
 
-On an idle account starting at zero, the reported balances are 100000.00 RUB
-and 102500.50 RUB. Check the original ID, unique name, inactivity and other
+On an idle account starting at zero, the reported balances are 10000.25 RUB
+and 10010.75 RUB. Check the original ID, unique name, inactivity and other
 accounts again before intentionally closing this account. Then use
 `sb.CloseSandboxAccount(accountId=aid)` in a fresh `with TInvest(sandbox=True) as sb:`
 context and verify `sb.GetAccounts()`. Exiting a context only disposes the client.
+
+## How to interpret confirmation
+
+If the opening time is slightly ahead of the local clock, the client waits
+for UTC to catch up and checks the account list again. Confirmation has a
+five-second budget. If the result is unresolved (CLI code `64`), use
+`--sandbox --accounts` to check the list. Do not open another account.
+
+An empty `money` list alone cannot establish the opening balance. When limits
+are loaded and there are no holdings or reservations, the client checks
+the same account's portfolio. Both cash and net assets must be zero RUB.
+If the post-deposit snapshot is delayed, the client retries only the read.
+
+`delta_matches=False` indicates a discrepancy. `None` means the evidence
+is incomplete. The example uses a separate `ReadPositions()` call for `None`.
+A current balance that matches the receipt cannot prove the change in cash
+by itself, so the example stops before the next deposit. In the CLI, check
+stderr for a warning and use `--overview` for the same account. Never repeat
+`--pay-in` to check the outcome.
 
 ## CLI
 
@@ -64,15 +94,15 @@ unconfirmed reply. Reconcile read-only and never repeat an uncertain mutation.
 tksbrokerapi --sandbox --accounts
 tksbrokerapi --sandbox --open-account --account-name "$unique_name"
 tksbrokerapi --sandbox --accounts
-tksbrokerapi --sandbox --account-id "$aid" --pay-in 100000.00
-tksbrokerapi --sandbox --account-id "$aid" --pay-in 2500.50
+tksbrokerapi --sandbox --account-id "$aid" --pay-in 10000.25
+tksbrokerapi --sandbox --account-id "$aid" --pay-in 10.50
 tksbrokerapi --sandbox --account-id "$aid" --overview
 tksbrokerapi --sandbox --account-id "$aid" --close-account --confirm-close
 tksbrokerapi --sandbox --accounts
 ```
 
-The two deposit commands print `100000 RUB` and `102500.5 RUB` on that zero
-fixture. The overview shows `102500.50 RUB`. Closure must remove only the
+The two deposit commands print `10000.25 RUB` and `10010.75 RUB` on that zero
+fixture. The overview shows `10010.75 RUB`. Closure must remove only the
 selected active ID. Each deposit is positive and at most 30,000,000 RUB.
 There is no withdrawal or balance reset. Accounts can expire after inactivity.
 Rediscover before reuse. Emulator fills and commissions can differ from live trading.
@@ -116,7 +146,7 @@ its receipt only in memory.
 
 If the broker timestamps the new account slightly ahead of local UTC, opening
 confirmation may wait for UTC to catch up and read the full directory once
-more within a two-second budget. The receipt ID must be new, the requested
+more within a five-second budget. The receipt ID must be new, the requested
 name must match, access must be full and the rest of the directory must
 remain unchanged. A conflict or timeout leaves the opening unresolved.
 Reconcile by reading only. Never resend an open, deposit or close request.

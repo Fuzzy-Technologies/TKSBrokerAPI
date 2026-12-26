@@ -21,6 +21,20 @@ from uuid import uuid4
 
 from tksbrokerapi.TKSBrokerAPI import TInvest
 
+
+def CheckCredit(aid: str, verified: bool | None, balance: Decimal, expected: Decimal) -> None:
+    """Stop on conflicting or incomplete evidence. Never repeat the credit."""
+    if verified is None:
+        with TInvest(sandbox=True, accountId=aid) as reader:
+            positions = reader.ReadPositions()
+        if positions.scope.account.account_id == aid and positions.value is not None:
+            rub = [item.amount for item in positions.value.money if item.currency == "RUB"]
+            print("Current RUB balance matches the receipt:", rub == [balance])
+        raise RuntimeError("Deposit change unverified. Reconcile before continuing.")
+    if not verified or balance != expected:
+        raise RuntimeError("Unexpected sandbox balance. Do not retry the deposit.")
+
+
 name = "qa-" + uuid4().hex[:20]
 with TInvest(sandbox=True) as sb:
     before = sb.GetAccounts()
@@ -34,26 +48,44 @@ with TInvest(sandbox=True) as sb:
     if (aid in existing or not after.complete or len(matches) != 1
             or matches[0].name != name or not matches[0].is_open):
         raise RuntimeError("Verify ownership before proceeding")
-    first = sb.SandboxPayIn(accountId=aid, amount=Decimal("100000.00"))
-    if first.delta_matches is not True:
-        raise RuntimeError("Reconcile the deposit")
+    first = sb.SandboxPayIn(accountId=aid, amount=Decimal("10000.25"))
+    CheckCredit(aid, first.delta_matches, first.balance.amount, Decimal("10000.25"))
 
 with TInvest(sandbox=True) as sb:
-    second = sb.SandboxPayIn(accountId=aid, amount=Decimal("2500.50"))
-    if (second.delta_matches is not True
-            or second.balance.amount - first.balance.amount != Decimal("2500.50")):
-        raise RuntimeError("Reconcile the deposit")
+    second = sb.SandboxPayIn(accountId=aid, amount=Decimal("10.50"))
+    CheckCredit(aid, second.delta_matches, second.balance.amount, Decimal("10010.75"))
 
 with TInvest(sandbox=True, accountId=aid) as sb:
     portfolio = sb.ReadPortfolio()
 ```
 
 Если начальный остаток равен нулю и других операций нет, брокер должен
-вернуть 100000,00 RUB и 102500,50 RUB. Перед намеренным закрытием ещё раз
+вернуть 10 000,25 RUB и 10 010,75 RUB. Перед намеренным закрытием ещё раз
 сверьте ID, уникальное имя, отсутствие активности и остальные счета.
 В новом блоке `with TInvest(sandbox=True) as sb:` вызовите
 `sb.CloseSandboxAccount(accountId=aid)` и проверьте `sb.GetAccounts()`.
 Сам по себе выход из блока освобождает клиент и не закрывает счёт.
+
+## Как проверить результат
+
+Если сервер указал время открытия чуть позже текущего времени на компьютере,
+клиент ждёт наступления этого момента и заново запрашивает список счетов.
+На всю проверку отводится до пяти секунд. Если открытие осталось
+неподтверждённым (код CLI `64`), запросите список через `--sandbox --accounts`.
+Не открывайте ещё один счёт.
+
+Пустой список `money` сам по себе не доказывает нулевой остаток.
+Когда лимиты загружены, а позиций и резервов нет, клиент сверяет остаток
+с портфелем того же счёта. Денежная часть и стоимость чистых активов
+должны равняться нулю в рублях. При задержке контрольного снимка после
+пополнения клиент повторяет только чтение позиций.
+
+`delta_matches=False` означает расхождение, `None` — нехватку данных.
+В примере при `None` выполняется отдельное чтение `ReadPositions()`.
+Совпадение текущего остатка с квитанцией не доказывает, на сколько он
+изменился. Поэтому пример останавливается до следующего платежа.
+В CLI проверьте предупреждение в stderr и запросите `--overview` для
+того же счёта. Не повторяйте `--pay-in` для проверки результата.
 
 ## CLI
 
@@ -67,15 +99,15 @@ with TInvest(sandbox=True, accountId=aid) as sb:
 tksbrokerapi --sandbox --accounts
 tksbrokerapi --sandbox --open-account --account-name "$unique_name"
 tksbrokerapi --sandbox --accounts
-tksbrokerapi --sandbox --account-id "$aid" --pay-in 100000.00
-tksbrokerapi --sandbox --account-id "$aid" --pay-in 2500.50
+tksbrokerapi --sandbox --account-id "$aid" --pay-in 10000.25
+tksbrokerapi --sandbox --account-id "$aid" --pay-in 10.50
 tksbrokerapi --sandbox --account-id "$aid" --overview
 tksbrokerapi --sandbox --account-id "$aid" --close-account --confirm-close
 tksbrokerapi --sandbox --accounts
 ```
 
-При нулевом начальном остатке команды пополнения выводят `100000 RUB`
-и `102500.5 RUB`. В отчёте будет `102500.50 RUB`. Из списка активных счетов
+При нулевом начальном остатке команды пополнения выводят `10000.25 RUB`
+и `10010.75 RUB`. В отчёте будет `10010.75 RUB`. Из списка активных счетов
 должен исчезнуть только выбранный ID. Сумма одного пополнения положительна
 и не превышает 30 000 000 RUB. Вывода средств и сброса баланса нет.
 После длительного бездействия счёт может закрыться. Перед повторным
@@ -122,7 +154,7 @@ ID счёта, созданное имя и время UTC. Храните кв�
 
 Если время открытия у брокера немного опережает местные часы UTC, клиент
 может дождаться указанного времени и ещё один раз прочитать весь список
-счетов. На подтверждение отводится две секунды. ID из квитанции должен
+счетов. На подтверждение отводится пять секунд. ID из квитанции должен
 быть новым, заданное имя должно совпасть, доступ должен быть полным,
 а остальные счета должны остаться без изменений. При расхождении или
 тайм-ауте открытие остаётся неподтверждённым. Сверяйте результат только

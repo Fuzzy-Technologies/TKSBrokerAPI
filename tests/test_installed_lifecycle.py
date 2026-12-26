@@ -21,6 +21,7 @@ from installed_lifecycle import (
     CLOSE,
     FIRST,
     LIST,
+    NATIVE_PORTFOLIO,
     NATIVE_POSITIONS,
     OPEN,
     PAY,
@@ -352,6 +353,90 @@ def test_FirstPayCannotUseAnEarlierOrIncompleteNativeObservation():
             scope.Authorize(PAY, body)
 
     assert scope.cash == 0 and scope.permit is None
+
+
+@pytest.mark.parametrize("outcome", [
+    "funded", "loaded-then-funded", "still-empty", "foreign", "loading", "missing-status", "receipt-mismatch",
+])
+def test_ProbeRequiresFundedWireAfterFirstStaleRead(monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
+    """Only exact scoped first-payment evidence can advance the installed lifecycle."""
+
+    scope = Scope(initial={}, target="new", name="run", allow_empty_pay=True, empty_fixture=True, idle_balance=Decimal(0))
+    scope.fixture = {"new": Row("new", scope.name)}
+    scope.Bind(scope.fixture)
+    scope.Begin(Stage.FIRST_PAY_PREFLIGHT)
+    client = Installed.__new__(Installed)
+    client.scope = scope
+    client.broker = MagicMock()
+    simulate = Scope.Simulate
+    writes = []
+    post_reads = 0
+
+    def Inject(probe: Scope, route: str, body: dict) -> dict:
+        """Model one stale native response and the selected follow-up observation."""
+
+        nonlocal post_reads
+        payload = simulate(probe, route, body)
+
+        if route == PAY:
+            writes.append(route)
+
+            if outcome == "receipt-mismatch":
+                payload["balance"]["nano"] = 1
+
+        if route == NATIVE_POSITIONS and probe.stage is Stage.FIRST_PAY_RECONCILE:
+            post_reads += 1
+
+            if post_reads == 1:
+                if outcome == "loaded-then-funded":
+                    payload["limitsLoadingInProgress"] = True
+
+                else:
+                    payload.update(money=[], blocked=[])
+
+            elif outcome == "foreign":
+                payload["accountId"] = "foreign"
+
+            elif outcome == "loading":
+                payload["limitsLoadingInProgress"] = True
+
+            elif outcome == "missing-status":
+                del payload["limitsLoadingInProgress"]
+
+        return payload
+
+    def PayIn(accountId: str, amount: Decimal) -> SimpleNamespace:
+        """Drive the guarded wire independently of the SDK's reported success flag."""
+
+        account = {"accountId": accountId}
+        headers = {"Authorization": f"Bearer {SYNTHETIC}"}
+
+        with requests.Session() as session:
+            session.trust_env = False
+            session.post(PREFIX + LIST, json=ALL, headers=headers)
+            session.post(PREFIX + NATIVE_POSITIONS, json=account, headers=headers)
+            session.post(PREFIX + NATIVE_PORTFOLIO, json=account, headers=headers)
+            session.post(PREFIX + PAY, json=account | {"amount": Rub(amount)}, headers=headers)
+            session.post(PREFIX + NATIVE_POSITIONS, json=account, headers=headers)
+
+            if outcome != "still-empty":
+                session.post(PREFIX + NATIVE_POSITIONS, json=account, headers=headers)
+
+        return SimpleNamespace(delta_matches=True, balance=SimpleNamespace(amount=amount, currency="RUB"))
+
+    monkeypatch.setattr(Scope, "Simulate", Inject)
+    client.broker.TInvest.return_value.__enter__.return_value.SandboxPayIn.side_effect = PayIn
+
+    with scope.Transport():
+        if outcome in {"funded", "loaded-then-funded"}:
+            client.Pay(FIRST, FIRST, False)
+
+        else:
+            with pytest.raises(RuntimeError):
+                client.Pay(FIRST, FIRST, False)
+
+    assert writes == [PAY], "The probe must dispatch only the intended first pay-in"
+    assert post_reads == {"receipt-mismatch": 0, "still-empty": 1}.get(outcome, 2), "Probe ignored contradictory evidence"
 
 
 def test_PrivateReceiptSurvivesInterruptedVerification(tmp_path, monkeypatch, capsys):

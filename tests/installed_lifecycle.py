@@ -17,6 +17,7 @@ from contextlib import (
     redirect_stderr,
     redirect_stdout,
 )
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -48,9 +49,10 @@ SYNTHETIC = "offline-sandbox-480"
 VARIABLES = ("TKS_SANDBOX_TOKEN", "TKS_API_TOKEN", "TKS_ACCOUNT_ID")
 RECEIPT_PATH = "SANDBOX_LIFECYCLE_RECEIPT"
 NATIVE_POSITIONS = "SandboxService/GetSandboxPositions"
+NATIVE_PORTFOLIO = "SandboxService/GetSandboxPortfolio"
 POSITION_ROUTES = {NATIVE_POSITIONS, "OperationsService/GetPositions"}
 POSITION_GROUPS = {"blocked", "securities", "futures", "options"}
-PORTFOLIOS = {"OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"}
+PORTFOLIOS = {"OperationsService/GetPortfolio", NATIVE_PORTFOLIO}
 PORTFOLIO_GROUPS = {"virtualPositions", "blocked", "blockedGuarantee"}
 PORTFOLIO_TOTALS = {
     "totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds",
@@ -204,6 +206,7 @@ class Scope:
     inspect_balance: Decimal | None = None
     idle_balance: Decimal | None = None
     pay_balance: Decimal | None = None
+    first_pay_positions: dict | None = None
     activity_conflict: bool = False
     unacknowledged_write: bool = False
     stage: Stage = Stage.SETUP
@@ -288,13 +291,14 @@ class Scope:
 
         return empty
 
-    def VerifyPortfolio(self, payload: dict) -> None:
+    def VerifyPortfolio(self, payload: dict, *, for_first_pay: bool = False) -> None:
         """Check both portfolio routes for exact NAV, unreserved RUB and absence of other holdings."""
 
         from tksbrokerapi._portfolio import NANOS_PER_UNIT, RUBLE_FIGI, _CashNanos
         from tksbrokerapi.connectors.tinvest.reads import _IsComplete
 
-        key, expected = self.target, self.expected_nav
+        key = self.target
+        expected = Decimal(0) if for_first_pay else self.expected_nav
         rows = payload.get("positions")
         allowed = {"accountId", "brokerAccountId", "positions", "expectedYield", "dailyYield", "dailyYieldRelative"}
         valid_cash = (
@@ -318,6 +322,7 @@ class Scope:
             payload.get("accountId") != key or payload.get("brokerAccountId", key) != key
             or any(payload.get(group, []) != [] for group in PORTFOLIO_GROUPS)
             or (rows is not None and rows != [] and not valid_cash) or not totals_match
+            or (for_first_pay and (rows != [] or not MatchesRub(payload.get("totalAmountCurrencies"), expected)))
         ):
             self.activity_conflict = True
 
@@ -405,6 +410,9 @@ class Scope:
                 if empty and not self.allow_empty_pay:
                     self.activity_conflict = True
                     raise RuntimeError("Sandbox evidence incomplete")
+
+                if route == PAY and self.stage is Stage.FIRST_PAY_PREFLIGHT:
+                    self.first_pay_positions = deepcopy(self.native_positions)
 
     def Simulate(self, route: str, body: dict) -> dict:
         """Serve the installed clients from one stateful in-memory account directory."""
@@ -516,6 +524,15 @@ class Scope:
                 response._content = json.dumps(self.Simulate(route, body)).encode()
                 response._content_consumed = True
 
+            first_pay_confirmation = (
+                route == NATIVE_POSITIONS and self.stage is Stage.FIRST_PAY_RECONCILE
+                and self.pay_balance is not None and self.first_pay_positions is not None
+                and self.write_state is WriteState.ACKNOWLEDGED and not self.activity_conflict
+            )
+
+            if first_pay_confirmation and response.status_code in (408, 502, 503, 504) and "Content-Range" not in response.headers:
+                return response
+
             Require(response.status_code == 200 and "Content-Range" not in response.headers)
 
             try:
@@ -552,6 +569,12 @@ class Scope:
                 if route == PAY and self.stage is Stage.FIRST_PAY_RESPONSE:
                     self.stage = Stage.FIRST_PAY_RECONCILE
 
+                    if self.first_pay_positions is not None and (
+                        self.pay_balance is None or not MatchesRub(payload.get("balance"), self.pay_balance)
+                    ):
+                        self.activity_conflict = True
+                        raise BalanceMismatch("Unexpected sandbox receipt balance")
+
             if route in POSITION_ROUTES:
                 if route == NATIVE_POSITIONS:
                     self.native_positions = payload
@@ -563,11 +586,23 @@ class Scope:
                 elif self.pay_balance is not None:
                     observed = self.pay_balance if self.write_state is WriteState.ACKNOWLEDGED else self.idle_balance
 
-                if observed is not None:
-                    self.PositionCash(payload, observed)
+                checked = payload
+
+                if first_pay_confirmation and payload.get("limitsLoadingInProgress") is True:
+                    # Check the other evidence while leaving the raw observation unavailable to the caller.
+                    checked = payload | {"limitsLoadingInProgress": False}
+
+                pending_empty = first_pay_confirmation and checked == self.first_pay_positions and EmptyPositions(checked, self.target)
+
+                if observed is not None and not pending_empty:
+                    self.PositionCash(checked, observed)
 
             if route in PORTFOLIOS:
-                self.VerifyPortfolio(payload)
+                checking_first_zero = (
+                    route == NATIVE_PORTFOLIO and self.stage is Stage.FIRST_PAY_PREFLIGHT and self.pay_balance is not None
+                    and self.permit is not None and self.allow_empty_pay and self.idle_balance == 0
+                )
+                self.VerifyPortfolio(payload, for_first_pay=checking_first_zero)
 
             if route in ("OrdersService/GetOrders", "StopOrdersService/GetStopOrders"):
                 key = "stopOrders" if route.endswith("StopOrders") else "orders"
@@ -710,6 +745,7 @@ class Installed:
         scope.permit = updated.permit
         scope.idle_balance = updated.idle_balance
         scope.native_positions = updated.native_positions
+        scope.first_pay_positions = updated.first_pay_positions
         scope.activity_conflict |= updated.activity_conflict
         scope.unacknowledged_write = updated.unacknowledged_write
         scope.stage = updated.stage
@@ -771,10 +807,15 @@ class Installed:
                 Require(result.balance.currency == "RUB")
                 Require(result.balance.amount == expected)
 
+            if scope.first_pay_positions is not None:
+                Require(type(scope.native_positions) is dict and scope.native_positions.get("limitsLoadingInProgress") is False)
+                Require(not scope.PositionCash(scope.native_positions, expected))
+
             Require(scope.permit is None and not scope.activity_conflict)
 
         finally:
             scope.pay_balance = None
+            scope.first_pay_positions = None
 
     def Inspect(self, expected: Decimal) -> bool:
         """Verify idle cash and absence of holdings, active orders and reservations before proceeding."""
