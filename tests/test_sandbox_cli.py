@@ -114,7 +114,11 @@ def test_CompleteLifecycle(
         monkeypatch.setenv("TKS_SANDBOX_TOKEN", ALTERNATE)
         flags.extend(["--token", TOKEN])
 
-    empty, one, both, remaining = _Directory(), _Directory(FIRST), _Directory(FIRST, SECOND), _Directory(SECOND)
+    opening = "2050-01-02T03:04:05Z"
+    empty = _Directory()
+    one = _Directory(FIRST, openedDate=opening)
+    both = _Directory(FIRST, SECOND, openedDate=opening)
+    remaining = _Directory(SECOND, openedDate=opening)
     opens = (empty, {"accountId": FIRST}, one, one, {"accountId": SECOND}, both)
     middle, final = _Rub("100017", 250_000_000), _Rub("102517", 750_000_000)
     deposits = (

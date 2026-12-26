@@ -30,7 +30,7 @@ def _Directory(*identifiers: str, **fields: str) -> dict[str, list[dict[str, str
     directory = AccountList(*identifiers)
 
     for row in directory["accounts"]:
-        row.update(name=NAME, accessLevel="ACCOUNT_ACCESS_LEVEL_FULL_ACCESS")
+        row.update(name=NAME, accessLevel="ACCOUNT_ACCESS_LEVEL_FULL_ACCESS", openedDate="2025-01-02T03:04:05Z")
         row.update(fields)
 
     return directory
@@ -157,7 +157,6 @@ def test_OpenAfterEmptyPortfolioDiscovery(monkeypatch: pytest.MonkeyPatch) -> No
     """Refresh discovery without overriding the first failed portfolio decision from ADR 0011."""
 
     one = _Directory(FIRST)
-    del one["accounts"][0]["name"]
     captured = _Record(monkeypatch, _Directory(), _Directory(), {"accountId": FIRST}, one, one, one, {"positions": []})
 
     with TInvest(sandbox=True, token=TOKEN) as trader:
@@ -287,13 +286,12 @@ def test_PreviouslySeenIdCannotBecomeNew(
         elif source == "portfolio":
             assert trader.ReadPortfolio().account.account_id == FIRST
 
-        elif source in {"unconfirmed", "preflight"}:
+        elif source in {"unconfirmed", "preflight", "postflight"}:
             with pytest.raises(RuntimeError, match="unresolved"):
                 trader.OpenSandboxAccount(name=NAME)
 
         else:
-            expected = SECOND if source == "postflight" else FIRST
-            assert trader.OpenSandboxAccount(name=NAME).account_id == expected
+            assert trader.OpenSandboxAccount(name=NAME).account_id == FIRST
 
         assert len(captured) == len(prior)
         selection = trader.Selection
@@ -320,7 +318,7 @@ def test_AccountObservationsStayInOneContext(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize("after", [
-    None, 403, {"message": DETAIL}, _Directory(), _Directory(SECOND), _Directory(FIRST, FIRST),
+    None, 403, {"message": DETAIL}, _Directory(SECOND), _Directory(FIRST, FIRST),
     _Directory(FIRST, name=DETAIL), AccountList(FIRST),
     _Directory(FIRST, status="ACCOUNT_STATUS_CLOSED"), _Directory(FIRST, accessLevel="ACCOUNT_ACCESS_LEVEL_NO_ACCESS"),
     _Directory(FIRST, closedDate="2021-01-01T00:00:00Z"),

@@ -127,9 +127,6 @@ def test_InvalidNeighbour(changes: dict[str, object]) -> None:
     dict(READ, closedDate="1969-12-31T24:00:00Z"),
     dict(CLOSED, closedDate="2026-01-01T24:00:00.000000001Z"),
     dict(READ, openedDate="2026-01-01T12:00:00.1234567890Z"),
-    dict(READ, openedDate="2030-01-01T12:00:00Z"),
-    dict(READ, openedDate="2026-12-15T10:00:00.000000001Z"),
-    dict(CLOSED, closedDate="2026-12-15T10:00:00.000000001Z"),
     dict(CLOSED, openedDate="2026-10-10T12:00:00Z", closedDate="2026-09-10T12:00:00Z"),
     dict(CLOSED, closedDate="2025-01-02T03:04:05.123456788Z"),
 ])
@@ -138,6 +135,24 @@ def test_InconsistentAccountTimes(row: dict[str, str]) -> None:
 
     with pytest.raises(ValueError, match="unverified T-Invest account entry"):
         DecodeAccounts({"accounts": [FULL, row]}, environment=SANDBOX, observed_at=OBSERVED)
+
+
+@pytest.mark.parametrize(("row", "is_open"), [
+    (dict(READ, openedDate="2030-01-01T12:00:00Z"), True),
+    (dict(READ, openedDate="2026-12-15T10:00:00.000000001Z"), True),
+    (dict(CLOSED, openedDate="2030-01-01T12:00:00Z", closedDate="2030-01-01T12:00:00.000000001Z"), False),
+], ids=["future-open", "one-nanosecond-ahead", "future-closed"])
+def test_SandboxUsesBrokerTimesWhileLiveKeepsObservationBoundary(row: dict[str, str], is_open: bool) -> None:
+    """Keep valid broker chronology in sandbox and retain the established live clock check."""
+
+    payload = {"accounts": [row]}
+    directory = DecodeAccounts(payload, environment=SANDBOX, observed_at=OBSERVED)
+
+    assert directory.entries[0].is_open is is_open, "Local skew changed the broker's sandbox account status"
+    assert directory.observed_at == OBSERVED, "The local time still records when the observation was made"
+
+    with pytest.raises(ValueError, match="unverified T-Invest account entry"):
+        DecodeAccounts(payload, environment=Environment.LIVE, observed_at=OBSERVED)
 
 
 def test_NanosecondLifetime() -> None:

@@ -17,8 +17,9 @@ from contextlib import (
     redirect_stderr,
     redirect_stdout,
 )
+from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from importlib.metadata import distribution
@@ -48,9 +49,11 @@ SYNTHETIC = "offline-sandbox-480"
 VARIABLES = ("TKS_SANDBOX_TOKEN", "TKS_API_TOKEN", "TKS_ACCOUNT_ID")
 RECEIPT_PATH = "SANDBOX_LIFECYCLE_RECEIPT"
 NATIVE_POSITIONS = "SandboxService/GetSandboxPositions"
+NATIVE_PORTFOLIO = "SandboxService/GetSandboxPortfolio"
 POSITION_ROUTES = {NATIVE_POSITIONS, "OperationsService/GetPositions"}
 POSITION_GROUPS = {"blocked", "securities", "futures", "options"}
-PORTFOLIOS = {"OperationsService/GetPortfolio", "SandboxService/GetSandboxPortfolio"}
+POSITION_FIELDS = {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS
+PORTFOLIOS = {"OperationsService/GetPortfolio", NATIVE_PORTFOLIO}
 PORTFOLIO_GROUPS = {"virtualPositions", "blocked", "blockedGuarantee"}
 PORTFOLIO_TOTALS = {
     "totalAmountPortfolio", "totalAmountCurrencies", "totalAmountShares", "totalAmountBonds",
@@ -158,17 +161,22 @@ def ZeroPortfolioField(value: object, *, money: bool) -> bool:
     )
 
 
-def EmptyPositions(payload: object, account_id: str) -> bool:
-    """Require an explicit empty cash list from a complete, idle account read."""
+def IdlePositions(payload: object, account_id: str) -> bool:
+    """Verify scope, complete limits and explicit absence of holdings and reservations."""
 
     return (
         type(payload) is dict and payload.get("accountId") == account_id
         and payload.get("brokerAccountId", account_id) == account_id
-        and set(payload) <= {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS
-        and payload.get("limitsLoadingInProgress") is False and payload.get("money") == []
+        and set(payload) <= POSITION_FIELDS and payload.get("limitsLoadingInProgress") is False
         and ZeroBlocked(payload.get("blocked"))
         and all(payload.get(group, []) == [] for group in POSITION_GROUPS - {"blocked"})
     )
+
+
+def EmptyPositions(payload: object, account_id: str) -> bool:
+    """Require an explicit empty cash list from a complete, idle account read."""
+
+    return type(payload) is dict and payload.get("money") == [] and IdlePositions(payload, account_id)
 
 
 def ProtectedCI() -> bool:
@@ -204,6 +212,7 @@ class Scope:
     inspect_balance: Decimal | None = None
     idle_balance: Decimal | None = None
     pay_balance: Decimal | None = None
+    first_pay_positions: dict | None = None
     activity_conflict: bool = False
     unacknowledged_write: bool = False
     stage: Stage = Stage.SETUP
@@ -275,7 +284,7 @@ class Scope:
             self.activity_conflict = True
             raise RuntimeError("Sandbox evidence incomplete")
 
-        Require(set(payload) <= {"accountId", "brokerAccountId", "money", "limitsLoadingInProgress"} | POSITION_GROUPS)
+        Require(set(payload) <= POSITION_FIELDS)
         Require(payload.get("limitsLoadingInProgress", False) is False)
         empty = expected == 0 and EmptyPositions(payload, key)
         cash = payload.get("money")
@@ -288,13 +297,30 @@ class Scope:
 
         return empty
 
-    def VerifyPortfolio(self, payload: dict) -> None:
+    def VerifyLoadingPositions(self, payload: dict, expected: Decimal) -> None:
+        """Check every reported field without treating omitted loading data as a funded result."""
+
+        key = self.target
+        cash = payload.get("money", [])
+        valid_cash = type(cash) is list and (not cash or len(cash) == 1 and MatchesRub(cash[0], expected))
+
+        if (
+            payload.get("accountId") != key or payload.get("brokerAccountId", key) != key
+            or not set(payload) <= POSITION_FIELDS or payload.get("limitsLoadingInProgress") is not True
+            or not ZeroBlocked(payload.get("blocked", [])) or not valid_cash
+            or any(payload.get(group, []) != [] for group in POSITION_GROUPS - {"blocked"})
+        ):
+            self.activity_conflict = True
+            raise RuntimeError("Sandbox evidence incomplete")
+
+    def VerifyPortfolio(self, payload: dict, *, for_first_pay: bool = False) -> None:
         """Check both portfolio routes for exact NAV, unreserved RUB and absence of other holdings."""
 
         from tksbrokerapi._portfolio import NANOS_PER_UNIT, RUBLE_FIGI, _CashNanos
         from tksbrokerapi.connectors.tinvest.reads import _IsComplete
 
-        key, expected = self.target, self.expected_nav
+        key = self.target
+        expected = Decimal(0) if for_first_pay else self.expected_nav
         rows = payload.get("positions")
         allowed = {"accountId", "brokerAccountId", "positions", "expectedYield", "dailyYield", "dailyYieldRelative"}
         valid_cash = (
@@ -318,6 +344,7 @@ class Scope:
             payload.get("accountId") != key or payload.get("brokerAccountId", key) != key
             or any(payload.get(group, []) != [] for group in PORTFOLIO_GROUPS)
             or (rows is not None and rows != [] and not valid_cash) or not totals_match
+            or (for_first_pay and (rows != [] or not MatchesRub(payload.get("totalAmountCurrencies"), expected)))
         ):
             self.activity_conflict = True
 
@@ -406,6 +433,10 @@ class Scope:
                     self.activity_conflict = True
                     raise RuntimeError("Sandbox evidence incomplete")
 
+                if route == PAY and self.stage is Stage.FIRST_PAY_PREFLIGHT:
+                    Require(expected == 0)
+                    self.first_pay_positions = deepcopy(self.native_positions)
+
     def Simulate(self, route: str, body: dict) -> dict:
         """Serve the installed clients from one stateful in-memory account directory."""
 
@@ -421,12 +452,11 @@ class Scope:
             return {"accounts": list(rows.values())}
 
         if route == OPEN:
-            rows["fresh-480"] = {**Row("fresh-480", self.name), "closedDate": "1970-01-01T00:00:00.000000000+00:00"}
-
-            if self.empty_fixture:
-                # Exercise the reported broker lead and zero reserves in the same installed run.
-                opening = datetime.now(UTC) + timedelta(microseconds=750805)
-                rows["fresh-480"]["openedDate"] = opening.isoformat().replace("+00:00", "Z")
+            rows["fresh-480"] = {
+                **Row("fresh-480", self.name),
+                "openedDate": "2045-01-01T00:00:00.123456789Z" if self.empty_fixture else "2025-01-01T00:00:00Z",
+                "closedDate": "1970-01-01T00:00:00.000000000+00:00",
+            }
 
             return {"accountId": "fresh-480"}
 
@@ -516,6 +546,15 @@ class Scope:
                 response._content = json.dumps(self.Simulate(route, body)).encode()
                 response._content_consumed = True
 
+            first_pay_confirmation = (
+                route == NATIVE_POSITIONS and self.stage is Stage.FIRST_PAY_RECONCILE
+                and self.pay_balance is not None and self.first_pay_positions is not None
+                and self.write_state is WriteState.ACKNOWLEDGED and not self.activity_conflict
+            )
+
+            if first_pay_confirmation and response.status_code in (408, 502, 503, 504) and "Content-Range" not in response.headers:
+                return response
+
             Require(response.status_code == 200 and "Content-Range" not in response.headers)
 
             try:
@@ -552,6 +591,12 @@ class Scope:
                 if route == PAY and self.stage is Stage.FIRST_PAY_RESPONSE:
                     self.stage = Stage.FIRST_PAY_RECONCILE
 
+                    if self.first_pay_positions is not None and (
+                        self.pay_balance is None or not MatchesRub(payload.get("balance"), self.pay_balance)
+                    ):
+                        self.activity_conflict = True
+                        raise BalanceMismatch("Unexpected sandbox receipt balance")
+
             if route in POSITION_ROUTES:
                 if route == NATIVE_POSITIONS:
                     self.native_positions = payload
@@ -564,10 +609,21 @@ class Scope:
                     observed = self.pay_balance if self.write_state is WriteState.ACKNOWLEDGED else self.idle_balance
 
                 if observed is not None:
-                    self.PositionCash(payload, observed)
+                    if first_pay_confirmation and payload.get("limitsLoadingInProgress") is True:
+                        self.VerifyLoadingPositions(payload, observed)
+
+                    elif not (
+                        first_pay_confirmation and IdlePositions(self.first_pay_positions, self.target)
+                        and EmptyPositions(payload, self.target)
+                    ):
+                        self.PositionCash(payload, observed)
 
             if route in PORTFOLIOS:
-                self.VerifyPortfolio(payload)
+                checking_first_zero = (
+                    route == NATIVE_PORTFOLIO and self.stage is Stage.FIRST_PAY_PREFLIGHT and self.pay_balance is not None
+                    and self.permit is not None and self.allow_empty_pay and self.idle_balance == 0
+                )
+                self.VerifyPortfolio(payload, for_first_pay=checking_first_zero)
 
             if route in ("OrdersService/GetOrders", "StopOrdersService/GetStopOrders"):
                 key = "stopOrders" if route.endswith("StopOrders") else "orders"
@@ -710,6 +766,7 @@ class Installed:
         scope.permit = updated.permit
         scope.idle_balance = updated.idle_balance
         scope.native_positions = updated.native_positions
+        scope.first_pay_positions = updated.first_pay_positions
         scope.activity_conflict |= updated.activity_conflict
         scope.unacknowledged_write = updated.unacknowledged_write
         scope.stage = updated.stage
@@ -771,10 +828,15 @@ class Installed:
                 Require(result.balance.currency == "RUB")
                 Require(result.balance.amount == expected)
 
+            if scope.first_pay_positions is not None:
+                Require(type(scope.native_positions) is dict and scope.native_positions.get("limitsLoadingInProgress") is False)
+                Require(not scope.PositionCash(scope.native_positions, expected))
+
             Require(scope.permit is None and not scope.activity_conflict)
 
         finally:
             scope.pay_balance = None
+            scope.first_pay_positions = None
 
     def Inspect(self, expected: Decimal) -> bool:
         """Verify idle cash and absence of holdings, active orders and reservations before proceeding."""
