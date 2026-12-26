@@ -1,0 +1,24 @@
+{
+  "PostOrderRequest": {
+    "accountId": "fixture-account",
+    "instrumentId": "SYNTHETIC",
+    "quantity": "1",
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_LIMIT",
+    "orderId": "70232c66-d570-4bf8-ac09-00aa7f753c39",
+    "price": {
+      "units": "10",
+      "nano": 0
+    }
+  },
+  "PostOrderResponse": {
+    "orderId": "limit",
+    "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+    "lotsRequested": "1",
+    "lotsExecuted": "0",
+    "figi": "SYNTHETIC",
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_LIMIT",
+    "orderRequestId": "70232c66-d570-4bf8-ac09-00aa7f753c39"
+  }
+}

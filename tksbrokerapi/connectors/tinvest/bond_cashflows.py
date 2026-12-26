@@ -8,7 +8,7 @@ from itertools import pairwise
 
 from tksbrokerapi.bond_pricing import BondCoupon
 from tksbrokerapi.connectors.tinvest.mapping import Row, _Count, _Required, _Timestamp
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, _DecodeAmount
 from tksbrokerapi.domain.money import Money
 from tksbrokerapi.TKSEnums import TKS_COUPON_TYPES, TKS_DATE_TIME_FORMAT
 
@@ -97,6 +97,29 @@ def _Instant(row: Row, field: str) -> datetime:
     return stamp
 
 
+def _DecodeCouponAmount(value: object) -> Money | None:
+    """Keep an undenominated coupon unavailable after validating its reported numeric fields."""
+
+    if value is None:
+        return None
+
+    row = _Record(value)
+
+    if row.get("currency", "") == "":
+        # Undeclared future payments can omit the default-valued protobuf fields.
+        amount = _DecodeAmount({"units": row.get("units", 0), "nano": row.get("nano", 0)})
+        money = None
+
+    else:
+        money = DecodeMoney(row)
+        amount = money.amount
+
+    if amount < 0:
+        raise ValueError("negative coupon amount")
+
+    return money
+
+
 def _DecodeEvent(value: object, figi: str) -> _Event:
     """Validate identities and fields before using a coupon for either projection."""
 
@@ -111,10 +134,10 @@ def _DecodeEvent(value: object, figi: str) -> _Event:
     start = _Instant(row, "couponStartDate")
     end = _Instant(row, "couponEndDate")
     record = _Instant(row, "fixDate") if row.get("fixDate") is not None else None
-    amount = DecodeMoney(_Record(row["payOneBond"])) if row.get("payOneBond") is not None else None
+    amount = _DecodeCouponAmount(row.get("payOneBond"))
 
-    if start.date() >= end.date() or (record and record.date() > payment.date()) or (amount and amount.amount < 0):
-        raise ValueError("invalid coupon dates or amount")
+    if start.date() >= end.date() or (record and record.date() > payment.date()):
+        raise ValueError("invalid coupon dates")
 
     return _Event(number, payment, start, end, period, record, _Required(row, "couponType"), amount)
 
@@ -130,7 +153,8 @@ def DecodeCouponSchedule(
     Assume settlement by the record date qualifies for a scheduled payment.
     Only an omitted record date allows an explicit entitlement assumption.
     A known earlier cutoff, shifted payment date or unknown cash flow requires
-    separate evidence. A calendar row never confirms a payment or receipt.
+    separate evidence. A coupon without a currency keeps its dates and has
+    no payment amount. A calendar row never confirms a payment or receipt.
     """
 
     if (
@@ -146,8 +170,8 @@ def DecodeCouponSchedule(
         page = _Record(payload, envelope=True)
         rows = page.get("events")
 
-        if rows is None or rows == []:
-            return CouponSchedule(None, "missing_coupon_schedule", [])
+        if rows is None:
+            rows = []
 
         if not isinstance(rows, list):
             return CouponSchedule(None, "invalid_coupon_schedule", [])
@@ -181,6 +205,9 @@ def DecodeCouponSchedule(
 
     if not _CompleteMessage(page):
         return CouponSchedule(None, "incomplete_coupon_schedule", calendar)
+
+    if not events:
+        return CouponSchedule(None, "missing_coupon_schedule", calendar)
 
     if maturity is None:
         return CouponSchedule(None, "missing_maturity", calendar)

@@ -36,6 +36,28 @@ def test_FillProtectionGuideInPreview(tmp_path: Path) -> None:
         assert f"{target}#{anchor}" in links and anchor in headings, f"Broken fill policy link from {page.name}"
 
 
+@pytest.mark.parametrize(("topic", "release", "translation"), [
+    ("docs/timeframes.md", "CHANGELOG.md", "docs/ru/timeframes.md"),
+    ("docs/ru/timeframes.md", "docs/ru/CHANGELOG.md", "docs/timeframes.md"),
+])
+def test_FirstPassageGuidesInPreview(tmp_path: Path, topic: str, release: str, translation: str) -> None:
+    """Follow guide and release links to the staged topic and switch languages."""
+
+    builder._CopyGuides(tmp_path)
+    article = tmp_path / topic
+    assert article.is_file(), f"The offline preview omitted {topic}"
+    text = article.read_text(encoding="utf-8")
+    links, _ = builder.ParseMarkdownNavigation(text)
+    other = tmp_path / translation
+    assert other.is_file(), f"The offline preview omitted {translation}"
+    assert other.relative_to(article.parent, walk_up=True).as_posix() in links, f"Missing language switch in {topic}"
+
+    for source in (article.parent / "guide.md", tmp_path / release):
+        links, _ = builder.ParseMarkdownNavigation(source.read_text(encoding="utf-8"))
+        target = article.relative_to(source.parent, walk_up=True).as_posix()
+        assert any(urlsplit(link).path == target for link in links), f"{source.name} does not link to {topic}"
+
+
 def test_HtmlPreviewRoutes(tmp_path: Path) -> None:
     """Render guide anchors and reject a language switch hidden in an HTML comment."""
 

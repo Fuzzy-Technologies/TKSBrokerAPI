@@ -1,0 +1,31 @@
+{
+  "GetOrderStateRequest": {
+    "accountId": "fixture-account",
+    "orderId": "market",
+    "orderIdType": "ORDER_ID_TYPE_EXCHANGE"
+  },
+  "OrderState": {
+    "orderId": "market",
+    "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+    "lotsRequested": "1",
+    "lotsExecuted": "1",
+    "figi": "SYNTHETIC",
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_MARKET",
+    "orderRequestId": "00000000-0000-4000-8000-000000000001",
+    "currency": "rub",
+    "orderDate": "2026-01-05T12:00:00Z",
+    "stages": [
+      {
+        "tradeId": "trade-A",
+        "quantity": "1",
+        "price": {
+          "currency": "rub",
+          "units": "10",
+          "nano": 0
+        },
+        "executionTime": "2026-01-05T12:00:00Z"
+      }
+    ]
+  }
+}

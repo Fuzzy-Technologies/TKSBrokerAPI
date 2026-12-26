@@ -6,6 +6,8 @@ Capture the integer immediately after the command. A failure diagnostic on stder
 
 Before dispatch, an off-grid price returns `2`. Check the tick in the request units. Bond limits use clean money per bond. Bond stops and futures prices use points. A disabled side or order type returns `6`. Check BUY or SELL availability for the primary and protective orders. An unresolved write still returns `64`. Never replay it.
 
+A logging error alone cannot tell you whether the broker received an order. If an earlier build printed `UnicodeEncodeError` on Windows, check the original order, position and active stops before taking further action. Redirected CP1251 output now keeps confirmation text and IDs even when it cannot display the icons.
+
 | Code | Symbol | Source | Command | Example | Next action | Retry |
 | --- | --- | --- | --- | --- | --- | --- |
 | 0 | `OK` | Command | `--buy` | Accepted, unfilled | Check execution separately | No replay |
@@ -30,6 +32,10 @@ Before dispatch, an off-grid price returns `2`. Check the tick in the request un
 A valid empty read, help and version return zero. Submission success confirms acceptance only. A partial fill alone does not mean a failed batch. An unresolved write takes priority over subsequent errors. Never submit again based solely on a status. Verify the affected account, request and broker state first. A failed export cannot undo a confirmed trade.
 
 For a classic market or limit submission, an initial connection timeout returns `67`. A complete HTTP 401 or 403 denial returns `65`, and a complete HTTP 429 denial returns `69`. An interrupted reply, malformed body or conflicting order evidence leaves the result unresolved (`64`).
+
+For a classic `--buy`, `--sell` or `--trade` without TP or SL, a matching `FILL` with an explicit executed count equal to the requested lots returns `0` and leaves the client active. For example, a one-lot buy with `lotsExecuted="1"` needs no extra lookup. `PostOrderResponse` has no `stages` field. The withdrawn 2.0.380 build could return `70` in this case even though the order filled.
+
+With TP or SL, the client can read the original exchange order through `GetOrderState` to check the fills before sending protection. On `64` or `70`, stop the sequence. Check that order, the position and active stops in the same account and environment. Never repeat the original entry based on its exit code. See [protection rules](order-prices.md#choose-how-to-handle-missing-fill-details).
 
 A reply that reuses a broker order ID already associated with another submission on the same client is unresolved (`64`), including a reply that reports rejection. A full-fill reply without `lotsExecuted` leaves execution evidence incomplete (`70`). A partial-fill reply without the count leaves the write unresolved (`64`). Both missing-count replies pause the client before any protection can be sent.
 

@@ -1,0 +1,22 @@
+{
+  "PostStopOrderRequest": {
+    "accountId": "fixture-account",
+    "instrumentId": "SYNTHETIC",
+    "quantity": "1",
+    "direction": "STOP_ORDER_DIRECTION_BUY",
+    "expirationType": "STOP_ORDER_EXPIRATION_TYPE_GOOD_TILL_CANCEL",
+    "stopOrderType": "STOP_ORDER_TYPE_STOP_LIMIT",
+    "stopPrice": {
+      "units": "10",
+      "nano": 0
+    },
+    "price": {
+      "units": "10",
+      "nano": 0
+    },
+    "orderId": "00000000-0000-4000-8000-000000000002"
+  },
+  "PostStopOrderResponse": {
+    "stopOrderId": "stop"
+  }
+}

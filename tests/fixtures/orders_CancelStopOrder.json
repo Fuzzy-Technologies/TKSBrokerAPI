@@ -1,0 +1,9 @@
+{
+  "CancelStopOrderRequest": {
+    "accountId": "fixture-account",
+    "stopOrderId": "stop"
+  },
+  "CancelStopOrderResponse": {
+    "time": "2026-01-05T12:00:00Z"
+  }
+}

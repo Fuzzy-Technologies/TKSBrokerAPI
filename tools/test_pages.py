@@ -56,7 +56,7 @@ def _Build(site: Path, *, pages: bool) -> None:
         (site / api).write_text(f'<html lang="{language}">{_Nav(language, api)}</html>', encoding="utf-8")
 
     modules = (
-        "TKSBrokerAPI", "Templates", "TradeRoutines", "depth", "overview", "connectors/contract",
+        "TKSBrokerAPI", "Templates", "TradeRoutines", "depth", "overview", "timeframes", "connectors/contract",
         "connectors/order_book", "connectors/tinvest/bonds", "connectors/tinvest/order_book",
         "connectors/tinvest/overview", "connectors/tinvest/portfolio", "presentation/renderers", "presentation/serialization",
     )

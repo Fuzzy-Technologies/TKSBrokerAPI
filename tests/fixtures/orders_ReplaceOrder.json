@@ -1,0 +1,22 @@
+{
+  "ReplaceOrderRequest": {
+    "accountId": "fixture-account",
+    "orderId": "limit",
+    "quantity": "2",
+    "price": {
+      "units": "10",
+      "nano": 0
+    },
+    "idempotencyKey": "1c0c3f49-b40f-4d03-bbc4-b025937c6e19"
+  },
+  "PostOrderResponse": {
+    "orderId": "new-limit",
+    "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
+    "lotsRequested": "2",
+    "lotsExecuted": "0",
+    "figi": "SYNTHETIC",
+    "direction": "ORDER_DIRECTION_BUY",
+    "orderType": "ORDER_TYPE_LIMIT",
+    "orderRequestId": "1c0c3f49-b40f-4d03-bbc4-b025937c6e19"
+  }
+}

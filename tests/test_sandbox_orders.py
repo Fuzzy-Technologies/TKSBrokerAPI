@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 import requests
 
+from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.account_discovery import AccountSelectionError
 from tksbrokerapi.connectors.contract import Capability, Operation
@@ -21,8 +22,8 @@ DIRECTORY = {"accounts": [{
     "id": ACCOUNT, "status": "ACCOUNT_STATUS_OPEN", "accessLevel": "ACCOUNT_ACCESS_LEVEL_FULL_ACCESS",
 }]}
 KEY = "70232c66-d570-4bf8-ac09-00aa7f753c39"
-ACK = {"orderRequestId": KEY}
-ASYNC_ACK = {"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}
+ACK = OrderExample("CancelOrders")["CancelOrdersResponse"]
+ASYNC_ACK = OrderExample("PostOrderAsync")["PostOrderAsyncResponse"]
 TIME = {"time": "2026-01-05T12:00:00Z"}
 PREFIX = "/tinkoff.public.invest.api.contract.v1."
 UID = str(UUID(int=101))
@@ -38,10 +39,7 @@ STATUS = {
     "instrumentUid": UID, "figi": FIGI, "tradingStatus": NORMAL, "apiTradeAvailableFlag": True,
     "marketOrderAvailableFlag": True, "limitOrderAvailableFlag": True, "onlyBestPrice": False,
 }
-LIMITS = {
-    "currency": "rub", "buyLimits": {"buyMaxLots": "3", "buyMaxMarketLots": "3"},
-    "sellLimits": {"sellMaxLots": "3"},
-}
+LIMITS = OrderExample("GetMaxLots")["GetMaxLotsResponse"]
 PREFLIGHT = ({"instrument": SHARE}, STATUS, LIMITS)
 
 
@@ -145,10 +143,8 @@ def test_NativeBatchTen(monkeypatch: pytest.MonkeyPatch, sandbox: bool, id_type:
         *[_Route(sandbox, "GetOrderState")] * 10,
     ]
     assert calls[1][1] == {"accountId": ACCOUNT}
-    assert calls[2][1] == {
-        "accountId": ACCOUNT, "idempotencyKey": KEY, "orderId": list(ids), "direction": "ORDER_DIRECTION_BUY",
-        "orderIdType": "ORDER_ID_TYPE_" + id_type.upper(),
-    }
+    cancellation = OrderExample("CancelOrders")["CancelOrdersRequest"]
+    assert calls[2][1] == {**cancellation, "orderId": list(ids), "orderIdType": "ORDER_ID_TYPE_" + id_type.upper()}
     assert [body for _, body in calls[3:]] == [
         {"accountId": ACCOUNT, "orderId": f"ex-{index}", "orderIdType": "ORDER_ID_TYPE_EXCHANGE"} for index in range(10)
     ]
@@ -261,17 +257,18 @@ def test_AsyncStateAfterSubmit(
     assert result.acknowledged is not lost
     assert result.states[0] is not None and result.states[0].executed == 0
     assert state.executed == 3 and state.exchange_id == "ex-0"
+    limits_request = OrderExample("GetMaxLots")["GetMaxLotsRequest"]
+    submit_request = OrderExample("PostOrderAsync")["PostOrderAsyncRequest"]
     assert calls[1:4] == [
         ("InstrumentsService/GetInstrumentBy", {"idType": "INSTRUMENT_ID_TYPE_FIGI", "id": FIGI}),
         ("MarketDataService/GetTradingStatus", {"instrumentId": UID}),
         ("SandboxService/GetSandboxMaxLots" if sandbox else "OrdersService/GetMaxLots", {
-            "accountId": ACCOUNT, "instrumentId": UID,
+            **limits_request,
             **({} if limit is None else {"price": {"units": "10", "nano": 1}}),
         }),
     ]
     assert calls[4] == (_Route(sandbox, "PostOrderAsync"), {
-        "accountId": ACCOUNT, "orderId": KEY, "instrumentId": FIGI, "quantity": "3",
-        "direction": side, "orderType": kind,
+        **submit_request, "direction": side, "orderType": kind,
         **({} if limit is None else {"price": {"units": "10", "nano": 1}, "priceType": "PRICE_TYPE_CURRENCY"}),
     })
     assert calls[5] == calls[7] == (_Route(sandbox, "GetOrderState"), {
@@ -488,32 +485,55 @@ def test_SharedTradeAndStops(
     cache = tmp_path / "cache.json"
     cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
     monkeypatch.setattr(broker.TinkoffBrokerServer, "_TradeInstrument", lambda self: instrument)
-    fill = {
-        "orderId": "market", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
-        "stages": [{"tradeId": "trade-A", "quantity": "1"}],
-    }
-    limit = {"orderId": "limit", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "orderRequestId": KEY}
-    stop = {"stopOrderId": "stop"}
+    market = OrderExample("PostOrder")
+    limit = OrderExample("PostOrder_limit")
+    market_state = OrderExample("GetOrderState")["OrderState"]
+    orders = OrderExample("GetOrders")
+    limit_state, = orders["GetOrdersResponse"]["orders"]
+    stop = OrderExample("PostStopOrder")
+    stops = OrderExample("GetStopOrders")
+    cancel_order = OrderExample("CancelOrder")
+    cancel_stop = OrderExample("CancelStopOrder")
+    order_direction = "ORDER_DIRECTION_" + side.upper()
+    stop_direction = "STOP_ORDER_DIRECTION_" + side.upper()
+
+    for pair in (market, limit):
+        pair["PostOrderRequest"]["direction"] = pair["PostOrderResponse"]["direction"] = order_direction
+
+    market_state["direction"] = limit_state["direction"] = order_direction
+    stop["PostStopOrderRequest"]["direction"] = stops["GetStopOrdersResponse"]["stopOrders"][0]["direction"] = stop_direction
     calls = _Record(
-        monkeypatch, sandbox, fill, limit, limit, stop, {"orders": [limit]}, {"stopOrders": [stop]}, TIME, TIME,
+        monkeypatch, sandbox, market["PostOrderResponse"], market_state, limit["PostOrderResponse"], limit_state,
+        stop["PostStopOrderResponse"], orders["GetOrdersResponse"], stops["GetStopOrdersResponse"],
+        cancel_order["CancelOrderResponse"], cancel_stop["CancelStopOrderResponse"],
     )
     client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=sandbox)
     client.ticker = "DEMO"
     client._strict_order_receipts = True
-    client.Trade(side)
-    client.Order(side, "Limit", 1, 10, request_id=KEY)
-    assert client.ReconcileOrder(KEY)["orderId"] == "limit"
-    client.Order(side, "Stop", 1, 10)
+    market_request = market["PostOrderRequest"]
+    stop_request = stop["PostStopOrderRequest"]
+    assert client.Trade(side, request_id=market_request["orderId"]) == market["PostOrderResponse"]
+    assert not client.Paused, "An ordinary market fill paused the client"
+    assert client.ReconcileOrder(market_request["orderId"]) == market_state
+    assert client.Order(side, "Limit", 1, 10, request_id=KEY) == limit["PostOrderResponse"]
+    assert client.ReconcileOrder(KEY) == limit_state
+    with monkeypatch.context() as keys:
+        keys.setattr(broker, "uuid4", lambda: UUID(stop_request["orderId"]))
+        assert client.Order(side, "Stop", 1, 10) == stop["PostStopOrderResponse"]
+
     client.CloseOrders(["limit", "stop"])
-    assert not client._order_submission_failed
-    assert [route.rsplit("/", 1)[-1] for route, _ in calls] == [
-        "PostOrder", "PostOrder", "GetOrderState", "PostStopOrder", "GetOrders", "GetStopOrders",
-        "CancelOrder", "CancelStopOrder",
+    assert not client.Paused and not client._order_submission_failed
+    assert calls == [
+        ("OrdersService/PostOrder", market_request),
+        ("OrdersService/GetOrderState", {"accountId": ACCOUNT, "orderId": market_request["orderId"], "orderIdType": "ORDER_ID_TYPE_REQUEST"}),
+        ("OrdersService/PostOrder", limit["PostOrderRequest"]),
+        ("OrdersService/GetOrderState", {"accountId": ACCOUNT, "orderId": KEY, "orderIdType": "ORDER_ID_TYPE_REQUEST"}),
+        ("StopOrdersService/PostStopOrder", stop_request),
+        ("OrdersService/GetOrders", orders["GetOrdersRequest"]),
+        ("StopOrdersService/GetStopOrders", stops["GetStopOrdersRequest"]),
+        ("OrdersService/CancelOrder", cancel_order["CancelOrderRequest"]),
+        ("StopOrdersService/CancelStopOrder", cancel_stop["CancelStopOrderRequest"]),
     ]
-    assert calls[0][1]["direction"] == calls[1][1]["direction"] == "ORDER_DIRECTION_" + side.upper()
-    assert calls[3][1]["direction"] == "STOP_ORDER_DIRECTION_" + side.upper()
-    assert calls[-2][1] == {"accountId": ACCOUNT, "orderId": "limit"}
-    assert calls[-1][1] == {"accountId": ACCOUNT, "stopOrderId": "stop"}
 
 
 @pytest.mark.parametrize("sandbox", [True, False])

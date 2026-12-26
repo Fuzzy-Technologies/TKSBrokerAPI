@@ -1,0 +1,23 @@
+{
+  "GetStopOrdersRequest": {
+    "accountId": "fixture-account"
+  },
+  "GetStopOrdersResponse": {
+    "stopOrders": [
+      {
+        "stopOrderId": "stop",
+        "figi": "SYNTHETIC",
+        "lotsRequested": "1",
+        "direction": "STOP_ORDER_DIRECTION_BUY",
+        "orderType": "STOP_ORDER_TYPE_STOP_LIMIT",
+        "currency": "rub",
+        "stopPrice": {
+          "currency": "rub",
+          "units": "10",
+          "nano": 0
+        },
+        "createDate": "2026-01-05T12:00:00Z"
+      }
+    ]
+  }
+}

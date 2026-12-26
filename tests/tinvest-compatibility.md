@@ -297,22 +297,24 @@ methods. The separate sandbox inventory parses the helper in a checkout without 
 it. A missing helper fails in the checkout. Offline wheel staging [#183] excludes those
 scripts, so only that inventory check skips there. The runtime and wire tests still run.
 
-For a local snapshot, run
-`python tests/check_tinvest_proto.py /path/to/investAPI/src/docs/contracts`.
-The name check requires only the standard library. For changes to order adapters,
-also run the following check on the supplied provider contracts and Google API
-import roots. Use the same positive request and response fixtures in the HTTP tests.
-Keep legacy formats and deliberately invalid messages in separate negative controls.
+Extract the protobuf sources and their imports from the [provider's 1.55 contract artifact](https://repo.maven.apache.org/maven2/ru/tinkoff/piapi/java-sdk-grpc-contract/1.55/java-sdk-grpc-contract-1.55.jar)
+into a local directory. Run `python tests/check_tinvest_proto.py /path/to/contracts`
+for the 49 RPC names using only the standard library. The older 1.43 snapshot
+predates `CancelOrders` and `CancelSandboxOrders`.
 
 ```bash
-python tests/check_tinvest_proto.py /path/to/contracts --protoc protoc -I /path/to/googleapis
+python tests/check_tinvest_proto.py /path/to/contracts --protoc protoc
 ```
 
-The compiler checks message structure, nested fields, oneof branches, scalar
-types and enum names. It cannot verify that an acknowledgement corresponds to
-the request. Check that relationship independently, including account scope,
+The checker verifies regular and sandbox signatures for PostOrder, PostOrderAsync,
+GetOrderState, GetOrders, ReplaceOrder, CancelOrder, CancelOrders, GetOrderPrice,
+GetMaxLots, PostStopOrder, GetStopOrders and CancelStopOrder. It compiles the corresponding synthetic request and response
+pairs, including basic market, minimal market and resting limit acknowledgements.
+GetOrderState returns `OrderState`, which includes `stages`. PostOrder and ReplaceOrder
+return `PostOrderResponse`, whose execution quantity is `lotsExecuted`.
+The HTTP tests replay the schema-checked examples and independently verify scope,
 lot counts, identifiers, price units and missing versus explicit zero fees.
-Use redacted provider captures where available and identify synthetic cases.
+Legacy extensions and deliberately invalid responses stay in separate cases.
 Update the reviewed revision, release, limits, statuses, linked issues and wire
 fixtures when changing the connector. Confirm deprecations, enums and field semantics against the
 current REST pages even if an older proto still declares the RPC.

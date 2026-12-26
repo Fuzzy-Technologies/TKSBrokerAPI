@@ -88,6 +88,25 @@ def test_RecordDateRequiresEvidenceOrExplicitAssumption():
     assert late.calendar[0]["fixDate"] == first["fixDate"], "The calendar lost the original record date"
 
 
+@pytest.mark.parametrize("money", [
+    {}, {"units": "0", "nano": 0}, {"currency": "", "units": "5", "nano": 250_000_000},
+], ids=["empty-money", "omitted-currency", "empty-currency"])
+def test_UnreportedCouponCurrencyKeepsDates(money: dict[str, object]) -> None:
+    """Retain the reported coupon dates when the provider supplies no currency."""
+
+    last = dict(_LAST, fixDate="2027-10-05T00:00:00Z", payOneBond=money)
+    result = _Decode({"events": [last, _FIRST]})
+
+    assert result.coupons is None and result.reason == "unknown_coupon_amount", "Unidentified cash was used for pricing"
+    assert [(row["couponNumber"], row["payOneBond"], row["payCurrency"]) for row in result.calendar] == [
+        (13, Decimal("29.92"), "rub"), (14, None, ""),
+    ], "The calendar lost a coupon or inferred cash"
+    pending = result.calendar[-1]
+
+    for field in ("couponDate", "couponStartDate", "couponEndDate", "fixDate", "couponPeriod"):
+        assert pending[field] == last[field], f"The calendar lost the reported {field}"
+
+
 @pytest.mark.parametrize("payload", [None, {}, {"events": []}])
 def test_NoImplicitZeroCoupon(payload):
     """An empty response provides no evidence of a zero-coupon security."""
@@ -152,6 +171,11 @@ def test_ConflictingIdentity(extra):
     {"couponEndDate": "2026-10-07T00:00:00Z"}, {"fixDate": "2027-04-08T00:00:00Z"},
     {"payOneBond": {"currency": "rub", "units": "-1", "nano": 0}},
     {"payOneBond": {"currency": "rub", "units": "29", "nano": True}},
+    {"payOneBond": {"currency": " rub ", "units": "29", "nano": 0}},
+    {"payOneBond": {"currency": "", "units": "-1", "nano": 0}},
+    {"payOneBond": {"units": "invalid", "nano": 0}},
+    {"payOneBond": {"units": "0", "nano": 1_000_000_000}},
+    {"figi": "foreign-fixture", "payOneBond": {}},
     {"error": "failed"}, {"isPartial": True}, {"payOneBond": dict(_FIRST["payOneBond"], partial=True)},
 ])
 def test_InvalidOrForeignEvidence(change):

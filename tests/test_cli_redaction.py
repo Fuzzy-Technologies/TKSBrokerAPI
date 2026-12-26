@@ -1,8 +1,10 @@
 """Exercise real broker diagnostics with local, credential-free Requests responses."""
 
 import json
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
@@ -11,6 +13,7 @@ import pytest
 import requests
 
 from tksbrokerapi import TKSBrokerAPI as broker
+from tksbrokerapi._version import __version__
 
 MARKER = "SYNTHETIC_199_CREDENTIAL"
 
@@ -213,6 +216,81 @@ def test_ConsoleOnlyStartupAndExplicitLog(monkeypatch, tmp_path):
     assert log.count("summary code is 0") == 1, "Only the successful verbose run should emit a success summary"
     assert (sys.stdout, sys.stderr) == streams
     path.unlink()
+
+
+@pytest.mark.parametrize(("encoding", "verbose"), [
+    pytest.param("cp1251", False, id="cp1251"),
+    pytest.param("utf-8", False, id="utf-8"),
+    pytest.param("cp1251", True, id="cp1251-verbose"),
+])
+def test_RedirectedVersionOutput(tmp_path: Path, encoding: str, verbose: bool) -> None:
+    """Print the exact build version on strict redirected stdout, even under UTF-8 mode."""
+
+    root = Path(broker.__file__).resolve().parents[1]
+
+    try:
+        build = version("tksbrokerapi")
+
+    except PackageNotFoundError:
+        build = ""
+
+    expected = build if build.startswith(__version__) else f"{__version__}.dev0"
+    script = """
+import runpy
+import sys
+
+source, encoding, *options = sys.argv[1:]
+sys.path.insert(0, source)
+sys.stdout.reconfigure(encoding=encoding, errors="strict")
+sys.argv = ["tksbrokerapi", "--version", *options]
+
+def DenyNetwork(event, args):
+    \"\"\"Keep the CLI subprocess offline.\"\"\"
+
+    if event in ("socket.connect", "socket.getaddrinfo"):
+        raise AssertionError("Version output attempted to connect")
+
+
+sys.addaudithook(DenyNetwork)
+runpy.run_module("tksbrokerapi", run_name="__main__", alter_sys=True)
+"""
+    options = ["--verbosity", "10"] if verbose else []
+    result = subprocess.run(
+        [sys.executable, "-IB", "-X", "utf8", "-c", script, str(root), encoding, *options],
+        cwd=tmp_path, capture_output=True, check=False, timeout=30,
+    )
+    assert b"--- Logging error ---" not in result.stderr, "Version diagnostics could not be written to redirected stdout"
+    assert result.returncode == 0, f"Version output failed on {encoding}: {result.stderr!r}"
+    assert not result.stderr, "The version command emitted an error diagnostic"
+    assert not list(tmp_path.iterdir()), "The version command created a local file"
+
+    banner = f"TKSBrokerAPI Platform by Fuzzy Technologies, v{expected}"
+    lines = result.stdout.decode(encoding).splitlines()
+
+    if verbose:
+        assert any(f"TKSBrokerAPI Platform version used: v{expected}" in line for line in lines), "Debug output was suppressed"
+        assert lines.count(banner) == 1, "The verbose fallback omitted or duplicated the exact version banner"
+        start = lines.index(banner)
+        lines = lines[start:start + 3]
+
+    if encoding == "utf-8":
+        assert lines == [f"⚙️ {banner}", "", "Technologies · Knowledge · Science"], "UTF-8 decoration changed"
+
+    else:
+        assert len(lines) == 3 and lines[:2] == [banner, ""], "Fallback output omitted or corrupted the exact version"
+        assert lines[2].translate(str.maketrans("", "", "·|/-")).split() == ["Technologies", "Knowledge", "Science"], (
+            "Fallback output omitted or corrupted the tagline"
+        )
+
+
+def test_VersionRetainsOutputFailure() -> None:
+    """Keep the local I/O status when the redirected stream fails for a reason other than encoding."""
+
+    with patch.object(sys, "stdout") as stdout:
+        stdout.encoding = "cp1251"
+        stdout.write.side_effect = OSError("synthetic write failure")
+        assert broker.Main(version=True) == 9, "The fallback hid a real output failure"
+        stdout.write.assert_called_once()
 
 
 def test_LogOpenFailureStopsCommand(monkeypatch, tmp_path):

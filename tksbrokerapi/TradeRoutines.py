@@ -56,7 +56,10 @@ NANO = 0.000000001
 """SI-constant: `NANO = 10^-9`"""
 
 FUZZY_SCALE = fR.UniversalFuzzyScale()
-"""Universal Fuzzy Scale is a special set of fuzzy levels: `{Min, Low, Med, High, Max}`. See also the article with simple explanation of the Fuzzy Scales (RU): https://teletype.in/@tgilmullin/fuzzy-scales"""
+"""Universal fuzzy scale with five levels `{Min, Low, Med, High, Max}`.
+
+How fuzzy scales work · [EN](https://fuzzy-technologies.com/articles/2025-04-10-fuzzy-scales/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-10-fuzzy-scales/).
+"""
 
 FUZZY_LEVELS = list(FUZZY_SCALE.levelsNames.keys())
 """Level names on Universal Fuzzy Scale `FUZZY_SCALE`. Default: `["Min", "Low", "Med", "High", "Max"]`."""
@@ -97,9 +100,9 @@ Here in table `T` mean `True`, `F` mean `False`. 1st position is for Opening rul
 These rules are defined as transposed matrix constants `OPENING_RULES` and `CLOSING_RULES`.
 
 See also:
-  - An Engineering View of Trading: How a Trading Robot's Signal Algorithm Works: [RU](https://teletype.in/@tgilmullin/trading-algorithm).
+  - How a trading robot's signal algorithm works · [EN](https://fuzzy-technologies.com/articles/2025-04-28-trading-algorithm/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-28-trading-algorithm/).
   - [FuzzyRoutines](https://github.com/devopshq/FuzzyRoutines) library.
-  - How to work with Universal Fuzzy Scales: [EN](https://github.com/devopshq/FuzzyRoutines#Chapter_2_4), [RU](https://math-n-algo.blogspot.com/2014/08/FuzzyClassificator.html#chapter_3).
+  - How fuzzy scales work · [EN](https://fuzzy-technologies.com/articles/2025-04-10-fuzzy-scales/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-10-fuzzy-scales/). See also the [FuzzyRoutines guide](https://github.com/devopshq/FuzzyRoutines#Chapter_2_4).
   - `CLOSING_RULES` constant, `CanOpen()` and `CanClose()` methods.
 
 Default rules for opening positions:
@@ -206,9 +209,9 @@ def RiskLong(curPrice: float, pHighest: float, pLowest: float) -> dict[str, floa
       - `Fuzzy()` is the fuzzyfication function that convert real values to its fuzzy representation.
 
     See also:
-    - An Engineering View of Trading: How a Trading Robot's Signal Algorithm Works: [RU](https://teletype.in/@tgilmullin/trading-algorithm).
+    - How a trading robot's signal algorithm works · [EN](https://fuzzy-technologies.com/articles/2025-04-28-trading-algorithm/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-28-trading-algorithm/).
     - [FuzzyRoutines](https://github.com/devopshq/FuzzyRoutines) library.
-    - How to work with Universal Fuzzy Scales: [EN](https://github.com/devopshq/FuzzyRoutines#Chapter_2_4), [RU](https://math-n-algo.blogspot.com/2014/08/FuzzyClassificator.html#chapter_3).
+    - How fuzzy scales work · [EN](https://fuzzy-technologies.com/articles/2025-04-10-fuzzy-scales/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-10-fuzzy-scales/). See also the [FuzzyRoutines guide](https://github.com/devopshq/FuzzyRoutines#Chapter_2_4).
     - `RiskShort()` method,
     - `CanOpen()` and `CanClose()` methods.
     - `ReachLong()` and `ReachShort()` methods.
@@ -300,7 +303,7 @@ def ReachLong(pClosing: pd.Series) -> dict[str, float]:
     **Recommendation.** If you have no prognosis chain of candles just use `"Med"` Fuzzy Reach level.
 
     See also:
-    - An Engineering View of Trading: How a Trading Robot's Signal Algorithm Works: [RU](https://teletype.in/@tgilmullin/trading-algorithm).
+    - How a trading robot's signal algorithm works · [EN](https://fuzzy-technologies.com/articles/2025-04-28-trading-algorithm/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-28-trading-algorithm/).
     - `OPENING_RULES` and `CLOSING_RULES` constants,
     - `CanOpen()` and `CanClose()` methods,
     - `FUZZY_LEVELS` and `FUZZY_SCALE` constants,
@@ -685,15 +688,15 @@ def HampelFilter(series: Union[list, pd.Series], window: int = 5, sigma: float =
 
     References:
 
-    1. Gilmullin T.M., Gilmullin M.F. How to quickly find anomalies in number series using the Hampel method:
-       - Link (RU): https://teletype.in/@tgilmullin/anomaly
-       - Link (EN): https://forworktests.blogspot.com/2023/01/how-to-quickly-find-anomalies-in-number.html
+    1. T. M. Gilmullin and M. F. Gilmullin. Fast anomaly detection in numerical sequences with a modified Hampel filter.
+       [EN](https://fuzzy-technologies.com/articles/2024-12-01-modified-hampel-filter/) · [RU](https://fuzzy-technologies.com/ru/articles/2024-12-01-modified-hampel-filter/).
     2. Lewinson Eryk. Outlier Detection with Hampel Filter. September 26, 2019.
        - Link: https://towardsdatascience.com/outlier-detection-with-hampel-filter-85ddf523c73d
     3. Hancong Liu, Sirish Shah and Wei Jiang. On-line outlier detection and data cleaning. Computers and Chemical Engineering. Vol. 28, March 2004, pp. 1635–1647.
        - Link: https://sites.ualberta.ca/~slshah/files/on_line_outlier_det.pdf
     4. Hampel F. R. The influence curve and its role in robust estimation. Journal of the American Statistical Association, 69, 382–393, 1974.
-    5. Gilmullin T.M., the article with simple explanation of the Hampel Filter (RU): https://teletype.in/@tgilmullin/hampel-anomalies-filtering
+    5. T. M. Gilmullin and M. F. Gilmullin. Fast anomaly detection without complex models: the Hampel method.
+       [EN](https://fuzzy-technologies.com/articles/2025-04-16-hampel-anomalies-filtering/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-16-hampel-anomalies-filtering/).
 
     Examples:
 
@@ -815,9 +818,8 @@ def HampelAnomalyDetection(
 
     References:
 
-    1. Gilmullin T.M., Gilmullin M.F. How to quickly find anomalies in number series using the Hampel method. December 27, 2022.
-       - Link (RU): https://teletype.in/@tgilmullin/anomaly
-       - Link (EN): https://forworktests.blogspot.com/2023/01/how-to-quickly-find-anomalies-in-number.html
+    1. T. M. Gilmullin and M. F. Gilmullin. Fast anomaly detection in numerical sequences with a modified Hampel filter.
+       [EN](https://fuzzy-technologies.com/articles/2024-12-01-modified-hampel-filter/) · [RU](https://fuzzy-technologies.com/ru/articles/2024-12-01-modified-hampel-filter/).
     2. Jupyter Notebook with examples:
        - Link (EN): https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample_EN.ipynb
        - Link (RU): https://nbviewer.org/github/Tim55667757/TKSBrokerAPI/blob/develop/docs/examples/HampelFilteringExample.ipynb
@@ -1822,15 +1824,10 @@ def EstimateTargetReachability(
 
     References:
 
-    1. (RU article with simple explanation) https://teletype.in/@tgilmullin/target-probability
-       Will the Price Hit the Target: Assessing Probability Instead of Guessing.
-
-    2. (RU article on which the formulas are based)
-       Statistical Estimation of the Probability of Reaching a Target Price Considering Volatility and Returns Across Different Timeframes.
-       https://moitvivt.ru/ru/journal/pdf?id=1905
-
-    3. (RU article with simple explanation) https://teletype.in/@tgilmullin/target-probability
-       Will the Price Hit the Target: Assessing Probability Instead of Guessing.
+    1. T. M. Gilmullin and M. F. Gilmullin. Will the price reach its target? Estimating probability instead of guessing.
+       [EN](https://fuzzy-technologies.com/articles/2025-04-22-target-probability/) · [RU](https://fuzzy-technologies.com/ru/articles/2025-04-22-target-probability/).
+    2. T. M. Gilmullin and M. F. Gilmullin.
+       [Statistical Estimation of the Probability of Reaching a Target Price Considering Volatility and Returns Across Different Timeframes](https://moitvivt.ru/ru/journal/pdf?id=1905).
 
     :param seriesLowTF: A close-price series from the lower timeframe.
     :param seriesHighTF: A close-price series from the higher timeframe.

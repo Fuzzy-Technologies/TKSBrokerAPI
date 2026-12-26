@@ -98,7 +98,7 @@ import unicodedata
 from contextvars import ContextVar as _ContextVar
 from copy import copy as _copy, deepcopy as _deepcopy
 from datetime import UTC, datetime as _datetime
-from typing import cast
+from typing import TextIO as _TextIO, cast
 from time import sleep, monotonic
 from uuid import UUID, uuid4
 from argparse import Action, ArgumentError, ArgumentTypeError, Namespace
@@ -669,6 +669,7 @@ def _ValidFillBoard(row: dict) -> bool:
 
 _FUTURES_POINT_RECEIPT_FIELDS = ("initialOrderPrice", "initialSecurityPrice", "totalOrderAmount")
 _ORDER_RECEIPT_MONEY_FIELDS = ("executedOrderPrice", "initialCommission", "executedCommission", "aciValue")
+_BOND_STATE_POINT_FIELDS = ("initialSecurityPrice", "averagePositionPrice")
 
 
 def _SandboxFuturesPointReceiptMatches(receipt: dict, request: dict, filled: int, instrument: dict) -> bool:
@@ -735,9 +736,10 @@ def _SandboxFuturesPointReceiptMatches(receipt: dict, request: dict, filled: int
 
 
 def _OrderFillBreakdown(
-    receipt: dict, request: dict, filled: int, instrument: dict, *, allow_sandbox_futures_points: bool = False,
+    receipt: dict, request: dict, filled: int, instrument: dict, *,
+    allow_sandbox_futures_points: bool = False, order_state: bool = False,
 ) -> _FillBreakdown:
-    """Validate supplied OrderStage identities and lot quantities against the aggregate fill."""
+    """Validate supplied amounts and stages independently of the acknowledged lot count."""
 
     if not _ValidFillBoard(receipt) or any(field in receipt for field in ("executions", "trades", "orderTrades")):
         return _FillBreakdown.INVALID
@@ -766,10 +768,15 @@ def _OrderFillBreakdown(
         ):
             return _FillBreakdown.INVALID
 
-        money_fields = (
-            _ORDER_RECEIPT_MONEY_FIELDS
-            if has_point_marker else ("executedOrderPrice", *_FUTURES_POINT_RECEIPT_FIELDS)
-        )
+        money_fields = _ORDER_RECEIPT_MONEY_FIELDS
+
+        if not has_point_marker:
+            money_fields += _FUTURES_POINT_RECEIPT_FIELDS
+
+        if order_state:
+            money_fields += ("averagePositionPrice", "serviceCommission")
+
+        point_fields = _BOND_STATE_POINT_FIELDS if order_state and _IsBond(instrument) else ()
 
         for field in money_fields:
             if field not in receipt:
@@ -782,13 +789,24 @@ def _OrderFillBreakdown(
 
             money = DecodeMoney(price)
 
-            if (not has_point_marker or field == "executedOrderPrice") and money.currency != _OrderCurrencyCode(currency):
+            if (
+                (not has_point_marker or field == "executedOrderPrice")
+                and field not in point_fields and money.currency != _OrderCurrencyCode(currency)
+            ):
                 return _FillBreakdown.INVALID
+
+        if "initialOrderPricePt" in receipt:
+            price = receipt["initialOrderPricePt"]
+
+            if not _OrderRecordMatches(price, request["accountId"]) or "currency" in price:
+                return _FillBreakdown.INVALID
+
+            DecodeQuotation(price, unit="points")
 
     except (TypeError, ValueError):
         return _FillBreakdown.INVALID
 
-    if "stages" not in receipt:
+    if "stages" not in receipt or (order_state and receipt["stages"] == []):
         return _FillBreakdown.MISSING
 
     stages = receipt["stages"]
@@ -797,7 +815,7 @@ def _OrderFillBreakdown(
         return _FillBreakdown.INVALID
 
     executions = []
-    board = receipt.get("classCode")
+    board = receipt.get("classCode", instrument.get("classCode") or None)
 
     for stage in stages:
         if (
@@ -5059,11 +5077,74 @@ class TinkoffBrokerServer:
             self._PauseTrade()
 
             if self._cli_writes is not None:
-                self._cli_writes.IncompleteProtection()
+                self._cli_writes.IncompleteSequence()
 
             uLogger.warning("Trading paused. Reconcile the original order and executed lots before continuing.")
 
         return filled, breakdown
+
+    def _ReadOrderFillBreakdown(
+        self, receipt: dict, request: dict, instrument: dict, filled: int, server: str,
+    ) -> _FillBreakdown:
+        """Read stages for the acknowledged exchange order within the original submission scope."""
+
+        account_id = request["accountId"]
+
+        if (str(self.accountId), self.server) != (account_id, server):
+            return _FillBreakdown.INVALID
+
+        exchange_id = receipt["orderId"]
+        payload = {"accountId": account_id, "orderId": exchange_id, "orderIdType": "ORDER_ID_TYPE_EXCHANGE"}
+
+        try:
+            state = self._GetOrderState(server, payload)
+
+        except (ConnectionError, TimeoutError, TransportError) as error:
+            if (str(self.accountId), self.server) == (account_id, server) and (
+                not isinstance(error, TransportError)
+                or error.kind in (TransportErrorKind.NETWORK, TransportErrorKind.NOT_FOUND,
+                                  TransportErrorKind.RATE_LIMIT, TransportErrorKind.SERVER)
+                or error.status_code == 408
+            ):
+                return _FillBreakdown.MISSING
+
+            return _FillBreakdown.INVALID
+
+        except (ArithmeticError, LookupError, OSError, RuntimeError, TypeError, ValueError):
+            return _FillBreakdown.INVALID
+
+        if "classCode" in receipt:
+            instrument = {**instrument, "classCode": receipt["classCode"]}
+
+        if (
+            (str(self.accountId), self.server) != (account_id, server)
+            or not _OrderRecordMatches(state, account_id)
+            or state.get("orderId") != exchange_id
+            or state.get("executionReportStatus") != receipt["executionReportStatus"]
+            or not {"lotsRequested", "lotsExecuted"}.issubset(state)
+            or "stopOrderType" in state
+            or not _OrderInstrumentMatches(state, instrument)
+        ):
+            return _FillBreakdown.INVALID
+
+        try:
+            accepted = self._OrderAccepted(state, "orderId", request)
+
+        except UnresolvedOrder:
+            return _FillBreakdown.INVALID
+
+        if not accepted or int(state["lotsExecuted"]) != filled:
+            return _FillBreakdown.INVALID
+
+        # State and submission amounts have different meanings. Validate each in its own response.
+        return _OrderFillBreakdown(state, request, filled, instrument, order_state=True)
+
+    def _GetOrderState(self, server: str, payload: dict[str, str]) -> dict:
+        """Use the classic strict state route on the selected broker origin."""
+
+        url = server + "/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrderState"
+
+        return self.SendAPIRequest(url, reqType="POST", _internalBody=payload)
 
     def ReconcileOrder(self, request_id: str) -> dict:
         """Read a market or limit order by its original request key, including after a restart.
@@ -5079,11 +5160,10 @@ class TinkoffBrokerServer:
         if not self.accountId:
             raise ValueError("Account ID required")
 
-        url = self.server + "/tinkoff.public.invest.api.contract.v1.OrdersService/GetOrderState"
         payload = {"accountId": str(self.accountId), "orderId": request_id, "orderIdType": "ORDER_ID_TYPE_REQUEST"}
 
         try:
-            state = self.SendAPIRequest(url, reqType="POST", _internalBody=payload)
+            state = self._GetOrderState(self.server, payload)
 
         except RuntimeError as error:
             raise UnresolvedOrder("Order outcome unresolved. Repeat the lookup, never the submission.") from error
@@ -5115,9 +5195,11 @@ class TinkoffBrokerServer:
         Stops cover only explicit executed lots. A fill without lotsExecuted pauses before protection.
         If both stops are requested, take profit goes first.
         Both protective prices use points for bonds and futures.
-        A refused or unconfirmed stop pauses the session. A fill with absent stages may receive one
-        validated stop before pausing under the default policy. Strict halt and contradictory stages
-        pause before any stop. The return value remains the primary order receipt.
+        A refused or unconfirmed stop pauses the session. A fully matched fill needs no stages unless
+        protection was requested. In that case the client reads the same exchange order for stages.
+        If the breakdown remains unavailable, the default policy allows one validated stop before
+        pausing. Strict halt and contradictory evidence pause before any stop. The return value
+        remains the primary order receipt.
 
         See also: `Order()` docstring. More simple methods than `Trade()` are `Buy()` and `Sell()`.
 
@@ -5206,7 +5288,7 @@ class TinkoffBrokerServer:
                 f"status [{status}], filled [{filled}/{lots}] lots."
             )
 
-            if filled:
+            if filled and breakdown is not _FillBreakdown.INVALID:
                 for field, label in (("totalOrderAmount", "Total order amount"), ("initialCommission", "Initial commission"),
                                      ("executedOrderPrice", "Average execution price")):
                     try:
@@ -5221,11 +5303,25 @@ class TinkoffBrokerServer:
                         uLogger.info(f"{label}: [{amount:.4f} {response[field].get('currency', '')}]")
 
             stops = [(kind, price) for kind, price in (("TP", tp), ("SL", sl)) if price > 0]
-            incomplete = breakdown is not _FillBreakdown.COMPLETE
+            protection_statuses = {kind: "not submitted" for kind, _ in stops}
+
+            if needs_protection and breakdown is _FillBreakdown.MISSING:
+                breakdown = self._ReadOrderFillBreakdown(response, body, instrument, filled, server)
+
+            close_batch = _CLOSE_BATCH_FILL.get()
+            requires_breakdown = (
+                needs_protection or status != "EXECUTION_REPORT_STATUS_FILL"
+                or (close_batch is not None and close_batch[0] is self)
+            )
+            incomplete = breakdown is _FillBreakdown.INVALID or (requires_breakdown and breakdown is _FillBreakdown.MISSING)
 
             if incomplete:
                 if self._cli_writes is not None:
-                    self._cli_writes.IncompleteProtection()
+                    if needs_protection:
+                        self._cli_writes.IncompleteProtection()
+
+                    else:
+                        self._cli_writes.IncompleteSequence()
 
                 may_protect = (
                     breakdown is _FillBreakdown.MISSING
@@ -5243,7 +5339,6 @@ class TinkoffBrokerServer:
                 if self._cli_writes is not None:
                     self._cli_writes.IncompleteProtection()
 
-            covered = 0
             finished = False
 
             try:
@@ -5273,16 +5368,13 @@ class TinkoffBrokerServer:
                     stop_reply = self._PostStopOrder(
                         instrument, body["accountId"], server, operation=protection_side,
                         lots=filled, target_price=price, limit_price=price, stop_type=stop_type,
-                        expires_at=_StopExpiry(expDate),
+                        expires_at=_StopExpiry(expDate), protection_statuses=protection_statuses,
                     )
 
                     if _OrderUnconfirmed(stop_reply, "stopOrderId"):
                         self._PauseTrade()
-                        uLogger.warning(f"{stop_type} protection is unconfirmed for [{filled}] filled lots.")
 
                         break
-
-                    covered = filled
 
                 finished = True
 
@@ -5295,10 +5387,20 @@ class TinkoffBrokerServer:
                     self._PauseTrade()
 
                 if self.Paused:
-                    uLogger.warning(
-                        f"Trading paused with [{filled}] filled lots and [{filled - covered}] lots without confirmed protection. "
-                        "Reconcile the original order, position and active stops."
-                    )
+                    if needs_protection:
+                        exposure = f"[{filled}] filled lots"
+
+                        if filled and "acknowledged" not in protection_statuses.values():
+                            exposure += f" and [{filled}] lots without confirmed protection"
+
+                        outcomes = ", ".join(f"{kind} {outcome}" for kind, outcome in protection_statuses.items())
+                        uLogger.warning(
+                            f"Trading paused with {exposure}. {outcomes}. "
+                            "Reconcile the original order, position and active stops."
+                        )
+
+                    else:
+                        uLogger.warning(f"Trading paused with [{filled}] reported filled lots. Reconcile the original order and position.")
 
         elif self.Paused and self._cli_writes is None:
             uLogger.warning(f"⚠️ Market order for ticker [{self._ticker}] lacks confirmation. Reconcile before further action.")
@@ -5497,7 +5599,16 @@ class TinkoffBrokerServer:
                             return
 
                         self._ticker = ""  # Trade must resolve this exact portfolio FIGI.
-                        receipt = self.Trade(operation=operation, lots=tradeLots)
+                        # A single complete liquidation has no further close steps to authorize.
+                        needs_breakdown = len(uniqueInstruments) > 1 or tradeLots < abs(lots)
+                        close_token = _CLOSE_BATCH_FILL.set((self, has_prior_fill) if needs_breakdown else batch)
+
+                        try:
+                            receipt = self.Trade(operation=operation, lots=tradeLots)
+
+                        finally:
+                            _CLOSE_BATCH_FILL.reset(close_token)
+
                         status = receipt.get("executionReportStatus") if isinstance(receipt, dict) else None
 
                         if (
@@ -5694,9 +5805,9 @@ class TinkoffBrokerServer:
 
     def _PostStopOrder(
         self, instrument: dict, account_id: str, server: str, *, operation: str, lots: int, target_price: Decimal,
-        limit_price: Decimal, stop_type: str, expires_at: str,
+        limit_price: Decimal, stop_type: str, expires_at: str, protection_statuses: dict[str, str] | None = None,
     ) -> dict:
-        """Submit a stop using the supplied account and instrument scope."""
+        """Submit a scoped stop and record its outcome for a parent trade when requested."""
 
         in_points = _OrderPriceClass(instrument) in ("bond", "future")
         quote_unit = "points" if in_points else instrument["currency"]
@@ -5733,9 +5844,22 @@ class TinkoffBrokerServer:
         if str(self.accountId) != account_id or self.server != server:
             raise UnresolvedOrder("Account or endpoint changed while preparing a stop order.")
 
-        response, accepted = self._DispatchOrder(url, body, instrument, "stopOrderId")
+        if protection_statuses is not None:
+            protection_statuses[stop_type] = "unconfirmed"
+
+        try:
+            response, accepted = self._DispatchOrder(url, body, instrument, "stopOrderId")
+
+        except _OrderScopeChanged:
+            if protection_statuses is not None:
+                protection_statuses[stop_type] = "not submitted"
+
+            raise
 
         if accepted:
+            if protection_statuses is not None:
+                protection_statuses[stop_type] = "acknowledged"
+
             expiry_label = (
                 datetime.strptime(expires_at, TKS_DATE_TIME_FORMAT_EXT).strftime(TKS_PRINT_DATE_TIME_FORMAT)
                 if expires_at else TKS_STOP_ORDER_EXPIRATION_TYPES["STOP_ORDER_EXPIRATION_TYPE_UNSPECIFIED"]
@@ -6954,7 +7078,7 @@ class TinkoffBrokerServer:
                         extended information about bonds: main info, current prices, bond payment calendar,
                         coupon data and effective yields where supported.
                         If this parameter is `None` then used `figi` or `ticker` as bond name and then calculate `ExtendBondsData()`.
-        :param show: if True (the default), display a nonempty calendar and save the Markdown report when configured.
+        :param show: if True (the default), display the calendar or a no-data message and save a nonempty Markdown report when configured.
         :param onlyFiles: if True, suppress console output and write a nonempty calendar as Markdown and Excel.
                           With both options False, return the text without writing calendar files.
         :return: multilines text in Markdown format with bonds payment calendar as a table.
@@ -7027,6 +7151,9 @@ class TinkoffBrokerServer:
 
         else:
             infoText += "No data\n"
+
+            if show and not onlyFiles:
+                uLogger.info(infoText)
 
         return infoText
 
@@ -8144,6 +8271,21 @@ def Main(**kwargs):
     raise SystemExit(DebugWrapper(ParseArgs()))
 
 
+def _TextForStream(text: str, fallback: str, stream: _TextIO | None) -> str:
+    """Use fallback text when the destination encoding cannot represent the preferred text."""
+
+    encoding = getattr(stream, "encoding", None)
+
+    if encoding:
+        try:
+            text.encode(encoding)
+
+        except UnicodeEncodeError:
+            return fallback
+
+    return text
+
+
 def DebugWrapper(args: Args | Namespace) -> int:
     """Run one legacy command from `Args` or `ParseArgs()` with isolated diagnostics.
 
@@ -8193,9 +8335,11 @@ def DebugWrapper(args: Args | Namespace) -> int:
         if args.more:
             uLogger.debug("=-" * 50)
 
-        uLogger.debug("🚀 TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
-                      start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                      start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
+        uLogger.debug(
+            "🚀 TKSBrokerAPI Platform started at: [%s] UTC, it is [%s] local time",
+            start.strftime(TKS_PRINT_DATE_TIME_FORMAT),
+            start.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
+        )
 
         try:
             writes = _cli_status.WriteEvidence()
@@ -8237,9 +8381,11 @@ def DebugWrapper(args: Args | Namespace) -> int:
         finally:
             finish = datetime.now(tzutc())
             uLogger.debug("🕒 TKSBrokerAPI Platform work duration: [%s]", finish - start)
-            uLogger.debug("🛬 TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
-                          finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
-                          finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT))
+            uLogger.debug(
+                "🛬 TKSBrokerAPI Platform finished: [%s UTC], it is [%s] local time",
+                finish.strftime(TKS_PRINT_DATE_TIME_FORMAT),
+                finish.astimezone(tzlocal()).strftime(TKS_PRINT_DATE_TIME_FORMAT),
+            )
 
             if args.more:
                 uLogger.debug("=-" * 50)
@@ -8385,7 +8531,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
     except Exception:
         buildVersion = __version__ + ".dev0"  # if an errors occurred then also set version as major.minor.dev0
 
-    uLogger.debug("⚙️ TKSBrokerAPI Platform version used: v{}".format(buildVersion))
+    uLogger.debug(f"⚙️ TKSBrokerAPI Platform version used: v{buildVersion}")
     if args.more:
         uLogger.debug("Host CPU count: [{}]".format(CPU_COUNT))
 
@@ -8408,10 +8554,12 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
     try:
         if args.version:
-            print(
-                f"⚙️ TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
-                f"\n\nTechnologies · Knowledge · Science"
-            )
+            version_line = f"TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
+            print(_TextForStream(
+                f"⚙️ {version_line}\n\nTechnologies · Knowledge · Science",
+                f"{version_line}\n\nTechnologies | Knowledge | Science",
+                sys.stdout,
+            ))
             uLogger.debug("User requested current TKSBrokerAPI Platform major.minor.build version: [{}]".format(buildVersion))
 
         else:
@@ -8540,6 +8688,15 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
                 else:
                     bondsData = trader.ExtendBondsData(instruments=args.calendar, xlsx=False)  # request list of given bonds
+
+                if (
+                    isinstance(bondsData, pd.DataFrame) and not any(bondsData.get("calendar", ()))
+                    and any(
+                        reason in ("invalid_coupon_schedule", "duplicate_coupon", "incomplete_coupon_schedule")
+                        for reason in bondsData.get("schedule_reason", ())
+                    )
+                ):
+                    raise IncompleteQuery("The broker did not return a valid coupon calendar")
 
                 trader.ShowBondsCalendar(extBonds=bondsData, show=True, onlyFiles=False)  # shows bonds payment calendar only
 

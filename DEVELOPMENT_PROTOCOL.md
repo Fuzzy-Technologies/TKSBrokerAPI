@@ -3,7 +3,7 @@
 ## From issue to review
 
 1. Search for the existing issue and its parent. Agree on the observable result, failure cases and acceptance commands. Set native issue type, priority, effort, status, owner and milestone. Keep the parent checklist current.
-2. Start a topic branch at current `develop`. Use one task per PR and small local commits. Keep unrelated formatting separate. Check the diff and run the offline tests and synthetic acceptance checks applicable to the change before pushing.
+2. Assign [independent testing roles](#independent-testing-roles) and start a topic branch at current `develop`. Use one task per PR and small local commits. Keep unrelated formatting separate. Check the diff and run the applicable offline tests and synthetic checks before pushing.
 3. Keep the PR in draft while implementation or acceptance is in progress. Assign the owner, labels and milestone. Link the task and parent. Attach a short local log with the tested commit, Python version, commands, results, skips and any uncovered acceptance criteria. Put follow-up fixes on the same branch and repeat the affected checks.
 4. Mark the final candidate ready for review, or open the PR as ready when the work and evidence are complete. Before merging into `develop` or promoting to `master`, the reviewer verifies the diff, local evidence and successful required checks for the current candidate under the platform policy below. After integration is authorized, squash into `develop`, verify the result and update the task and parent.
 
@@ -51,7 +51,27 @@ Verify a successful quality check and a successful package and container run for
 
 ## Connector review and functional acceptance
 
-The product owner and technical lead agree on architecture. The lead owns the workflow, implementation and automated tests. Track each agent's task, branch, starting revision and open findings. Review each full diff, reproduce critical cases independently and verify interactions in the combined build.
+The product owner and technical lead agree on architecture. The lead coordinates the separate assignments below. Track each agent's task, branch, starting revision and open findings. Review each full diff, reproduce critical cases independently and verify interactions in the combined build.
+
+### Independent testing roles
+
+For each behavior change, including hotfixes, assign three distinct people or agents. Record their roles in the issue or PR before implementation. For delegated work, use separate agent sessions and identify them in the handoff. Keep the approved Git author and committer unchanged.
+
+| Role | Responsibility | Evidence |
+| --- | --- | --- |
+| Implementer | Write the product change and explain the affected boundaries. Run existing checks and report known gaps. | Candidate SHA and implementation notes |
+| Unit-test author | A different agent designs, writes and maintains the unit and regression tests, fixtures and expected results. Derive them from the agreed behavior and authoritative contracts before reviewing the implementation. | Independent expectations, test diff, commands and results |
+| Functional tester | A third participant exercises the delivered candidate through public interfaces. Design independent scenarios, including a failure path and an adjacent operation. | Separate acceptance report and verdict tied to the candidate |
+
+The implementer may run and challenge the tests. Only the independent test author changes their expectations or fixtures. If a result is disputed, resolve it against the requirement or provider contract and record the reason before changing a test. For a regression, demonstrate the failure on the affected revision and success on the corrected candidate with the same expectation.
+
+For broker operations, match each positive fixture to its own RPC response type. Verify the public outcome, side effects and number of writes. For example, a normal `PostOrderResponse` has no `stages`. Test the CLI exit code and client state without that field. Exercise `OrderState.stages` in a separate readback scenario. Keep malformed or extended replies in explicitly identified cases.
+
+### Separate acceptance records
+
+Keep the test author's results, CI links and the functional tester's verdict separate in the PR. The functional report records the revision, artifact digest when applicable, platform, scenarios, expected and actual outcomes, skips and remaining risks. Mark each criterion passed, failed or unverified. A passing test run alone cannot close functional acceptance.
+
+After a fix, the unit-test author reruns affected checks and the functional tester rechecks affected scenarios on the replacement candidate. The reviewer verifies both reports before marking the relevant checklist items complete. If an independent participant is unavailable, leave that check open. For documentation-only changes, record which checks do not apply and verify the changed instructions and links independently.
 
 ### Provider evidence
 
