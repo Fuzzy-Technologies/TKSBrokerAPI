@@ -593,8 +593,10 @@ class TInvest:
     def OpenSandboxAccount(self, name: str | None = None) -> AccountRef:
         """Open one sandbox account and verify its new ID and access in a fresh directory.
 
-        Live mode and invalid names raise ValueError before I/O. A RuntimeError
-        reporting an unresolved outcome requires reconciliation via GetAccounts.
+        Confirmation uses the broker's account state and opening timestamp.
+        A complete, unchanged directory missing the receipt ID may be refreshed.
+        Live mode and invalid names raise ValueError before I/O. Reconcile an
+        unresolved RuntimeError with GetAccounts.
         Never retry blindly. Exiting the client leaves the account open.
         A previous portfolio selection, including a failed one, remains fixed.
         Use a new context with the returned account ID to select this account.
@@ -611,6 +613,10 @@ class TInvest:
         at most nine fractional digits. The selected portfolio is unchanged.
         The receipt carries the broker's balance. Its delta_matches flag is
         False on a discrepancy and None if the observations are incomplete.
+        Explicitly empty, idle positions require independent zero RUB portfolio
+        evidence before dispatch. A verified receipt can trigger bounded
+        read-only confirmation when positions are temporarily unavailable.
+        Reconcile an unverified balance change with account reads before paying again.
         An unresolved RuntimeError requires read-only reconciliation before
         any further deposit. This method never retries a payment.
         """

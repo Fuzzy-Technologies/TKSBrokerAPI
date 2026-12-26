@@ -6,7 +6,7 @@ or select an account.
 """
 
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from time import monotonic, sleep
 from typing import Final, cast
 
@@ -15,8 +15,6 @@ from tksbrokerapi.connectors.contract import AccountRef, Environment
 from tksbrokerapi.connectors.tinvest.accounts import (
     ACCOUNTS_ROUTE,
     DecodeAccounts,
-    _Entry,
-    _FutureAccountOpening,
 )
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
     SandboxRejected,
@@ -24,12 +22,15 @@ from tksbrokerapi.connectors.tinvest.sandbox_contract import (
     ValidateSandboxLifecycleMessage,
 )
 from tksbrokerapi.http_transport import HTTPTransport
+from tksbrokerapi.retry import RetryPolicy
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
 
 OPEN_ACCOUNT_ROUTE: Final = "SandboxService/OpenSandboxAccount"
 _CONTRACT: Final = "tinkoff.public.invest.api.contract.v1"
-_CONFIRMATION_SECONDS: Final = 2.0
+_CONFIRMATION_SECONDS: Final = 5.0
+_CONFIRMATION_RETRIES: Final = 2
+_CONFIRMATION_PAUSE_SECONDS: Final = 0.15
 _Rows = dict[str, dict[str, object]]
 
 
@@ -65,16 +66,23 @@ def ReadDirectoryWithStatuses(
     return directory, closed_ids
 
 
-def _ReadObservation(
-    transport: HTTPTransport, environment: Environment, *, deadline: float | None = None,
-) -> tuple[Mapping[str, object], datetime]:
-    """Read the entire directory and capture actual UTC after the response."""
+def _DirectoryURL(environment: Environment) -> str:
+    """Select the complete directory route on the requested origin."""
 
     if type(environment) is not Environment:
         raise ValueError("Expected a T-Invest environment")
 
     endpoint = TKS_SANDBOX_REST_URL if environment is Environment.SANDBOX else TKS_PRODUCTION_REST_URL
-    url = f"{endpoint}/{_CONTRACT}.{ACCOUNTS_ROUTE}"
+
+    return f"{endpoint}/{_CONTRACT}.{ACCOUNTS_ROUTE}"
+
+
+def _ReadObservation(
+    transport: HTTPTransport, environment: Environment, *, deadline: float | None = None,
+) -> tuple[Mapping[str, object], datetime]:
+    """Read the entire directory and capture actual UTC after the response."""
+
+    url = _DirectoryURL(environment)
     payload = {"status": "ACCOUNT_STATUS_ALL"}
 
     if deadline is None:
@@ -163,90 +171,38 @@ def _OpenPayload(environment: Environment, name: str | None) -> dict[str, str]:
     return payload
 
 
-def _WaitForOpening(opened: tuple[datetime, int], observed_at: datetime, deadline: float) -> bool:
-    """Wait at most once for UTC to reach the exact wire timestamp."""
-
-    opened_at, sub_microsecond = opened
-
-    if sub_microsecond:
-        opened_at += timedelta(microseconds=1)
-
-    if (opened_at - observed_at).total_seconds() >= _CONFIRMATION_SECONDS:
-        return False
-
-    delay = (opened_at - datetime.now(UTC)).total_seconds()
-    remaining = deadline - monotonic()
-
-    if remaining <= 0 or delay >= remaining:
-        return False
-
-    if delay > 0:
-        sleep(delay)
-
-    return datetime.now(UTC) >= opened_at and monotonic() < deadline
-
-
-def _ConfirmSkewedOpening(
-    transport: HTTPTransport, response: Mapping[str, object], observed_at: datetime,
-    before: tuple[AccountDirectory, _Rows], target: AccountRef, name: str | None, seen_ids: set[str], deadline: float,
-) -> AccountRef | None:
-    """Recheck only a valid and otherwise unambiguous future opening on the receipt ID."""
-
-    rows = _IndexRows(response)
-    row = rows.get(target.account_id)
-    baseline, prior_rows = before
-
-    if row is None or observed_at < baseline.observed_at or rows.keys() != prior_rows.keys() | {target.account_id}:
-        return None
-
-    if any(rows[identifier] != prior for identifier, prior in prior_rows.items()):
-        return None
-
-    try:
-        _Entry(row, target.environment, observed_at)
-
-    except _FutureAccountOpening as future:
-        entry, opened = future.entry, future.opened
-
-    else:
-        return None
-
-    if (
-        entry.account != target or not entry.is_open or entry.access is not AccountAccess.FULL
-        or (name is not None and entry.name != name)
-        or not _WaitForOpening(opened, observed_at, deadline)
-    ):
-        return None
-
-    fresh, fresh_at = _ReadObservation(transport, target.environment, deadline=deadline)
-    _, fresh_rows = _VerifyObservation(fresh, target.environment, fresh_at, seen_ids)
-
-    return target if fresh_rows == rows and monotonic() < deadline else None
-
-
 def _ConfirmOpen(
-    transport: HTTPTransport, before: tuple[AccountDirectory, _Rows], target: AccountRef,
+    transport: HTTPTransport, before: _Rows, target: AccountRef,
     name: str | None, seen_ids: set[str],
 ) -> AccountRef | None:
-    """Verify one normal read and allow one fresh read for the isolated timestamp case."""
+    """Verify broker opening evidence and refresh only an unchanged directory missing the receipt ID."""
 
     deadline = monotonic() + _CONFIRMATION_SECONDS
-    response, observed_at = _ReadObservation(transport, target.environment, deadline=deadline)
+    policy = RetryPolicy(_DirectoryURL(target.environment), _CONFIRMATION_RETRIES, _CONFIRMATION_PAUSE_SECONDS)
 
-    try:
-        directory, _ = _VerifyObservation(response, target.environment, observed_at, seen_ids)
+    for attempt in range(1, policy.retries + 2):
+        response, observed_at = _ReadObservation(transport, target.environment, deadline=deadline)
+        directory, rows = _VerifyObservation(response, target.environment, observed_at, seen_ids)
+        row = rows.pop(target.account_id, None)
 
-    except ValueError:
-        return _ConfirmSkewedOpening(transport, response, observed_at, before, target, name, seen_ids, deadline)
+        if rows != before or monotonic() >= deadline:
+            return None
 
-    if monotonic() >= deadline:
-        return None
+        if row is not None:
+            return next((
+                entry.account for entry in directory.entries
+                if entry.account == target and entry.is_open and entry.access is AccountAccess.FULL
+                and (name is None or entry.name == name) and row.get("openedDate") is not None
+            ), None)
 
-    return next((
-        entry.account for entry in directory.entries
-        if entry.account == target and entry.is_open and entry.access is AccountAccess.FULL
-        and (name is None or entry.name is None or entry.name == name)
-    ), None)
+        delay = policy.Delay(attempt, True)
+
+        if delay is None or delay >= deadline - monotonic():
+            return None
+
+        sleep(delay)
+
+    return None
 
 
 def OpenAccount(
@@ -265,7 +221,7 @@ def OpenAccount(
     if transport is None:
         raise RuntimeError("Unable to prepare the sandbox account request")
 
-    before = _ReadDirectoryEvidence(transport, environment, seen_ids)
+    _, before = _ReadDirectoryEvidence(transport, environment, seen_ids)
     rejected = None
 
     try:

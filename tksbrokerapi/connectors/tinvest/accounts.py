@@ -34,17 +34,6 @@ _UTC_STAMP = re.compile(
 _UNSET_CLOSE = (datetime(1970, 1, 1, tzinfo=UTC), 0)
 
 
-class _FutureAccountOpening(ValueError):
-    """Keep privately validated account data when only its opening is ahead of observation."""
-
-    def __init__(self, entry: DirectoryEntry, opened: tuple[datetime, int]) -> None:
-        """Retain the opening instant at full wire precision for sandbox confirmation."""
-
-        super().__init__("future T-Invest account opening")
-        self.entry = entry
-        self.opened = opened
-
-
 def _Instant(stamp: str | None) -> tuple[datetime, int] | None:
     """Keep the sub-microsecond remainder when comparing protobuf timestamps."""
 
@@ -79,20 +68,21 @@ def _Entry(row: object, environment: Environment, observed_at: datetime) -> Dire
 
     opened = _Instant(row.get("openedDate"))
     closed = _Instant(row.get("closedDate"))
-    observed = (observed_at, 0)
+    # Sandbox chronology is internal to the broker; the observation clock is local metadata.
+    live_observation = (observed_at, 0) if environment is Environment.LIVE else None
 
     if closed is not None and closed != _UNSET_CLOSE and (
-        status != "ACCOUNT_STATUS_CLOSED" or closed > observed or (opened is not None and closed < opened)
+        status != "ACCOUNT_STATUS_CLOSED" or (opened is not None and closed < opened)
+        or (live_observation is not None and closed > live_observation)
     ):
         raise ValueError("conflicting T-Invest account closure")
 
+    if live_observation is not None and opened is not None and opened > live_observation and status != "ACCOUNT_STATUS_NEW":
+        raise ValueError("future T-Invest account opening")
+
     account = AccountRef(_PROVIDER, environment, account_id)
-    entry = DirectoryEntry(account, status == "ACCOUNT_STATUS_OPEN", access, row.get("name"))
 
-    if opened is not None and opened > observed and status != "ACCOUNT_STATUS_NEW":
-        raise _FutureAccountOpening(entry, opened)
-
-    return entry
+    return DirectoryEntry(account, status == "ACCOUNT_STATUS_OPEN", access, row.get("name"))
 
 
 def DecodeAccounts(payload: object, *, environment: Environment, observed_at: datetime) -> AccountDirectory:
