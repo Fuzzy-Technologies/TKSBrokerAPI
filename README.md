@@ -6,13 +6,13 @@
 
 TKSBrokerAPI is an open-source Python library and command-line tool for T-Invest by [Fuzzy Technologies](https://fuzzy-technologies.com/TKSBrokerAPI-Overview/). Inspect the order book, model a trade and test your strategy in the sandbox. Your bot and your reports can work from the same portfolio snapshot.
 
-[User guide](docs/guide.md) · [Руководство](docs/ru/guide.md) · [Release notes](CHANGELOG.md) · [История изменений](docs/ru/CHANGELOG.md)
+[User guide](docs/guide.md) · [Release notes](CHANGELOG.md) | [Руководство](docs/ru/guide.md) · [История изменений](docs/ru/CHANGELOG.md)
 
 ## Try 2.0 with your AI agent
 
-**[Copy the English prompt](docs/guide.md#ai-agent-quickstart) · [Скопировать промпт на русском](docs/ru/guide.md#быстрый-старт-с-ии-агентом)**
+**[Copy the English prompt](docs/guide.md#ai-agent-quickstart) | [Скопировать промпт на русском](docs/ru/guide.md#быстрый-старт-с-ии-агентом)**
 
-Give the prompt to an agent that can download files and run Python. It installs the library in a separate environment and walks you through a simulated sale. **No token or broker account required.** With your permission and a configured sandbox token, it can also count practice accounts and check the SBER order book.
+Your agent installs the latest stable wheel in a separate Python environment and checks the version. With your permission and a sandbox token, it can count practice accounts and explain the SBER order book. The portfolio demo below works offline without a token.
 
 ## Run the demo yourself
 
@@ -57,8 +57,8 @@ Explore [instruments and quotes](docs/guide.md#instruments-and-quotes) in the CL
 
 **Start in the [sandbox](docs/guide.md#first-sandbox-session).** Set `TKS_SANDBOX_TOKEN` privately and include `--sandbox` on every sandbox command. The CLI defaults to live access.
 
-[Architecture](docs/architecture.md) · [Migration guide](docs/migration.md) · [Переход на 2.0](docs/ru/migration.md) · [Compatibility policy](docs/compatibility-policy.md) · [Roadmap](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones)
+[Architecture](docs/architecture.md) · [Migration guide](docs/migration.md) · [Compatibility policy](docs/compatibility-policy.md) · [Roadmap](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/milestones) | [Переход на 2.0](docs/ru/migration.md)
 
 ---
 
-**1.6 archive** · [Quick start and guide](docs/1.x/README.md) · [Быстрый старт и руководство](docs/1.x/README_RU.md)
+**1.6 archive** · [Quick start and guide](docs/1.x/README.md) | [Быстрый старт и руководство](docs/1.x/README_RU.md)

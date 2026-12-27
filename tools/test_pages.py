@@ -175,8 +175,30 @@ class TestPages(unittest.TestCase):
         self.assertEqual({url for url in links if url.startswith("docs/1.x/")},
                          {"docs/1.x/README.md", "docs/1.x/README_RU.md"})
 
+    def test_ReadmeBilingualLinkRows(self) -> None:
+        """Keep the four bilingual navigation rows grouped as English | Russian."""
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        rows = [line for line in readme.splitlines() if "](docs/ru/" in line
+                or "](docs/1.x/README_RU.md)" in line]
+        self.assertEqual(len(rows), 4)
+
+        for row in rows:
+            with self.subTest(row=row):
+                self.assertEqual(row.count(" | "), 1)
+                left, right = row.split(" | ")
+                english, _ = ParseMarkdownNavigation(left)
+                russian, _ = ParseMarkdownNavigation(right)
+                self.assertTrue(english and russian)
+
+                for link in english | russian:
+                    localized = link.startswith("docs/ru/") or link == "docs/1.x/README_RU.md"
+                    self.assertEqual(localized, link in russian, link)
+
+                self.assertFalse(english & russian)
+
     def test_ReleasedQuickstarts(self) -> None:
-        """Use the installed 2.0 wheel and examples from its own tag in both languages."""
+        """Keep the manual installation and the agent's read-only quickstart usable."""
 
         for source in ("README.md", "docs/guide.md", "docs/ru/guide.md"):
             with self.subTest(source=source):
@@ -186,12 +208,24 @@ class TestPages(unittest.TestCase):
                 self.assertIn(install, text)
 
                 if source != "README.md":
-                    prompt = text.split("```text\n", 1)[1].split("\n```", 1)[0]
-                    self.assertIn(install, prompt)
-                    self.assertIn("version('tksbrokerapi')", prompt)
-                    self.assertIn("TKSBrokerAPI/archive/refs/tags/{V}.zip", prompt)
-                    language = "ru" if "/ru/" in source else "en"
-                    self.assertIn(f"python -I docs/examples/portfolio_exits.py --overview --{language}", prompt)
+                    before, fenced = text.split("```text\n", 1)
+                    prompt, after = fenced.split("\n```", 1)
+                    self.assertIn(install, before + after)
+                    self.assertIn("/TKSBrokerAPI/releases", before + after)
+
+                    for required in ("wheel", "PyPI", "venv", "3.14", "3.15", "tksbrokerapi --version"):
+                        self.assertIn(required, prompt)
+
+                    self.assertNotRegex(prompt, r"\{V\}|refs/tags|importlib\.metadata|portfolio_exits\.py|\btag\b|тег")
+                    self.assertEqual([line for line in prompt.splitlines() if "--sandbox" in line], [
+                        "tksbrokerapi --sandbox --accounts",
+                        "tksbrokerapi --sandbox --ticker SBER:TQBR --price",
+                    ])
+                    condition = prompt.split("tksbrokerapi --sandbox", 1)[0].splitlines()[-1].casefold()
+                    consent = ("только", "соглас") if "/ru/" in source else ("only", "permission")
+
+                    for required in (*consent, "tks_sandbox_token"):
+                        self.assertIn(required, condition)
 
     def test_PublishedLinks(self) -> None:
         """Check public API URLs skipped by local-only link validation, including deep links."""

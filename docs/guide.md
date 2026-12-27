@@ -25,29 +25,21 @@ python -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
 python -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
 ```
 
-Find the matching version tag in [GitHub Releases](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases) and unpack **Source code (zip)**. Run examples from the unpacked project root. If the wheel or tag is missing, wait for publication.
+Find the matching version tag in [GitHub Releases](https://github.com/Fuzzy-Technologies/TKSBrokerAPI/releases) and unpack **Source code (zip)**. Run examples from the unpacked project root.
 
 Keep the 1.6 installation in its original environment. The [migration guide](migration.md#what-changes) lists the intentional compatibility changes.
 
 ### AI agent quickstart
 
-Give this prompt to an agent that can download files and run Python. It can show you the [2.0 features](../CHANGELOG.md#tksbrokerapi-20) and run the [portfolio demo](examples/portfolio_exits.py) without a token. The [sandbox checks](#first-sandbox-session) are optional.
+Give this prompt to an agent that can run Python. Only the two [sandbox checks](#first-sandbox-session) need a token. You can explore the [2.0 features](../CHANGELOG.md#tksbrokerapi-20) and run the [portfolio demo](examples/portfolio_exits.py) offline.
 
 ```text
-Show me TKSBrokerAPI 2.0 in a private folder with a fresh Python 3.14 or 3.15 environment.
-Install the stable PyPI wheel with python -m pip install --only-binary=tksbrokerapi "tksbrokerapi>=2.0,<2.1"
-Read V with python -c "from importlib.metadata import version; print(version('tksbrokerapi'))"
-Require a stable 2.0.N version. Replace {V} with V and unpack the matching release archive.
-https://github.com/Fuzzy-Technologies/TKSBrokerAPI/archive/refs/tags/{V}.zip
-If the wheel or tag is unavailable, stop and say so. Never substitute a development build.
-Use docs/guide.md and CHANGELOG.md to explain liquidity, exit profit and reports.
-From the unpacked folder run python -I docs/examples/portfolio_exits.py --overview --en without a token.
-Explain the 8,800 RUB portfolio and the 495 RUB pre-tax profit after fees.
-Only with my consent and a configured TKS_SANDBOX_TOKEN, run both sandbox reads below.
+Show me TKSBrokerAPI 2.0. Create a fresh Python 3.14 or 3.15 venv in a private folder.
+Install the latest stable TKSBrokerAPI wheel from PyPI and run tksbrokerapi --version.
+Run these read-only sandbox checks only with my permission and a configured TKS_SANDBOX_TOKEN.
 tksbrokerapi --sandbox --accounts
 tksbrokerapi --sandbox --ticker SBER:TQBR --price
-No live access, trades or account changes. Keep tokens, IDs, logs and reports private.
-Report V, demo results, account count, order book status, errors and skipped checks.
+Report the account count and explain the SBER order book. Keep tokens and IDs private.
 ```
 
 ## First sandbox session
