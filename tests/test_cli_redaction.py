@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi._version import __version__
 
@@ -38,7 +39,7 @@ def local_catalog(tmp_path, monkeypatch):
     monkeypatch.delenv("TKS_API_TOKEN", raising=False)
     monkeypatch.delenv("TKS_SANDBOX_TOKEN", raising=False)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
-    Path("dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(Path("dump.sandbox.json"), {"Shares": {"DEMO": {"figi": "TEST", "lot": 1}}})
 
     try:
         yield
@@ -101,7 +102,12 @@ def test_RequestDebugDoesNotEchoUntrustedPayload(caplog, method, key):
     response = Reply(401, {"message": MARKER}) if key == "message" else Reply(200, {key: [], "note": MARKER})
 
     with patch.object(requests.Session, "send", return_value=response) as send:
-        getattr(client, method)()
+        if key == "message":
+            with pytest.raises(RuntimeError) as failure:
+                getattr(client, method)()
+            assert MARKER not in str(failure.value)
+        else:
+            getattr(client, method)()
 
     assert send.call_count == 1
     assert "Broker response: HTTP" in caplog.text

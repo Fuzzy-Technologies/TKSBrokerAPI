@@ -45,7 +45,7 @@ From the unpacked folder run python -I docs/examples/portfolio_exits.py --overvi
 Explain the 8,800 RUB portfolio and the 495 RUB pre-tax profit after fees.
 Only with my consent and a configured TKS_SANDBOX_TOKEN, run both sandbox reads below.
 tksbrokerapi --sandbox --accounts
-tksbrokerapi --sandbox --ticker SBER --price
+tksbrokerapi --sandbox --ticker SBER:TQBR --price
 No live access, trades or account changes. Keep tokens, IDs, logs and reports private.
 Report V, demo results, account count, order book status, errors and skipped checks.
 ```
@@ -66,7 +66,31 @@ Run `tksbrokerapi --help` for the installed options and aliases. The help and ve
 
 ## Instruments and quotes
 
-Use `--list` to inspect the instrument catalogue. `--search` matches a regular expression across instrument identifiers and names. Use `--search-literal` when the query contains punctuation you want matched literally. Use `--ticker` or `--figi` with `--info` for instrument details, `--price --depth N` for the order book, and `--prices` for a list of tickers or FIGIs. Check lot size and the applicable price unit before using market data in an order.
+Use `--list` for the catalogue and `--search-literal` for plain text. A search can return several listings. A quote, a history query or an order requires **one listing matching every supplied identifier**. A ticker can refer to different companies or trading boards.
+
+```text
+tksbrokerapi --sandbox --search "^T$"
+tksbrokerapi --sandbox -t T:TQBR --price
+tksbrokerapi --sandbox -t T:SPBXM --price
+tksbrokerapi --sandbox --prices SBER:TQBR GAZP:TQBR T:TQBR T:SPBXM
+tksbrokerapi --sandbox --search-literal TCS80A107UL4
+```
+
+Write `TICKER:CLASS` without spaces. Both `-t T:TQBR` and `--ticker T --class-code TQBR` select the same listing. In `--prices` the class applies to just one item. The report can show both `T` listings with distinct FIGIs and currencies. Omit the class only if the current catalogue has one match. Even `SBER` and `GAZP` can trade on several boards.
+
+One Sandbox snapshot contained five classes for `T`, six for `SBER` and seven for `GAZP`. In that catalogue, `--prices SBER GAZP T:TQBR T:SPBXM` returns the two `T` rows and exit code `10` when both quotes are available. The CLI names the skipped `SBER` and `GAZP` on stderr. Specify all four classes as shown above to request all four prices.
+
+If the catalogue contains both T-Technologies (TQBR, RUB) and AT&T (SPBXM, USD), `--ticker T` alone exits with code `8`. A table on stderr shows the matching listings and commands to read their order books. Check the name, class, currency and lot size. A conflicting or unknown ID stops the operation even if the ticker is unique. The CLI never prompts for a choice or sends an order on ambiguity. For a shared ticker or FIGI, download history to a separate file for each listing. The headerless CSV cannot identify the original listing, so `--only-missing` refuses to append to it. In `--history-auto-updater` filenames the colon becomes `%3A`, as in `T%3ATQBR_hour.csv`.
+
+In Python, use `client.ResolveInstrument(ticker="T:TQBR")` or `client.ResolveInstrument(ticker="T", classCode="TQBR")`. The SDK also accepts `class_code`. All supplied class values must agree. To repeat a selection, keep the returned `uid` and pass it to `client.ResolveInstrument(uid=uid)`.
+
+**Several listings can share a FIGI.** Their currencies and lot sizes can differ. Use `--search-literal` to check the listings. For automation, pass the instrument UID from the intended broker and environment with `--uid`. Position and asset UIDs identify other entities. If a FIGI or even a ticker and class still match several listings, the CLI shows the candidates. Once the selection is unique, the client uses the listing UID for the order book, entry and protection. Check the class and UID on each report row.
+
+**Zero lot size.** If the broker reports `lot=0`, the catalogue and cache keep the listing, its UID and the original zero. You can still find the listing and request prices for other instruments. The SDK cannot derive lots from a quantity or submit an order for that listing until the broker supplies a positive integer lot size. In `Overview()`, the holding keeps its original quantity. For a zero lot size, `lotSize` and `lots` are `None` and `availableLots` is `0`. If cash has no catalogue entry, the report shows only a lot count supplied by the broker when it agrees with the holding.
+
+The next explicit selector starts a new lookup. A unique ticker key remains available inside its catalogue section. Iterate over `client.iList["Shares"].values()` to see every listing. Version 2 of the cache records the broker endpoint. The first use of an older cache requires a complete refresh.
+
+For `--prices`, `--calendar` and `--bonds-xlsx`, pass a list of identifiers. Check [exit codes](exit-codes.md) and stderr before consuming a file. The SDK records omissions in `client.instrumentIssues`. To export every bond, use `--bonds-xlsx` without arguments. The word `all` is read as a ticker. In saved command profiles use only one of the aliases `--cancel-all` and `--close-all`. The filter `--cancel-all orders` limits the action to orders.
 
 ## Portfolio and exports
 
@@ -82,7 +106,7 @@ Use integer lots and check instrument price units, tick size and available lots 
 
 ## History and bonds
 
-Use `--ticker` or `--figi` with `--history START END` to request OHLCV candles. Set `--output` to keep the result, and check the requested interval and the observations received. For bonds, distinguish a percentage quote from clean cash per bond and from accrued interest. See [bond price units](order-prices.md#bond-prices) before using quotations or comparing a coupon calendar with valuation output.
+Use `--uid`, `--ticker` or `--figi` with `--history START END` to request OHLCV candles. Set `--output` to keep the result, and check the requested interval and the observations received. For bonds, distinguish a percentage quote from clean cash per bond and from accrued interest. See [bond price units](order-prices.md#bond-prices) before using quotations or comparing a coupon calendar with valuation output.
 
 ## Python walkthroughs
 

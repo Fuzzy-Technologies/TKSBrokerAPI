@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi._cli_status import ExitCode, Failure, Report, Summarize, WriteEvidence
 from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
@@ -122,7 +123,7 @@ def test_CliReadTimeout(
     """Run a real read with a synthetic timeout below the HTTP client."""
 
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(tmp_path / "dump.sandbox.json")
     send = Mock(side_effect=requests.Timeout("private-input"))
     monkeypatch.setattr(requests.Session, "send", send)
     assert _Invoke(sandbox=True, token="fixture", overview=True, environ={}) == 67
@@ -146,7 +147,7 @@ def test_ClassicPostOrderFailureEvidence(
     monkeypatch.chdir(tmp_path)
     catalogue = {kind: {} for kind in broker.TKS_INSTRUMENTS}
     catalogue["Shares"]["DEMO"] = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub"}
-    (tmp_path / "dump.sandbox.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    WriteCatalogueCache(tmp_path / "dump.sandbox.json", catalogue)
     monkeypatch.setattr(sys, "argv", [
         "tksbrokerapi", "--sandbox", "--token", "private-token", "--account-id", "private-account",
         "--ticker", "DEMO", "--buy", "2",
@@ -170,7 +171,7 @@ def test_ClassicPostOrderFailureEvidence(
 
         if operation == "GetOrderBook":
             assert payload == {"depth": 1, "instrumentId": "TEST-FIGI"}
-            response._content = b'{"asks":[],"bids":[],"lastPrice":{"units":"125","nano":0}}'
+            response._content = b'{"figi":"TEST-FIGI","asks":[],"bids":[],"lastPrice":{"units":"125","nano":0}}'
 
             return response
 
@@ -291,7 +292,7 @@ def test_DisabledMarginResponse(
     """A disabled margin service remains an expected empty result on a read-only command."""
 
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(tmp_path / "dump.sandbox.json")
     client = broker.TinkoffBrokerServer(token="fixture", sandbox=True, accountId="demo")
     client._cli_writes = WriteEvidence()
     response = requests.Response()

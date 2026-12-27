@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 
@@ -13,7 +14,7 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     cache = tmp_path / "catalog.json"
-    cache.write_text('{"Shares":{"TEST":{}}}', encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"TEST": {"figi": "TEST", "uid": "test-instrument", "lot": 1}}})
     trader = broker.TinkoffBrokerServer(token="test", accountId="test", defaultCache=str(cache), sandbox=True)
     trader.retry = 1
     trader.pause = 0
@@ -50,7 +51,6 @@ def test_CloseAbortsOnUnknownReservations(client, monkeypatch, status, body, att
     send = Mock(return_value=Reply(status, body))
     trade = Mock()
     monkeypatch.setattr(requests.Session, "send", send)
-    monkeypatch.setattr(client, "GetUniqueFIGIs", lambda instruments: ["TEST"])
     monkeypatch.setattr(client, "RequestPortfolio", lambda: {"positions": [{"figi": "TEST"}]})
     monkeypatch.setattr(client, "Trade", trade)
     with pytest.raises(RuntimeError, match="GetPositions"):

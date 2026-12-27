@@ -7,6 +7,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 pytestmark = [
@@ -23,7 +24,7 @@ def candle_file(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_API_TOKEN", "synthetic")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
-    Path("dump.json").write_text(json.dumps({"Shares": {"DEMO": {}}}), encoding="UTF-8")
+    WriteCatalogueCache(Path("dump.json"), sandbox=False)
     candles = Path("candles.csv")
     candles.write_text(
         "".join(f"2026.01.01,12:{minute:02},101,103,100,102,{minute + 10}\n" for minute in range(25)),

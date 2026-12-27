@@ -1,11 +1,11 @@
 """Verify user reports for partially populated and multiple margin accounts."""
 
-import json
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
 
 
@@ -43,7 +43,7 @@ def test_UserReportKeepsMarginDataAccountScoped(tmp_path, monkeypatch):
     """Render missing fields, true zero, and information from the selected account independently."""
 
     monkeypatch.chdir(tmp_path)
-    Path("cache.json").write_text(json.dumps({"Shares": {"DEMO": {}}}))
+    WriteCatalogueCache(Path("cache.json"))
     client = TinkoffBrokerServer(token="test", accountId="first", defaultCache="cache.json", sandbox=True)
     client.userInfoFile = "report.md"
     fields = dict.fromkeys(("type", "name", "status", "access", "opened", "closed"), "test")

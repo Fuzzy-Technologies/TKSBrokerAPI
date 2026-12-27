@@ -4,6 +4,7 @@ import json
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 from decimal import localcontext
+from unittest.mock import Mock
 
 import pytest
 
@@ -123,12 +124,13 @@ class Recorder:
 
 
 def test_AllFieldsAndSelectedReads():
-    """Filter one catalogue, then fetch only the requested UID, FIGI and asset."""
+    """Fetch exact terms by UID after proving a FIGI selects one listing."""
 
     row = _Listing()
     assert len(row) == 61, "Update the independent fixture when the Bond schema changes"
     recorder = Recorder(
-        {"instruments": [row, {"uid": "other", "ticker": "BND"}]}, {"instrument": row}, {"instrument": row},
+        {"instruments": [row, {"uid": "other", "ticker": "BND"}]}, {"instrument": row},
+        {"instruments": [row]}, {"instrument": row},
         {"asset": {"uid": "asset", "type": "ASSET_TYPE_SECURITY", "security": {"type": "bond", "bond": {
             "currentNominal": _Quote(750), "nominal": _Quote(1000), "nominalCurrency": "usd",
             "issueSize": _Quote(1000000), "issueSizePlan": _Quote(1000), "borrowName": "Issuer",
@@ -155,7 +157,9 @@ def test_AllFieldsAndSelectedReads():
         detail = ReadBonds(session, selected.instrument)
         assert detail.source == "InstrumentsService/BondBy" and detail.rows == (_Expected(),)
         assert ReadBonds(session, selected.instrument, snapshot=detail) is detail
-        assert ReadBonds(session, _FIGI).rows == detail.rows
+        figi_detail = ReadBonds(session, _FIGI)
+        assert figi_detail.rows == detail.rows
+        assert ReadBonds(session, _FIGI, snapshot=figi_detail) is figi_detail
         asset = ReadBondAsset(session, selected.asset_id)
         assert ReadBondAsset(session, selected.asset_id, snapshot=asset) is asset
         assert asset.source == "InstrumentsService/GetAssetBy"
@@ -174,9 +178,24 @@ def test_AllFieldsAndSelectedReads():
     assert recorder.closed == 1 and recorder.calls == [
         (_PREFIX + "Bonds", {"instrumentStatus": "INSTRUMENT_STATUS_ALL", "instrumentExchange": "INSTRUMENT_EXCHANGE_DEALER"}),
         (_PREFIX + "BondBy", {"idType": "INSTRUMENT_ID_TYPE_UID", "id": "uid-A"}),
-        (_PREFIX + "BondBy", {"idType": "INSTRUMENT_ID_TYPE_FIGI", "id": "figi-A"}),
+        (_PREFIX + "Bonds", {"instrumentStatus": "INSTRUMENT_STATUS_ALL"}),
+        (_PREFIX + "BondBy", {"idType": "INSTRUMENT_ID_TYPE_UID", "id": "uid-A"}),
         (_PREFIX + "GetAssetBy", {"id": "asset"}),
     ]
+
+
+def test_BondDetailRejectsSharedFIGIBeforeRequestingTerms():
+    first = _Listing()
+    sibling = dict(first, uid="uid-B", lot=1)
+    responses = {_PREFIX + "Bonds": {"instruments": [first, sibling]}, _PREFIX + "BondBy": {"instrument": first}}
+    recorder = Mock(spec_set=["Post", "Close"])
+    recorder.Post.side_effect = lambda url, _: responses[url]
+
+    with OpenTInvestBonds(_CONFIG, lambda _: recorder) as session, pytest.raises(ValueError):
+        ReadBonds(session, _FIGI)
+
+    recorder.Post.assert_called_once_with(_PREFIX + "Bonds", {"instrumentStatus": "INSTRUMENT_STATUS_ALL"})
+    recorder.Close.assert_called_once_with()
 
 
 @pytest.mark.parametrize(("wire", "level", "quality"), [
@@ -338,13 +357,27 @@ def test_ProviderWithoutOptionalEvidence():
             ReadBonds(session, reference)
 
 
+def test_BondCatalogueAndDetailKeepTheReportedZeroLot():
+    inactive_status = "SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING"
+    inactive = dict(_Listing(), lot=0, tradingStatus=inactive_status, apiTradeAvailableFlag=False)
+    sibling = dict(_Listing(), uid="uid-B", figi="figi-B", lot=2)
+    recorder = Recorder({"instruments": [inactive, sibling]}, {"instrument": inactive})
+
+    with OpenTInvestBonds(_CONFIG, lambda _: recorder) as session:
+        catalogue = ReadBonds(session, BondCatalogue(include_all=True))
+        detail, = ReadBonds(session, _UID).rows
+
+    assert detail == replace(_Expected(), lot_size=0, trading_status=inactive_status, api_trade_available=False)
+    assert {row.instrument.primary.value: row.lot_size for row in catalogue.rows} == {"uid-A": 0, "uid-B": 2}
+
+
 @pytest.mark.parametrize("bad", [
     {"uid": "other"}, {"uid": None}, {"uid": "uid-A", "instrumentUid": "different"}, {"riskLevel": True},
     {"ratings": {}}, {"ratings": ["A"]}, {"ratings": [{"isUnderWatch": 0}]}, {"ratings": [{"agencyName": 1}]},
     {"requiredTests": [False]}, {"liquidityFlag": "false"}, {"nominal": {"units": "0", "nano": 0}},
     {"initialNominal": _Money(1, currency="")}, {"aciValue": _Money(1, -1)}, {"brand": []},
-    {"maturityDate": "2027-01-01"}, {"minPriceIncrement": 0.1}, {"lot": 0}, {"issueSize": str(2**63)},
-    {"lot": 2**31}, {"couponQuantityPerYear": 2**31},
+    {"maturityDate": "2027-01-01"}, {"minPriceIncrement": 0.1}, {"issueSize": str(2**63)},
+    {"lot": -1}, {"lot": False}, {"lot": 0.5}, {"lot": 2**31}, {"couponQuantityPerYear": 2**31},
 ])
 def test_InvalidTermsAreNotUnknownValues(bad):
     """Malformed identity, precision, timestamp and boolean data must not acquire defaults."""

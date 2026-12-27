@@ -205,13 +205,13 @@ def test_OneObservationForOverviewAndSelectedExits(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(("uid", "identity", "change", "reason"), [
-    ("A", NativeIdentifier("instrument_uid", "A"), {"figi_alias": None}, "ambiguous_position"),
-    ("A", NativeIdentifier("instrument_uid", "A"), {"figi_alias": "UNRELATED"}, "ambiguous_position"),
+    ("A", NativeIdentifier("instrument_uid", "A"), {"figi_alias": None}, None),
+    ("A", NativeIdentifier("instrument_uid", "A"), {"figi_alias": "UNRELATED"}, None),
     ("N", NativeIdentifier("figi", "N"), {"namespace": "figi"}, "missing_position"),
     ("N", NativeIdentifier("instrument_uid", "N"), {"lots": Decimal(8)}, "missing_lots"),
 ])
 def test_OverviewReplayBindsExitEvidenceToTheObservation(
-    uid: str, identity: NativeIdentifier, change: dict[str, object], reason: str,
+    uid: str, identity: NativeIdentifier, change: dict[str, object], reason: str | None,
 ) -> None:
     """Reject edits limited to the lot and listing data after a snapshot is saved."""
 
@@ -247,7 +247,11 @@ def test_OverviewReplayBindsExitEvidenceToTheObservation(
     )
     plan = ExitPlan(SCOPE, (selector,))
     honest = Reload(observed.data)
-    assert plan.Estimate(overview_connector.PortfolioFromTInvestOverview(honest)).rows[0].reasons == (reason,)
+    honest_row, = plan.Estimate(overview_connector.PortfolioFromTInvestOverview(honest)).rows
+    if reason is None:
+        assert honest_row.result == EstimateExitProfit(selector.basis, selector.sale)
+    else:
+        assert honest_row.reasons == (reason,)
 
     edited = tuple(
         {**record, **change} if record["source_id"] == f"pool-{uid}" else record for record in honest.data["exit_holdings"]
@@ -1011,19 +1015,41 @@ def test_HistoricalScenarioKeepsExplicitTime() -> None:
 
 
 def test_AmbiguousIdentities() -> None:
-    """Reject duplicate source IDs and shared aliases even when only one side was requested."""
+    """Reject duplicate sources and collisions involving primary identifiers."""
 
     first, second = SNAPSHOT.positions
     alias = NativeIdentifier("figi", "B")
     plan = ExitPlan(SCOPE, (FIRST,))
-    duplicate = (replace(first, source_id="same"), replace(second, source_id="same"))
     aliased = replace(first, instrument=InstrumentRef("t-invest", IDENTITY, (alias,)))
+    duplicate = (
+        replace(aliased, source_id="same"),
+        replace(second, source_id="same", instrument=InstrumentRef("t-invest", SECOND.instrument, (alias,))),
+    )
     collision = (aliased, replace(second, instrument=InstrumentRef("t-invest", alias)))
-    shared = (aliased, replace(second, instrument=InstrumentRef("t-invest", SECOND.instrument, (alias,))))
+    uid_collision = (first, replace(second, instrument=InstrumentRef("t-invest", IDENTITY)))
+    uid_alias = (first, replace(second, instrument=InstrumentRef("t-invest", SECOND.instrument, (IDENTITY,))))
 
-    for holdings in (duplicate, collision, shared):
+    for holdings in (duplicate, collision, uid_collision, uid_alias):
         row = plan.Estimate(replace(SNAPSHOT, positions=holdings)).rows[0]
         assert row.reasons == ("ambiguous_position",), "A second identity could double-count the same holding"
+
+
+def test_TInvestExitEstimationsKeepDistinctUIDsWithOneFIGIAlias() -> None:
+    alias = NativeIdentifier("figi", "shared-figi")
+    positions = tuple(
+        replace(row, source_id=f"pool-{row.instrument.primary.value}", instrument=replace(row.instrument, aliases=(alias,)))
+        for row in reversed(SNAPSHOT.positions)
+    )
+    estimate = ExitPlan(SCOPE, (FIRST, SECOND)).Estimate(replace(SNAPSHOT, positions=positions))
+    first, second = estimate.rows
+    assert first.result == EstimateExitProfit(FIRST.basis, FIRST.sale, broker_mark=MARK)
+    assert second.result == EstimateExitProfit(SECOND.basis, SECOND.sale)
+    assert [row["instrument_id"] for row in estimate.Project().data["rows"]] == ["A", "B"]
+
+    scope = replace(SCOPE, provider="fixture-broker")
+    generic_positions = tuple(replace(row, instrument=replace(row.instrument, provider=scope.provider)) for row in positions)
+    generic = ExitPlan(scope, (FIRST,)).Estimate(replace(SNAPSHOT, account=scope, positions=generic_positions))
+    assert generic.rows[0].reasons == ("ambiguous_position",)
 
 
 def test_SubMinorExitProjection():

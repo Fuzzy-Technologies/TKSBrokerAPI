@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.account_discovery import AccountSelectionError
@@ -41,6 +42,20 @@ STATUS = {
 }
 LIMITS = OrderExample("GetMaxLots")["GetMaxLotsResponse"]
 PREFLIGHT = ({"instrument": SHARE}, STATUS, LIMITS)
+_CATALOGUE_METHODS = ("Currencies", "Shares", "Bonds", "Etfs", "Futures")
+
+
+def _CatalogueReplies(*rivals: dict[str, object]) -> tuple[dict, ...]:
+    """Provide complete scoped listings before resolving a FIGI for a write."""
+
+    shares = {"instruments": [dict(SHARE, ticker="DEMO", classCode="TQBR"), *rivals]}
+    return tuple(shares if group == "Shares" else {"instruments": []} for group in _CATALOGUE_METHODS)
+
+
+def _CatalogueCalls() -> list[tuple[str, dict[str, str]]]:
+    return [
+        ("InstrumentsService/" + group, {"instrumentStatus": "INSTRUMENT_STATUS_ALL"}) for group in _CATALOGUE_METHODS
+    ]
 
 
 def _Row(index: int, status: str = "NEW", executed: int = 0, **changes: object) -> dict[str, Any]:
@@ -186,6 +201,31 @@ def test_RefuseUnprovenScope(monkeypatch: pytest.MonkeyPatch, rows: list[dict[st
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("field", ["uid", "instrumentId"])
+def test_CancelRejectsConflictingInstrumentAliasesInActiveOrders(monkeypatch, field):
+    row = _Row(0, **{field: str(UUID(int=999))})
+    calls = _Record(monkeypatch, True, DIRECTORY, {"orders": [row]}, ACK, _Row(0, "CANCELLED"))
+
+    with broker.TInvest(token="fixture", sandbox=True, accountId=ACCOUNT) as client, pytest.raises(OrderEvidenceError):
+        _Cancel(client, instrument_ids=(UID,))
+
+    assert [route for route, _ in calls] == ["UsersService/GetAccounts", _Route(True, "GetOrders")]
+
+
+@pytest.mark.parametrize("field", ["uid", "instrumentId"])
+def test_CancelCannotConfirmConflictingInstrumentAliasesOnReadback(monkeypatch, field):
+    final = _Row(0, "CANCELLED", **{field: str(UUID(int=999))})
+    calls = _Record(monkeypatch, True, DIRECTORY, {"orders": [_Row(0)]}, ACK, final)
+
+    with broker.TInvest(token="fixture", sandbox=True, accountId=ACCOUNT) as client:
+        result = _Cancel(client, instrument_ids=(UID,))
+
+    assert result.acknowledged and result.states == (None,) and not result.AllCancelled
+    assert [route for route, _ in calls] == [
+        "UsersService/GetAccounts", _Route(True, "GetOrders"), _Route(True, "CancelOrders"), _Route(True, "GetOrderState"),
+    ]
+
+
 @pytest.mark.parametrize("sandbox", [False, True])
 @pytest.mark.parametrize("location", ["directory", "row"])
 def test_ConflictingScopeCannotAuthorizeCancellation(
@@ -244,7 +284,7 @@ def test_AsyncStateAfterSubmit(
 
     final = dict(row, executionReportStatus="EXECUTION_REPORT_STATUS_FILL", lotsExecuted="3")
     ack = None if lost else ASYNC_ACK
-    calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, ack, row, DIRECTORY, final)
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, *_CatalogueReplies(), *PREFLIGHT, ack, row, DIRECTORY, final)
 
     with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
         result = client.PostOrderAsync(
@@ -259,21 +299,43 @@ def test_AsyncStateAfterSubmit(
     assert state.executed == 3 and state.exchange_id == "ex-0"
     limits_request = OrderExample("GetMaxLots")["GetMaxLotsRequest"]
     submit_request = OrderExample("PostOrderAsync")["PostOrderAsyncRequest"]
-    assert calls[1:4] == [
-        ("InstrumentsService/GetInstrumentBy", {"idType": "INSTRUMENT_ID_TYPE_FIGI", "id": FIGI}),
+    assert calls[1:-4] == [
+        *_CatalogueCalls(),
+        ("InstrumentsService/GetInstrumentBy", {"idType": "INSTRUMENT_ID_TYPE_UID", "id": UID}),
         ("MarketDataService/GetTradingStatus", {"instrumentId": UID}),
         ("SandboxService/GetSandboxMaxLots" if sandbox else "OrdersService/GetMaxLots", {
             **limits_request,
             **({} if limit is None else {"price": {"units": "10", "nano": 1}}),
         }),
     ]
-    assert calls[4] == (_Route(sandbox, "PostOrderAsync"), {
-        **submit_request, "direction": side, "orderType": kind,
+    assert calls[-4] == (_Route(sandbox, "PostOrderAsync"), {
+        **submit_request, "instrumentId": UID, "direction": side, "orderType": kind,
         **({} if limit is None else {"price": {"units": "10", "nano": 1}, "priceType": "PRICE_TYPE_CURRENCY"}),
     })
-    assert calls[5] == calls[7] == (_Route(sandbox, "GetOrderState"), {
+    assert calls[-3] == calls[-1] == (_Route(sandbox, "GetOrderState"), {
         "accountId": ACCOUNT, "orderId": KEY, "orderIdType": "ORDER_ID_TYPE_REQUEST",
     })
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+@pytest.mark.parametrize("cancel", [False, True], ids=["submit", "cancel"])
+def test_SharedFIGICannotAuthorizeTypedOrderWrite(monkeypatch, sandbox, cancel):
+    rival = dict(SHARE, ticker="DEMO", classCode="TQBR", uid=str(UUID(int=999)), lot=1)
+    active = _Row(0)
+    initial = ({"orders": [active]},) if cancel else ()
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, *initial, *_CatalogueReplies(rival))
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client, pytest.raises(OrderEvidenceError):
+        if cancel:
+            _Cancel(client, instrument_ids=(FIGI,))
+        else:
+            client.PostOrderAsync(request_id=KEY, instrument_id=FIGI, direction="Buy", lots=3)
+
+    assert calls == [
+        ("UsersService/GetAccounts", {"status": "ACCOUNT_STATUS_ALL"}),
+        *([(_Route(sandbox, "GetOrders"), {"accountId": ACCOUNT})] if cancel else []),
+        *_CatalogueCalls(),
+    ]
 
 
 @pytest.mark.parametrize("reply", [
@@ -449,7 +511,7 @@ def test_OrderCommands(
     monkeypatch.setenv("TKS_SANDBOX_TOKEN", "fixture" if sandbox else "wrong")
 
     if action == "submit":
-        argv += [KEY, "Buy", FIGI, "3"]
+        argv += [KEY, "Buy", UID, "3"]
         calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, {**ASYNC_ACK, "tradeIntentId": "intent"}, row)
 
     elif action == "cancel":
@@ -483,7 +545,7 @@ def test_SharedTradeAndStops(
     monkeypatch.chdir(tmp_path)
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub", "step": 0.01}
     cache = tmp_path / "cache.json"
-    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": instrument}}, sandbox=sandbox)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "_TradeInstrument", lambda self: instrument)
     market = OrderExample("PostOrder")
     limit = OrderExample("PostOrder_limit")
@@ -577,7 +639,7 @@ def test_LegacyOrderCommands(
     monkeypatch.chdir(tmp_path)
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub", "step": 0.01}
     cache = tmp_path / ("dump.sandbox.json" if sandbox else "dump.json")
-    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": instrument}}, sandbox=sandbox)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "_TradeInstrument", lambda self: instrument)
     monkeypatch.setattr(broker, "uuid4", lambda: UUID(KEY))
     monkeypatch.setattr(sys, "argv", [
@@ -612,7 +674,7 @@ def test_RejectAmbiguousCancellation(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
     monkeypatch.chdir(tmp_path)
     cache = tmp_path / "cache.json"
-    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": "DEMO", "lot": 1}}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": {"ticker": "DEMO", "figi": "DEMO", "lot": 1}}})
     calls = _Record(monkeypatch, True)
     client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=True)
 
@@ -630,7 +692,7 @@ def test_ClassicCancellationScope(
     """Keep stale order IDs from authorizing a cancellation on another account or endpoint."""
 
     cache = tmp_path / "instruments.json"
-    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}, sandbox=sandbox)
     client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=sandbox)
     regular = {"orders": [_Row(0)]}
     stops = {"stopOrders": [{"stopOrderId": "stop"}]}
@@ -680,7 +742,7 @@ def test_ClassicCloseAllOrdersScope(
     """Never pass IDs from an earlier account to the cancellation implementation."""
 
     cache = tmp_path / "instruments.json"
-    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}, sandbox=sandbox)
     client = broker.TinkoffBrokerServer(token="fixture", accountId=ACCOUNT, defaultCache=str(cache), sandbox=sandbox)
     regular = {"orders": [_Row(0)]}
     stops = {"stopOrders": [{"stopOrderId": "stop"}]}
@@ -712,7 +774,7 @@ def test_ClassicCancellationScopeCommand(
 
     monkeypatch.chdir(tmp_path)
     cache = tmp_path / ("dump.sandbox.json" if sandbox else "dump.json")
-    cache.write_text(json.dumps({"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": {"ticker": "DEMO", "figi": FIGI, "lot": 1}}}, sandbox=sandbox)
     clients = []
     factory = broker.TinkoffBrokerServer
     regular = {"orders": [_Row(0), _Row(1)]}
@@ -809,7 +871,7 @@ def test_OneAttemptPerKey(monkeypatch: pytest.MonkeyPatch, sandbox: bool) -> Non
     """A lost response must not authorize another submission or a different write with the same key."""
 
     calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, None, None, DIRECTORY, DIRECTORY)
-    request = {"request_id": KEY, "instrument_id": FIGI, "direction": "Sell", "lots": 3}
+    request = {"request_id": KEY, "instrument_id": UID, "direction": "Sell", "lots": 3}
 
     with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
         result = client.PostOrderAsync(**request)
@@ -914,14 +976,15 @@ def test_RequireCurrentTradingTerms(
 
     controls = list(PREFLIGHT)
     controls[stage - 1] = {"instrument": {**SHARE, **change}} if stage == 1 else {**controls[stage - 1], **change}
-    calls = _Record(monkeypatch, sandbox, DIRECTORY, *controls)
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, *_CatalogueReplies(), *controls)
 
     with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client, pytest.raises(ValueError):
         client.PostOrderAsync(
             request_id=KEY, instrument_id=FIGI, direction="Buy", lots=3, limit_price=Decimal("10.00"),
         )
 
-    assert all("Post" not in route for route, _ in calls) and 2 <= len(calls) <= 4
+    assert calls[1:6] == _CatalogueCalls()
+    assert all("Post" not in route for route, _ in calls) and 7 <= len(calls) <= 9
 
 
 @pytest.mark.parametrize("sandbox", [False, True])

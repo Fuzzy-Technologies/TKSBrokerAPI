@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI, TradeRoutines
 
 BASELINE = json.loads(
@@ -218,7 +219,7 @@ def test_SubclassAndLegacyConfiguration(monkeypatch, tmp_path, stale):
 
     for filename in BASELINE["serialized_outputs"]["catalog_cache"]:
         cache = Path(filename)
-        cache.write_text(json.dumps(catalog), encoding="utf-8")
+        WriteCatalogueCache(cache, catalog, sandbox="sandbox" in filename)
 
         if stale:
             os.utime(cache, (1, 1))
@@ -251,7 +252,7 @@ def test_LegacyCandleCsvLoadsWithCombinedTimestamp(tmp_path):
     """Read a headerless 1.x candle CSV with the timestamp and OHLCV values intact."""
 
     constructor_cache = tmp_path / "catalog.json"
-    constructor_cache.write_text('{"Shares": {"DEMO": {"figi": "SYNTHETIC-FIGI", "lot": 1}}}', encoding="utf-8")
+    WriteCatalogueCache(constructor_cache, {"Shares": {"DEMO": {"figi": "SYNTHETIC-FIGI", "lot": 1}}}, sandbox=False)
     client = TKSBrokerAPI.TinkoffBrokerServer(token="synthetic", accountId="account", defaultCache=str(constructor_cache))
     candles = tmp_path / "candles.csv"
     candles.write_text(

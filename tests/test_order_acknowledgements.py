@@ -7,6 +7,7 @@ from unittest.mock import Mock, call
 import pytest
 import requests
 
+from instrument_cache_fixtures import PublishCatalogueFixture, WriteCatalogueCache
 from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.execution import FillProtectionPolicy
@@ -28,9 +29,10 @@ def trader(tmp_path, monkeypatch, request):
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub", "step": 0.00001}
     cache = tmp_path / "catalog.json"
     second = {**instrument, "ticker": "NEXT", "figi": "SYNTHETIC-NEXT"}
-    cache.write_text(json.dumps({"Shares": {"DEMO": instrument, "NEXT": second}}), encoding="utf-8")
-    options = getattr(request, "param", {})
-    client = broker.TinkoffBrokerServer(token="synthetic", accountId="fixture", defaultCache=str(cache), sandbox=True, **options)
+    options = {**getattr(request, "param", {})}
+    sandbox = options.pop("sandbox", True)
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": instrument, "NEXT": second}}, sandbox=sandbox)
+    client = broker.TinkoffBrokerServer(token="synthetic", accountId="fixture", defaultCache=str(cache), sandbox=sandbox, **options)
     client.ticker = "DEMO"
     client._strict_order_receipts = True
     client.GetCurrentPrices = Mock(return_value={"closePrice": None, "lastPrice": None})
@@ -171,8 +173,9 @@ def FutureInstrument(trader):
     instrument = trader.iList["Shares"].pop("DEMO")
     instrument.update(type="Futures", instrumentType="future", classCode="SPBFUT", step=0.01)
     trader.iList["Futures"]["DEMO"] = instrument
+    PublishCatalogueFixture(trader)
 
-    return instrument
+    return trader.iList["Futures"]["DEMO"]
 
 
 def FuturesPointFill(limit: str, fill: str, *, executed: str = "75626.92854") -> dict:
@@ -232,6 +235,7 @@ def test_InconsistentFillCannotTriggerProtection(trader, monkeypatch, change):
     """Reject ambiguous fills before the first protective write."""
 
     trader.iList["Shares"]["DEMO"]["classCode"] = "TQBR"
+    PublishCatalogueFixture(trader)
     entry = {**_FILL, "figi": "SYNTHETIC", "ticker": "DEMO", "classCode": "TQBR", **change}
     sent = Record(monkeypatch, (200, entry), (200, {"stopOrderId": "unexpected"}))
 
@@ -383,8 +387,9 @@ def test_LimitFillRequiresConsistentExecutionEvidence(trader, monkeypatch, opera
 def test_PinStandaloneIdentity(trader, monkeypatch, kind, field, changed):
     """The live catalogue cannot rebind a standalone order while its receipt is in flight."""
 
+    trader.iList["Shares"]["DEMO"].update(uid="uid-A", classCode="TQBR")
+    PublishCatalogueFixture(trader)
     row = trader.iList["Shares"]["DEMO"]
-    row.update(uid="uid-A", classCode="TQBR")
     reply = {"stopOrderId": "stop"} if kind == "Stop" else {
         "orderId": "limit", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
     }
@@ -440,6 +445,8 @@ def test_ParentScopeSurvivesCatalogueMutation(trader, monkeypatch, field):
     row = trader.iList["Shares"]["DEMO"]
     row.update(classCode="TQBR", type="Shares", instrumentType="share", instrumentKind="INSTRUMENT_TYPE_SHARE")
     row["minPriceIncrement"] = {"units": "0", "nano": 10000}
+    PublishCatalogueFixture(trader)
+    row = trader.iList["Shares"]["DEMO"]
 
     def ChangeAfterSubmit(url, *args, **kwargs):
         """Change terms to another valid grid so price validation alone cannot detect the switch."""
@@ -593,11 +600,11 @@ def test_SandboxFuturePointReceiptDoesNotPauseConfirmedLimit(trader, monkeypatch
     assert sent[0][1]["priceType"] == "PRICE_TYPE_POINT"
 
 
+@pytest.mark.parametrize("trader", [{"sandbox": False}], indirect=True)
 def test_ProductionFuturePointReceiptRemainsFailClosed(trader, monkeypatch):
     """Do not generalize the observed sandbox exception to the production endpoint."""
 
     FutureInstrument(trader)
-    trader.server = broker.TKS_PRODUCTION_REST_URL
     receipt = FuturesPointFill("90.70", "90.67", executed="75660.30686")
     sent = Record(monkeypatch, (200, receipt), server=broker.TKS_PRODUCTION_REST_URL)
 

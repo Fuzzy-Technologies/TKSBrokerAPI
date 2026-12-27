@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Protocol, cast
 
 from tksbrokerapi.connectors.bonds import LIST_BONDS, READ_BOND, READ_BOND_ASSET, BondCatalogue, BondSnapshot
-from tksbrokerapi.connectors.contract import AccountRef, ConnectorSession, InstrumentRef, SessionConfig
+from tksbrokerapi.connectors.contract import AccountRef, ConnectorSession, InstrumentRef, NativeIdentifier, SessionConfig
 from tksbrokerapi.connectors.tinvest.mapping import (
     BindTInvest,
     Row,
@@ -22,6 +22,7 @@ from tksbrokerapi.connectors.tinvest.mapping import (
 )
 from tksbrokerapi.connectors.tinvest.portfolio import TInvestPortfolioTransport, _ValidateEndpoint
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
+from tksbrokerapi.connectors.tinvest.reads import CatalogueInstrumentUID, CheckInstrumentAliases, ReadInstrumentCatalogue
 from tksbrokerapi.domain.bonds import AgencyRating, BondAsset, BondTerms, Brand, BrokerRisk, MarginTerms, RiskQuality
 from tksbrokerapi.domain.money import Money, Quotation, _CurrencyCode
 
@@ -104,10 +105,10 @@ def _Currency(row: Row, key: str) -> str | None:
     return None if value is None else _CurrencyCode(value)
 
 
-def _SmallCount(row: Row, key: str, *, positive: bool = False) -> int | None:
+def _SmallCount(row: Row, key: str) -> int | None:
     """Bound a lot size or coupon frequency to the documented int32 range."""
 
-    count = _Count(row, key, positive=positive)
+    count = _Count(row, key)
 
     if count is not None and count >= 2 ** 31:
         raise ValueError(f"T-Invest {key} exceeds int32 range")
@@ -246,7 +247,7 @@ def _Bond(row: Row) -> BondTerms:
         blocked_tca=_Flag(row, "blockedTcaFlag"),
         weekend=_Flag(row, "weekendFlag"),
         otc=_Flag(row, "otcFlag"),
-        lot_size=_SmallCount(row, "lot", positive=True),
+        lot_size=_SmallCount(row, "lot"),
         tick=_Quote(row, "minPriceIncrement", "percent"),
         trading_status=_Code(row, "tradingStatus"),
         buy_available=_Flag(row, "buyAvailableFlag"),
@@ -369,7 +370,10 @@ def DecodeBonds(
 
     elif isinstance(selection, InstrumentRef):
         source = _DETAIL
-        rows = (_Bond(_Object(payload.get("instrument"))),)
+        instrument = _Object(payload.get("instrument"))
+        ids = dict(_Identifiers(instrument))
+        CheckInstrumentAliases((payload, instrument), uid=ids.get("instrument_uid"), figi=ids.get("figi"))
+        rows = (_Bond(instrument),)
 
     else:
         raise TypeError("expected a catalogue selection or instrument reference")
@@ -434,10 +438,26 @@ def OpenTInvestBonds(
         if request.provider != config.account.provider or request.primary.namespace not in _ID_TYPES:
             raise ValueError("expected a T-Invest bond UID or FIGI")
 
-        body = {"idType": _ID_TYPES[request.primary.namespace], "id": request.primary.value}
-        payload = transport.Post(prefix + _DETAIL, body)
+        namespace, identifier = request.primary.namespace, request.primary.value
 
-        return DecodeBonds(config, request, payload, observed_at=datetime.now(UTC))
+        if namespace == "figi":
+            uids = {alias.value for alias in request.aliases if alias.namespace == "instrument_uid"}
+
+            if len(uids) > 1:
+                raise ValueError("Conflicting T-Invest bond UIDs")
+
+            catalogue = ReadInstrumentCatalogue(config, transport.Post, sections=("Bonds",))
+            identifier = CatalogueInstrumentUID(catalogue, identifier, uid=next(iter(uids), ""))
+            namespace = "instrument_uid"
+
+        body = {"idType": _ID_TYPES[namespace], "id": identifier}
+        payload = transport.Post(prefix + _DETAIL, body)
+        result = DecodeBonds(config, request, payload, observed_at=datetime.now(UTC))
+
+        if result.rows[0].instrument.primary != NativeIdentifier(namespace, identifier):
+            raise ValueError("BondBy differs from the selected instrument UID")
+
+        return result
 
     def Asset(asset_id: str) -> BondSnapshot[BondAsset]:
         """Read a specific asset UID only on an explicit request."""

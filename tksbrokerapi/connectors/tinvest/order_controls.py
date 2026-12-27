@@ -14,8 +14,15 @@ from uuid import UUID
 from tksbrokerapi.account_discovery import AccountAccess, AccountSelection, AccountSelectionError, SelectionStatus
 from tksbrokerapi.connectors.contract import Capability, Environment, Operation, SessionConfig
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, EncodeOrderPrice, EncodeQuotation
-from tksbrokerapi.connectors.tinvest.reads import MaxLotsRequest, ReadMaxLots, _Record
+from tksbrokerapi.connectors.tinvest.reads import (
+    CatalogueInstrumentUID,
+    MaxLotsRequest,
+    ReadInstrumentCatalogue,
+    ReadMaxLots,
+    _Record,
+)
 from tksbrokerapi.domain.money import Money, Quotation, TickRounding, _CurrencyCode
+from tksbrokerapi.instrument_identity import InstrumentSelectionError
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
 from tksbrokerapi.transport_errors import TransportError
 
@@ -88,6 +95,15 @@ def _Identifier(value: object) -> str:
         raise ValueError("Invalid order identifier")
 
     return value
+
+
+def _CheckInstrumentAliases(row: Payload, uid: str, figi: str | None) -> None:
+    """Reject explicit instrument aliases that contradict the verified listing."""
+
+    if any(field in row and _Identifier(row[field]) != expected for field, expected in (
+        ("uid", uid), ("instrumentUid", uid), ("figi", figi),
+    )) or ("instrumentId" in row and _Identifier(row["instrumentId"]) not in (uid, figi)):
+        raise ValueError("Conflicting order instrument identity")
 
 
 def _Key(value: object) -> str:
@@ -232,8 +248,22 @@ def _State(config: SessionConfig, value: object) -> OrderState:
     ):
         raise ValueError("Inconsistent regular order state")
 
-    price = DecodeMoney(_Record(config, row["initialSecurityPrice"])) if "initialSecurityPrice" in row else None
-    executed_price = DecodeMoney(_Record(config, row["executedOrderPrice"])) if "executedOrderPrice" in row else None
+    uid = _Identifier(row.get("instrumentUid"))
+    figi = _Identifier(row["figi"]) if "figi" in row else None
+    _CheckInstrumentAliases(row, uid, figi)
+
+    def Price(field: str) -> Money | None:
+        """Apply the order identity to each amount exposed as execution evidence."""
+
+        if field not in row:
+            return None
+
+        record = _Record(config, row[field])
+        _CheckInstrumentAliases(record, uid, figi)
+        return DecodeMoney(record)
+
+    price = Price("initialSecurityPrice")
+    executed_price = Price("executedOrderPrice")
     raw_currency = row.get("currency")
     currency = None
 
@@ -252,11 +282,11 @@ def _State(config: SessionConfig, value: object) -> OrderState:
 
     return OrderState(
         exchange, request, status.removeprefix("EXECUTION_REPORT_STATUS_"), requested, executed, direction,
-        _Identifier(row.get("instrumentUid")), _Identifier(row["figi"]) if "figi" in row else None, kind, price, currency,
+        uid, figi, kind, price, currency,
     )
 
 
-def _Targets(config: SessionConfig, payload: Payload, body: dict[str, object]) -> tuple[OrderState, ...]:
+def _Targets(config: SessionConfig, post: Post, payload: Payload, body: dict[str, object]) -> tuple[OrderState, ...]:
     """Prove the entire scope against one active regular-order snapshot before dispatch."""
 
     rows = payload.get("orders")
@@ -302,6 +332,18 @@ def _Targets(config: SessionConfig, payload: Payload, body: dict[str, object]) -
 
         if any(len(values) != 1 for values in matched) or set().union(*matched) != set(instruments):
             raise ValueError("Order instruments conflict with the request")
+
+        figis = {
+            item.figi for item in targets
+            if item.figi is not None and item.figi in instruments and item.figi != item.instrument_uid
+        }
+
+        if figis:
+            catalogue = ReadInstrumentCatalogue(config, post)
+            verified = {figi: _Key(CatalogueInstrumentUID(catalogue, figi)) for figi in sorted(figis)}
+
+            if any(item.figi in verified and verified[item.figi] != item.instrument_uid for item in targets):
+                raise ValueError("Order FIGI conflicts with the current instrument UID")
 
     return targets
 
@@ -358,11 +400,16 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
     """Require a tradable non-margin share, exact tick and current side-specific lot ceiling."""
 
     identifier = _Identifier(body["instrumentId"])
-    by_uid = len(identifier) == 36
+    requested_figi = None
+
+    if len(identifier) != 36:
+        requested_figi = identifier
+        identifier = _Key(CatalogueInstrumentUID(ReadInstrumentCatalogue(config, post), requested_figi))
+
     prefix = config.endpoint + _PREFIX
     response = post(
         prefix + "InstrumentsService/GetInstrumentBy",
-        {"idType": "INSTRUMENT_ID_TYPE_UID" if by_uid else "INSTRUMENT_ID_TYPE_FIGI", "id": identifier},
+        {"idType": "INSTRUMENT_ID_TYPE_UID", "id": identifier},
     )
 
     if set(response) != {"instrument"}:
@@ -371,6 +418,7 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
     instrument = _Record(config, response["instrument"])
     uid = _Key(instrument.get("uid"))
     figi = _Identifier(instrument.get("figi"))
+    _CheckInstrumentAliases(instrument, uid, figi)
     currency = _Identifier(instrument.get("currency")).upper()
     lot = instrument.get("lot")
     quantity = _Lots(body["quantity"])
@@ -379,7 +427,7 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
     normal = "SECURITY_TRADING_STATUS_NORMAL_TRADING"
 
     if (
-        identifier != (uid if by_uid else figi) or not re.fullmatch(r"[A-Z0-9]{12}", figi)
+        identifier != uid or requested_figi not in (None, figi) or not re.fullmatch(r"[A-Z0-9]{12}", figi)
         or not re.fullmatch(r"[A-Z]{3}", currency) or type(lot) is not int or not 1 <= lot < 2 ** 31
         or not 1 <= quantity * lot < 2 ** 63 or instrument.get("instrumentKind") != "INSTRUMENT_TYPE_SHARE"
         or instrument.get("instrumentType", "share") != "share" or instrument.get("apiTradeAvailableFlag") is not True
@@ -389,7 +437,9 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
     ):
         raise OrderEvidenceError("Unverified share identity, sizing or trading eligibility")
 
-    tick = DecodeQuotation(_Record(config, instrument.get("minPriceIncrement")), unit=currency)
+    increment = _Record(config, instrument.get("minPriceIncrement"))
+    _CheckInstrumentAliases(increment, uid, figi)
+    tick = DecodeQuotation(increment, unit=currency)
 
     if tick.value <= 0:
         raise OrderEvidenceError("Invalid price increment")
@@ -406,6 +456,7 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
         EncodeOrderPrice(price, tick=tick, rounding=TickRounding.EXACT)
 
     status = _Record(config, post(prefix + "MarketDataService/GetTradingStatus", {"instrumentId": uid}), instrument_id=uid)
+    _CheckInstrumentAliases(status, uid, figi)
 
     if (
         status.get("instrumentUid") != uid or status.get("figi") != figi or status.get("tradingStatus") != normal
@@ -417,13 +468,21 @@ def _CheckShare(config: SessionConfig, post: Post, body: Payload) -> _Share:
     def CheckCurrency(url: str, request: Payload) -> Payload:
         """Bind the non-margin estimate to the verified settlement currency and instrument."""
 
-        payload = post(url, request)
+        payload = _Record(config, post(url, request), instrument_id=uid)
+        _CheckInstrumentAliases(payload, uid, figi)
 
-        if (
-            payload.get("currency") not in (currency, currency.lower()) or payload.get("instrumentUid", uid) != uid
-            or payload.get("figi", figi) != figi or payload.get("instrumentId", uid) != uid
-        ):
+        if payload.get("currency") not in (currency, currency.lower()):
             raise OrderEvidenceError("Lot ceiling is outside instrument scope")
+
+        for field in ("price", "buyLimits", "buyMarginLimits", "sellLimits", "sellMarginLimits"):
+            record = payload.get(field)
+
+            if isinstance(record, Mapping):
+                _CheckInstrumentAliases(record, uid, figi)
+                buying_power = record.get("buyMoneyAmount")
+
+                if isinstance(buying_power, Mapping):
+                    _CheckInstrumentAliases(buying_power, uid, figi)
 
         return payload
 
@@ -479,7 +538,7 @@ def _Async(config: SessionConfig, post: Post, submit: str, lookup: str, body: Pa
         or state.currency not in (None, share.currency)
         or ("price" in body and initial_price != body["price"])
         or state.direction != body["direction"] or state.order_type != body["orderType"]
-        or str(state.requested) != body["quantity"] or body["instrumentId"] not in (state.instrument_uid, state.figi)
+        or str(state.requested) != body["quantity"] or body["instrumentId"] != state.instrument_uid
     ):
         return OrderResult(acknowledged, (None,))
 
@@ -532,15 +591,21 @@ def _RunOrder(
         try:
             share = _CheckShare(config, post, body)
 
+        except InstrumentSelectionError as error:
+            raise OrderEvidenceError(f"{error}. Specify an instrument UID.") from None
+
         except (ValueError, TypeError):
             raise OrderEvidenceError("Unable to verify share terms and non-margin lot ceiling") from None
 
         attempted.add(key)
 
-        return _Async(config, post, prefix + submit, prefix + lookup, body, share)
+        return _Async(config, post, prefix + submit, prefix + lookup, {**body, "instrumentId": share.uid}, share)
 
     try:
-        targets = _Targets(config, post(prefix + listing, {"accountId": account_id}), body)
+        targets = _Targets(config, post, post(prefix + listing, {"accountId": account_id}), body)
+
+    except InstrumentSelectionError as error:
+        raise OrderEvidenceError(f"{error}. Specify an instrument UID.") from None
 
     except (ValueError, TypeError):
         raise OrderEvidenceError("Unable to verify the targeted orders") from None

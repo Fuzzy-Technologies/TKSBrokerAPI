@@ -11,6 +11,7 @@ from uuid import UUID
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 
@@ -74,9 +75,10 @@ def test_RouteFromFirstRequest(rest_client, monkeypatch, options, host, cache, t
             return Reply(request, 200, {"accounts": [account]})
 
         assert service == "/rest/tinkoff.public.invest.api.contract.v1.InstrumentsService", "Unexpected service"
-        assert payload == {"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"}, "Invalid catalog body"
+        assert payload == {"instrumentStatus": "INSTRUMENT_STATUS_ALL"}, "Invalid catalog body"
 
-        return Reply(request, 200, {"instruments": [{"ticker": "DEMO"}]})
+        rows = [{"ticker": "DEMO", "figi": "FIXTURE-DEMO", "lot": 1}] if method == "Shares" else []
+        return Reply(request, 200, {"instruments": rows})
 
     lookup = Mock(return_value=("ambient", "private"))
     monkeypatch.setattr(requests.sessions, "get_netrc_auth", lookup)
@@ -95,7 +97,7 @@ def test_AuthenticationErrorIsReturnedOnce(rest_client):
     """Keep the original broker error even though a Requests 401 is falsey."""
 
     cache = Path("cached.json")
-    cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(cache)
     client = broker.TinkoffBrokerServer(token=None, defaultCache=str(cache), sandbox=True)
     error = {"code": 16, "message": "Authentication token is missing or invalid"}
 
@@ -129,8 +131,8 @@ def test_OrderRequestsKeepUniqueIdsWithoutRetry(rest_client, monkeypatch):
     """An order ID identifies the submission while the transport sends it only once."""
 
     cache = Path("cached.json")
-    cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
-    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "currency": "rub", "currentPrice": {}}
+    WriteCatalogueCache(cache)
+    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {}}
     attempts = []
 
     def Client(account):
@@ -186,7 +188,7 @@ def test_TLSRootsAreScopedAndUserOverridesWin(rest_client, monkeypatch):
     """Use the verified root only for the official API and preserve explicit trust configuration."""
 
     cache = Path("cached.json")
-    cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(cache)
     client = broker.TinkoffBrokerServer(token=None, defaultCache=str(cache), sandbox=True)
     observed = []
 
@@ -234,7 +236,7 @@ def test_OverviewOptionalPositionData(rest_client, monkeypatch, fields, expected
 
     cache = Path("cached.json")
     instrument = {"figi": "TEST-FIGI", "ticker": "DEMO", "lot": 10, "currency": "rub", "step": .01}
-    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": instrument}}, sandbox=False)
     client = broker.TinkoffBrokerServer(token=None, accountId="test-id", defaultCache=str(cache))
     money = {"currency": "rub", "units": "0", "nano": 0}
     portfolio = {field: money for field in (
@@ -318,7 +320,7 @@ def test_ReservedPositionClose(rest_client, monkeypatch, quantity, blocked, bala
     instrument = {"figi": figi, "ticker": "DEMO", "lot": 10, "currency": "rub",
                   "step": .01, "currentPrice": {"buy": [], "sell": []}}
     cache = Path("cached.json")
-    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": instrument}}, sandbox=False)
     client = broker.TinkoffBrokerServer(token=None, accountId="test-id", defaultCache=str(cache))
     money = {"currency": "rub", "units": "3", "nano": 0}
     portfolio = {key: money for key in (
@@ -407,7 +409,7 @@ def test_CloseAfterCancellationAndSeparateCustody(rest_client, monkeypatch):
     money = {"currency": "rub", "units": "1", "nano": 0}
     instrument = {"ticker": "DEMO", "figi": figi, "lot": 10, "currency": "rub", "step": 0.01,
                   "currentPrice": {"buy": [], "sell": []}}
-    Path("cached.json").write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(Path("cached.json"), {"Shares": {"DEMO": instrument}}, sandbox=False)
     client = broker.TinkoffBrokerServer(None, accountId="paper", defaultCache="cached.json")
     position = {"figi": figi, "quantity": dict(money, units="20"), "instrumentType": "share", "currentPrice": money}
     portfolio = {key: money for key in (

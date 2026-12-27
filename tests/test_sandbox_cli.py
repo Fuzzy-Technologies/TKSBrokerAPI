@@ -29,6 +29,7 @@ from test_sandbox_close import CLOSE_FIRST
 from test_sandbox_pay_in import PAY, POSITIONS, _Positions, _Rub
 from tinvest_fixtures import PREFIX
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi import UniLogger
 from tksbrokerapi._version import __version__
@@ -55,7 +56,7 @@ def _Command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Command:
     monkeypatch.setenv("TKS_SANDBOX_TOKEN", TOKEN)
     monkeypatch.delenv("TKS_API_TOKEN", raising=False)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
-    Path("dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(Path("dump.sandbox.json"))
     stdin = Mock()
     monkeypatch.setattr(sys, "stdin", stdin)
 

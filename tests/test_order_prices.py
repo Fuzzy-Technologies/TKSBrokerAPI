@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import pytest
 import requests
 
+from instrument_cache_fixtures import PublishCatalogueFixture, WriteCatalogueCache
 from order_contract_fixtures import OrderExample
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.domain.rounding import CurrencyRule
@@ -33,7 +34,7 @@ def recorded_orders(monkeypatch, tmp_path):
     }
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
     catalog["Shares"]["DEMO"] = instrument
-    Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf-8")
+    WriteCatalogueCache(Path("dump.sandbox.json"), catalog)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda *args, **kwargs: instrument)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByFIGI", lambda *args, **kwargs: instrument)
     submitted = []
@@ -106,10 +107,13 @@ def test_OrderBookTickReachesTheLimitBuilder(recorded_orders, monkeypatch):
 
     client, _, instrument, submitted = recorded_orders
     instrument["minPriceIncrement"]["nano"] = 10_001
+    client.iList["Shares"]["DEMO"]["minPriceIncrement"]["nano"] = 10_001
+    PublishCatalogueFixture(client)
     client.figi = instrument["figi"]
     ask = {"units": "0", "nano": 20_002}
     bid = {"units": "0", "nano": 10_001}
-    reply = {"asks": [{"price": ask, "quantity": "3"}], "bids": [{"price": bid, "quantity": "2"}]}
+    reply = {"figi": instrument["figi"], "asks": [{"price": ask, "quantity": "3"}],
+             "bids": [{"price": bid, "quantity": "2"}]}
     reply.update(limitUp=ask, limitDown=bid, lastPrice=ask, closePrice=bid)
 
     with monkeypatch.context() as quote:
@@ -138,7 +142,7 @@ def test_IncompleteBookQuoteCannotBecomeZero(recorded_orders, monkeypatch, ladde
 
     client, _, instrument, submitted = recorded_orders
     client.figi = instrument["figi"]
-    reply = {"asks": [], "bids": [], ladder: [{"price": price, "quantity": "1"}]}
+    reply = {"figi": instrument["figi"], "asks": [], "bids": [], ladder: [{"price": price, "quantity": "1"}]}
     monkeypatch.setattr(client, "SendAPIRequest", lambda url, **kwargs: reply)
 
     with pytest.raises(ValueError, match="units|nano"):

@@ -1,6 +1,6 @@
 """Read-only, account-scoped exit scenarios for normalized portfolio snapshots."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -955,16 +955,28 @@ class ExitPlan:
             key: 0 for row in matches.values() for key in (row.instrument.primary, *row.instrument.aliases)
         })
         sources = Counter({row.source_id: 0 for row in matches.values() if row.source_id})
+        uid_owners: defaultdict[NativeIdentifier, set[NativeIdentifier]] = defaultdict(set)
+        tinvest = snapshot.account.provider == "t-invest"
 
         # An unselected row can still refer to the same units under another primary ID.
         for holding in snapshot.positions:
             if holding.source_id and holding.source_id in sources:
                 sources[holding.source_id] += 1
 
-            for key in (holding.instrument.primary, *holding.instrument.aliases):
+            primary = holding.instrument.primary
+
+            for key in (primary, *holding.instrument.aliases):
                 if key in identifiers:
                     identifiers[key] += 1
 
+                    if tinvest and key.namespace == "figi" and primary.namespace == "instrument_uid":
+                        uid_owners[key].add(primary)
+
+        # A T-Invest FIGI alias may be shared by separately identified listings.
+        # A FIGI-primary observation or repeated owner leaves the match ambiguous.
+        ambiguous_ids = {
+            key for key, count in identifiers.items() if count > 1 and count != len(uid_owners.get(key, ()))
+        }
         rows = []
 
         for item in self.selections:
@@ -975,7 +987,7 @@ class ExitPlan:
 
             elif (
                 (position.source_id and sources[position.source_id] > 1)
-                or any(identifiers[key] > 1 for key in (position.instrument.primary, *position.instrument.aliases))
+                or not ambiguous_ids.isdisjoint((position.instrument.primary, *position.instrument.aliases))
             ):
                 rows.append(ExitRow(item, ExitStatus.UNAVAILABLE, ("ambiguous_position",)))
 

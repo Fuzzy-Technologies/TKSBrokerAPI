@@ -45,6 +45,7 @@ from installed_lifecycle import (
     WriteState,
 )
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi.connectors.tinvest.sandbox_contract import (
     SANDBOX_METHODS,
     ValidateSandboxLifecycleMessage,
@@ -620,7 +621,7 @@ def test_OfflineCatalogueRefresh() -> None:
     for kind in ("Shares", "Bonds", "Currencies", "Etfs", "Futures"):
         route = f"InstrumentsService/{kind}"
         scope.Authorize(route, {})
-        instruments = [{"ticker": "DEMO"}] if kind == "Shares" else []
+        instruments = [{"ticker": "DEMO", "figi": "SYNTHETIC-DEMO", "lot": 1}] if kind == "Shares" else []
         assert scope.Simulate(route, {}) == {"instruments": instruments}
         with pytest.raises(RuntimeError):
             scope.Authorize(route, {"accountId": "unexpected"})
@@ -825,7 +826,7 @@ def WireLifecycle(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", list(sys.argv))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_SANDBOX_TOKEN", SYNTHETIC)
-    (tmp_path / "dump.sandbox.json").write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(tmp_path / "dump.sandbox.json")
     client = Installed.__new__(Installed)
     client.broker = broker
     client.scope = Scope(fixture={"existing": Row("existing", "untouched")})

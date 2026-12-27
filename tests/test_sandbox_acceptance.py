@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from order_contract_fixtures import OrderExample
 from tksbrokerapi.transport_errors import TransportError, TransportErrorKind
 
@@ -847,7 +848,7 @@ def test_SandboxRequiresCompleteHttp200(monkeypatch, tmp_path, route, status, pa
     """Partial but valid JSON must not certify funding, an idle account or a successful cleanup."""
 
     cache = tmp_path / "catalog.json"
-    cache.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+    WriteCatalogueCache(cache)
     sent = []
 
     def Send(adapter, request, **kwargs):
@@ -1403,7 +1404,7 @@ def actual_order_builder(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "uid": "different", "lot": 1, "currency": "rub", "step": 0.01}
     cache = tmp_path / "catalog.json"
-    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": instrument}})
     client = smoke.TinkoffBrokerServer(token="synthetic", accountId="temporary", defaultCache=str(cache), sandbox=True)
     client.ticker = "DEMO"
     client._strict_order_receipts = True
@@ -1441,7 +1442,7 @@ def actual_order_builder(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("side", ["Buy", "Sell"])
 @pytest.mark.parametrize("kind", ["", "Limit", "Stop"])
-def test_ActualOrderBuilderUsesFigiAndCorrectDirection(actual_order_builder, side, kind):
+def test_ActualOrderBuilderUsesUIDAndCorrectDirection(actual_order_builder, side, kind):
     """Exercise all package paths with a distinct UID, exchange ID and request key."""
 
     stop = kind == "Stop"
@@ -1455,16 +1456,34 @@ def test_ActualOrderBuilderUsesFigiAndCorrectDirection(actual_order_builder, sid
         )
 
     client, instrument, sent = actual_order_builder(receipt)
+    figi, uid = instrument["figi"], instrument["uid"]
 
     evidence = smoke.TradeEvidence()
 
-    with smoke.TradeScope("temporary", set(), {instrument["figi"]: (instrument["figi"], instrument["uid"])}, evidence=evidence):
+    with smoke.TradeScope("temporary", set(), {uid: (figi, uid)}, evidence=evidence):
         result = getattr(client, side + kind)(lots=1, **({"targetPrice": 1} if kind else {}))
 
     assert result[identifier] == "exchange"
+    if not stop:
+        assert (result["figi"], result["instrumentUid"]) == (figi, uid)
     assert evidence.owned == {(identifier, "exchange"): result["orderRequestId"]} and not evidence.unresolved
     assert not client.Paused and not client._order_submission_failed
-    assert sent == [("PostStopOrder" if stop else "PostOrder", "SYNTHETIC", expected)]
+    assert sent == [("PostStopOrder" if stop else "PostOrder", uid, expected)]
+
+
+@pytest.mark.parametrize("identity", [
+    {"instrumentId": "SYNTHETIC"}, {"instrumentId": "foreign"}, {"instrumentId": "selected", "figi": "foreign"},
+])
+def test_TradeScopeRejectsAnUnverifiedInstrumentDispatch(monkeypatch, identity):
+    transport = Mock()
+    monkeypatch.setattr(requests.Session, "send", transport)
+
+    with pytest.raises(RuntimeError, match="instrument scope"), smoke.TradeScope(
+        "temporary", set(), {"selected": ("SYNTHETIC", "selected")}, evidence=smoke.TradeEvidence(),
+    ):
+        requests.post(smoke.PREFIX + "OrdersService/PostOrder", json={"accountId": "temporary", **identity})
+
+    transport.assert_not_called()
 
 
 @pytest.mark.parametrize("stop", [False, True])
@@ -1519,7 +1538,8 @@ def test_ExplicitExchangeIdTypeIsAllowed(monkeypatch):
     assert json.loads(transport.call_args.args[1].body) == body
 
 
-def test_MarketRoundTripReconcilesEachStageFreeAcknowledgement(monkeypatch, actual_order_builder):
+@pytest.mark.parametrize("foreign", [None, "figi", "instrumentUid"])
+def test_MarketRoundTripReconcilesEachStageFreeAcknowledgement(monkeypatch, actual_order_builder, foreign):
     """Replay both market fills and independently verify each exchange order before continuing."""
 
     client, instrument, _ = actual_order_builder({})
@@ -1543,8 +1563,8 @@ def test_MarketRoundTripReconcilesEachStageFreeAcknowledgement(monkeypatch, actu
         calls.append(route)
 
         if route == "MarketDataService/GetTradingStatus":
-            assert body == {"instrumentId": figi}
-            reply = {"marketOrderAvailableFlag": True}
+            assert body == {"instrumentId": uid}
+            reply = {"marketOrderAvailableFlag": True, "figi": figi, "instrumentUid": uid}
 
         elif route == "OrdersService/PostOrder":
             if fills:
@@ -1555,7 +1575,7 @@ def test_MarketRoundTripReconcilesEachStageFreeAcknowledgement(monkeypatch, actu
                 side, exchange_id, change = "BUY", "buy-order", 1
 
             assert body == {
-                "accountId": "temporary", "instrumentId": figi, "orderType": "ORDER_TYPE_MARKET",
+                "accountId": "temporary", "instrumentId": uid, "orderType": "ORDER_TYPE_MARKET",
                 "direction": f"ORDER_DIRECTION_{side}", "quantity": "1", "orderId": body["orderId"],
             }, "A market entry changed account, instrument, price type, side or size"
             reply = OrderExample("PostOrder")["PostOrderResponse"]
@@ -1569,6 +1589,8 @@ def test_MarketRoundTripReconcilesEachStageFreeAcknowledgement(monkeypatch, actu
             reply = OrderExample("GetOrderState")["OrderState"]
             reply.update(fills[exchange_id])
             reply["stages"][0]["tradeId"] = f"fill-{exchange_id}"
+            if foreign:
+                reply[foreign] = "foreign"
             reconciled.append(exchange_id)
 
         response = requests.Response()
@@ -1583,7 +1605,14 @@ def test_MarketRoundTripReconcilesEachStageFreeAcknowledgement(monkeypatch, actu
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", Send)
     evidence = smoke.TradeEvidence()
 
-    with smoke.TradeScope("temporary", set(), {figi: (figi, uid)}, evidence=evidence):
+    with smoke.TradeScope("temporary", set(), {uid: (figi, uid)}, evidence=evidence):
+        if foreign:
+            with pytest.raises(RuntimeError, match="instrument"):
+                smoke.market_round_trip(client, instrument)
+            assert calls == expected_routes[:3] and reconciled == ["buy-order"] and held == 1
+            assert len(evidence.request_ids) == 1
+            return
+
         smoke.market_round_trip(client, instrument)
 
     assert calls == expected_routes and reconciled == ["buy-order", "sell-order"], "Both original fills require readback"

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.retry import ParseServerDelay
 
@@ -19,7 +20,7 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     cache = tmp_path / "catalog.json"
-    cache.write_text('{"Shares":{"TEST":{}}}', encoding="utf-8")
+    WriteCatalogueCache(cache)
     trader = broker.TinkoffBrokerServer(token="test-token", accountId="test-account", defaultCache=str(cache), sandbox=True)
     trader.retry = 2
     trader.pause = 1
@@ -208,7 +209,7 @@ def test_LostAcknowledgementAfterRestart(client, monkeypatch, tmp_path, kind):
     """Use only the persisted request key to find a delayed fill in a fresh client."""
 
     client.ticker = "DEMO"
-    instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "currency": "rub"}
+    instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub"}
     monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
     fill = {
         "orderId": "exchange-id",
@@ -330,7 +331,7 @@ def test_FailedWriteCannotConfirmOrProtectAFalseFill(client, monkeypatch):
     """An error body resembling an order must not trigger protective submissions."""
 
     client.ticker = "DEMO"
-    instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "currency": "rub"}
+    instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub"}
     monkeypatch.setattr(client, "SearchByTicker", lambda **kwargs: instrument)
     state = {"orderId": "exchange-id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1"}
     send = Mock(return_value=Reply(503, payload=state))

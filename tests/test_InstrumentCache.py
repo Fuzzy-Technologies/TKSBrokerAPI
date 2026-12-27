@@ -14,6 +14,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from instrument_cache_fixtures import WriteCatalogueCache
+
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi import instrument_cache as cache_module
 
@@ -21,14 +23,17 @@ from tksbrokerapi import instrument_cache as cache_module
 def Catalogue(lot=100_000):
     """Keep the identity stable across two synthetic trading terms."""
 
-    return {"Shares": {"DEMO": {"ticker": "DEMO", "figi": "TEST-FIGI", "uid": "TEST-UID", "isin": "TEST-ISIN",
-                                "type": "Shares", "currency": "rub", "lot": lot, "step": 0.01}}}
+    return {
+        **{section: {} for section in broker.TKS_INSTRUMENTS},
+        "Shares": {"DEMO": {"ticker": "DEMO", "figi": "TEST-FIGI", "uid": "TEST-UID", "isin": "TEST-ISIN",
+                            "type": "Shares", "currency": "rub", "lot": lot, "step": 0.01}},
+    }
 
 
 def Store(path, data, modified=None):
-    """Create a legacy-format JSON fixture with an optional UTC timestamp."""
+    """Create a current-format JSON fixture with an optional UTC timestamp."""
 
-    path.write_text(json.dumps(data), encoding="utf-8")
+    WriteCatalogueCache(path, data)
 
     if modified is not None:
         os.utime(path, (modified, modified))
@@ -89,27 +94,32 @@ def test_ConcurrentConstruction(tmp_path, monkeypatch, initial, fail):
         assert not path.exists(), "Failed fetch published a cache"
 
     else:
-        assert json.loads(path.read_text(encoding="utf-8"))["Shares"] == Catalogue()["Shares"], "Cache differs from its readers"
+        assert json.loads(path.read_text(encoding="utf-8"))["catalogue"]["Shares"] == Catalogue()["Shares"], "Cache differs from its readers"
 
 
 @pytest.mark.parametrize("damaged", [
-    b'{"Shares":',  # An interrupted legacy write left truncated JSON.
-    b'{"Shares":[]}',  # A valid JSON value may have the wrong catalogue shape.
-    b'{"Shares":{"DEMO":{"lot":0}}}',  # Complete JSON can still contain unsafe sizing terms.
-    b'{"Shares":{"DEMO":{"figi":"TEST-FIGI"}}}',  # Missing lot on an identified instrument.
-    b'{"Shares":{"DEMO":{"lot":true}}}',  # A boolean is not a valid lot size.
+    b'{"Shares":',  # An interrupted write left truncated JSON.
     b'\xff',  # Invalid UTF-8 must follow the same recovery path.
+    {"Shares": []},  # A valid JSON value may have the wrong catalogue shape.
+    {"Shares": {"DEMO": {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": -1}}},
+    {"Shares": {"DEMO": {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 0.5}}},
+    {"Shares": {"DEMO": {"ticker": "DEMO", "figi": "TEST-FIGI"}}},
+    {"Shares": {"DEMO": {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": True}}},
 ])
-def test_RecoversCorruptLegacyDumps(tmp_path, monkeypatch, damaged):
-    """Refresh old malformed files even when their timestamp is fresh."""
+def test_RecoversCorruptDumps(tmp_path, monkeypatch, damaged):
+    """Refresh unreadable or malformed current caches even with a fresh timestamp."""
 
     path = tmp_path / "catalog.json"
-    path.write_bytes(damaged)
+    if isinstance(damaged, bytes):
+        path.write_bytes(damaged)
+    else:
+        snapshot = {"schema_version": 2, "scope": broker.TKS_SANDBOX_REST_URL, "catalogue": {**Catalogue(), **damaged}}
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
     listing = Mock(return_value=Catalogue())
     monkeypatch.setattr(broker.TinkoffBrokerServer, "Listing", listing)
     client = NewClient(path)
 
-    assert client.iList == json.loads(path.read_text(encoding="utf-8")), "Recovery did not persist the in-memory snapshot"
+    assert client.iList == json.loads(path.read_text(encoding="utf-8"))["catalogue"], "Recovery did not persist the in-memory snapshot"
     assert listing.call_count == 1, "Corruption triggered multiple refreshes"
 
 
@@ -126,7 +136,7 @@ def test_InterruptedReplacePreservesPreviousSnapshot(tmp_path, monkeypatch):
         """Observe both files exactly when replacement would commit the refresh."""
 
         assert destination.read_bytes() == previous, "The writer touched the live file before commit"
-        assert json.loads(temporary.read_text(encoding="utf-8"))["Shares"] == Catalogue()["Shares"], "Incomplete staging file"
+        assert json.loads(temporary.read_text(encoding="utf-8"))["catalogue"]["Shares"] == Catalogue()["Shares"], "Incomplete staging file"
 
         raise OSError("fixture replace failure")
 
@@ -151,6 +161,7 @@ def test_ProcessExitReleasesCacheOwnership(tmp_path):
 import os
 import sys
 from tksbrokerapi.instrument_cache import InstrumentCache
+from tksbrokerapi.TKSEnums import TKS_INSTRUMENTS, TKS_SANDBOX_REST_URL
 
 
 def Interrupt(temporary, destination):
@@ -160,14 +171,16 @@ def Interrupt(temporary, destination):
 
 
 os.replace = Interrupt
-InstrumentCache(sys.argv[1]).Load(lambda: {'Shares': {'DEMO': {'lot': 100000}}}, force=True)
+catalogue = {section: {} for section in TKS_INSTRUMENTS}
+catalogue['Shares']['DEMO'] = {'ticker': 'DEMO', 'figi': 'TEST-FIGI', 'lot': 100000}
+InstrumentCache(sys.argv[1], scope=TKS_SANDBOX_REST_URL).Load(lambda: catalogue, force=True)
 """
     result = subprocess.run([sys.executable, "-B", "-c", worker, str(path)], timeout=15, check=False,
                             cwd=Path(cache_module.__file__).resolve().parents[1])
     assert result.returncode == 79, "Worker did not reach the atomic replacement point"
-    assert json.loads(path.read_text(encoding="utf-8")) == Catalogue(1_000_000), "Process exit leaked uncommitted terms"
+    assert json.loads(path.read_text(encoding="utf-8"))["catalogue"] == Catalogue(1_000_000), "Process exit leaked uncommitted terms"
 
-    cache = cache_module.InstrumentCache(str(path))
+    cache = cache_module.InstrumentCache(str(path), scope=broker.TKS_SANDBOX_REST_URL)
     fetch = Mock(return_value=Catalogue())
 
     with pytest.raises(RuntimeError, match="failed or was interrupted"):
@@ -209,7 +222,7 @@ def test_ExportPreservesCatalogueAge(tmp_path):
     client.iListDumpFile = str(tmp_path / "export.json")
     exported = client.DumpInstruments(forceUpdate=False)
 
-    assert json.loads(exported)["Shares"] == Catalogue()["Shares"], "Export changed the existing instrument data"
+    assert json.loads(exported)["catalogue"]["Shares"] == Catalogue()["Shares"], "Export changed the existing instrument data"
     assert (tmp_path / "export.json").stat().st_mtime_ns == original_timestamp, "Export marked old terms as recently fetched"
     client.Listing.assert_not_called()
     updater = NewClient(path)
@@ -286,6 +299,7 @@ def test_OneOldLotWithPartialReservationAcrossMidnight(tmp_path, monkeypatch):
     Store(path, Catalogue(1_000_000), before.timestamp())
     client = NewClient(path)
     figi = client.iList["Shares"]["DEMO"]["figi"]
+    uid = client.iList["Shares"]["DEMO"]["uid"]
     client.RequestPendingOrders = client.RequestStopOrders = list
     client.GetCurrentPrices = Mock(return_value={"buy": [], "sell": [], "closePrice": 1, "lastPrice": 1})
     client.SendAPIRequest = Mock(return_value={
@@ -325,7 +339,7 @@ def test_OneOldLotWithPartialReservationAcrossMidnight(tmp_path, monkeypatch):
     assert request.args[0].endswith("/PostOrder"), "Unexpected request during close"
     payload = request.kwargs["_internalBody"]
     assert (payload["instrumentId"], payload["direction"], payload["quantity"]) == (
-        figi, "ORDER_DIRECTION_SELL", "9",
+        uid, "ORDER_DIRECTION_SELL", "9",
     ), "The close must sell only nine newly sized lots"
     Close(100_000, 1, 1, 0)
     client.SendAPIRequest.assert_called_once()
@@ -365,17 +379,18 @@ def test_LockIsExclusiveAcrossProcesses(tmp_path):
 
     path = tmp_path / "catalog.json"
     Store(path, Catalogue())
-    cache = cache_module.InstrumentCache(str(path))
+    cache = cache_module.InstrumentCache(str(path), scope=broker.TKS_SANDBOX_REST_URL)
     worker = """
 '''Attempt to read a catalogue whose lock is held by the parent process.'''
 
 import sys
 from tksbrokerapi import instrument_cache
+from tksbrokerapi.TKSEnums import TKS_SANDBOX_REST_URL
 
 instrument_cache.LOCK_TIMEOUT = 0
 
 try:
-    instrument_cache.InstrumentCache(sys.argv[1]).Load(dict)
+    instrument_cache.InstrumentCache(sys.argv[1], scope=TKS_SANDBOX_REST_URL).Load(dict)
 
 except TimeoutError:
     sys.exit(71)
@@ -443,7 +458,7 @@ def test_DelayedWriterCannotRollBackNewTerms(tmp_path, monkeypatch):
     expected = Catalogue()["Shares"]
     assert reader.iList["Shares"] == expected, "Existing reader saw the delayed writer's terms"
     assert NewClient(path).iList["Shares"] == expected, "New reader saw the delayed writer's terms"
-    assert json.loads(path.read_text(encoding="utf-8"))["Shares"] == expected, "Delayed publication rolled back the disk cache"
+    assert json.loads(path.read_text(encoding="utf-8"))["catalogue"]["Shares"] == expected, "Delayed publication rolled back the disk cache"
 
 
 @pytest.mark.parametrize("order", ["market", "limit", "stop"])
@@ -494,7 +509,7 @@ def test_CatalogueRejectsPartialBrokerResponse(tmp_path):
     previous = path.read_bytes()
     client = NewClient(path)
     client.SendAPIRequest = Mock(side_effect=lambda url, **kwargs: (
-        {"code": 14} if url.endswith("/Futures") else {"instruments": [{"ticker": "OTHER"}]}
+        {"code": 14} if url.endswith("/Futures") else {"instruments": []}
     ))
 
     with pytest.raises(RuntimeError, match="Futures instrument catalogue"):
@@ -577,7 +592,7 @@ def test_BondPriceTermsChangeDuringQuote(tmp_path, change):
     trader, updater = NewClient(path), NewClient(path)
     trader.ticker = "DEMO"
     trader.SendAPIRequest = Mock(side_effect=AssertionError("Trade sent with obsolete bond terms"))
-    updater.Listing = Mock(return_value={"Bonds": {"DEMO": {**bond, **change}}})
+    updater.Listing = Mock(return_value={**{section: {} for section in broker.TKS_INSTRUMENTS}, "Bonds": {"DEMO": {**bond, **change}}})
 
     def Quote(**kwargs):
         """Replace the catalogue before returning the requested price."""

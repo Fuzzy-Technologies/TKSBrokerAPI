@@ -191,19 +191,31 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
     def Money(value):
         return Decimal(value["units"]) + Decimal(value.get("nano", 0)) / Decimal(10**9)
 
+    def SameListing(row, instrument):
+        """Check all supplied native keys for the smoke run's preverified pair."""
+
+        uid, figi = instrument["uid"], instrument["figi"]
+        if row.get("instrumentUid") != uid and row.get("figi") != figi:
+            return False
+
+        if row.get("instrumentUid", uid) != uid or row.get("figi", figi) != figi:
+            raise RuntimeError("Conflicting sandbox holding identifiers")
+
+        return True
+
     def Positions(instrument=None):
         instrument = security if instrument is None else instrument
         rows = rpc(client, "OperationsService/GetPortfolio", accountId=account)["positions"]
         units = sum(
             Decimal(row["quantity"]["units"]) + Decimal(row["quantity"].get("nano", 0)) / 10**9
-            for row in rows if row["figi"] == instrument["figi"]
+            for row in rows if SameListing(row, instrument)
         )
         return units / instrument["lot"]
 
     def Change(args, delta, instrument=None):
         instrument = security if instrument is None else instrument
         before = Positions(instrument)
-        CLI("-f", instrument["figi"], *args)
+        CLI("--uid", instrument["uid"], *args)
         for _ in range(8):
             if Positions(instrument) == before + delta:
                 return
@@ -222,8 +234,8 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
             for attempt in range(8):
                 raw_positions = rpc(client, "OperationsService/GetPositions", accountId=account)
                 raw_portfolio = rpc(client, "OperationsService/GetPortfolio", accountId=account)
-                wallets = [item for item in raw_positions.get("securities", []) if item["figi"] == position_figi]
-                holdings = [item for item in raw_portfolio["positions"] if item["figi"] == position_figi]
+                wallets = [item for item in raw_positions.get("securities", []) if SameListing(item, instrument)]
+                holdings = [item for item in raw_portfolio["positions"] if SameListing(item, instrument)]
                 assert len(wallets) <= 1 and len(holdings) <= 1, "duplicate positions in fresh account"
                 wallet = wallets[0] if wallets else {}
                 holding = holdings[0] if holdings else {}
@@ -256,7 +268,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
         Change(["--buy", "2"], 2, instrument)
         if check_contract:
             Snapshot("bought", 2, 0)
-        CLI("-f", position_figi, "--sell-limit", "1", limit)
+        CLI("--uid", instrument["uid"], "--sell-limit", "1", limit)
         orders = Active()
         assert len(orders) == 1, "passive sell was not listed"
         order_id = orders.pop()
@@ -268,11 +280,11 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
             assert int(order["lotsRequested"]) == 1 and int(order.get("lotsExecuted", 0)) == 0
 
             raw = rpc(client, "OperationsService/GetPositions", accountId=account)
-            records = [item for item in raw.get("securities", []) if item["figi"] == position_figi]
+            records = [item for item in raw.get("securities", []) if SameListing(item, instrument)]
             assert records, "purchased security absent from GetPositions"
             assert all(int(item.get("blocked", 0)) >= 0 for item in records), "invalid blocked securities"
             portfolio = rpc(client, "OperationsService/GetPortfolio", accountId=account)
-            position = next(row for row in portfolio["positions"] if row["figi"] == position_figi)
+            position = next(row for row in portfolio["positions"] if SameListing(row, instrument))
             assert Money(position["quantity"]) == 2 * instrument["lot"], "incorrect quantity before partial close"
             assert not position.get("blockedLots") or Money(position["blockedLots"]) >= 0, "invalid blocked lots"
 
@@ -291,7 +303,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
                 Snapshot("partial-close", 1, 1)
 
             before_close = len(calls)
-            CLI("--close-trades", position_figi)
+            CLI("--close-trades", instrument["uid"])
             assert all(method != "PostOrder" for method, _, _ in calls[before_close:]), "fully reserved close sent an order"
             assert Positions(instrument) == 1 and order_id in Active()
             if check_contract:
@@ -306,7 +318,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
                     raise AssertionError("sandbox did not confirm cancellation")
                 assert int(cancelled["lotsRequested"]) == 1 and int(cancelled["lotsExecuted"]) == 0
                 Snapshot("released", 1, 0)
-            CLI("-f", position_figi, "--close-all")
+            CLI("--uid", instrument["uid"], "--close-all")
             for _ in range(10):
                 if Positions(instrument) == 0 and order_id not in Active():
                     break
@@ -358,17 +370,23 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
 
     def Pending(args, stop, cancel):
         before = Active(stop)
-        CLI("-t", "SBER", *args)
+        CLI("--uid", security["uid"], *args)
         added = Active(stop) - before
         assert len(added) == 1, "expected one new active order"
         CLI(cancel, *added)
         assert not (Active(stop) & added), "order remains after cancellation"
 
     def History():
-        CLI("-t", "sber", "-gh", "-3", "--interval", "hour", "--output", "candles.csv")
+        CLI("-t", "SBER:TQBR", "-gh", "-3", "--interval", "hour", "--output", "candles.csv")
         rows = list(csv.reader(File("candles.csv").open()))
         assert len(rows) > 2 and all(len(row) == 7 for row in rows), "invalid OHLCV"
-        CLI("-f", figi, "--history", "-3", "--only-missing", "--output", "candles.csv")
+        shared = sum(
+            row.get("ticker") == "SBER" or row.get("figi") == figi
+            for section in client.iList.values() for row in section.values()
+        ) > 1
+        CLI("-f", figi, "--history", "-3", "--only-missing", "--output", "candles.csv", expected=8 if shared else 0)
+        if shared:
+            assert list(csv.reader(File("candles.csv").open())) == rows, "unidentified CSV was modified"
         keys = [tuple(r[:2]) for r in csv.reader(File("candles.csv").open())]
         assert len(keys) >= len(rows) and len(keys) == len(set(keys)), "duplicate/lost candles"
 
@@ -384,9 +402,9 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
                 raise KeyboardInterrupt
             time.sleep(seconds)
         with patch.object(api, "sleep", StopAfterCycle):
-            CLI("-hu", "SBER", "--interval", "hour", "-ds", "-2", "--crontab", "* * * * *",
+            CLI("-hu", "SBER:TQBR", "--interval", "hour", "-ds", "-2", "--crontab", "* * * * *",
                 "-wa", "813", "-wn", "1", "--csv-sep", ";", "--output", "updates")
-        assert ";" in File("updates/SBER_hour.csv").read_text().splitlines()[0]
+        assert ";" in File("updates/SBER%3ATQBR_hour.csv").read_text().splitlines()[0]
 
     def Example(name):
         initialize = api.TinkoffBrokerServer.__init__
@@ -409,7 +427,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
             script = root / name
             config = yaml.safe_load(script.with_name("config.yaml").read_text())
             assert config["sandbox"] is True
-            config.update(tickers=["SBER"], infiniteWorkMode=False)
+            config.update(tickers=["SBER:TQBR"], infiniteWorkMode=False)
             config_path = Path(f"{script.stem}-qa.yaml")
             config_path.write_text(yaml.safe_dump(config))
             scenario = runpy.run_path(str(script))
@@ -433,7 +451,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
             ("catalog", ["-l", "--no-cache"], "SBER", False),
             ("search", ["-s", "SBER", "--tag", "QA", "-v", "30"], "SBER", True),
             ("info", ["-f", figi, "-i"], "SBER", True),
-            ("prices", ["-p", "SBER", "GAZP"], "GAZP", False),
+            ("prices", ["-p", "SBER:TQBR", "GAZP:TQBR"], "GAZP", False),
             ("accounts", ["-a"], account, False),
             ("limits", ["-w", "--account-id", account], None, False),
             ("user-info", ["-u"], None, False),
@@ -447,9 +465,9 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
                     continue
 
             Check(label, partial(Report, label, args, marker=marker, html=html))
-        Check("price", lambda: CLI("-t", "sber", "--depth", "5", "--price"))
+        Check("price", lambda: CLI("-t", "SBER:TQBR", "--depth", "5", "--price"))
         Check("catalog-xlsx", lambda: (CLI("-x"), File("dump.sandbox.xlsx")))
-        bond = next(row["figi"] for row in client.iList["Bonds"].values() if row.get("ticker","").startswith("SU") and row.get("apiTradeAvailableFlag"))
+        bond = next(row["uid"] for row in client.iList["Bonds"].values() if row.get("ticker","").startswith("SU") and row.get("apiTradeAvailableFlag"))
         Check("bonds-xlsx", lambda: Report("bond", ["-b", bond], "xlsx"))
         Check("coupon-calendar", lambda: Report("coupons", ["-c", bond]))
         Check("history+increment", History)
@@ -478,7 +496,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
             Check(label, partial(Change, args, delta))
         def Crossing(direction):
             bound = Decimal(high if direction == "buy" else low)
-            CLI("-t", "SBER", "--" + direction + "-limit", "1", str(bound))
+            CLI("--uid", security["uid"], "--" + direction + "-limit", "1", str(bound))
             order = next(body for method, _, body in calls if method == "PostOrder")
             for _ in range(12):
                 state = rpc(client, "OrdersService/GetOrderState", accountId=account, orderId=order["orderId"],
@@ -504,7 +522,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
             before = Positions()
 
             with expected_rejection():
-                exit_code = CLI("-t", "SBER", "--buy-stop", "1", low, "0", "SL", expected=None)
+                exit_code = CLI("--uid", security["uid"], "--buy-stop", "1", low, "0", "SL", expected=None)
 
             status, body = next((status, body) for method, status, body in calls if method == "PostStopOrder")
             if status == 400 and body.get("code") == 3:
@@ -540,7 +558,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
                 if not Positions(): return
                 time.sleep(.5)
             raise AssertionError("position remains")
-        for label, args in [("close-trade", ["-f", figi, "--close-trade"]), ("close-trades", ["--close-trades", "SBER"]), ("close-all", ["--close-all", "shares", "orders"])]:
+        for label, args in [("close-trade", ["-f", figi, "--close-trade"]), ("close-trades", ["--close-trades", security["uid"]]), ("close-all", ["--close-all", "shares", "orders"])]:
             Check(label, partial(Close, args))
         def GridLive():
             name = "OrdersGridSetter/TKSOrdersGridSetter.py"
@@ -554,7 +572,7 @@ def RunMatrix(client, rpc, *, expected_rejection=contextlib.nullcontext, allowed
                 strategy.count = 2
                 strategy.testMode = False
                 before = Active()
-                result = strategy.Run(["SBER"])
+                result = strategy.Run(["SBER:TQBR"])
                 added = Active() - before
                 try:
                     assert result[0]["result"] == "success" and len(added) == 2, "grid was not posted as two pending orders"

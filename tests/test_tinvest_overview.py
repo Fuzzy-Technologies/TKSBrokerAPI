@@ -1143,12 +1143,12 @@ def test_BondCalendarReconcilesFigiAndUidAliases(aliases):
 
 
 def test_ConflictingBondAliasesStopOptionalReads():
-    """Reject contradictory listing evidence even when a shared FIGI would hide it."""
+    """Reject contradictory FIGIs for one UID before performing optional reads."""
 
     portfolio, limits, _ = _Fixture()
     portfolio["positions"].extend(
-        {"positionUid": source, "instrumentUid": source, "figi": "B", "instrumentType": "bond", "quantity": _Amount(2)}
-        for source in ("first", "second")
+        {"positionUid": source, "instrumentUid": "one-uid", "figi": figi, "instrumentType": "bond", "quantity": _Amount(2)}
+        for source, figi in (("first", "B"), ("second", "C"))
     )
     period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
     transport = Mock(spec_set=["Post", "Close"])
@@ -1159,6 +1159,28 @@ def test_ConflictingBondAliasesStopOptionalReads():
 
     assert transport.Post.call_count == 2, "Conflicting bond aliases allowed an optional request"
     transport.Close.assert_called_once_with()
+
+
+def test_TypedBondCalendarKeepsSharedFIGIHoldingsSeparate():
+    portfolio, limits, _ = _Fixture()
+    uids = ("first-bond", "second-bond")
+    for uid in uids:
+        portfolio["positions"].append({
+            "positionUid": "pool-" + uid, "instrumentUid": uid, "figi": "B", "instrumentType": "bond",
+            "quantity": _Amount(2),
+        })
+    period = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 5, tzinfo=UTC)
+    event = {"figi": "B", "couponDate": "2026-01-03T00:00:00Z", "couponNumber": "1"}
+    replies = [{"events": [dict(event, payOneBond=_Amount(amount))]} for amount in (5, 7)]
+
+    snapshot, requests = _Read(portfolio, limits, *replies, coupon_period=period)
+
+    assert requests[2:] == [call(_CONFIG.endpoint + _PREFIX + "InstrumentsService/GetBondCoupons", {
+        "instrumentId": uid, "from": period[0].isoformat(), "to": period[1].isoformat(),
+    }) for uid in uids]
+    assert {(coupon["instrument_id"], coupon["amount_per_bond"]) for coupon in snapshot.data["calendar"]} == {
+        (uids[0], 5), (uids[1], 7),
+    }
 
 
 @pytest.mark.parametrize("change", ["coupon", "period", "order", "instrument", "negative_coupon", "currency"])
@@ -1242,7 +1264,7 @@ def test_PrimaryReadsRejectMalformedOrConflictingFields(input_kind):
 
     elif input_kind == "uid":
         portfolio["positions"][1]["instrumentUid"] = "uid"
-        catalogue[1]["uid"] = "other"
+        catalogue[1].update(uid="uid", figi="conflicting-figi")
 
     elif input_kind == "rate":
         portfolio["positions"].append(dict(portfolio["positions"][1], positionUid="second", currentPrice=_Amount(81)))

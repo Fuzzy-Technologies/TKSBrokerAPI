@@ -25,6 +25,13 @@ from tksbrokerapi.domain.records import (
     TradingDay,
     TradingSession,
 )
+from tksbrokerapi.instrument_identity import (
+    CheckFallbackFIGI,
+    IndexListing,
+    InstrumentSelectionError,
+    ResolveListing,
+    TradingClass,
+)
 
 type Row = Mapping[str, object]
 type Identifiers = tuple[tuple[str, str], ...]
@@ -50,7 +57,7 @@ def _Text(row: Row, field: str) -> str | None:
         return None
 
     if not isinstance(value, str) or not value.strip() or value != value.strip():
-        raise ValueError(f"invalid or missing T-Invest {field}")
+        raise ValueError(f"invalid or missing T-Invest {field}. Expected text must be non-empty with no surrounding spaces.")
 
     return value
 
@@ -111,35 +118,68 @@ class InstrumentCatalogue[Reference, Quote]:
     def __init__(self, rows: Iterable[tuple[Identifiers, InstrumentTerms[Reference, Quote]]]) -> None:
         """Keep all rows and index every supported selector independently."""
 
-        self._rows: list[InstrumentTerms[Reference, Quote]] = []
-        self._index: defaultdict[tuple[str, str], set[int]] = defaultdict(set)
+        self._rows: list[tuple[dict[str, str], InstrumentTerms[Reference, Quote]]] = []
+        self._index: defaultdict[tuple[str, str | tuple[str, str]], set[int]] = defaultdict(set)
 
         for index, (identifiers, terms) in enumerate(rows):
-            self._rows.append(terms)
+            native = dict(identifiers)
+            self._rows.append((native, terms))
+            IndexListing(
+                self._index, index, ticker=terms.symbol or "", class_code=terms.board or "",
+                figi=native.get("figi", ""), uid=native.get("instrument_uid", ""),
+            )
 
-            for name, value in (*identifiers, ("ticker", terms.symbol), ("class_code", terms.board)):
-                if value:
-                    self._index[name, value].add(index)
+    def _Candidates(self, records: set[int]) -> tuple[dict, ...]:
+        """Describe the selected identities independent of the wire order."""
+
+        identities = []
+
+        for record in records:
+            native, terms = self._rows[record]
+            identities.append((
+                terms.symbol or "", native.get("figi", ""), native.get("instrument_uid", ""), terms.board or "",
+            ))
+
+        return tuple(
+            {"ticker": ticker, "figi": figi, "uid": uid, "classCode": board}
+            for ticker, figi, uid, board in sorted(identities)
+        )
 
     def Resolve(
         self, *, uid: str | None = None, figi: str | None = None,
-        ticker: str | None = None, class_code: str | None = None,
+        ticker: str | None = None, class_code: str | None = None, classCode: str | None = None,
     ) -> InstrumentTerms[Reference, Quote]:
-        """Resolve exactly one listing or reject ambiguous and contradictory selectors."""
+        """Accept explicit keys or TICKER:CLASS and retain exact native identifiers."""
+
+        return self._Resolve(uid, figi, ticker, class_code, classCode, shorthand=True)
+
+    def _Resolve(
+        self, uid: str | None, figi: str | None, ticker: str | None, class_code: str | None,
+        classCode: str | None = None, *, shorthand: bool,
+    ) -> InstrumentTerms[Reference, Quote]:
+        """Use the common resolver while preserving the connector's lookup errors."""
 
         if not (uid or figi or ticker):
             raise ValueError("provide a UID, FIGI or symbol")
 
-        selectors = (("instrument_uid", uid), ("figi", figi), ("ticker", ticker), ("class_code", class_code))
-        matches = set.intersection(*(self._index.get((name, value), set()) for name, value in selectors if value is not None))
-
-        if not matches:
+        if "" in (uid, figi, ticker, class_code):
             raise LookupError("unknown or conflicting instrument identifiers")
 
-        if len(matches) > 1:
-            raise LookupError("ambiguous instrument identifier")
+        try:
+            record = ResolveListing(
+                self._index, uid=uid or "", figi=figi or "", ticker=ticker or "",
+                class_code=TradingClass(class_code or "", classCode), shorthand=shorthand, describe=self._Candidates,
+            )
+            native, terms = self._rows[record]
+            CheckFallbackFIGI(self._index, native.get("figi", ""), native.get("instrument_uid", ""), self._Candidates)
 
-        return self._rows[matches.pop()]
+        except InstrumentSelectionError as error:
+            if error.reason == "Ambiguous":
+                raise LookupError("ambiguous instrument identifier") from error
+
+            raise LookupError("unknown or conflicting instrument identifiers") from error
+
+        return terms
 
     def CheckIdentity(self, row: Row) -> None:
         """Reject conflicting aliases while preserving completely unlisted holdings."""
@@ -147,7 +187,7 @@ class InstrumentCatalogue[Reference, Quote]:
         uid, figi = _Uid(row), _Text(row, "figi")
 
         if uid and figi:
-            by_uid = self._index.get(("instrument_uid", uid), set())
+            by_uid = self._index.get(("uid", uid), set())
             by_figi = self._index.get(("figi", figi), set())
 
             if (by_uid or by_figi) and by_uid.isdisjoint(by_figi):
@@ -156,9 +196,8 @@ class InstrumentCatalogue[Reference, Quote]:
     def ResolveRow(self, row: Row) -> InstrumentTerms[Reference, Quote]:
         """Require all supplied provider selectors to identify the same listing."""
 
-        return self.Resolve(
-            uid=_Uid(row), figi=_Text(row, "figi"),
-            ticker=_Text(row, "ticker"), class_code=_Text(row, "classCode"),
+        return self._Resolve(
+            _Uid(row), _Text(row, "figi"), _Text(row, "ticker"), _Text(row, "classCode"), shorthand=False,
         )
 
 
@@ -330,14 +369,29 @@ class TInvestMapper[Reference, AccountType, PositionType, Cash, Quote, ActiveOrd
         """Map one quotation convention at a time, keeping distinct trading boards."""
 
         entries = []
+        seen = {}
 
         for row in rows:
+            if not isinstance(row, Mapping):
+                raise TypeError("expected a T-Invest instrument object")
+
             identifiers = _Identifiers(row)
+            primary = identifiers[0]
+            lot = _Count(row, "lot")
+
+            if primary in seen:
+                if seen[primary] != row:
+                    raise ValueError("conflicting T-Invest instrument records for the same primary identifier")
+
+                continue
+
+            seen[primary] = row
+
             step = row.get("minPriceIncrement")
             tick = self.quotation(step, unit=quote_unit) if step is not None else None
             terms = InstrumentTerms(
                 self.reference(identifiers), _Required(row, "ticker"),
-                _Text(row, "classCode"), _Text(row, "exchange"), _Count(row, "lot", positive=True), tick,
+                _Text(row, "classCode"), _Text(row, "exchange"), lot, tick,
             )
             entries.append((identifiers, terms))
 
@@ -364,7 +418,7 @@ class TInvestMapper[Reference, AccountType, PositionType, Cash, Quote, ActiveOrd
 
         position = self.position(config, row)
 
-        if catalogue is None or row.get("instrumentUid"):
+        if catalogue is None or _Uid(row):
             return position
 
         try:

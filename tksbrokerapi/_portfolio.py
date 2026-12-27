@@ -194,17 +194,23 @@ def _CashInstrument(row: dict, catalogue: dict, cash_codes: set[str]) -> dict:
     ticker = row.get("ticker")
     instrument_uid = row.get("instrumentUid")
     position_uid = row.get("positionUid")
-    matches = [entry for entry in catalogue.values() if (
-        (figi and entry.get("figi") == figi)
-        or (instrument_uid and entry.get("uid") == instrument_uid)
-        or (position_uid and entry.get("positionUid") == position_uid)
-        or (ticker and not (figi or instrument_uid or position_uid) and entry.get("ticker") == ticker)
-    )]
+    figi_matches = [entry for entry in catalogue.values() if figi and entry.get("figi") == figi]
+
+    if instrument_uid:
+        matches = [entry for entry in catalogue.values() if entry.get("uid") == instrument_uid]
+
+    elif figi:
+        matches = figi_matches
+
+    else:
+        field, value = ("positionUid", position_uid) if position_uid else ("ticker", ticker)
+        matches = [entry for entry in catalogue.values() if value and entry.get(field) == value]
+
     instrument = matches[0] if len(matches) == 1 else {}
     catalogue_code = _CurrencyCode(instrument.get("isoCurrencyName") or (instrument.get("nominal") or {}).get("currency"))
     ticker_code = _CASH_TICKER_CODES.get(ticker) or _CurrencyCode(ticker)
     broker_codes = {
-        _CASH_FIGI_CODES.get(figi), _CurrencyCode(row.get("isoCurrencyName")),
+        _CASH_FIGI_CODES.get(figi) if len(figi_matches) <= 1 else None, _CurrencyCode(row.get("isoCurrencyName")),
         ticker_code if ticker in _CASH_TICKER_CODES or ticker_code in cash_codes else "",
     } - {"", None}
 
@@ -239,13 +245,14 @@ def _CashInstrument(row: dict, catalogue: dict, cash_codes: set[str]) -> dict:
 
     return {
         "ticker": ticker,
+        "uid": instrument.get("uid"),
+        "classCode": instrument.get("classCode"),
         "name": name,
         "nominal": {"currency": code},
         "isoCurrencyName": "" if code == UNKNOWN_CURRENCY else code,
         "countryOfRisk": country[0],
         "countryOfRiskName": country[1],
-        # A display divisor for an unresolved row must never authorize a close.
-        "lot": lot if lot_known else 1,
+        "lot": lot if lot_known else None,
         "lotSizeKnown": lot_known,
         "step": instrument.get("step", 0.0025 if code == "rub" else 0.),
         "metadataResolved": bool(instrument) and code != UNKNOWN_CURRENCY,

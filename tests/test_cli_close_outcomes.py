@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi._cli_status import ExitCode
 
@@ -22,8 +23,9 @@ def CloseCli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         ticker: {"ticker": ticker, "figi": f"TEST-{ticker}", "lot": 1, "currency": "rub"}
         for ticker in ("FREE", "BLOCKED")
     }
+    catalogue["Shares"]["UNSIZED"] = {"ticker": "UNSIZED", "figi": "TEST-UNSIZED", "lot": 0, "currency": "rub"}
     catalogue["Futures"] = {"FUTURE": {"ticker": "FUTURE", "figi": "TEST-FUTURE", "lot": 1, "currency": "rub", "type": "Futures"}}
-    (tmp_path / "dump.sandbox.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    WriteCatalogueCache(tmp_path / "dump.sandbox.json", catalogue)
     stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
     stats.update(orders=[], stopOrders=[])
     monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
@@ -158,6 +160,35 @@ def test_ExplicitCloseFailsBeforeDispatchForUnusablePosition(
     assert capsys.readouterr().err.startswith(f"{int(expected)} {expected.name} ")
 
 
+def UnsizedPosition() -> dict:
+    """Represent the Overview result for a holding whose catalogue lot is zero."""
+
+    return Position("UNSIZED", 0) | {"lotSize": None, "lots": None, "blocked": 0}
+
+
+@pytest.mark.parametrize("command", [
+    ("--close-trade", "--ticker", "UNSIZED"),
+    ("--close-all", "--figi", "TEST-UNSIZED"),
+    ("--close-all", "shares"),
+], ids=["targeted", "close-all-target", "close-all-category"])
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({}, ExitCode.PLATFORM_CONTEXT_INVALID),
+    ({"direction": "Short", "volume": -2}, ExitCode.PLATFORM_CONTEXT_INVALID),
+    ({"volume": -2}, ExitCode.CONNECTOR_INVALID_RESPONSE),
+    ({"availableLots": 1}, ExitCode.CONNECTOR_INVALID_RESPONSE),
+], ids=["long", "short", "contradictory-direction", "unverified-closeability"])
+def test_CloseDistinguishesUnknownSizingFromCorruption(
+    CloseCli, capsys: pytest.CaptureFixture[str], command: tuple[str, ...], changes: dict, expected: ExitCode,
+) -> None:
+    run, calls, _, stats = CloseCli
+    stats["Shares"] = [UnsizedPosition() | changes]
+
+    result = run(*command)
+    assert calls == []
+    assert result == expected
+    assert capsys.readouterr().err.startswith(f"{int(expected)} {expected.name} ")
+
+
 def test_UnreservedSingleCloseAcceptsAggregateFill(CloseCli, capsys: pytest.CaptureFixture[str]) -> None:
     """Complete a single unreserved close when its PostOrder acknowledgement confirms every lot."""
 
@@ -177,6 +208,41 @@ _LEGACY_FILLED = {
     "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "2", "lotsExecuted": "2",
     "stages": [{"tradeId": "trade-A", "quantity": "2", "price": {"units": "100", "nano": 0, "currency": "rub"}}],
 }
+
+
+def test_MixedCloseWritesOnlyTheSizedPosition(CloseCli, capsys: pytest.CaptureFixture[str]) -> None:
+    """Use an extended legacy receipt to prove the first fill before checking the next position."""
+
+    run, calls, replies, stats = CloseCli
+    stats["Shares"] = [Position("FREE", 2), UnsizedPosition()]
+    replies.append(_LEGACY_FILLED)
+
+    result = run("--close-trades", "FREE", "UNSIZED")
+    assert [(method, payload["instrumentId"], payload["quantity"], payload["direction"]) for method, payload in calls] == [
+        ("PostOrder", "TEST-FREE", "2", "ORDER_DIRECTION_SELL"),
+    ]
+    assert not replies
+    assert result == ExitCode.PLATFORM_PARTIAL
+    stderr = capsys.readouterr().err
+    assert stderr.startswith("10 PLATFORM_PARTIAL ") and "[OK, PLATFORM_CONTEXT_INVALID]" in stderr
+
+
+def test_MixedCloseStillReportsMissingFillDetails(CloseCli, capsys: pytest.CaptureFixture[str]) -> None:
+    """An aggregate-only acknowledgement cannot complete the batch's fill evidence."""
+
+    run, calls, replies, stats = CloseCli
+    stats["Shares"] = [UnsizedPosition(), Position("FREE", 2)]
+    replies.append({
+        "orderId": "filled", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsRequested": "2", "lotsExecuted": "2",
+    })
+
+    assert run("--close-trades", "UNSIZED", "FREE") == ExitCode.CONNECTOR_PARTIAL
+    assert [(method, payload["instrumentId"], payload["quantity"], payload["direction"]) for method, payload in calls] == [
+        ("PostOrder", "TEST-FREE", "2", "ORDER_DIRECTION_SELL"),
+    ]
+    assert not replies
+    stderr = capsys.readouterr().err
+    assert stderr.startswith("70 CONNECTOR_PARTIAL ") and "[PLATFORM_CONTEXT_INVALID, OK, CONNECTOR_PARTIAL]" in stderr
 
 
 @pytest.mark.parametrize("command", [

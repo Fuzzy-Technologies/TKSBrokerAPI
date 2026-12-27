@@ -8,6 +8,7 @@ import pytest
 import requests
 from urllib3.response import HTTPResponse
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi.TKSBrokerAPI import TinkoffBrokerServer
 from tksbrokerapi.transport_errors import (
     ParseRateLimitHeaders,
@@ -25,7 +26,7 @@ def client(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     cache = tmp_path / "catalog.json"
-    cache.write_text('{"Shares":{"TEST":{}}}', encoding="utf-8")
+    WriteCatalogueCache(cache)
     broker = TinkoffBrokerServer(token="test", accountId="test", defaultCache=str(cache), sandbox=True)
     broker.retry = 0
     broker.pause = 0

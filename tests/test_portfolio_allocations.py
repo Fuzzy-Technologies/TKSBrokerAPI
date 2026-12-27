@@ -12,6 +12,8 @@ from xml.etree import ElementTree
 
 import pytest
 
+from instrument_cache_fixtures import PublishCatalogueFixture, WriteCatalogueCache
+
 import tksbrokerapi.TKSBrokerAPI as broker
 
 RUB, USD, EUR, CNY = "RUB000UTSTOM", "BBG0013HGFT4", "BBG0013HJJ31", "BBG0013HRTL0"
@@ -66,7 +68,7 @@ def Client(tmp_path, monkeypatch, cash, missing=(), shares=0, mixed=False):
     # The 1.x constructor refreshes a completely empty catalogue, even offline.
     catalogue["Shares"]["UNHELD"] = {"figi": "UNHELD", "ticker": "UNHELD", "lot": 1, "step": .01}
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", Mock(side_effect=AssertionError("Unexpected broker call")))
-    Path("cache.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    WriteCatalogueCache(Path("cache.json"), catalogue)
     client = broker.TinkoffBrokerServer(token="fake", accountId="fixture", defaultCache="cache.json", sandbox=True)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     client._DiscoverAccounts = Mock(return_value={"accounts": [{
@@ -336,6 +338,7 @@ def test_StableIdentityWithoutFigi(tmp_path, monkeypatch):
 
     client = Client(tmp_path, monkeypatch, (("usd", USD, 1, 60),))
     client.iList["Currencies"]["USD"]["uid"] = "FOREIGN"
+    PublishCatalogueFixture(client)
     position = client.RequestPortfolio.return_value["positions"][0]
     del position["figi"]
     position.update(instrumentUid="FOREIGN", positionUid="P1", instrumentType="")
@@ -999,7 +1002,9 @@ def test_PositionColumns(tmp_path, monkeypatch, details, ticker, figi):
     client.useHTMLReports = True
 
     if ticker:
-        client.iList["Currencies"]["EUR"]["ticker"] = ticker
+        row = client.iList["Currencies"].pop("EUR")
+        client.iList["Currencies"][ticker] = dict(row, ticker=ticker)
+        PublishCatalogueFixture(client)
         client.RequestPositions.return_value["blocked"] = [Amount(1, "usd")]
         client.RequestPortfolio.return_value["positions"][2].update(
             averagePositionPriceFifo=Amount(40), expectedYield=Amount(1, "eur"),
@@ -1083,10 +1088,17 @@ def test_ActiveOrderSmallPricesAcrossReports(tmp_path, monkeypatch, side, quote,
     """Keep distinct small prices in their own columns without a second quote lookup."""
 
     client = Client(tmp_path, monkeypatch, (), shares=100)
-    client.SendAPIRequest = Mock(return_value={
-        "asks": [{"price": {"units": "0", "nano": quote if side == "BUY" else 11_000}, "quantity": "2"}],
-        "bids": [{"price": {"units": "0", "nano": quote}, "quantity": "1"}] if side == "SELL" else [],
-    })
+    sent = []
+
+    def Book(url, **kwargs):
+        sent.append(json.loads(client.body))
+        return {
+            "figi": "S",
+            "asks": [{"price": {"units": "0", "nano": quote if side == "BUY" else 11_000}, "quantity": "2"}],
+            "bids": [{"price": {"units": "0", "nano": quote}, "quantity": "1"}] if side == "SELL" else [],
+        }
+
+    client.SendAPIRequest = Mock(side_effect=Book)
     client.RequestPendingOrders = Mock(return_value=[{
         "figi": "S", "orderId": "active", "direction": "ORDER_DIRECTION_" + side, "orderType": "ORDER_TYPE_LIMIT",
         "lotsRequested": "1", "lotsExecuted": "0", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW",
@@ -1105,7 +1117,8 @@ def test_ActiveOrderSmallPricesAcrossReports(tmp_path, monkeypatch, side, quote,
     client.SendAPIRequest.assert_called_once_with(
         client.server + "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook", reqType="POST",
     )
-    assert json.loads(client.body)["instrumentId"] == "S", "Looked up the wrong instrument"
+    request, = sent
+    assert request["instrumentId"] == "S", "Looked up the wrong instrument"
 
 
 def test_ActiveCurrencyOrderWithUnverifiedScale(tmp_path, monkeypatch):
@@ -1113,8 +1126,9 @@ def test_ActiveCurrencyOrderWithUnverifiedScale(tmp_path, monkeypatch):
 
     client = Client(tmp_path, monkeypatch, ())
     client.iList["Currencies"]["JPY"] = {
-        "figi": "J", "ticker": "JPY", "currency": "rub", "type": "Currencies", "nominal": Amount(100, "jpy"),
+        "figi": "J", "ticker": "JPY", "currency": "rub", "type": "Currencies", "lot": 1, "nominal": Amount(100, "jpy"),
     }
+    PublishCatalogueFixture(client)
     client.GetCurrentPrices = Mock(return_value={"buy": [{"price": 55}], "sell": [], "closePrice": None})
     client.RequestPendingOrders = Mock(return_value=[{
         "figi": "J", "orderId": "currency", "direction": "ORDER_DIRECTION_BUY", "orderType": "ORDER_TYPE_LIMIT",
@@ -1133,6 +1147,7 @@ def test_ActiveOrderPointQuotes(tmp_path, monkeypatch, section, initial):
 
     client = Client(tmp_path, monkeypatch, ())
     client.iList[section]["X"] = {"figi": "X", "ticker": "X", "type": section, "currency": "rub", "lot": 1}
+    PublishCatalogueFixture(client)
     client.GetCurrentPrices = Mock(return_value={"buy": [{"price": 98}], "sell": [{"price": 97.5}], "closePrice": None})
     client.RequestPendingOrders = Mock(return_value=[{
         "figi": "X", "orderId": "active", "direction": "ORDER_DIRECTION_SELL", "orderType": "ORDER_TYPE_LIMIT",
@@ -1205,6 +1220,7 @@ def _BondStopClient(tmp_path, monkeypatch):
         "figi": "B", "ticker": "B", "currency": "rub", "type": "Bonds", "lot": 5,
         "nominal": Amount(800), "initialNominal": Amount(1000), "aciValue": Amount(3),
     }
+    PublishCatalogueFixture(client)
     client.GetCurrentPrices = Mock(return_value={
         "buy": [{"price": 97.5}], "sell": [{"price": 96.525}], "closePrice": None,
     })
@@ -1284,6 +1300,7 @@ def test_FuturesProfitIndependentOfRendering(tmp_path, monkeypatch, profit):
     client.iList["Futures"]["F"] = {
         "figi": "F", "ticker": "F", "currency": "rub", "type": "Futures", "lot": 1, "step": 1,
     }
+    PublishCatalogueFixture(client)
     client.RequestPortfolio.return_value.update(
         totalAmountFutures=Amount(200), totalAmountPortfolio=Amount(200),
         positions=[{

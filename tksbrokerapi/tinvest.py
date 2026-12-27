@@ -801,11 +801,13 @@ class TInvest:
     ) -> OrderResult:
         """Submit one verified share order by FIGI or UID with an explicit accountId and fresh UUID.
 
-        Specify Buy or Sell, positive lots and optionally a settlement-currency
-        price per instrument. Require a verified exact tick, non-margin capacity and
-        current trading permission. Omit the price for a market order. Only the
-        subsequent state can establish execution. On uncertainty, read again
-        with ReconcileOrder and the original request key. Never resubmit.
+        A FIGI must identify one listing with a UID in the current catalogue.
+        Submission and its trading checks use that listing's UID. Specify Buy
+        or Sell, positive lots and optionally a settlement-currency price per
+        instrument. Require a verified exact tick, non-margin capacity and
+        current trading permission. Omit the price for a market order. Only
+        the subsequent state can establish execution. On uncertainty, read
+        again with ReconcileOrder and the original request key. Never resubmit.
         """
 
         request = AsyncRequest(request_id, instrument_id, direction, lots, limit_price)
@@ -820,7 +822,8 @@ class TInvest:
 
         Specify an explicit accountId at construction, a fresh cancellation
         UUID, exchange or request IDs, Buy or Sell and optionally a guard set
-        of up to ten FIGIs or UIDs. Any scope mismatch aborts the whole batch.
+        of up to ten UIDs or unambiguous FIGIs. Each FIGI must resolve to the
+        order's UID in the current catalogue. Any scope mismatch aborts the whole batch.
         Check each state for late fills and missing evidence before acting.
         """
 

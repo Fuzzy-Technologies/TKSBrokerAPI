@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi import UniLogger
 
@@ -35,7 +36,7 @@ def streams(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[S
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
 
     for path in ("dump.json", "dump.sandbox.json"):
-        Path(path).write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+        WriteCatalogueCache(Path(path), sandbox="sandbox" in path)
 
     stdout, stderr = StringIO(), StringIO()
     stdin = Mock()

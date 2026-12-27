@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 from openpyxl import load_workbook
+from instrument_cache_fixtures import WriteCatalogueCache
 from order_contract_fixtures import OrderExample
 
 from tksbrokerapi import TKSBrokerAPI as broker
@@ -23,10 +24,11 @@ def sandbox_requests(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TKS_SANDBOX_TOKEN", "synthetic")
     monkeypatch.setenv("TKS_ACCOUNT_ID", "example-account")
-    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "currentPrice": {"lastPrice": 100}}
+    instrument = {"ticker": "DEMO", "figi": "TEST-FIGI", "lot": 1, "currency": "rub", "type": "Shares",
+                  "currentPrice": {"lastPrice": 100}}
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
     catalog["Shares"]["DEMO"] = {**instrument, "nominal": {"units": "1", "nano": 500000000}}
-    Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
+    WriteCatalogueCache(Path("dump.sandbox.json"), catalog)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda *args, **kwargs: instrument)
     submitted = []
     responses = []
@@ -43,7 +45,8 @@ def sandbox_requests(monkeypatch, tmp_path):
     def Run(*args):
         """Return the process exit code of the parsed CLI command."""
 
-        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--ticker", "DEMO", *args])
+        default_selector = [] if "--close-trades" in args else ["--ticker", "DEMO"]
+        monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", *default_selector, *args])
 
         with pytest.raises(SystemExit) as result:
             broker.Main()
@@ -114,7 +117,7 @@ def test_CliPriceDepth(sandbox_requests, args: list[str], depth: int) -> None:
     """Preserve the requested depth through CLI parsing and order book serialization."""
 
     run, submitted, responses = sandbox_requests
-    responses.append({"asks": [], "bids": []})
+    responses.append({"figi": "TEST-FIGI", "asks": [], "bids": []})
     assert run("--price", *args) == 0, "A valid price request failed before reaching the order book"
     assert submitted == [
         ("GetOrderBook", {"instrumentId": "TEST-FIGI", "depth": depth}),
@@ -317,7 +320,7 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
     catalog = {category: {} for category in broker.TKS_INSTRUMENTS}
     catalog["Shares"]["GOLD"] = {"ticker": "GOLD", "figi": share, "lot": 1, "currency": "usd"}
     catalog["Etfs"]["GOLD"] = {"ticker": "GOLD", "figi": etf, "lot": 1, "currency": "rub"}
-    Path("dump.sandbox.json").write_text(json.dumps(catalog), encoding="utf8")
+    WriteCatalogueCache(Path("dump.sandbox.json"), catalog)
     client = broker.TinkoffBrokerServer("synthetic", accountId="example", sandbox=True)
     monkeypatch.setattr(client, "GetCurrentPrices", lambda **kwargs: {"closePrice": 100, "lastPrice": 100})
     calls = []
@@ -360,10 +363,14 @@ def test_SameTickerAcrossAssetTypes(monkeypatch, tmp_path):
     stats["orders"] = [dict(position, figi=i, orderID=i) for i in (share, etf)]
     stats["stopOrders"] = []
     monkeypatch.setattr(client, "Overview", lambda **kwargs: {"stat": stats})
-    client.CloseAllByTicker("GOLD")
+    with pytest.raises(ValueError, match="ambiguous"):
+        client.CloseAllByTicker("GOLD")
+    assert calls == []
+    client.CloseAllByFIGI(share)
     assert [(m, r.get("instrumentId") or r["orderId"]) for m, r in calls] == [
         ("CancelOrder", share), ("PostOrder", share),
     ]
+    assert client.ticker == "GOLD" and client.figi == share
 
 
 @pytest.mark.parametrize("command", [
@@ -776,7 +783,7 @@ def test_VersionCannotHideInvalidOrder(sandbox_cli):
 
 @pytest.mark.parametrize(("args", "method", "positional", "keywords"), [
     (["--cancel-all", "shares", "orders"], "CloseAll", ("shares", "orders"), {}),
-    (["--close-all", "-t", "demo"], "CloseAllByTicker", (), {"instrument": "DEMO"}),
+    (["--close-all", "-t", "demo"], "CloseAllByFIGI", (), {"instrument": "Figi"}),
     (["--cancel-trade", "-f", "Figi"], "CloseTrades", (["Figi"],), {}),
     (["--close-trades", "DEMO", "OTHER"], "CloseTrades", (["DEMO", "OTHER"],), {}),
     (["--cancel-order", "demo"], "CloseOrders", (["demo"],), {}),
@@ -787,6 +794,7 @@ def test_CloseActionsKeepModifiers(monkeypatch, args, method, positional, keywor
 
     constructor = Mock()
     constructor.return_value.aliasesKeys = []
+    constructor.return_value._SelectedInstrument.return_value = {"figi": "Figi"}
     monkeypatch.setattr(broker, "TinkoffBrokerServer", constructor)
     monkeypatch.setattr(sys, "argv", ["tksbrokerapi", "--sandbox", "--account-id", "demo", *args])
 
@@ -958,15 +966,8 @@ def test_CloseTradesReportsMissingTargets(sandbox_cli, monkeypatch, capsys, targ
         "availableLots": 1, "lotSize": 1,
     }]
 
-    def Search(client, **kwargs):
-        """Simulate a catalogue where one instrument has no position and one does not exist."""
+    WriteCatalogueCache(Path("dump.sandbox.json"), {"Shares": instruments})
 
-        if client.ticker != "DEMO":
-            assert not submitted, "A close was sent before resolving all requested instruments"
-
-        return instruments.get(client.ticker, {})
-
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Search)
     monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
 
     if receipt is not None:
@@ -987,15 +988,12 @@ def test_CloseBatchWithReusedRejectionIdIsUnresolved(sandbox_cli, monkeypatch, c
         ticker: {"ticker": ticker, "figi": figi, "lot": 1, "currency": "rub"}
         for ticker, figi in (("DEMO", "TEST-FIGI"), ("NEXT", "NEXT-FIGI"), ("LAST", "LAST-FIGI"))
     }
-    Path("dump.sandbox.json").write_text(json.dumps({"Shares": instruments}), encoding="utf-8")
-    by_figi = {item["figi"]: item for item in instruments.values()}
+    WriteCatalogueCache(Path("dump.sandbox.json"), {"Shares": instruments})
     stats = {kind: [] for kind in broker.TKS_INSTRUMENTS}
     stats["Shares"] = [
         {**item, "direction": "Long", "lots": 1, "volume": 1, "lotSize": 1, "availableLots": 1, "blocked": 0}
         for item in instruments.values()
     ]
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", lambda client, **_: instruments[client.ticker])
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByFIGI", lambda client, **_: by_figi[client.figi])
     monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
     responses.extend([
         {"orderId": "same-id", "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL", "lotsExecuted": "1",
@@ -1031,12 +1029,7 @@ def test_CloseBatchCannotReportSuccessForSkippedPositions(sandbox_cli, monkeypat
             "availableLots": available, "blocked": 1 - available,
         })
 
-    def Search(client, **kwargs):
-        """Resolve the current ticker without changing the order of requested closes."""
-
-        return catalogue[client.ticker]
-
-    monkeypatch.setattr(broker.TinkoffBrokerServer, "SearchByTicker", Search)
+    WriteCatalogueCache(Path("dump.sandbox.json"), {"Shares": catalogue})
     monkeypatch.setattr(broker.TinkoffBrokerServer, "Overview", Mock(return_value={"stat": stats}))
     responses.append({"orderId": "working", "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"})
     assert run("--close-trades", *targets) == expected, "The CLI hid an unattempted or blocked close"

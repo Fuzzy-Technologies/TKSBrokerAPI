@@ -20,6 +20,7 @@ from openpyxl import load_workbook
 from test_bond_terms import _CAPTURE, _CONFIG, Recorder, _Listing
 from test_sandbox_accounts import _Record
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI, UniLogger
 from tksbrokerapi.bond_reports import BondTable, LoadBondReport, RenderBondReport
 from tksbrokerapi.connectors.bonds import BondCatalogue
@@ -95,9 +96,11 @@ def bond_api():
         """Route each POST by its requested identifier without copying the response."""
 
         assert reqType == "POST", "Bond collection must use REST POST requests"
-        figi = json.loads(broker.body)["instrumentId"]
+        identifier = json.loads(broker.body)["instrumentId"]
+        selected, = (case for case in responses.values()
+                     if identifier in (case["listing"]["figi"], case["listing"].get("uid") or case["listing"].get("instrumentUid")))
 
-        return responses[figi][url.rsplit("/", 1)[-1]]
+        return selected[url.rsplit("/", 1)[-1]]
 
     broker.SendAPIRequest = Mock(side_effect=Respond)
     broker.GetUniqueFIGIs = Mock(side_effect=lambda instruments: list(dict.fromkeys(instruments)))
@@ -1156,10 +1159,10 @@ def test_OnlySelectedBondDetailsAndSharedAsset():
 
 
 def test_ConflictingCatalogueAliasesKeepIndependentListings():
-    """Skip ambiguous listings before detail reads and keep the original issue indexes."""
+    """Skip contradictory UID rows before detail reads and keep the original issue indexes."""
 
     first = _Listing()
-    conflict = {**first, "uid": "uid-B"}
+    conflict = {**first, "figi": "figi-B"}
     valid = {**first, "uid": "uid-C", "figi": "figi-C"}
     recorder = Recorder({"instruments": [first, {}, conflict, first, valid]}, {"instrument": valid})
 
@@ -1175,6 +1178,36 @@ def test_ConflictingCatalogueAliasesKeepIndependentListings():
         "An ambiguous listing reached a detail read"
     )
     assert LoadBondReport(RenderBondReport(report, "json")) == report, "Listing issues did not survive replay"
+
+
+def test_TypedBondReportKeepsExactListingsWithSharedFIGI():
+    figi = "figi-shared"
+    first = _Bond(figi, "BND", "fixture-isin", "99", "0", "2", ["2026-08-05", "2027-02-03"])
+    second = _Bond(figi, "BND", "fixture-isin", "98", "0", "3", ["2026-08-05", "2027-02-03"])
+    for data, uid, board, lot in ((first, "first-uid", "TQCB", 10), (second, "second-uid", "TQOY", 1)):
+        data["listing"].update(uid=uid, classCode=board, lot=lot)
+        data["GetOrderBook"]["instrumentUid"] = uid
+    recorder = Recorder(
+        {"instruments": [first["listing"], second["listing"], first["listing"]]},
+        first["GetOrderBook"], first["GetBondCoupons"], second["GetOrderBook"], second["GetBondCoupons"],
+    )
+
+    report = ReadBondReport(
+        _CONFIG, lambda _: recorder, instruments=["first-uid", "second-uid"], groups=("market", "coupons"),
+        settlement=_SETTLEMENT,
+    )
+
+    assert [body["instrumentId"] for _, body in recorder.calls[1:]] == ["first-uid"] * 2 + ["second-uid"] * 2
+    assert [url.rsplit("/", 1)[-1] for url, _ in recorder.calls] == [
+        "Bonds", "GetOrderBook", "GetBondCoupons", "GetOrderBook", "GetBondCoupons",
+    ]
+    assert [(row["instrument_id"], row["figi"], row["lot"], row["lastPrice"], row["calendar"][0]["payOneBond"])
+            for row in report.data["rows"]] == [
+        ("first-uid", figi, 10, Decimal(990), Decimal(2)),
+        ("second-uid", figi, 1, Decimal(980), Decimal(3)),
+    ]
+    assert report.data["issues"] == () and recorder.closed == 1
+    assert LoadBondReport(RenderBondReport(report, "json")) == report
 
 
 @pytest.mark.parametrize("foreign", [{"provider": "another-broker"}, {"environment": "live"}])
@@ -1480,7 +1513,7 @@ def test_SandboxCalendarReportsCouponEvidence(
 
     catalogue = {kind: {} for kind in TKSBrokerAPI.TKS_INSTRUMENTS}
     catalogue["Bonds"][_CURRENCY_TICKER] = listing
-    (tmp_path / "dump.sandbox.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    WriteCatalogueCache(tmp_path / "dump.sandbox.json", catalogue)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     monkeypatch.setattr(UniLogger.streamHandler, "stream", sys.stdout)

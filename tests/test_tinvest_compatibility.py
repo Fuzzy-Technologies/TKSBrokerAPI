@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 PREFIX = "/tinkoff.public.invest.api.contract.v1."
@@ -202,7 +203,7 @@ def test_BondWireUnits(tmp_path, monkeypatch):
         "minPriceIncrement": {"units": "0", "nano": 10_000_000},
     }
     cache = tmp_path / "catalogue.json"
-    cache.write_text(json.dumps({"Bonds": {"BOND": bond}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Bonds": {"BOND": bond}})
     calls = []
     replies = {
         "OrdersService/PostOrder": {

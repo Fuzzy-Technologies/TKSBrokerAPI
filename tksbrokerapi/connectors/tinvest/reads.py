@@ -6,13 +6,13 @@ lifecycle operation.
 """
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
 
 from tksbrokerapi.connectors.contract import Environment, SessionConfig
-from tksbrokerapi.connectors.tinvest.mapping import _Count, _Text
+from tksbrokerapi.connectors.tinvest.mapping import _Count, _Text, _Uid
 from tksbrokerapi.connectors.tinvest.quotations import (
     DecodeMoneyRows,
     DecodeQuotation,
@@ -24,7 +24,8 @@ from tksbrokerapi.cost_evidence import (
     EvidenceStatus,
 )
 from tksbrokerapi.domain.money import Money, Quotation, _CurrencyCode
-from tksbrokerapi.TKSEnums import TKS_LEGACY_OPERATION_LIMIT, TKS_OPERATION_STATES
+from tksbrokerapi.instrument_identity import BuildCatalogue, InstrumentCatalogue, ResolveInstrument
+from tksbrokerapi.TKSEnums import TKS_INSTRUMENTS, TKS_LEGACY_OPERATION_LIMIT, TKS_OPERATION_STATES
 
 type JSONValue = (
     None
@@ -61,6 +62,7 @@ _ROUTES = {
     },
 }
 _OPERATION_STATES = frozenset(TKS_OPERATION_STATES)
+_FIGI = re.compile(r"[A-Z0-9]{12}")
 _INSTRUMENT_UID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
 _OPERATION_TIME = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,9}))?(?:Z|[+-][0-9]{2}:[0-9]{2})"
@@ -134,6 +136,91 @@ def _Record(
     if required_scope is not None and payload.get(required_scope) != account:
         raise ValueError("T-Invest response is missing its account scope")
     return payload
+
+
+def ReadInstrumentCatalogue(
+    config: SessionConfig, post: Post, *, sections: Iterable[str] = tuple(TKS_INSTRUMENTS),
+) -> InstrumentCatalogue:
+    """Fetch complete instrument groups and index distinct listings for this endpoint."""
+
+    groups = tuple(sections)
+
+    if not groups or len(set(groups)) != len(groups) or any(group not in TKS_INSTRUMENTS for group in groups):
+        raise ValueError("Invalid T-Invest instrument catalogue groups")
+
+    listing = []
+
+    for section in groups:
+        response = _Record(config, post(
+            _URL(config, "InstrumentsService/" + section), {"instrumentStatus": "INSTRUMENT_STATUS_ALL"},
+        ))
+        rows = response.get("instruments")
+
+        if not isinstance(rows, list):
+            raise ValueError("Incomplete instrument catalogue")
+
+        instruments = []
+
+        for value in rows:
+            row = dict(_Record(config, value))
+            uid = _Uid(row)
+
+            if "instrumentId" in row:
+                CheckInstrumentAliases((row,), uid=uid, figi=_Text(row, "figi"))
+
+            if uid:
+                row["uid"] = uid
+
+            instruments.append(row)
+
+        listing.append((section, instruments))
+
+    return BuildCatalogue(listing)
+
+
+def CatalogueInstrumentUID(catalogue: InstrumentCatalogue, figi: str, *, uid: str = "") -> str:
+    """Require positive UID evidence for the selected FIGI."""
+
+    row = ResolveInstrument(catalogue, figi=figi, uid=uid)
+    selected = _Uid(row)
+
+    if selected is None:
+        raise ValueError("Instrument catalogue has no UID for this FIGI")
+
+    return selected
+
+
+def ResolveReadingInstrument(config: SessionConfig, post: Post, instrument_id: str) -> tuple[str, str | None, str | None]:
+    """Pin a canonical FIGI to its UID and preserve explicitly opaque read IDs."""
+
+    if _FIGI.fullmatch(instrument_id):
+        uid = CatalogueInstrumentUID(ReadInstrumentCatalogue(config, post), instrument_id)
+        return uid, uid, instrument_id
+
+    return instrument_id, instrument_id if _INSTRUMENT_UID.fullmatch(instrument_id) else None, None
+
+
+def CheckInstrumentAliases(
+    records: Iterable[Mapping[str, object]], *, uid: str | None, figi: str | None, instrument_id: str | None = None,
+) -> None:
+    """Check supplied aliases against the dispatch and each other across consumed records."""
+
+    uids = {uid} if uid else set()
+    figis = {figi} if figi else set()
+    identifiers = set()
+
+    for row in records:
+        if reported_uid := _Uid(row):
+            uids.add(reported_uid)
+
+        if reported_figi := _Text(row, "figi"):
+            figis.add(reported_figi)
+
+        if reported_id := _Text(row, "instrumentId"):
+            identifiers.add(reported_id)
+
+    if len(uids) > 1 or len(figis) > 1 or identifiers - (uids | figis | {instrument_id}):
+        raise ValueError("Conflicting T-Invest instrument identifiers")
 
 
 def _SignedCount(row: Mapping[str, object], field: str) -> int | None:
@@ -541,17 +628,22 @@ def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> M
 
     MaxLotsRequest.__post_init__(request)
     route = _ROUTES["max_lots"][config.account.environment]
+    instrument_id, uid, figi = ResolveReadingInstrument(config, post, request.instrument_id)
     body: dict[str, object] = {
         "accountId": config.account.account_id,
-        "instrumentId": request.instrument_id,
+        "instrumentId": instrument_id,
     }
     if request.price is not None:
         body["price"] = EncodeQuotation(request.price)
 
+    records = []
+
     def Record(value: object) -> Mapping[str, object]:
         """Bind every reported limit and amount to the requested instrument."""
 
-        return _Record(config, value, instrument_id=request.instrument_id)
+        row = _Record(config, value, instrument_id=instrument_id)
+        records.append(row)
+        return row
 
     payload = Record(post(_URL(config, route), body))
     raw_currency = payload.get("currency")
@@ -590,7 +682,7 @@ def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> M
 
         return Money(quotation.value, currency)
 
-    return MaxLots(
+    result = MaxLots(
         _Scope(config, route),
         _Count(buy, "buyMaxLots"),
         _Count(buy, "buyMaxMarketLots"),
@@ -601,3 +693,5 @@ def ReadMaxLots(config: SessionConfig, request: MaxLotsRequest, post: Post) -> M
         _Count(sell_margin, "sellMaxLots"),
         BuyingPower(buy_margin),
     )
+    CheckInstrumentAliases(records, uid=uid, figi=figi, instrument_id=instrument_id)
+    return result

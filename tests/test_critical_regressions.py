@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 
@@ -42,7 +43,7 @@ def client(tmp_path, monkeypatch):
             "ticker": ticker, "figi": figi, "lot": lot, "step": .01, "type": "Shares", "currency": "rub",
         }
 
-    Path("cache.json").write_text(json.dumps(catalogue), encoding="utf-8")
+    WriteCatalogueCache(Path("cache.json"), catalogue)
     denied = Mock(side_effect=AssertionError("Unexpected broker call"))
     monkeypatch.setattr(broker.TinkoffBrokerServer, "SendAPIRequest", denied)
     session = broker.TinkoffBrokerServer("fixture", accountId="paper", sandbox=True, defaultCache="cache.json")

@@ -317,16 +317,25 @@ def ProtectedInstrumentScope(
 
     allowed = {}
     bindings = {}
+    shared = set()
+    catalogue_pairs = set()
 
     def Observe(row: dict, uid_field: str = "instrumentUid") -> tuple[str, str]:
-        """Hold each complete FIGI and UID pair to a single instrument."""
+        """Keep UID bindings strict. Exclude shared FIGIs from the manual trading sample."""
 
         keys = InstrumentKeys(row, uid_field)
 
         if all(keys):
-            for key in keys:
-                if bindings.setdefault(key, keys) != keys:
+            figi, uid = keys
+            if bindings.setdefault(uid, keys) != keys:
+                raise RuntimeError("Ambiguous sandbox instrument identity")
+
+            previous = bindings.setdefault(figi, keys)
+            if previous != keys:
+                if previous[0] != figi or (uid_field != "uid" and keys not in catalogue_pairs):
                     raise RuntimeError("Ambiguous sandbox instrument identity")
+
+                shared.add(figi)
 
         return keys
 
@@ -335,6 +344,7 @@ def ProtectedInstrumentScope(
         for row in client.iList.get(group, {}).values():
             if row.get("figi") and row.get("uid"):
                 figi, uid = Observe(row, "uid")
+                catalogue_pairs.add((figi, uid))
 
                 if classes.setdefault(figi, group) != group:
                     raise RuntimeError("Ambiguous sandbox instrument class")
@@ -342,10 +352,18 @@ def ProtectedInstrumentScope(
                 if group in ("Shares", "Etfs") or smoke_only is False:
                     allowed[figi] = allowed[uid] = (figi, uid)
 
-    primary = InstrumentKeys(client.iList.get("Shares", {}).get("SBER", {}), "uid")
+    candidates = [
+        row for key, row in client.iList.get("Shares", {}).items()
+        if row.get("ticker", key) == "SBER" and row.get("figi") == SMOKE_FIGI
+        and row.get("classCode", "TQBR") == "TQBR"
+    ]
+    if len(candidates) != 1 or SMOKE_FIGI in shared:
+        raise RuntimeError("Unverified sandbox test instrument")
+
+    primary = InstrumentKeys(candidates[0], "uid")
     reserved = set()
 
-    if primary[0] != SMOKE_FIGI or not primary[1]:
+    if not primary[1]:
         raise RuntimeError("Unverified sandbox test instrument")
 
     for account, record in existing.items():
@@ -382,6 +400,7 @@ def ProtectedInstrumentScope(
         ):
             reserved.update(Observe(row))
 
+    reserved.update(shared)
     if reserved.intersection(primary):
         raise RuntimeError("Sandbox test instrument overlaps an existing account")
 
@@ -507,7 +526,10 @@ def Cleanup(client, account: str, name: str, previous: dict, attempts: set[tuple
                 raise RuntimeError("Sandbox account closure unconfirmed")
 
 
-def CheckWrite(route: str, body: dict, response: requests.Response, *, allow_rejection: bool = False) -> dict:
+def CheckWrite(
+    route: str, body: dict, response: requests.Response, *, allow_rejection: bool = False,
+    listing: tuple[str, str] | None = None,
+) -> dict:
     """Latch uncertain replies before callers can catch the transport error and continue."""
 
     stop = route == "StopOrdersService/PostStopOrder"
@@ -555,7 +577,15 @@ def CheckWrite(route: str, body: dict, response: requests.Response, *, allow_rej
 
     Identifier(reply.get("stopOrderId" if stop else "orderId"))
 
-    for field, request_field in (("orderRequestId", "orderId"), ("figi", "instrumentId"), ("direction", "direction")):
+    figi, uid = listing or (body.get("instrumentId"), None)
+    if (
+        reply.get("figi", figi) != figi
+        or (uid and any(reply.get(key, uid) != uid for key in ("instrumentUid", "uid")))
+        or reply.get("instrumentId", body.get("instrumentId")) != body.get("instrumentId")
+    ):
+        raise RuntimeError("Unrelated sandbox acknowledgement")
+
+    for field, request_field in (("orderRequestId", "orderId"), ("direction", "direction")):
         if field in reply and reply[field] != body.get(request_field):
             raise RuntimeError("Unrelated sandbox acknowledgement")
 
@@ -637,11 +667,13 @@ def TradeScope(
             if scoped and (failed or body.get("accountId") != account or not _MatchesAccount(body, account)):
                 raise RuntimeError("Sandbox account scope violation")
 
+            listing = None
             if instrument_scope is not None and route in SUBMISSIONS:
                 instrument = Identifier(body.get("instrumentId"))
-                keys = instrument_scope.get(instrument, ())
+                listing = instrument_scope.get(instrument)
 
-                if body.get("figi", instrument) not in keys:
+                if (not listing or instrument not in listing or body.get("figi", listing[0]) != listing[0]
+                        or any(body.get(key, listing[1]) != listing[1] for key in ("uid", "instrumentUid"))):
                     raise RuntimeError("Sandbox instrument scope violation")
 
             if route in {"OrdersService/CancelOrder", "StopOrdersService/CancelStopOrder"}:
@@ -690,7 +722,7 @@ def TradeScope(
                 raise RuntimeError("Incomplete sandbox response")
 
             if write:
-                reply = CheckWrite(route, body, response, allow_rejection=allow)
+                reply = CheckWrite(route, body, response, allow_rejection=allow, listing=listing)
 
                 if evidence is not None and submission is not None:
                     if reply:
@@ -725,7 +757,7 @@ def TradeScope(
 def market_round_trip(client, instrument):
     """Check both legacy market methods against broker-confirmed fills."""
 
-    trading = rpc(client, "MarketDataService/GetTradingStatus", instrumentId=instrument["figi"])
+    trading = rpc(client, "MarketDataService/GetTradingStatus", instrumentId=instrument.get("uid") or instrument["figi"])
     if not trading.get("marketOrderAvailableFlag"):
         raise RuntimeError("Instrument is currently unavailable for market orders")
     for submit, side in ((client.Buy, "BUY"), (client.Sell, "SELL")):
@@ -815,7 +847,7 @@ def exercise_order(client, allowed_instruments: frozenset[tuple[str, str]] | Non
     tick = Decimal(str(instrument["step"]))
     if reference <= 0 or tick <= 0:
         raise RuntimeError("No reference price or price increment for SBER")
-    trading = rpc(client, "MarketDataService/GetTradingStatus", instrumentId=instrument["figi"])
+    trading = rpc(client, "MarketDataService/GetTradingStatus", instrumentId=instrument.get("uid") or instrument["figi"])
     print(f"SBER: session={trading.get('tradingStatus')}, limit={trading.get('limitOrderAvailableFlag')}, "
           f"reference={reference}, tick={tick}.", flush=True)
 
@@ -872,8 +904,8 @@ def exercise_order(client, allowed_instruments: frozenset[tuple[str, str]] | Non
         for item in shares:
             if item["uid"] not in available:
                 continue
-            client.ticker = item["ticker"]
-            candidate = client.SearchByTicker(requestPrice=True)
+            client.uid = item["uid"]
+            candidate = client.SearchByFIGI(requestPrice=True)
             candidate_quote = candidate["currentPrice"]
             candidate_reference = Decimal(str(candidate_quote.get("lastPrice") or candidate_quote.get("closePrice") or 0))
             candidate_tick = Decimal(str(candidate["step"]))

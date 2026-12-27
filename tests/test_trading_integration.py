@@ -1,12 +1,12 @@
 """Cross-component trade checks. A recording adapter intercepts every provider call."""
 
-import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import Mock
 
 import pytest
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.buying_power import BuyingPowerGate, Positions, RateLimited
 from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
@@ -61,11 +61,12 @@ def test_PositionTermsChangeDuringBookRetry(monkeypatch, tmp_path, change):
         "minPriceIncrement": {"units": "0", "nano": 10_000_000}, "step": 0.01,
     }
     cache = tmp_path / "catalog.json"
-    cache.write_text(json.dumps({"Bonds": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Bonds": {"DEMO": instrument}})
     trader, updater = Client(cache), Client(cache)
-    updater.Listing = Mock(return_value={"Bonds": {"DEMO": {**instrument, **change}}})
+    revised = {**updater.iList, "Bonds": {"DEMO": {**instrument, **change}}}
+    updater.Listing = Mock(return_value=revised)
     trader.pause = 1
-    sent = Record(monkeypatch, (429, {}, {"Retry-After": "2"}), (200, {"asks": [], "bids": []}), (200, _FILL))
+    sent = Record(monkeypatch, (429, {}, {"Retry-After": "2"}), (200, {"figi": "SYNTHETIC", "asks": [], "bids": []}), (200, _FILL))
     wait = Mock(side_effect=lambda delay: updater.DumpInstruments())
     monkeypatch.setattr(broker, "monotonic", lambda: sum(item.args[0] for item in wait.call_args_list))
     monkeypatch.setattr(broker, "sleep", wait)
@@ -97,7 +98,7 @@ def test_SharedBarrierAndUncertainSecondSubmission(monkeypatch, tmp_path, latest
 
     instrument = {"ticker": "DEMO", "figi": "SYNTHETIC", "lot": 1, "currency": "rub", "step": 0.00001}
     cache = tmp_path / "catalog.json"
-    cache.write_text(json.dumps({"Shares": {"DEMO": instrument}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": instrument}})
     trader = Client(cache)
     trader.GetCurrentPrices = Mock(return_value={"closePrice": None, "lastPrice": None})
     timestamp = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)

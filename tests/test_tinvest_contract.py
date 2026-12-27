@@ -1,11 +1,11 @@
 """Check the legacy unary read methods against stable T-Invest sandbox fixtures."""
 
-import json
 from pathlib import Path
 
 import pytest
 from tinvest_fixtures import ACCOUNT, AssertRequest, Payload, Record
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 
@@ -18,7 +18,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("NETRC", str(tmp_path / "unused"))
     monkeypatch.delenv("TKS_ACCOUNT_ID", raising=False)
     cache = Path("fixture.json")
-    cache.write_text(json.dumps({"Shares": {"DEMO": {"figi": "TEST-FIGI", "lot": 10}}}), encoding="utf-8")
+    WriteCatalogueCache(cache, {"Shares": {"DEMO": {"figi": "TEST-FIGI", "lot": 10}}})
     startup = Record(monkeypatch, {})
     instance = broker.TinkoffBrokerServer(
         token=None, accountId=ACCOUNT["accountId"], defaultCache=str(cache), sandbox=True,

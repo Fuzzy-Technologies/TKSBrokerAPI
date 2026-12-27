@@ -26,6 +26,10 @@ START = datetime(2026, 12, 1, tzinfo=UTC)
 INTERVAL = OperationsRequest(
     START, START + timedelta(days=1), instrument_id="instrument-A"
 )
+_CATALOGUE_GROUPS = ("Currencies", "Shares", "Bonds", "Etfs", "Futures")
+_CATALOGUE_FIGI = "SYNTHFIGI001"
+_CATALOGUE_UID = "00000000-0000-4000-8000-000000000311"
+_CATALOGUE_ROW = {"figi": _CATALOGUE_FIGI, "uid": _CATALOGUE_UID, "ticker": "QA", "classCode": "QAEX", "lot": 1}
 
 
 def _Money(units: str, nano: int = 0) -> dict[str, object]:
@@ -33,7 +37,8 @@ def _Money(units: str, nano: int = 0) -> dict[str, object]:
 
 
 def _Responses(
-    monkeypatch: pytest.MonkeyPatch, *, foreign: bool = False, preview_reply: Mapping[str, object] | None = None
+    monkeypatch: pytest.MonkeyPatch, *, foreign: bool = False, preview_reply: Mapping[str, object] | None = None,
+    catalogue: Mapping[str, list[dict]] | None = None, bond_detail: Mapping[str, object] | None = None,
 ) -> list[requests.PreparedRequest]:
     """Record exact prepared requests and serve route-specific immutable fixtures."""
 
@@ -124,8 +129,11 @@ def _Responses(
                 "blocked": [_Money("0")],
                 "blockedGuarantee": [],
             }
+        elif catalogue is not None and route.startswith("InstrumentsService/") and route.split("/")[1] in _CATALOGUE_GROUPS:
+            assert body == {"instrumentStatus": "INSTRUMENT_STATUS_ALL"}
+            payload = {"instruments": catalogue.get(route.split("/")[1], [])}
         elif route == "InstrumentsService/BondBy":
-            payload = {"instrument": {
+            payload = {"instrument": bond_detail if bond_detail is not None else {
                 "figi": body["id"], "lot": 1, "currency": "rub",
                 "nominal": {"units": "100" if body["id"] == "instrument-A" else "1000", "currency": "rub"},
             }}
@@ -916,13 +924,17 @@ def test_BondPreviewKeepsAccrualOnce(monkeypatch: pytest.MonkeyPatch, sandbox: b
 def test_BondAtNinetyEightPercent(monkeypatch: pytest.MonkeyPatch, sandbox: bool, clean: str) -> None:
     """Replay the reported scale error and the corrected 1,000 RUB nominal on both preview routes."""
 
-    calls = _Responses(monkeypatch, preview_reply={
-        "initialOrderAmount": {"currency": "rub", "units": clean},
-        "totalOrderAmount": _Money("987"),
-        "executedCommission": _Money("3"), "lotsRequested": "1",
-        "extraBond": {"aciValue": _Money("10"), "nominalConversionRate": {"units": "0", "nano": 0}},
-    })
-    request = PreviewRequest("SYNTHFIGI001", TradeSide.SELL, 1, Quotation(98, "percent"))
+    bond = {**_CATALOGUE_ROW, "currency": "rub", "nominal": _Money("1000")}
+    calls = _Responses(
+        monkeypatch, catalogue={"Bonds": [bond]}, bond_detail=bond,
+        preview_reply={
+            "initialOrderAmount": {"currency": "rub", "units": clean},
+            "totalOrderAmount": _Money("987"),
+            "executedCommission": _Money("3"), "lotsRequested": "1",
+            "extraBond": {"aciValue": _Money("10"), "nominalConversionRate": {"units": "0", "nano": 0}},
+        },
+    )
+    request = PreviewRequest(_CATALOGUE_FIGI, TradeSide.SELL, 1, Quotation(98, "percent"))
 
     with TInvest(token=TOKEN, sandbox=sandbox, accountId=ACCOUNT) as client:
         if clean == "980":
@@ -935,10 +947,48 @@ def test_BondAtNinetyEightPercent(monkeypatch: pytest.MonkeyPatch, sandbox: bool
                 client.ReadOrderPrice(request)
 
     assert [call.url.rsplit("/", 1)[-1] for call in calls if call.url] == [
-        "GetAccounts", "BondBy", "GetSandboxOrderPrice" if sandbox else "GetOrderPrice",
+        "GetAccounts", *_CATALOGUE_GROUPS, "BondBy", "GetSandboxOrderPrice" if sandbox else "GetOrderPrice",
     ]
-    assert json.loads(calls[-2].body) == {"idType": "INSTRUMENT_ID_TYPE_FIGI", "id": request.instrument_id}
+    assert json.loads(calls[-2].body) == {"idType": "INSTRUMENT_ID_TYPE_UID", "id": _CATALOGUE_UID}
+    assert json.loads(calls[-1].body)["instrumentId"] == _CATALOGUE_UID
     assert json.loads(calls[-1].body)["price"] == {"units": "980", "nano": 0}
+
+
+@pytest.mark.parametrize("operation", ["ReadOrderPrice", "ReadMaxLots"])
+@pytest.mark.parametrize("shared", [False, True])
+def test_TypedPriceAndCapacityRequireUniqueFIGI(monkeypatch, operation, shared):
+    preview = operation == "ReadOrderPrice"
+    rival = dict(_CATALOGUE_ROW, uid="00000000-0000-4000-8000-000000000312", lot=10)
+    calls = _Responses(
+        monkeypatch, catalogue={"Shares": [_CATALOGUE_ROW], "Etfs": [rival] if shared else []},
+        preview_reply={
+            "initialOrderAmount": _Money("10"), "totalOrderAmount": _Money("11"),
+            "executedCommission": _Money("1"), "lotsRequested": "1",
+        },
+    )
+    price = Quotation(10, "RUB")
+    request = (PreviewRequest(_CATALOGUE_FIGI, TradeSide.BUY, 1, price) if preview
+               else MaxLotsRequest(_CATALOGUE_FIGI, price))
+
+    with TInvest(token=TOKEN, sandbox=True, accountId=ACCOUNT) as client:
+        read = getattr(client, operation)
+        if shared:
+            with pytest.raises(ValueError):
+                read(request)
+        else:
+            result = read(request)
+            if preview:
+                assert result.request == request and result.total_amount == Money(11, "RUB")
+            else:
+                assert result.buy_max_lots == 7 and result.sell_max_lots == 5
+
+    routes = ["GetAccounts", *_CATALOGUE_GROUPS]
+    if not shared:
+        routes.append("GetSandboxOrderPrice" if preview else "GetSandboxMaxLots")
+        body = json.loads(calls[-1].body)
+        assert body["instrumentId"] == _CATALOGUE_UID
+        assert body["price"] == {"units": "10", "nano": 0}
+    assert [call.url.rsplit("/", 1)[-1] for call in calls if call.url] == routes
 
 
 @pytest.mark.parametrize("echo", [None, {}, {"units": "77", "nano": 0}, {"units": "100", "nano": 1},

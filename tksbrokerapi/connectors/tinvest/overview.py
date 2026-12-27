@@ -102,12 +102,20 @@ def _Balances(payload: _Row, field: str) -> dict[str, Decimal]:
 
 
 def _Matches(row: _Row, candidate: _Row, *, match_position: bool = True) -> bool:
-    """Join by native IDs only, rejecting a matching alias that hides a contradiction."""
+    """Prefer the listing UID and verify any jointly reported aliases."""
 
-    pairs = [(_Uid(row), _Uid(candidate)), (_Text(row, "figi"), _Text(candidate, "figi"))]
+    uid, candidate_uid = _Uid(row), _Uid(candidate)
+    position, candidate_position = (
+        (_Text(row, "positionUid"), _Text(candidate, "positionUid")) if match_position else (None, None)
+    )
 
-    if match_position:
-        pairs.append((_Text(row, "positionUid"), _Text(candidate, "positionUid")))
+    if uid and candidate_uid and uid != candidate_uid:
+        if position and position == candidate_position:
+            raise ValueError("conflicting T-Invest identity")
+
+        return False
+
+    pairs = ((uid, candidate_uid), (_Text(row, "figi"), _Text(candidate, "figi")), (position, candidate_position))
 
     comparisons = {left == right for left, right in pairs if left and right}
 
@@ -117,10 +125,17 @@ def _Matches(row: _Row, candidate: _Row, *, match_position: bool = True) -> bool
     return True in comparisons
 
 
-def _CashIdentity(row: _Row, catalogue: tuple[_Row, ...], balances: dict[str, Decimal]) -> tuple[str | None, _Row]:
+def _CashIdentity(
+    row: _Row, catalogue: tuple[_Row, ...], balances: dict[str, Decimal], shared_figis: set[str],
+) -> tuple[str | None, _Row]:
     """Recover a missing cash listing from verified identifiers, never from row order or price."""
 
-    matches = [item for item in catalogue if _Matches(row, item, match_position=False)]
+    figi, uid = _Text(row, "figi"), _Uid(row)
+    shared = figi is not None and figi in shared_figis
+    matches = [
+        item for item in catalogue
+        if (not shared or uid and _Uid(item)) and _Matches(row, item, match_position=False)
+    ]
     metadata = matches[0] if len(matches) == 1 else {}
     ticker = _Text(row, "ticker")
     nominal = metadata.get("nominal", {})
@@ -129,7 +144,7 @@ def _CashIdentity(row: _Row, catalogue: tuple[_Row, ...], balances: dict[str, De
         raise TypeError("invalid currency nominal")
 
     candidates = (
-        _CASH_FIGI_CODES.get(_Text(row, "figi") or ""),
+        None if shared else _CASH_FIGI_CODES.get(figi or ""),
         _CASH_TICKER_CODES.get(ticker or "") or (ticker if ticker in balances else None),
         _Text(row, "isoCurrencyName"), _Text(metadata, "isoCurrencyName"), _Text(nominal, "currency"),
     )
@@ -155,7 +170,7 @@ def _HoldingIdentity(row: _Row) -> tuple[str, str]:
 
 
 def _Holding(
-    row: _Row, catalogue: tuple[_Row, ...], balances: dict[str, Decimal], rates: dict[str, Decimal],
+    row: _Row, catalogue: tuple[_Row, ...], balances: dict[str, Decimal], rates: dict[str, Decimal], shared_figis: set[str],
 ) -> ValuedHolding:
     """Identify a holding and collect same-response FX marks before pricing any securities."""
 
@@ -165,7 +180,7 @@ def _Holding(
     mark = _Money(row, "currentPrice") if row.get("currentPrice") is not None else None
 
     if kind in (None, "currency"):
-        code, metadata = _CashIdentity(row, catalogue, balances)
+        code, metadata = _CashIdentity(row, catalogue, balances, shared_figis)
 
         if code or kind == "currency":
             rate = None
@@ -286,7 +301,16 @@ def _Holdings(
     blocked = _Balances(limits, "blocked") if available and "blocked" in limits else None
     securities = _Rows(limits, "securities") if available and "securities" in limits else []
     rates = {"RUB": Decimal(1)}
-    holdings = [_Holding(row, catalogue, balances, rates) for row in rows]
+    figi_uids: defaultdict[str, set[str]] = defaultdict(set)
+
+    for row in (*rows, *catalogue):
+        uid, figi = _Uid(row), _Text(row, "figi")
+
+        if uid and figi:
+            figi_uids[figi].add(uid)
+
+    shared_figis = {figi for figi, uids in figi_uids.items() if len(uids) > 1}
+    holdings = [_Holding(row, catalogue, balances, rates, shared_figis) for row in rows]
 
     if available:
         _CheckCustody(rows, holdings, limits)
@@ -302,9 +326,11 @@ def _Holdings(
         counts[item.currency] += 1
 
         if item.currency:
-            for namespace, identifier in (("uid", _Uid(row)), ("figi", _Text(row, "figi"))):
-                if identifier and denominations.setdefault((namespace, identifier), item.currency) != item.currency:
-                    raise ValueError("conflicting T-Invest currency identifiers")
+            uid = _Uid(row)
+            key = ("uid" if uid else "figi", item.instrument_id)
+
+            if denominations.setdefault(key, item.currency) != item.currency:
+                raise ValueError("conflicting T-Invest currency identifiers")
 
             totals[item.currency] += item.quantity
 
@@ -407,11 +433,14 @@ def _BondListings(rows: list[_Row], limits: _Row) -> dict[str, _Row]:
         )
 
     figis: dict[str, str] = {}
-    uids: dict[str, str] = {}
+    uids: defaultdict[str, set[str]] = defaultdict(set)
 
     for uid, figi in aliases:
-        if uid and figi and (figis.setdefault(uid, figi) != figi or uids.setdefault(figi, uid) != uid):
-            raise ValueError("conflicting T-Invest bond identity")
+        if uid and figi:
+            if figis.setdefault(uid, figi) != figi:
+                raise ValueError("conflicting T-Invest bond identity")
+
+            uids[figi].add(uid)
 
     listings: dict[str, _Row] = {}
 
@@ -422,7 +451,12 @@ def _BondListings(rows: list[_Row], limits: _Row) -> dict[str, _Row]:
             listings[uid] = {"instrumentUid": uid, "figi": figis.get(uid)}
 
         elif figi:
-            uid = uids.get(figi)
+            matches = uids.get(figi, set())
+
+            if len(matches) > 1:
+                raise ValueError("ambiguous T-Invest bond identity")
+
+            uid = next(iter(matches), None)
             # A custody-only UID may guide the request, but replay needs the portfolio's ID.
             held_id = uid if uid and uid in held_uids else figi
             listings[uid or figi] = {"instrumentUid": uid, "figi": figi, "held_id": held_id}

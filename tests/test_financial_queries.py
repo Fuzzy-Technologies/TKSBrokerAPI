@@ -88,17 +88,24 @@ def test_ResumeAfterEndPreservesExistingHistory(client, monkeypatch, tmp_path):
 def test_LeapDayAndExplicitEmptyListsAreValid(client):
     """One day covers the entire UTC date and yields typed empty collections."""
 
-    client.SendAPIRequest = Mock(side_effect=[{"operations": []}, {"candles": []}])
+    sent = []
+
+    def Send(url, **kwargs):
+        request_body = kwargs["_internalBody"] if "_internalBody" in kwargs else client.body
+        sent.append(json.loads(request_body))
+        return {"operations": []} if url.endswith("/GetOperations") else {"candles": []}
+
+    client.SendAPIRequest = Mock(side_effect=Send)
     operations, summary = client.Deals("2024-02-29", "2024-02-29")
     assert (operations, summary) == ([], {}), "An empty operation list acquired synthetic data"
-    assert json.loads(client.body) == {
+    assert sent[0] == {
         "from": "2024-02-29T00:00:00Z", "to": "2024-02-29T23:59:59Z", "accountId": "demo",
     }, "The query discarded part of the leap day"
     frame = client.History("2024-02-29", "2024-02-29", show=False)
     assert frame.empty and list(frame) == [
         "date", "time", "open", "high", "low", "close", "volume",
     ], "A valid empty result lost its candle schema"
-    payload = json.loads(client.SendAPIRequest.call_args.kwargs["_internalBody"])
+    payload = sent[1]
     assert (payload["from"], payload["to"]) == (
         "2024-02-29T00:00:00Z", "2024-03-01T00:00:00Z",
     ), "Intraday history did not use an exclusive upper bound"

@@ -69,16 +69,33 @@ def test_TwoBoardsShareATicker(rows):
         mapper.Order(dict(_ORDER, classCode="B"), catalogue=catalogue)
 
 
+def test_QualifiedTickerResolvesTypedListing():
+    catalogue = Mapper().Catalogue((_SECOND, _FIRST), quote_unit="RUB")
+
+    assert catalogue.Resolve(ticker="DEMO:A").instrument == (("instrument_uid", "id-a"), ("figi", "figi-a"))
+    assert catalogue.Resolve(ticker="DEMO:B", class_code="B", figi="figi-b").instrument == (
+        ("instrument_uid", "id-b"), ("figi", "figi-b"),
+    )
+
+
+@pytest.mark.parametrize("selectors", [{"class_code": "B"}, {"figi": "figi-b"}])
+def test_QualifiedTickerRejectsContradictoryTypedIdentity(selectors):
+    catalogue = Mapper().Catalogue((_FIRST, _SECOND), quote_unit="RUB")
+
+    with pytest.raises(LookupError, match="conflicting"):
+        catalogue.Resolve(ticker="DEMO:A", **selectors)
+
+
 def test_IdentityCannotBeGuessed():
-    """Retain a FIGI-only listing and reject missing, contradictory or duplicated identifiers."""
+    """Retain a FIGI-only listing and collapse exact repeats before resolving identity."""
 
     mapper = Mapper()
     rows = ({"ticker": "ONLY", "figi": "single"}, _FIRST, _FIRST)
     catalogue = mapper.Catalogue(rows, quote_unit="points")
     assert catalogue.Resolve(figi="single").instrument == (("figi", "single"),), "Fallback identity was lost"
 
-    with pytest.raises(LookupError, match="ambiguous"):
-        catalogue.Resolve(uid="id-a")
+    assert catalogue.Resolve(uid="id-a") == catalogue.ResolveRow(_FIRST), "An exact repeat created a second listing"
+    mapper.quotation.assert_called_once_with(_FIRST["minPriceIncrement"], unit="points")
 
     with pytest.raises(ValueError, match="UID or FIGI"):
         mapper.Catalogue([{"ticker": "ONLY"}], quote_unit="RUB")
@@ -87,7 +104,88 @@ def test_IdentityCannotBeGuessed():
         mapper.Catalogue([dict(_FIRST, instrumentUid="other")], quote_unit="RUB")
 
 
-@pytest.mark.parametrize("lot", [0, -1, 0.1, True, "2.5", str(2 ** 63)])
+@pytest.mark.parametrize("change", [
+    {"figi": "different"}, {"lot": 20}, {"classCode": "B"}, {"currency": "usd"},
+])
+def test_ConflictingUIDRejectsCatalogue(change):
+    """Keep terms and secondary identifiers consistent for each primary UID."""
+
+    mapper = Mapper()
+    with pytest.raises(ValueError, match="conflict"):
+        mapper.Catalogue([_FIRST, {**_FIRST, **change}], quote_unit="RUB")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_TypedCatalogueAndHoldingsResolveSharedFIGIByIntersection(reverse):
+    sibling = dict(_SECOND, figi=_FIRST["figi"], lot=1, currency="usd")
+    rows = (sibling, _FIRST, _FIRST) if reverse else (_FIRST, _FIRST, sibling)
+    mapper = Mapper()
+    catalogue = mapper.Catalogue(rows, quote_unit="RUB")
+    first = catalogue.Resolve(uid="id-a", figi="figi-a")
+    second = catalogue.Resolve(ticker="DEMO:B", figi="figi-a")
+    assert first.instrument == (("instrument_uid", "id-a"), ("figi", "figi-a"))
+    assert second.instrument == (("instrument_uid", "id-b"), ("figi", "figi-a"))
+    assert (first.lot_size, second.lot_size) == (10, 1)
+    assert mapper.Order(_ORDER, catalogue=catalogue).instrument == first.instrument
+    for selectors in ({"figi": "figi-a"}, {"ticker": "DEMO", "figi": "figi-a"}):
+        with pytest.raises(LookupError, match="ambiguous"):
+            catalogue.Resolve(**selectors)
+    for selectors in ({"uid": "id-a", "ticker": "DEMO:B"}, {"uid": "id-a", "figi": "unknown"}):
+        with pytest.raises(LookupError, match="conflicting"):
+            catalogue.Resolve(**selectors)
+
+    config = SimpleNamespace(account=SimpleNamespace(provider="t-invest"))
+    position = {"instrumentUid": "id-b", "figi": "figi-a"}
+    assert mapper.Position(config, position, catalogue=catalogue) is mapper.position.return_value
+    mapper.position.assert_called_once_with(config, position)
+    with pytest.raises(ValueError, match="conflicting instrument UID and FIGI"):
+        mapper.Position(config, dict(position, instrumentUid="other"), catalogue=catalogue)
+
+
+def test_TypedCatalogueRejectsConflictingFIGIOnlyRows():
+    rows = ({"ticker": "ONE", "figi": "figi-only"}, {"ticker": "TWO", "figi": "figi-only"})
+    with pytest.raises(ValueError, match="conflict"):
+        Mapper().Catalogue(rows, quote_unit="RUB")
+
+
+def test_TypedCatalogueCannotResolveFallbackRowWithSharedFIGI():
+    fallback = {"ticker": "DEMO", "classCode": "B", "figi": "figi-a"}
+    unrelated = dict(_SECOND, ticker="OTHER")
+    catalogue = Mapper().Catalogue((_FIRST, fallback, unrelated), quote_unit="RUB")
+    assert catalogue.Resolve(uid="id-a", figi="figi-a") == catalogue.Resolve(ticker="DEMO:A")
+    assert catalogue.Resolve(ticker="OTHER") == catalogue.Resolve(uid="id-b")
+    with pytest.raises(LookupError, match="ambiguous"):
+        catalogue.Resolve(figi="figi-a")
+    with pytest.raises(LookupError, match="conflicting"):
+        catalogue.Resolve(ticker="DEMO:B")
+
+
+def test_TypedNativeKeysDoNotCollideAcrossFields():
+    """Resolve native keys even when another instrument uses that text in a different field."""
+
+    rows = (_FIRST, {"ticker": "figi-a", "classCode": "B", "figi": "id-a", "uid": "figi-a"})
+    catalogue = Mapper().Catalogue(rows, quote_unit="RUB")
+    first = catalogue.ResolveRow(_FIRST)
+    second = catalogue.ResolveRow(rows[1])
+    assert catalogue.Resolve(uid="id-a") == first
+    assert catalogue.Resolve(figi="figi-a") == first
+    assert catalogue.Resolve(figi="id-a") == second
+    assert catalogue.Resolve(uid="figi-a") == second
+    assert catalogue.Resolve(ticker="figi-a") == second
+
+
+def test_TypedCatalogueDistinguishesZeroLotFromMissingTerms():
+    inactive = dict(_FIRST, lot=0, apiTradeAvailableFlag=False,
+                    tradingStatus="SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING")
+    catalogue = Mapper().Catalogue([inactive, _SECOND], quote_unit="RUB")
+
+    listing = catalogue.Resolve(uid="id-a", figi="figi-a")
+    assert listing == catalogue.Resolve(ticker="DEMO:A")
+    assert type(listing.lot_size) is int and listing.lot_size == 0
+    assert catalogue.Resolve(uid="id-b").lot_size is None
+
+
+@pytest.mark.parametrize("lot", [-1, 0.1, False, True, "2.5", str(2 ** 63)])
 def test_InvalidLot(lot):
     """A malformed lot cannot turn into a default execution size."""
 

@@ -10,6 +10,8 @@ catalogue until its UTC date changes or another worker replaces it. A failed
 refresh suppresses new attempts for five seconds and blocks stale sizing.
 """
 
+from __future__ import annotations
+
 import errno
 import json
 import os
@@ -21,7 +23,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
 
+from tksbrokerapi.instrument_identity import BuildCatalogue, InstrumentCatalogue
 from tksbrokerapi.TKSEnums import TKS_INSTRUMENTS
+from tksbrokerapi.transport_errors import (
+    _ParseFiniteFloat,
+    _RejectNonJSONNumber,
+    _UniqueFields,
+)
 
 if os.name == "nt":
     import msvcrt
@@ -33,35 +41,48 @@ else:
 LOCK_TIMEOUT = 30
 LOCK_POLL_INTERVAL = 0.05
 REFRESH_COOLDOWN = 5
+CACHE_SCHEMA_VERSION = 2
 
 
-def _Catalogue(data: dict) -> dict:
-    """Validate the cache shape and fill sections omitted by older dumps."""
+def _Catalogue(data: dict) -> InstrumentCatalogue:
+    """Accept complete snapshots with canonical keys, including reported zero lots."""
 
-    if not isinstance(data, dict) or not data or data.keys() - set(TKS_INSTRUMENTS):
-        raise ValueError("Invalid instrument catalogue sections")
+    if not isinstance(data, dict) or data.keys() != set(TKS_INSTRUMENTS):
+        raise ValueError("Incomplete instrument catalogue sections")
 
-    for section in data.values():
-        if not isinstance(section, dict):
+    listing = []
+
+    for group in TKS_INSTRUMENTS:
+        entries = data[group]
+
+        if not isinstance(entries, dict):
             raise TypeError("Invalid instrument catalogue section")
 
-        for ticker, instrument in section.items():
-            if (not isinstance(ticker, str) or not ticker.strip() or not isinstance(instrument, dict)
-                    or instrument.get("ticker", ticker) != ticker):
-                raise ValueError("Invalid instrument catalogue entry")
+        for instrument in entries.values():
+            if not isinstance(instrument, dict):
+                raise TypeError("Invalid instrument catalogue row")
 
-            # Minimal legacy entries can lack IDs. Never invent a lot for an identified instrument.
-            identified = "figi" in instrument or "uid" in instrument
-            lot = instrument.get("lot", None if identified else 1)
+            lot = instrument.get("lot")
             step = instrument.get("step", 0)
 
-            if type(lot) is not int or lot <= 0 or type(step) not in (int, float) or not isfinite(step) or step < 0:
+            if type(lot) is not int or lot < 0 or type(step) not in (int, float) or not isfinite(step) or step < 0:
                 raise ValueError("Invalid instrument sizing data")
+
+        listing.append((group, list(entries.values())))
 
     if not any(data.values()):
         raise ValueError("Instrument catalogue is empty")
 
-    return {section: data.get(section, {}) for section in TKS_INSTRUMENTS}
+    if isinstance(data, InstrumentCatalogue):
+        data.CheckIdentities()
+        return data
+
+    catalogue = BuildCatalogue(listing)
+
+    if catalogue != data:
+        raise ValueError("Invalid instrument catalogue keys")
+
+    return catalogue
 
 
 def _IsFresh(revision: os.stat_result | None) -> bool:
@@ -83,10 +104,14 @@ def _Revision(stat: os.stat_result | None) -> tuple | None:
 class InstrumentCache:
     """Share catalogues through a stable native lock and a JSON snapshot."""
 
-    def __init__(self, path: str) -> None:
-        """Resolve path aliases and keep the lock inode stable across writes."""
+    def __init__(self, path: str, *, scope: str = "") -> None:
+        """Bind snapshots to one provider environment and resolve path aliases."""
+
+        if not isinstance(scope, str):
+            raise TypeError("Instrument cache scope must be a string")
 
         self.path = Path(path).resolve()
+        self.scope = scope
         self._lock_path = self.path.with_name(f"{self.path.name}.lock")
         self._revision = None
         self._catalogue = None
@@ -140,15 +165,34 @@ class InstrumentCache:
         except FileNotFoundError:
             return False
 
-    def _Read(self) -> dict | None:
-        """Read an intact legacy dump, or signal that refresh is required."""
+    def _Read(self) -> InstrumentCatalogue | None:
+        """Read a complete snapshot for this scope, or require a fresh listing."""
 
         try:
             with self.path.open(encoding="utf-8") as source:
-                return _Catalogue(json.load(source))
+                payload = json.load(source, object_pairs_hook=_UniqueFields,
+                                    parse_constant=_RejectNonJSONNumber, parse_float=_ParseFiniteFloat)
+
+            if (not isinstance(payload, dict) or payload.keys() != {"schema_version", "scope", "catalogue"}
+                    or type(payload["schema_version"]) is not int or payload["schema_version"] != CACHE_SCHEMA_VERSION
+                    or payload["scope"] != self.scope):
+                return None
+
+            return _Catalogue(payload["catalogue"])
 
         except (FileNotFoundError, ValueError, TypeError, RecursionError, OverflowError):
             return None
+
+    def _Encode(self, catalogue: InstrumentCatalogue) -> str:
+        """Encode a validated catalogue in the versioned snapshot format."""
+
+        return json.dumps({"schema_version": CACHE_SCHEMA_VERSION, "scope": self.scope, "catalogue": catalogue},
+                          indent=4, allow_nan=False)
+
+    def Serialize(self, catalogue: dict) -> str:
+        """Return a validated snapshot for this scope in the disk format."""
+
+        return self._Encode(_Catalogue(catalogue))
 
     def _Write(self, payload: str, modified_ns: int | None = None) -> None:
         """Flush a private file before replacing the public JSON name."""
@@ -172,7 +216,7 @@ class InstrumentCache:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
 
-    def Load(self, fetch: Callable[[], dict], force: bool = False) -> dict:
+    def Load(self, fetch: Callable[[], dict], force: bool = False) -> InstrumentCatalogue:
         """Reuse a fresh cache or let one owner fetch and publish a new snapshot."""
 
         # Concurrent constructors may share their first forced fetch. Explicit
@@ -206,7 +250,7 @@ class InstrumentCache:
 
             try:
                 catalogue = _Catalogue(fetch())
-                self._Write(json.dumps(catalogue, indent=4, allow_nan=False))
+                self._Write(self._Encode(catalogue))
 
             except Exception:
                 os.utime(self._lock_path, None)
@@ -218,7 +262,7 @@ class InstrumentCache:
 
             return catalogue
 
-    def Save(self, catalogue: dict, source: "InstrumentCache") -> str:
+    def Save(self, catalogue: dict, source: InstrumentCache) -> str:
         """Write the current catalogue without refreshing its broker timestamp."""
 
         observed = _Revision(self._Stat())
@@ -227,12 +271,12 @@ class InstrumentCache:
             current = _Revision(self._Stat())
             modified_ns = source._revision[2] if source._revision else None
 
-            if (self._RefreshPending() or current != observed or source._RefreshPending()
+            if (self.scope != source.scope or self._RefreshPending() or current != observed or source._RefreshPending()
                     or _Revision(source._Stat()) != source._revision or catalogue is not source._catalogue
                     or (current and modified_ns is not None and current[2] > modified_ns)):
                 raise RuntimeError("Instrument cache has changed. Please reload before saving")
 
-            payload = json.dumps(_Catalogue(catalogue), indent=4, allow_nan=False)
+            payload = self.Serialize(catalogue)
             self._Write(payload, modified_ns)
             self._revision, self._catalogue = _Revision(self._Stat()), catalogue
 

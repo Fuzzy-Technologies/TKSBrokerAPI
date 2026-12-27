@@ -36,9 +36,9 @@ the deprecation notice on `GetOperations`. The v1 package in REST paths remains 
   MoneyValue adds `currency`. The RPC and instrument determine the price unit, even with a
   currency field. All request times are UTC. A failed request cannot prove a zero balance
   or empty order list. Preserve the status and distinguish a lost acknowledgment [#174], [#176].
-- Legacy catalogue requests share `instrumentStatus=INSTRUMENT_STATUS_UNSPECIFIED` and read
-  `instruments[]`. The legacy ticker key can collide across trading boards. Retain `uid`,
-  `figi` and `classCode` [#172]. The old request **field** `figi` is deprecated on market
+- Classic catalogue requests use `instrumentStatus=INSTRUMENT_STATUS_ALL` and require
+  a complete `instruments[]` list per section. Preserve distinct trading records and intersect
+  ticker, `uid`, `figi` and `classCode` before checking availability [#172]. The old request **field** `figi` is deprecated on market
   data, order submission and coupon lookups. A FIGI **value** in `instrumentId` remains
   supported. For example, GetOrderBook also accepts a UID or `ticker_classCode`.
 - The [published limits](https://developer.tbank.ru/invest/intro/intro/limits) are dynamic

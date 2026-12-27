@@ -5,6 +5,7 @@ import sys
 
 import pytest
 
+from instrument_cache_fixtures import PublishCatalogueFixture, WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 _FIGI = "demo-FIGI_1"
@@ -24,7 +25,7 @@ def order_client(tmp_path, monkeypatch):
     row = {"ticker": "DEMO", "figi": _FIGI, "lot": 1, "step": 0.01, "currency": "rub"}
     other = {**row, "ticker": "OTHER", "figi": "Other-FIGI"}
     catalogue = tmp_path / "catalogue.json"
-    catalogue.write_text(json.dumps({"Shares": {"DEMO": row, "OTHER": other}}), encoding="utf-8")
+    WriteCatalogueCache(catalogue, {"Shares": {"DEMO": row, "OTHER": other}})
     client = broker.TinkoffBrokerServer("fixture", accountId="paper", sandbox=True, defaultCache=str(catalogue))
     client.ticker = "DEMO"
 
@@ -255,6 +256,7 @@ def test_CliTickerAliasStillSelectsCanonicalInstrument(order_client, monkeypatch
     row = client.iList["Shares"].pop("DEMO")
     row["ticker"] = "USD000UTSTOM"
     client.iList["Currencies"][row["ticker"]] = row
+    PublishCatalogueFixture(client)
     monkeypatch.setattr(broker, "TinkoffBrokerServer", lambda *args, **kwargs: client)
     monkeypatch.setattr(sys, "argv", [
         "tksbrokerapi", "--sandbox", "--token", "fixture", "--account-id", "paper", "--ticker", "usd", "--buy",

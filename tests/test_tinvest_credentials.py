@@ -11,6 +11,7 @@ import pytest
 import requests
 from tinvest_fixtures import ACCOUNT, AccountList, Payload, Record
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 from tksbrokerapi.configuration import Authentication
 from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
@@ -37,7 +38,7 @@ def _Isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setenv(name, value)
 
     for cache in ("dump.json", "dump.sandbox.json"):
-        Path(cache).write_text('{"Shares":{"DEMO":{"ticker":"DEMO","figi":"FIXTURE","lot":1}}}', encoding="utf-8")
+        WriteCatalogueCache(Path(cache), {"Shares": {"DEMO": {"ticker": "DEMO", "figi": "FIXTURE", "lot": 1}}}, sandbox="sandbox" in cache)
 
 
 @pytest.fixture

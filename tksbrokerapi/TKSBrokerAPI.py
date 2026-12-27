@@ -136,6 +136,10 @@ from tksbrokerapi.connectors.tinvest.bond_enrichment import (
 from tksbrokerapi import _cli_status, _sandbox_cli
 from tksbrokerapi._cli_status import ExitCode as _ExitCode
 from tksbrokerapi.instrument_cache import InstrumentCache
+from tksbrokerapi.instrument_identity import (
+    BuildCatalogue as _BuildCatalogue, InstrumentSelectionError, ResolveInstrument as _ResolveInstrument,
+    SharedFIGI as _SharedFIGI, TradingClass as _TradingClass,
+)
 from tksbrokerapi.history_chart import HistoryChart
 from tksbrokerapi.account_discovery import AccountSelectionError, ResolveAccount
 from tksbrokerapi.buying_power import _ClassifyExecutions, _FillBreakdown
@@ -189,20 +193,15 @@ CPU_COUNT = cpu_count()  # host's real CPU count
 CPU_USAGES = CPU_COUNT - 1 if CPU_COUNT > 1 else 1  # how many CPUs will be used for parallel calculations
 
 
-def _PreserveBondContext(method):
-    """Keep transient legacy lookups local to the bond operation, including on failure."""
+def _PreserveSelection(method):
+    """Keep temporary lookups local to a report or portfolio operation, including on failure."""
 
     @wraps(method)
     def Wrapped(self, *args, **kwargs):
         """Restore the selected listing and the caller's pending request."""
 
-        if method.__name__ == "ShowInstrumentInfo":
-            source = args[0] if args else kwargs.get("iJSON")
-            if not isinstance(source, dict) or source.get("type") != "Bonds":
-                return method(self, *args, **kwargs)
-
         missing = object()
-        original = {key: vars(self).get(key, missing) for key in ("_figi", "_ticker", "body")}
+        original = {key: vars(self).get(key, missing) for key in ("_figi", "_ticker", "_uid", "_class_code", "_selection_used", "body")}
         try:
             return method(self, *args, **kwargs)
         finally:
@@ -494,6 +493,105 @@ def _ActiveOrderUnits(instrument: dict, initial_currency: str | None) -> tuple[s
     return None, None
 
 
+class _ExactFIGI(str):
+    """Preserve the namespace of an already selected target through legacy list APIs."""
+
+
+class _ExactUID(str):
+    """Keep trading UIDs distinct from FIGIs with identical text."""
+
+
+def _ListingKey(row: dict) -> str:
+    """Preserve the namespace when projecting a catalogue into a list of targets."""
+
+    uid = row.get("uid") or row.get("instrumentUid")
+
+    return _ExactUID(uid) if uid else _ExactFIGI(row["figi"])
+
+
+def _PortfolioIdentity(instrument: dict) -> dict:
+    """Preserve native IDs in the classic holding and active order projections."""
+
+    return {key: instrument[field] for key, field in (("instrumentUid", "uid"), ("classCode", "classCode"))
+            if instrument.get(field)}
+
+
+def _InstrumentNotice(
+    target: str, error: InstrumentSelectionError, *, sandbox: bool = False, catalogue: dict | None = None,
+    aliases: dict[str, str] | None = None,
+) -> str:
+    """Display bounded public metadata and suggest only read-only quote commands."""
+
+    def Label(value: str) -> str:
+        """Allow only individual, non-option arguments in copyable commands."""
+
+        return value if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@+-]{0,63}", value) else "?"
+
+    def Name(value: str) -> str:
+        """Keep provider names on one line without terminal control characters."""
+
+        if not isinstance(value, str) or not value.isprintable():
+            return "?"
+
+        return value[:96].replace("‑", "-").replace("‐", "-")
+
+    key = target if re.fullmatch(r"[\w.@+:-]{1,129}", target) else "?"
+    if error.reason != "Ambiguous" or not error.candidates:
+        return f"{error.reason} [{key}]."
+
+    header = ("Ticker", "Class", "Currency", "FIGI", "Name")
+    rows = [
+        (Label(row["ticker"]), Label(row.get("classCode")), Label(row.get("currency")).upper(),
+         Label(row.get("figi")), Name(row.get("name")))
+        for row in error.candidates
+    ]
+    if catalogue and any(_SharedFIGI(catalogue, row.get("figi", "")) for row in error.candidates):
+        header += ("UID",)
+        rows = [(*fields, Label(row.get("uid"))) for fields, row in zip(rows, error.candidates)]
+
+    widths = [max(map(len, column)) for column in zip(header, *rows)]
+    kind = "FIGI" if all(row.get("figi") == key for row in error.candidates) else "ticker"
+    lines = [f"Ambiguous {kind} [{key}]. Found {len(rows)} matching instruments.", ""]
+    for fields in (header, tuple("-" * width for width in widths), *rows):
+        lines.append("  " + "  ".join(value.ljust(width) for value, width in zip(fields, widths)).rstrip())
+
+    prefix = "tksbrokerapi --sandbox" if sandbox else "tksbrokerapi"
+
+    def UniquePair(ticker: str, board: str, row: dict) -> bool:
+        """A literal ticker and its alias can still collide on a single board."""
+
+        if not catalogue or "?" in (ticker, board):
+            return False
+
+        try:
+            resolved = _ResolveInstrument(catalogue, ticker=f"{ticker}:{board}", aliases=aliases)
+
+        except InstrumentSelectionError:
+            return False
+
+        return all(resolved.get(field) == row.get(field) for field in ("figi", "uid", "ticker", "classCode"))
+
+    examples = []
+    for (ticker, board, _, figi, *_), row in zip(rows, error.candidates):
+        if UniquePair(ticker, board, row):
+            if not examples:
+                examples.append(f"--ticker {ticker} --class-code {board}")
+            examples.append(f"-t {ticker}:{board}")
+
+        if figi != "?" and catalogue and not _SharedFIGI(catalogue, figi):
+            examples.append(f"--figi {figi}")
+
+        elif (uid := Label(row.get("uid"))) != "?":
+            examples.append(f"--uid {uid}")
+
+    lines.extend(("", "Use --uid or narrow the selection with --class-code. Use --figi only if unique."))
+    if examples:
+        lines.append("Quote examples:")
+        lines.extend(f"  {prefix} {selector} --price" for selector in examples)
+
+    return "\n".join(lines)
+
+
 class InvalidSearchPattern(ValueError):
     """An instrument search pattern could not be compiled as a regular expression."""
 
@@ -650,10 +748,11 @@ def _PendingReservation(order: dict) -> tuple[dict, int | None]:
 
 
 def _OrderRecordMatches(receipt: object, account_id: str) -> bool:
-    """Reject explicit errors and contradictory account IDs, including on individual list rows."""
+    """Reject errors, partial evidence and conflicting accounts, including individual rows."""
 
     return (
         isinstance(receipt, dict) and "code" not in receipt and "error" not in receipt
+        and not _PartialReport(receipt)
         and receipt.get("accountId", account_id) == account_id and receipt.get("brokerAccountId", account_id) == account_id
     )
 
@@ -868,7 +967,12 @@ def _OrderFillBreakdown(
 def _OrderInstrumentMatches(receipt: dict, instrument: dict) -> bool:
     """Match every instrument identity supplied by the provider against the pinned catalogue row."""
 
-    figi, uid = instrument["figi"], instrument.get("uid")
+    figi, uid = instrument.get("figi", ""), instrument.get("uid")
+    currency = instrument.get("currency")
+    # Execution amounts are checked separately after preserving an acknowledged fill.
+    if (currency and receipt.get("priceCurrency") and instrument.get("type") in ("Shares", "Etfs", "Currencies")
+            and str(receipt["priceCurrency"]).lower() != currency.lower()):
+        return False
 
     return (
         receipt.get("figi", figi) == figi
@@ -876,7 +980,7 @@ def _OrderInstrumentMatches(receipt: dict, instrument: dict) -> bool:
             receipt[field] == instrument[field]
             for field in ("ticker", "classCode") if field in receipt and instrument.get(field)
         )
-        and ("instrumentUid" not in receipt or bool(uid) and receipt["instrumentUid"] == uid)
+        and all(bool(uid) and receipt[key] == uid for key in ("instrumentUid", "uid") if key in receipt)
         and ("instrumentId" not in receipt or receipt["instrumentId"] == figi
              or bool(uid) and receipt["instrumentId"] == uid)
     )
@@ -890,6 +994,10 @@ class _OrderUnavailable(ValueError):
 
         super().__init__(f"{operation} {order_type} order unavailable because {flag} is false.")
         self.side = "BUY" if operation == "Buy" else "SELL"
+
+
+class _UnavailableLot(ValueError):
+    """The selected listing has no verified lot size for placing an order."""
 
 
 class _OrderScopeChanged(ValueError):
@@ -961,7 +1069,7 @@ def _ActiveOrders(receipt: dict, field: str, identifier: str, account_id: str) -
     """Validate all rows before a close. An empty protobuf object can omit the repeated field."""
 
     if (
-        not _OrderRecordMatches(receipt, account_id) or receipt.get("hasNext", False) is not False
+        not _OrderRecordMatches(receipt, account_id)
         or any(receipt.get(key, "") != "" for key in ("nextPageToken", "nextCursor"))
         or (receipt and field not in receipt) or not isinstance(receipt.get(field, []), list)
     ):
@@ -1024,6 +1132,7 @@ def _RequireLots(lots: object, *, warn: bool = True) -> int:
     return lots
 
 
+_LOT_SIZE_NOTICE = "The selected instrument has no verified positive lot size. Check its current trading terms."
 _API_TRADE_FLAG = "apiTradeAvailableFlag"
 _ORDER_SIDE_AVAILABILITY = {"Buy": "buyAvailableFlag", "Sell": "sellAvailableFlag"}
 _ORDER_TYPE_AVAILABILITY = {"Market": "marketOrderAvailableFlag", "Limit": "limitOrderAvailableFlag"}
@@ -1035,6 +1144,14 @@ def _RequireOrderFIGI(figi: object) -> None:
 
     if not isinstance(figi, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", figi):
         raise ValueError("Invalid FIGI for order submission.")
+
+
+def _RequireOrderLot(instrument: dict) -> None:
+    """Require a positive lot size even when trading flags allow the order."""
+
+    lot = instrument.get("lot")
+    if type(lot) is not int or lot <= 0:
+        raise _UnavailableLot(_LOT_SIZE_NOTICE)
 
 
 def _RequireOrderAvailability(instrument: dict, operation: str, order_type: str) -> None:
@@ -1220,6 +1337,13 @@ class TinkoffBrokerServer:
     _cli_explicit_close = False
     _strict_order_receipts = False
     _instrument_cache = None
+    _selection_used = False
+    _uid = ""
+    _class_code = ""
+    _incomplete_schedules: tuple[str, ...] = ()
+    _invalid_books: tuple[str, ...] = ()
+    instrumentIssues: tuple[str, ...] = ()
+    """Diagnostics for targets omitted from the latest multi-instrument lookup."""
     _order_submission_failed = False
     _fill_protection_policy = FillProtectionPolicy.PROTECT_THEN_PAUSE
     _trade_paused = False
@@ -1495,7 +1619,7 @@ class TinkoffBrokerServer:
         See also: `Listing()`, `DumpInstruments()`.
         """
 
-        self._instrument_cache = InstrumentCache(self.iListDumpFile)
+        self._instrument_cache = InstrumentCache(self.iListDumpFile, scope=self.server)
         self.iList = self._instrument_cache.Load(self.Listing, force=not useCache)
 
         self.priceModel = HistoryChart()
@@ -1544,14 +1668,15 @@ class TinkoffBrokerServer:
 
     @ticker.setter
     def ticker(self, value):
-        """Setter for string with ticker, e.g. `GOOGL`. Tickers may be upper case only.
+        """Select a ticker or a qualified listing such as `T:TQBR`. Case is normalized.
 
         Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR` etc.
         More tickers aliases here: `TKSEnums.TKS_TICKER_ALIASES`.
 
         See also: `SearchByTicker()`, `SearchInstruments()`.
         """
-        self._ticker = str(value).upper()  # Tickers may be upper case only
+        self._BeginSelection()
+        self._ticker = str(value).upper()
 
     @property
     def figi(self) -> str:
@@ -1573,7 +1698,49 @@ class TinkoffBrokerServer:
 
         See also: `SearchByFIGI()`, `SearchInstruments()`.
         """
+        self._BeginSelection()
         self._figi = str(value)  # Preserve FIGI case as-is.
+
+    @property
+    def uid(self) -> str:
+        """Broker instrument UID, distinct from the position UID."""
+
+        return self._uid
+
+    @uid.setter
+    def uid(self, value: str) -> None:
+        """Require this exact instrument UID in the next selection."""
+
+        self._BeginSelection()
+        self._uid = str(value)
+
+    @property
+    def classCode(self) -> str:
+        """Trading class used to narrow a ticker, FIGI or UID."""
+
+        return self._class_code
+
+    @classCode.setter
+    def classCode(self, value: str) -> None:
+        """Select a trading class without choosing a default venue."""
+
+        self._BeginSelection()
+        self._class_code = str(value).upper()
+
+    def _BeginSelection(self) -> None:
+        """Combine consecutive setters, discarding keys derived by a previous lookup."""
+
+        if self._selection_used:
+            self._ticker = self._figi = self._uid = self._class_code = ""
+            self._selection_used = False
+
+    def _UseFIGI(self, figi: str) -> None:
+        """Start a temporary lookup by an exact identifier from a portfolio or batch."""
+
+        self._ticker = self._class_code = ""
+        self._uid = str(figi) if isinstance(figi, _ExactUID) else ""
+        self._figi = "" if isinstance(figi, _ExactUID) else figi
+        self._selection_used = True
 
     def _ParseJSON(self, rawData="{}") -> dict:
         """
@@ -1800,9 +1967,9 @@ class TinkoffBrokerServer:
         if 200 <= status < 300:
             # Partial JSON can resemble a complete observation or a confirmed write.
             strict_complete_reply = strict_transport and rpc_method in (
-                *mandatory, "GetAccounts", "GetOperations", "GetWithdrawLimits",
+                *mandatory, *TKS_INSTRUMENTS, "GetAccounts", "GetOperations", "GetWithdrawLimits",
                 "OpenSandboxAccount", "SandboxPayIn", "CloseSandboxAccount", "CancelOrder", "CancelStopOrder",
-                "GetOrderBook", "GetTradingStatus", "GetBondCoupons",
+                "GetOrderBook", "GetTradingStatus", "GetBondCoupons", "GetCandles",
             )
 
             if (order_reply or strict_complete_reply) and incomplete:
@@ -1908,12 +2075,13 @@ class TinkoffBrokerServer:
                 uLogger.debug("Requesting [{}] list. Please wait...".format(iType))
 
             # all instruments have the same body in API v2 requests:
-            self.body = json.dumps({"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"})  # Enum: [INSTRUMENT_STATUS_UNSPECIFIED, INSTRUMENT_STATUS_BASE, INSTRUMENT_STATUS_ALL]
+            self.body = json.dumps({"instrumentStatus": "INSTRUMENT_STATUS_ALL"})
             instrumentURL = self.server + r"/tinkoff.public.invest.api.contract.v1.InstrumentsService/{}".format(iType)
-            response = self.SendAPIRequest(instrumentURL, reqType="POST")
-            result = response.get("instruments")
+            response = self.SendAPIRequest(instrumentURL, reqType="POST", strict=True)
+            result = response.get("instruments") if isinstance(response, dict) else None
 
-            if "code" in response or not isinstance(result, list):
+            if (not isinstance(result, list) or "code" in response or "error" in response
+                    or _PartialReport(response)):
                 if self._cli_writes is not None:
                     raise IncompleteQuery("Incomplete instrument catalogue")
 
@@ -1940,15 +2108,18 @@ class TinkoffBrokerServer:
 
         # These parameters are inserted into the requests: https://tinkoff.github.io/investAPI/swagger-ui/#/InstrumentsService
         # iType is the instrument type, it must be one of the supported types listed in TKS_INSTRUMENTS.
+        endpoint = self.server
         iParams = [{"iType": iType} for iType in TKS_INSTRUMENTS]
 
         # Create a thread pool and run updates in parallel mode
         with ThreadPoolExecutor(max_workers=CPU_USAGES) as executor:
             listing = list(executor.map(self._IWrapper, iParams))
 
-        # Dictionary with all available broker instruments
-        # item[0] is "iType"; item[1] is the list of available instruments from the _IWrapper() method
-        iList = {item[0]: {instrument["ticker"]: instrument for instrument in item[1]} for item in listing}
+        if self.server != endpoint:
+            raise _OrderScopeChanged("Broker endpoint changed during catalogue retrieval.")
+
+        # Index every trading record before projecting a unique ticker view.
+        iList = _BuildCatalogue(listing)
 
         # Calculate the minimum price increment (step) for all instruments and set the instrument's type
         for iType in iList.keys():
@@ -2023,56 +2194,117 @@ class TinkoffBrokerServer:
 
         target_cache = self._instrument_cache
 
+        if target_cache is not None and target_cache.scope != self.server:
+            raise _OrderScopeChanged("Instrument cache belongs to another endpoint.")
+
         if target_cache is None or target_cache.path != Path(self.iListDumpFile).resolve():
-            target_cache = InstrumentCache(self.iListDumpFile)
+            target_cache = InstrumentCache(self.iListDumpFile, scope=self.server)
 
         if forceUpdate or not self.iList:
             self._instrument_cache = target_cache
             self.iList = target_cache.Load(self.Listing, force=True)
 
-            return json.dumps(self.iList, indent=4, allow_nan=False)
+            return target_cache.Serialize(self.iList)
 
         # A one-off export must not disconnect the client from its shared catalogue.
         return target_cache.Save(self.iList, self._instrument_cache or target_cache)
+
+    def _PortfolioListing(self, row: dict) -> dict:
+        """Recover an omitted FIGI only from the same verified UID, leaving broker data untouched."""
+
+        if not isinstance(row, dict) or "figi" in row or not getattr(self, "iList", None):
+            return row
+
+        uid = row.get("instrumentUid") or row.get("uid")
+        if not uid:
+            return row
+
+        try:
+            listing = _ResolveInstrument(self.iList, uid=uid)
+
+        except ValueError as error:
+            raise UnresolvedOrder("Unverified portfolio instrument UID.") from error
+
+        if not _OrderInstrumentMatches(row, listing):
+            raise UnresolvedOrder("Conflicting portfolio instrument identifiers.")
+
+        return dict(row, figi=listing["figi"]) if listing.get("figi") else row
+
+    def _ExposureKey(self, row: dict) -> str:
+        """Keep legacy FIGI keys for unique listings. Separate shared FIGIs by verified UID."""
+
+        figi = row.get("figi", "")
+        catalogue = getattr(self, "iList", None)
+        if not figi or not catalogue or not _SharedFIGI(catalogue, figi):
+            return figi
+
+        uid = row.get("instrumentUid") or row.get("uid")
+        if not uid:
+            raise UnresolvedOrder("A shared portfolio FIGI requires an instrument UID.")
+
+        try:
+            listing = _ResolveInstrument(catalogue, uid=uid, figi=figi)
+
+        except InstrumentSelectionError as error:
+            raise UnresolvedOrder("The portfolio UID and FIGI do not identify one listing.") from error
+
+        if not _OrderInstrumentMatches(row, listing):
+            raise UnresolvedOrder("Conflicting portfolio instrument identifiers.")
+
+        return "uid:" + uid
+
+    def _PortfolioOrderQuote(self, item: dict, quotes: dict) -> tuple[str, dict]:
+        """Bind active orders to their own listing before reusing a quote."""
+
+        try:
+            key = self._ExposureKey(item)
+            self._UseFIGI(item["figi"])
+            self._uid = item.get("instrumentUid") or ""
+
+            if key not in quotes:
+                quotes[key] = self._OrderQuote()
+
+        except InstrumentSelectionError as error:
+            raise UnresolvedOrder("Conflicting active order instrument identifiers.") from error
+
+        return key, quotes[key]
 
     def _RefreshInstrumentCatalogue(self) -> None:
         """Synchronize live sizing data with the shared cache before using it."""
 
         if self._instrument_cache is not None:
+            if self._instrument_cache.scope != self.server:
+                raise _OrderScopeChanged("Instrument catalogue belongs to a different broker endpoint.")
+
             self.iList = self._instrument_cache.Load(self.Listing)
 
-    def _CatalogueTerms(self, catalogue: dict, ticker: str = "", figi: str = "", *, include_availability: bool = False) -> dict:
-        """Read identity and order terms without mutating client selection."""
+    def _CatalogueTerms(
+        self, catalogue: dict, ticker: str = "", figi: str = "", *, uid: str = "", class_code: str = "",
+        include_availability: bool = False,
+    ) -> dict:
+        """Read the exact identity and sizing terms without mutating the client."""
 
-        for section in ("Shares", "Currencies", "Bonds", "Etfs", "Futures"):
-            instruments = catalogue.get(section, {})
+        if not catalogue:
+            return {}
 
-            if ticker:
-                row = instruments.get(ticker)
+        row = _ResolveInstrument(
+            catalogue, ticker=ticker, figi=figi, uid=uid, class_code=class_code, aliases=getattr(self, "aliases", {}),
+        )
+        fields = ("figi", "ticker", "uid", "isin", "step", "lot", "minPriceIncrement", "currency")
+        terms = {field: row.get(field) for field in fields}
+        terms.update({field: row[field] for field in (*_ORDER_KINDS, "classCode") if field in row})
+        terms["section"] = row.get("type")
 
-            else:
-                row = next((item for item in instruments.values() if item.get("figi") == figi), None)
+        if terms["section"] == "Bonds":
+            terms["nominal"] = row.get("nominal")
 
-            if row:
-                # A bond's clean cash tick also depends on its outstanding nominal.
-                fields = ("figi", "ticker", "uid", "isin", "step", "lot", "minPriceIncrement", "currency")
+        if include_availability:
+            terms.update({
+                field: row[field] if type(row[field]) is bool else None
+                for field in _ORDER_AVAILABILITY_FLAGS if field in row
+            })
 
-                terms = {field: row.get(field) for field in fields}
-                terms.update({field: row[field] for field in (*_ORDER_KINDS, "classCode") if field in row})
-                terms["section"] = section
-
-                if section == "Bonds":
-                    terms["nominal"] = row.get("nominal")
-
-                if include_availability:
-                    terms.update({
-                        field: row[field] if type(row[field]) is bool else None
-                        for field in _ORDER_AVAILABILITY_FLAGS if field in row
-                    })
-
-                return terms
-
-        return {}
+        return terms
 
     def _OrderQuote(self, *, by_ticker: bool = False) -> dict:
         """Require independently verifiable order book identities when an order may depend on the quote."""
@@ -2089,6 +2321,7 @@ class TinkoffBrokerServer:
         """Reject a change of identity or sizing terms before or during a quote request."""
 
         ticker, figi = self._ticker, self._figi
+        uid, board = self._uid, self._class_code
 
         if figi != "":
             _RequireOrderFIGI(figi)
@@ -2096,21 +2329,27 @@ class TinkoffBrokerServer:
         def ReadTerms() -> dict:
             """Keep the original lookup keys while the quote resolves both identifiers."""
 
-            return self._CatalogueTerms(self.iList or {}, ticker, figi, include_availability=True)
+            return self._CatalogueTerms(
+                self.iList or {}, ticker, figi, uid=uid, class_code=board, include_availability=True,
+            )
 
         def CheckIdentity(instrument: dict) -> None:
             """Bind the resolved identity to the caller's original selection."""
 
-            _RequireOrderFIGI(instrument.get("figi"))
+            _RequireOrderFIGI(instrument.get("figi") or instrument.get("uid"))
 
-            if (ticker and ticker != instrument.get("ticker")) or (figi and figi != instrument["figi"]):
+            symbol, separator, qualifier = ticker.partition(":")
+            selected_class = _TradingClass(board, qualifier if separator else None)
+            if ((symbol and symbol != instrument.get("ticker") and self.aliases.get(symbol) != instrument.get("ticker"))
+                    or (figi and figi != instrument["figi"]) or (uid and uid != instrument.get("uid"))
+                    or (selected_class and selected_class != instrument.get("classCode", "").upper())):
                 raise RuntimeError("Ticker and FIGI do not identify the same instrument")
 
         initial_terms = _deepcopy(ReadTerms())
         self._RefreshInstrumentCatalogue()
         terms = _deepcopy(ReadTerms())
 
-        if (self._ticker, self._figi) != (ticker, figi):
+        if (self._ticker, self._figi, self._uid, self._class_code) != (ticker, figi, uid, board):
             raise RuntimeError("Instrument selection changed while preparing the order.")
 
         if initial_terms and initial_terms != terms:
@@ -2118,6 +2357,7 @@ class TinkoffBrokerServer:
 
         if terms:
             CheckIdentity(terms)
+            _RequireOrderLot(terms)
 
         instrument = self._OrderQuote(by_ticker=bool(ticker))
 
@@ -2128,10 +2368,18 @@ class TinkoffBrokerServer:
         resolved = (instrument["ticker"], instrument["figi"])
         self._RefreshInstrumentCatalogue()
 
-        if (self._ticker, self._figi) not in ((ticker, figi), resolved):
+        if ((self._ticker, self._figi) not in ((ticker, figi), resolved)
+                or (self._uid and self._uid != instrument.get("uid"))
+                or (self._class_code and self._class_code != instrument.get("classCode"))):
             raise RuntimeError("Instrument selection changed while preparing the order.")
 
-        if terms and terms != ReadTerms():
+        try:
+            changed = terms and terms != ReadTerms()
+
+        except InstrumentSelectionError:
+            changed = True
+
+        if changed:
             raise RuntimeError("Instrument terms changed. Check the current lot size and price terms before submitting an order")
 
         return instrument
@@ -2148,35 +2396,45 @@ class TinkoffBrokerServer:
                 _RequireOrderAvailability(instrument, protection_side, "Stop")
 
         selected = (self._ticker, self._figi)
-        terms = self._CatalogueTerms(self.iList or {}, *selected, include_availability=True)
+        self._selection_used = True
+        if self._figi:
+            _RequireOrderFIGI(self._figi)
+
+        terms = self._CatalogueTerms(
+            self.iList or {}, *selected, uid=self._uid, class_code=self._class_code, include_availability=True,
+        )
         CheckAvailability(terms)
 
         # A later quote can mutate the catalogue row while the parent order is in flight.
         instrument = _deepcopy(self._TradeInstrument())
         CheckAvailability(instrument)
+        _RequireOrderLot(instrument)
         resolved = (instrument["ticker"], instrument["figi"])
 
         if (self._ticker, self._figi) not in (selected, resolved):
             raise RuntimeError("Instrument selection changed while preparing the order.")
 
         self._ticker, self._figi = resolved
+        self._uid, self._class_code = instrument.get("uid", ""), instrument.get("classCode", "")
+        self._selection_used = True
 
         return instrument
 
-    @_PreserveBondContext
+    @_PreserveSelection
     def ShowInstrumentInfo(self, iJSON: dict | _Projection, show: bool = True, onlyFiles=False) -> str:
         """
         Show information about one instrument defined by json data and prints it in Markdown format.
 
         See also: `SearchByTicker()`, `SearchByFIGI()`, `RequestBondCoupons()`, `ExtendBondsData()`, `ShowBondsCalendar()` and `RequestTradingStatus()`.
 
-        :param iJSON: json data of instrument, example: `iJSON = self.iList["Shares"][self._ticker]`
+        :param iJSON: json data of instrument, example: `iJSON = self.ResolveInstrument(ticker="SBER:TQBR")`
         :param show: if `True` then also printing information about instrument and its current price.
         :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
         :return: multilines text in Markdown format with information about one instrument.
         """
         splitLine = "|                                                             |                                                        |\n"
         infoText = ""
+        self._incomplete_schedules = ()
 
         if isinstance(iJSON, _Projection):
             from tksbrokerapi.bond_reports import RenderBondReport
@@ -2223,6 +2481,9 @@ class TinkoffBrokerServer:
                 ),
             ])
 
+            if iJSON.get("uid"):
+                info.append("| Instrument UID:                                            | {:<54} |\n".format(iJSON["uid"]))
+
             if "isin" in iJSON.keys() and iJSON["isin"]:
                 info.append("| ISIN (International Securities Identification Number):      | {:<54} |\n".format(iJSON["isin"]))
 
@@ -2240,8 +2501,9 @@ class TinkoffBrokerServer:
                 "| Short positions allowed:                                    | {:<54} |\n".format(_FlagLabel(iJSON.get("shortEnabledFlag"))),
             ])
 
-            if iJSON["figi"]:
-                self._figi = iJSON["figi"]
+            if iJSON["figi"] or iJSON.get("uid"):
+                self._UseFIGI(iJSON["figi"])
+                self._uid = iJSON.get("uid", "")
                 status = self.RequestTradingStatus()
 
                 if iJSON.get("type") == "Bonds":
@@ -2355,6 +2617,7 @@ class TinkoffBrokerServer:
                 if iJSON["figi"]:
                     pricing = self._CollectBond(iJSON)
                     iExt = pd.DataFrame([pricing], dtype=object, index=[iJSON["ticker"]])
+                    iExt.attrs["incomplete_schedules"] = self._incomplete_schedules
 
                     for key, label in (
                         ("days_to_maturity", "Calendar days to maturity"),
@@ -2433,7 +2696,7 @@ class TinkoffBrokerServer:
                                 iJSON["currentPrice"]["lastPrice"] - iJSON["currentPrice"]["closePrice"],
                                 currency
                             ),
-                        )
+                        ) if iJSON["currentPrice"].get("changes") is not None else "N/A"
                     ),
                     "| Current limit price, min / max:                             | {:<54} |\n".format("{}{} / {}{}".format(
                         "{}".format(iJSON["currentPrice"]["limitDown"]).rstrip("0").rstrip(".") if iJSON["currentPrice"]["limitDown"] is not None else "N/A",
@@ -2450,7 +2713,7 @@ class TinkoffBrokerServer:
                 ])
 
             if "lot" in iJSON.keys():
-                info.append("| Minimum lot to buy:                                         | {:<54} |\n".format(iJSON["lot"]))
+                info.append("| Minimum lot to buy:                                         | {:<54} |\n".format(iJSON["lot"] or "N/A"))
 
             if iJSON.get("step"):
                 step = (
@@ -2486,175 +2749,106 @@ class TinkoffBrokerServer:
 
         return infoText
 
+    def ResolveInstrument(
+        self, *, ticker: str = "", figi: str = "", uid: str = "", class_code: str = "", classCode: str | None = None,
+    ) -> dict:
+        """Select one listing by all supplied keys or raise InstrumentSelectionError.
+
+        Use a broker UID or FIGI for automation. A qualified ticker such as
+        T:TQBR is equivalent to ticker="T", classCode="TQBR". The class_code
+        spelling is also accepted. All explicit classes must agree.
+        No previous selection contributes to this request.
+        """
+
+        self._ticker = self._figi = self._uid = self._class_code = ""
+        self._selection_used = True
+        board = _TradingClass(class_code, classCode)
+        self._ticker, self._figi = ticker.upper(), figi
+        self._uid, self._class_code = uid, board
+        self._selection_used = False
+
+        return self._SelectedInstrument()
+
+    def _SelectedInstrument(self) -> dict:
+        """Pin the unique row. The next explicit setter starts a fresh request."""
+
+        if not self._selection_used:
+            self._RefreshInstrumentCatalogue()
+
+        self._selection_used = True
+        if self._instrument_cache is not None and self._instrument_cache.scope != self.server:
+            raise _OrderScopeChanged("Instrument catalogue belongs to a different broker endpoint.")
+
+        if not self.iList:
+            self.iList = self.Listing()
+
+        row = _ResolveInstrument(
+            self.iList, ticker=self._ticker, figi=self._figi, uid=self._uid, class_code=self._class_code,
+            aliases=getattr(self, "aliases", {}),
+        )
+
+        if row.get("ticker") in TKS_TICKERS_OR_FIGI_EXCLUDED or row.get("figi") in TKS_TICKERS_OR_FIGI_EXCLUDED:
+            raise InstrumentSelectionError("NotFound")
+
+        self._ticker, self._figi = row["ticker"], row.get("figi", "")
+        self._uid, self._class_code = row.get("uid", ""), row.get("classCode", "")
+
+        return _deepcopy(dict(row, figi=self._figi))
+
+    def _SearchSelected(self, request_price: bool, show: bool) -> dict:
+        """Enrich a copy without persisting transient prices in the catalogue."""
+
+        try:
+            instrument = self._SelectedInstrument()
+
+        except InstrumentSelectionError as error:
+            if error.reason == "NotFound" and not show and (not request_price or _PIN_ORDER_BOOK.get()):
+                return {}
+
+            raise
+
+        if request_price:
+            quote = self.GetCurrentPrices(show=False)
+            close, last = quote.get("closePrice"), quote.get("lastPrice")
+            quote["changes"] = 100 * (last - close) / close if close and last is not None else None
+            instrument["currentPrice"] = quote
+
+        if show:
+            self.ShowInstrumentInfo(iJSON=instrument, show=True)
+
+        return instrument
+
     def SearchByTicker(self, requestPrice: bool = False, show: bool = False) -> dict:
-        """
-        Search and return raw broker's information about instrument by its ticker. Variable `ticker` must be defined!
+        """Find the selected ticker with all explicit constraints. Never pick a venue implicitly."""
 
-        :param requestPrice: if `False` then do not request current price of instrument (because this is long operation).
-        :param show: if `False` then do not run `ShowInstrumentInfo()` method and do not print info to the console.
-        :return: JSON formatted data with information about instrument.
-        """
-        tickerJSON = {}
-        if self.moreDebug:
-            uLogger.debug("Searching information about instrument by it's ticker [{}] ...".format(self._ticker))
-
-        if not self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Variable `self._ticker` must not be empty.")
-
-        else:
-            if self._ticker in TKS_TICKERS_OR_FIGI_EXCLUDED:
-                uLogger.error("❌ Instrument with ticker [{}] is not allowed for trading!".format(self._ticker))
-                raise Exception("Instrument not allowed")
-
-            if not self.iList:
-                self.iList = self.Listing()
-
-            if self._ticker in self.iList["Shares"].keys():
-                tickerJSON = self.iList["Shares"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in shares list".format(self._ticker))
-
-            elif self._ticker in self.iList["Currencies"].keys():
-                tickerJSON = self.iList["Currencies"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in currencies list".format(self._ticker))
-
-            elif self._ticker in self.iList["Bonds"].keys():
-                tickerJSON = self.iList["Bonds"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in bonds list".format(self._ticker))
-
-            elif self._ticker in self.iList["Etfs"].keys():
-                tickerJSON = self.iList["Etfs"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in etfs list".format(self._ticker))
-
-            elif self._ticker in self.iList["Futures"].keys():
-                tickerJSON = self.iList["Futures"][self._ticker]
-                if self.moreDebug:
-                    uLogger.debug("Ticker [{}] found in futures list".format(self._ticker))
-
-        if tickerJSON:
-            self._figi = tickerJSON["figi"]
-
-            if requestPrice:
-                tickerJSON["currentPrice"] = self.GetCurrentPrices(show=False)
-
-                if tickerJSON["currentPrice"]["closePrice"] is not None and tickerJSON["currentPrice"]["closePrice"] != 0 and tickerJSON["currentPrice"]["lastPrice"] is not None:
-                    tickerJSON["currentPrice"]["changes"] = 100 * (tickerJSON["currentPrice"]["lastPrice"] - tickerJSON["currentPrice"]["closePrice"]) / tickerJSON["currentPrice"]["closePrice"]
-
-                else:
-                    tickerJSON["currentPrice"]["changes"] = 0
-
-            if show:
-                self.ShowInstrumentInfo(iJSON=tickerJSON, show=True)  # print info as Markdown text
-
-        else:
-            if show and self.moreDebug:
-                uLogger.debug("Ticker [{}] not found in available broker instrument's list!".format(self._ticker))
-
-        return tickerJSON
+        return self._SearchSelected(requestPrice, show) if self._ticker else {}
 
     def SearchByFIGI(self, requestPrice: bool = False, show: bool = False) -> dict:
-        """
-        Search and return raw broker's information about instrument by its FIGI. Variable `figi` must be defined!
+        """Find the exact FIGI or UID and enforce any accompanying ticker or trading class."""
 
-        :param requestPrice: if `False` then do not request current price of instrument (it's long operation).
-        :param show: if `False` then do not run `ShowInstrumentInfo()` method and do not print info to the console.
-        :return: JSON formatted data with information about instrument.
-        """
-        figiJSON = {}
-        if self.moreDebug:
-            uLogger.debug("Searching information about instrument by it's FIGI [{}] ...".format(self._figi))
+        return self._SearchSelected(requestPrice, show) if self._figi or self._uid else {}
 
-        if not self._figi:
-            if self.moreDebug:
-                uLogger.debug("Variable `self._figi` must not be empty.")
+    def _MatchesListing(self, evidence: dict, selected: dict, *, allow_omission: bool = False) -> bool:
+        """Validate all echoed fields. A shared FIGI alone cannot confirm a listing."""
 
-        else:
-            if self._figi in TKS_TICKERS_OR_FIGI_EXCLUDED:
-                uLogger.error("❌ Instrument with FIGI [{}] is not allowed for trading!".format(self._figi))
-                raise Exception("Instrument not allowed")
+        if not _OrderInstrumentMatches(evidence, selected):
+            return False
 
-            if not self.iList:
-                self.iList = self.Listing()
+        uid = selected.get("uid")
+        if allow_omission and not any(
+            name in evidence for name in ("instrumentUid", "uid", "instrumentId", "figi", "ticker", "classCode")
+        ):
+            return True
 
-            for item in self.iList["Shares"].keys():
-                if self._figi == self.iList["Shares"][item]["figi"]:
-                    figiJSON = self.iList["Shares"][item]
+        if uid and _SharedFIGI(getattr(self, "iList", None) or {}, selected.get("figi", "")):
+            return uid in (evidence.get("instrumentUid"), evidence.get("uid"), evidence.get("instrumentId"))
 
-                    if self.moreDebug:
-                        uLogger.debug("FIGI [{}] found in shares list".format(self._figi))
+        return True
 
-                    break
-
-            if not figiJSON:
-                for item in self.iList["Currencies"].keys():
-                    if self._figi == self.iList["Currencies"][item]["figi"]:
-                        figiJSON = self.iList["Currencies"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in currencies list".format(self._figi))
-
-                        break
-
-            if not figiJSON:
-                for item in self.iList["Bonds"].keys():
-                    if self._figi == self.iList["Bonds"][item]["figi"]:
-                        figiJSON = self.iList["Bonds"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in bonds list".format(self._figi))
-
-                        break
-
-            if not figiJSON:
-                for item in self.iList["Etfs"].keys():
-                    if self._figi == self.iList["Etfs"][item]["figi"]:
-                        figiJSON = self.iList["Etfs"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in etfs list".format(self._figi))
-
-                        break
-
-            if not figiJSON:
-                for item in self.iList["Futures"].keys():
-                    if self._figi == self.iList["Futures"][item]["figi"]:
-                        figiJSON = self.iList["Futures"][item]
-
-                        if self.moreDebug:
-                            uLogger.debug("FIGI [{}] found in futures list".format(self._figi))
-
-                        break
-
-        if figiJSON:
-            self._figi = figiJSON["figi"]
-            self._ticker = figiJSON["ticker"]
-
-            if requestPrice:
-                figiJSON["currentPrice"] = self.GetCurrentPrices(show=False)
-
-                if figiJSON["currentPrice"]["closePrice"] is not None and figiJSON["currentPrice"]["closePrice"] != 0 and figiJSON["currentPrice"]["lastPrice"] is not None:
-                    figiJSON["currentPrice"]["changes"] = 100 * (figiJSON["currentPrice"]["lastPrice"] - figiJSON["currentPrice"]["closePrice"]) / figiJSON["currentPrice"]["closePrice"]
-
-                else:
-                    figiJSON["currentPrice"]["changes"] = 0
-
-            if show:
-                self.ShowInstrumentInfo(iJSON=figiJSON, show=True)  # print info as Markdown text
-
-        else:
-            if show and self.moreDebug:
-                uLogger.debug("FIGI [{}] not found in available broker instrument's list!".format(self._figi))
-
-        return figiJSON
-
-    def _ReadOrderBook(self, figi: str) -> dict:
+    def _ReadOrderBook(self, instrument_id: str) -> dict:
         """Read the selected book without rounding prices for human display."""
 
-        self.body = json.dumps({"instrumentId": figi, "depth": self.depth})
+        self.body = json.dumps({"instrumentId": instrument_id, "depth": self.depth})
         url = self.server + "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook"
 
         return self.SendAPIRequest(url, reqType="POST")
@@ -2690,43 +2884,31 @@ class TinkoffBrokerServer:
 
         :param show: if `True` then print DOM to log and console.
         :return: orders book dict with lists of current buy and sell prices: `{"buy": [{"price": x1, "quantity": y1, ...}], "sell": [....]}`.
-                 If an error occurred then returns an empty record:
+                 Conflicting or incomplete responses raise an error. A valid empty book is represented by:
                  `{"buy": [], "sell": [], "limitUp": None, "limitDown": None, "lastPrice": None, "closePrice": None}`.
         """
-        prices = {"buy": [], "sell": [], "limitUp": 0, "limitDown": 0, "lastPrice": 0, "closePrice": 0}
+        prices = {"buy": [], "sell": [], "limitUp": None, "limitDown": None, "lastPrice": None, "closePrice": None}
 
         if self.depth < 1:
             uLogger.error("❌ Depth of Market (DOM) value must be ≥ 1!")
             raise Exception("Incorrect value")
 
-        if not (self._ticker or self._figi):
+        if not (self._ticker or self._figi or self._uid):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        if self._ticker and not self._figi:
-            instrumentByTicker = self.SearchByTicker(requestPrice=False)  # WARNING! requestPrice=False to avoid recursion!
-            self._figi = instrumentByTicker["figi"] if instrumentByTicker else ""
-
-        if not self._ticker and self._figi:
-            instrumentByFigi = self.SearchByFIGI(requestPrice=False)  # WARNING! requestPrice=False to avoid recursion!
-            self._ticker = instrumentByFigi["ticker"] if instrumentByFigi else ""
-
-        if not self._figi:
-            uLogger.error("❌ FIGI is not defined!")
-            raise Exception("Ticker or FIGI required")
+        catalogue = self.iList or {}
+        if catalogue or not self._figi:
+            expected = self._SelectedInstrument()
 
         else:
-            if self.moreDebug:
-                uLogger.debug("Requesting prices: ticker [{}], FIGI [{}]. Please wait...".format(self._ticker, self._figi))
+            expected = {"figi": self._figi}
 
-            # Pin the local identity before transport can refresh or change the selection.
-            catalogue = self.iList or {}
-            expected = self._CatalogueTerms(catalogue, ticker=self._ticker, figi=self._figi)
-
-            if expected.get("figi") != self._figi:
-                expected = self._CatalogueTerms(catalogue, figi=self._figi) or {"figi": self._figi}
-
-            pricesResponse = self._ReadOrderBook(expected["figi"])
+        if expected:
+            pricesResponse = self._ReadOrderBook(_ListingKey(expected))
+            if (not isinstance(pricesResponse, dict) or _PartialReport(pricesResponse)
+                    or "error" in pricesResponse or not (pricesResponse.get("figi") or pricesResponse.get("instrumentUid"))):
+                raise IncompleteQuery("Incomplete or unidentified order book")
 
             if pricesResponse and not ("code" in pricesResponse.keys() or "message" in pricesResponse.keys() or "description" in pricesResponse.keys()):
                 # A standalone FIGI lookup may predate UID support in the local catalogue.
@@ -2743,15 +2925,18 @@ class TinkoffBrokerServer:
                 ):
                     expected["uid"] = uid
 
-                if not _OrderInstrumentMatches(pricesResponse, expected):
-                    raise ValueError("The order book FIGI or UID does not match the requested instrument")
+                if not self._MatchesListing(pricesResponse, expected):
+                    raise ValueError("The order book FIGI or UID or price currency does not match the requested instrument")
 
                 # Preserve native ticks until the final conversion to the classic float fields.
                 for side, field in (("buy", "asks"), ("sell", "bids")):
+                    if not isinstance(pricesResponse.get(field), list):
+                        raise IncompleteQuery("Invalid order book side. Expected a list of price levels.")
+
                     prices[side] = [
                         {
                             "price": float(DecodeQuotation(item["price"], unit="native").value),
-                            "quantity": int(item["quantity"]),
+                            "quantity": _RequireLots(_SignedCount(item, "quantity"), warn=False),
                         }
                         for item in pricesResponse[field]
                     ]
@@ -2763,8 +2948,7 @@ class TinkoffBrokerServer:
                         prices[field] = None
 
             else:
-                if self.moreDebug:
-                    uLogger.debug("GetOrderBook returned an empty or unsuccessful response.")
+                raise IncompleteQuery("The broker did not return an order book")
 
             if show:
                 if prices["buy"] or prices["sell"]:
@@ -2837,26 +3021,31 @@ class TinkoffBrokerServer:
         for iType in self.iList.keys():
             info.append("* **{}:** [{}]\n".format(iType, len(self.iList[iType])))
 
-        headerLine = "| Ticker       | Full name                                                 | FIGI         | Cur | Lot     | Step       |\n"
-        splitLine = "|--------------|-----------------------------------------------------------|--------------|-----|---------|------------|\n"
+        # Keep the original table when a FIGI already identifies every row.
+        figis = Counter(row.get("figi") for section in self.iList.values() for row in section.values())
+        show_keys = any(not figi or count > 1 for figi, count in figis.items())
+        headerLine = "| Ticker       | Full name                                                 | FIGI         | Cur | Lot     | Step       |"
+        splitLine = "|--------------|-----------------------------------------------------------|--------------|-----|---------|------------|"
+        if show_keys:
+            headerLine += " Class | UID |"
+            splitLine += "-------|-----|"
 
-        # generating info tables with all instruments by type:
-        for iType in self.iList.keys():
-            info.extend(["\n\n## {} available. Total: [{}]\n\n".format(iType, len(self.iList[iType])), headerLine, splitLine])
+        for iType, section in self.iList.items():
+            info.extend([f"\n\n## {iType} available. Total: [{len(section)}]\n\n", headerLine, "\n", splitLine, "\n"])
 
-            for instrument in self.iList[iType].keys():
-                iName = self.iList[iType][instrument]["name"]  # instrument's name
-                if len(iName) > 57:
-                    iName = "{}...".format(iName[:54])  # right trim for a long string
+            for row in section.values():
+                name = row["name"]
+                if len(name) > 57:
+                    name = name[:54] + "..."
 
-                info.append("| {:<12} | {:<57} | {:<12} | {:<3} | {:<7} | {:<10} |\n".format(
-                    self.iList[iType][instrument]["ticker"],
-                    iName,
-                    self.iList[iType][instrument]["figi"],
-                    self.iList[iType][instrument]["currency"],
-                    self.iList[iType][instrument]["lot"],
-                    _PriceText(self.iList[iType][instrument]["step"], minimum=0) if self.iList[iType][instrument]["step"] > 0 else 0,
-                ))
+                step = _PriceText(row["step"], minimum=0) if row["step"] > 0 else 0
+                line = "| {:<12} | {:<57} | {:<12} | {:<3} | {:<7} | {:<10} |".format(
+                    row["ticker"], name, row.get("figi") or "", row["currency"], row["lot"] or "N/A", step,
+                )
+                if show_keys:
+                    line += " {} | {} |".format(row.get("classCode", ""), row.get("uid", ""))
+
+                info.append(line + "\n")
 
         infoText = "".join(info)
 
@@ -2899,13 +3088,10 @@ class TinkoffBrokerServer:
         searchResults = {iType: {} for iType in self.iList}  # same as iList but will contain only filtered instruments
 
         for iType in self.iList:
-            for instrument in self.iList[iType].values():
-                searchResult = compiled_pattern.search(" ".join(
-                    [instrument["ticker"], instrument["figi"], instrument["name"]]
-                ))
-
-                if searchResult:
-                    searchResults[iType][instrument["ticker"]] = instrument
+            for storage_key, instrument in self.iList[iType].items():
+                fields = [instrument.get(key, "") for key in ("ticker", "figi", "name", "uid", "classCode")]
+                if compiled_pattern.search(" ".join(fields[:3])) or any(compiled_pattern.search(value) for value in fields if value):
+                    searchResults[iType][storage_key] = instrument
 
         resultsLen = sum([len(searchResults[iType]) for iType in searchResults])
         info = [
@@ -2917,9 +3103,9 @@ class TinkoffBrokerServer:
         ]
         infoShort = info[:]
 
-        headerLine = "| Type       | Ticker       | Full name                                                      | FIGI         |\n"
-        splitLine = "|------------|--------------|----------------------------------------------------------------|--------------|\n"
-        skippedLine = "| ...        | ...          | ...                                                            | ...          |\n"
+        headerLine = "| Type | Ticker | Full name | FIGI | Class | Currency | UID |\n"
+        splitLine = "|---|---|---|---|---|---|---|\n"
+        skippedLine = "| ... | ... | ... | ... | ... | ... | ... |\n"
 
         if resultsLen == 0:
             info.append("\nNo results\n")
@@ -2935,11 +3121,12 @@ class TinkoffBrokerServer:
                     infoShort.extend(["\n### {}: [{}]\n\n".format(iType, iTypeValuesCount), headerLine, splitLine])
 
                     for instrument in searchResults[iType].values():
-                        info.append("| {:<10} | {:<12} | {:<63}| {:<13}|\n".format(
+                        info.append("| {:<10} | {:<12} | {:<63}| {:<13}| {} | {} | {} |\n".format(
                             instrument["type"],
                             instrument["ticker"],
                             "{}...".format(instrument["name"][:60]) if len(instrument["name"]) > 63 else instrument["name"],  # right trim for a long string
-                            instrument["figi"],
+                            instrument.get("figi") or "N/A", instrument.get("classCode", "N/A"),
+                            instrument.get("currency", "N/A"), instrument.get("uid", "N/A"),
                         ))
 
                     if iTypeValuesCount <= 5:
@@ -2972,65 +3159,75 @@ class TinkoffBrokerServer:
         return searchResults
 
     def GetUniqueFIGIs(self, instruments: list[str]) -> list:
-        """
-        Creating list with unique instrument FIGIs from input list of tickers (priority) or FIGIs.
+        """Return only FIGIs that uniquely identify a listing in the loaded catalogue.
 
-        :param instruments: list of strings with tickers or FIGIs.
-        :return: list with unique instrument FIGIs only.
+        A shared FIGI cannot preserve a selected trading UID. Such omissions are
+        reported in instrumentIssues. Pass UIDs directly to price and bond reports.
         """
 
-        figis, _ = self._ResolveUniqueFIGIs(instruments)
+        figis, _ = self._ResolveTargets(instruments)
 
         return figis
 
-    def _ResolveUniqueFIGIs(self, instruments: list[str]) -> tuple[list[str], int]:
-        """Resolve unique instruments and count requested targets that cannot be used."""
+    def _ResolveTargets(
+        self, instruments: list[str], *, allow_uid: bool = False, closing: bool = False,
+    ) -> tuple[list[str], int]:
+        """Keep every unresolved target visible without borrowing a previous selection."""
 
-        requestedInstruments = []
-        for iName in instruments:
-            if iName not in self.aliases.keys():
-                if iName not in requestedInstruments:
-                    requestedInstruments.append(iName)
+        figis = {}
+        issues = []
+        self.instrumentIssues = ()
 
-            else:
-                if iName not in requestedInstruments:
-                    if self.aliases[iName] not in requestedInstruments:
-                        requestedInstruments.append(self.aliases[iName])
+        self._RefreshInstrumentCatalogue()
+        for number, target in enumerate(instruments, start=1):
+            try:
+                if isinstance(target, _ExactFIGI):
+                    row = _ResolveInstrument(self.iList, figi=target)
 
-        if self.moreDebug:
-            uLogger.debug("Requested instruments without duplicates of tickers or FIGIs: {}".format(requestedInstruments))
+                elif isinstance(target, _ExactUID):
+                    row = _ResolveInstrument(self.iList, uid=target)
 
-        onlyUniqueFIGIs = []
-        missing_targets = 0
+                else:
+                    row = _ResolveInstrument(self.iList, symbol=target, aliases=getattr(self, "aliases", {}))
 
-        for iName in requestedInstruments:
-            if iName in TKS_TICKERS_OR_FIGI_EXCLUDED:
-                missing_targets += 1
+                if (row.get("figi") in TKS_TICKERS_OR_FIGI_EXCLUDED or row["ticker"] in TKS_TICKERS_OR_FIGI_EXCLUDED):
+                    raise InstrumentSelectionError("NotFound")
 
+                if not allow_uid and row.get("figi") and _SharedFIGI(self.iList, row["figi"]):
+                    issues.append(f"Shared FIGI [{row['figi']}]. Use the listing UID [{row.get('uid', '')}].")
+                    continue
+
+                if not row.get("figi") and (not allow_uid or closing):
+                    if closing:
+                        issues.append(f"No verified FIGI for --close-trades item {number}.")
+
+                    else:
+                        issues.append(f"No FIGI for UID [{row.get('uid', '')}].")
+                    continue
+
+            except InstrumentSelectionError as error:
+                if closing and error.reason != "Ambiguous":
+                    # Never echo an unverified identifier in a close command.
+                    issues.append(f"{error.reason} for --close-trades item {number}. Check the ticker, class or exact ID.")
+                    continue
+
+                issues.append(_InstrumentNotice(
+                    target, error, sandbox=self.server == TKS_SANDBOX_REST_URL,
+                    catalogue=self.iList, aliases=getattr(self, "aliases", {}),
+                ))
                 continue
 
-            self._ticker = iName
-            iData = self.SearchByTicker(requestPrice=False)  # trying to find instrument by ticker
+            key = _ListingKey(row) if allow_uid else row["figi"]
+            figis[type(key), key] = key
 
-            if not iData:
-                self._ticker = ""
-                self._figi = iName
+        self.instrumentIssues = tuple(issues)
 
-                iData = self.SearchByFIGI(requestPrice=False)  # trying to find instrument by FIGI
+        if issues and self._cli_writes is None:
+            uLogger.warning("Unresolved instruments: %s", "\n".join(issues))
 
-                if not iData:
-                    self._figi = ""
-                    missing_targets += 1
-                    uLogger.debug("🚫 Instrument [{}] not in list of available instruments for current token!".format(iName))
+        return list(figis.values()), len(issues)
 
-            if iData and iData["figi"] not in onlyUniqueFIGIs:
-                onlyUniqueFIGIs.append(iData["figi"])
-
-        if self.moreDebug:
-            uLogger.debug("Unique list of FIGIs: {}".format(onlyUniqueFIGIs))
-
-        return onlyUniqueFIGIs, missing_targets
-
+    @_PreserveSelection
     def GetListOfPrices(self, instruments: list[str], show: bool = False, onlyFiles=False) -> list[dict]:
         """
         This method get, maybe show and return prices of list of instruments. WARNING! This is potential long operation!
@@ -3039,7 +3236,7 @@ class TinkoffBrokerServer:
 
         If `pricesFile` string is not empty then also save information to this file.
 
-        :param instruments: list of strings with tickers or FIGIs.
+        :param instruments: Tickers, qualified tickers such as `T:TQBR`, FIGIs or UIDs.
         :param show: if `True` then prints prices to console, if `False` — prints only to file `pricesFile`.
         :param onlyFiles: if `True` then do not show Markdown table in the console, but only generates report files.
         :return: list of instruments looks like `[{some ticker info, "currentPrice": {current prices}}, {...}, ...]`.
@@ -3049,17 +3246,43 @@ class TinkoffBrokerServer:
             uLogger.error("❌ You must define at least one ticker or FIGI to request actual prices!")
             raise Exception("Ticker or FIGI required")
 
-        onlyUniqueFIGIs = self.GetUniqueFIGIs(instruments)
+        self._invalid_books = ()
+        targets, _ = self._ResolveTargets(instruments, allow_uid=True)
 
         if self.moreDebug:
             uLogger.debug("Requesting prices list from broker server...")
 
         iList = []  # trying to get info and current prices about all unique instruments:
-        for self._figi in onlyUniqueFIGIs:
-            iData = self.SearchByFIGI(requestPrice=True, show=False)
+        for target in targets:
+            self._UseFIGI(target)
+
+            try:
+                iData = self.SearchByFIGI(requestPrice=True, show=False)
+
+            except TransportError as error:
+                if error.kind != TransportErrorKind.INVALID_PAYLOAD:
+                    raise
+
+                self._invalid_books += (f"{target} / {self._figi}" if self._figi and self._figi != target else target,)
+                continue
+
+            except (IncompleteQuery, ValueError, KeyError, TypeError, ArithmeticError):
+                self._invalid_books += (f"{target} / {self._figi}" if self._figi and self._figi != target else target,)
+                continue
+
+            if not iData:
+                self.instrumentIssues += (f"Instrument unavailable [{target}].",)
+                continue
+
             iList.append(iData)
 
-        self.ShowListOfPrices(iList, show, onlyFiles)
+        if self._invalid_books:
+            self.instrumentIssues += tuple(f"Invalid order book [{target}]." for target in self._invalid_books)
+            if self._cli_writes is None:
+                uLogger.warning("Invalid order books: %s", ", ".join(self._invalid_books))
+
+        if iList:
+            self.ShowListOfPrices(iList, show, onlyFiles)
 
         return iList
 
@@ -3079,18 +3302,19 @@ class TinkoffBrokerServer:
         if show or self.pricesFile or onlyFiles:
             info = [
                 "# Current prices\n\n* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime("%Y-%m-%d %H:%M")),
-                "| Ticker       | FIGI         | Type       | Prev. close | Last price  | Chg. %   | Day limits min/max  | Actual sell / buy   | Curr. |\n",
-                "|--------------|--------------|------------|-------------|-------------|----------|---------------------|---------------------|-------|\n",
+                "| Ticker       | FIGI         | Type       | Prev. close | Last price  | Chg. %   | Day limits min/max  | Actual sell / buy   | Curr. | Class | UID |\n",
+                "|--------------|--------------|------------|-------------|-------------|----------|---------------------|---------------------|-------|-------|-----|\n",
             ]
 
             for item in iList:
-                info.append("| {:<12} | {:<12} | {:<10} | {:>11} | {:>11} | {:>7}% | {:>19} | {:>19} | {:<5} |\n".format(
+                info.append("| {:<12} | {:<12} | {:<10} | {:>11} | {:>11} | {:>8} | {:>19} | {:>19} | {:<5} | {} | {} |\n".format(
                     item["ticker"],
-                    item["figi"],
+                    item["figi"] or "UID " + item["uid"],
                     item["type"],
                     _PriceText(item["currentPrice"]["closePrice"]),
                     _PriceText(item["currentPrice"]["lastPrice"]),
-                    "{}{:.2f}".format("+" if item["currentPrice"]["changes"] > 0 else "", float(item["currentPrice"]["changes"])),
+                    ("{}{:.2f}%".format("+" if item["currentPrice"]["changes"] > 0 else "", float(item["currentPrice"]["changes"]))
+                     if item["currentPrice"]["changes"] is not None else "N/A"),
                     "{} / {}".format(
                         _PriceText(item["currentPrice"]["limitDown"]),
                         _PriceText(item["currentPrice"]["limitUp"]),
@@ -3099,13 +3323,13 @@ class TinkoffBrokerServer:
                         _PriceText(item["currentPrice"]["sell"][0]["price"]) if item["currentPrice"]["sell"] else "N/A",
                         _PriceText(item["currentPrice"]["buy"][0]["price"]) if item["currentPrice"]["buy"] else "N/A",
                     ),
-                    item["currency"],
+                    item["currency"], item.get("classCode", ""), item.get("uid", ""),
                 ))
 
             infoText = "".join(info)
 
             if show and not onlyFiles:
-                uLogger.info(f"ℹ️ Only instruments with unique FIGIs are shown:\n{infoText}")
+                uLogger.info(f"ℹ️ Prices by trading instrument:\n{infoText}")
 
             if self.pricesFile and (show or onlyFiles):
                 with open(self.pricesFile, "w", encoding="UTF-8", newline="\n") as fH:
@@ -3134,16 +3358,22 @@ class TinkoffBrokerServer:
                  `{"figi": "TCS00A103X66", "tradingStatus": "SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING",
                   "limitOrderAvailableFlag": false, "marketOrderAvailableFlag": false, "apiTradeAvailableFlag": true}`
         """
-        if self._figi is None or not self._figi:
-            uLogger.error("❌ Variable `figi` must be defined to use this method!")
-            raise Exception("FIGI required")
+        if not (self._figi or self._uid or self._ticker):
+            raise InstrumentSelectionError("NotFound")
 
         if self.moreDebug:
             uLogger.debug("Requesting trading status, FIGI: [{}]. Please wait...".format(self._figi))
 
-        self.body = json.dumps({"instrumentId": self._figi})
+        expected = self._SelectedInstrument() if getattr(self, "iList", None) else {"figi": self._figi}
+        self.body = json.dumps({"instrumentId": _ListingKey(expected)})
         tradingStatusURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetTradingStatus"
         tradingStatus = self.SendAPIRequest(tradingStatusURL, reqType="POST")
+        if (not isinstance(tradingStatus, dict) or _PartialReport(tradingStatus)
+                or "code" in tradingStatus or "error" in tradingStatus):
+            raise IncompleteQuery("Incomplete trading status.")
+
+        if not self._MatchesListing(tradingStatus, expected):
+            raise IncompleteQuery("Trading status belongs to a different instrument.")
 
         if self.moreDebug:
             uLogger.debug("Records about current trading status successfully received")
@@ -3257,6 +3487,7 @@ class TinkoffBrokerServer:
         return orders
 
     # noinspection PyTypeChecker
+    @_PreserveSelection
     def Overview(self, show: bool = False, details: str = "full", onlyFiles=False) -> dict:
         """
         Get portfolio: all open positions, orders, some statistics for current `accountId`.
@@ -3297,8 +3528,8 @@ class TinkoffBrokerServer:
             Unknown reservations leave blocked and free amounts unavailable in fundsNanos.
             Repeated cash identities or conflicting native balances suppress free amounts
             and available lots. Unpriced currencies retain their source and native units.
-            Currency lotSize is None if the catalogue supplied no valid size. Such
-            positions retain their classification and cannot authorize a close.
+            A missing or zero lot size leaves lotSize and derived lots at None.
+            Positions retain their native quantities and cannot authorize a close.
             Converted and accrued valuations retain the absolute RUB tolerance of 1e-8.
             Complete spot subtotals and NAV from the same RUB response reconcile in nanos.
         """
@@ -3375,15 +3606,12 @@ class TinkoffBrokerServer:
             return view
 
         if not _OrderRecordMatches(portfolioResponse, self.accountId):
-            raise UnresolvedOrder("Conflicting portfolio account. Refresh the portfolio before closing.")
+            raise UnresolvedOrder("Incomplete or conflicting portfolio account. Refresh the portfolio before closing.")
 
         positionLimits = self.RequestPositions()
 
         if (
             not _OrderRecordMatches(positionLimits, self.accountId) or "message" in positionLimits
-            or any(positionLimits.get(key, False) is not False for key in ("hasNext", "partial", "isPartial"))
-            or positionLimits.get("isConsistent", True) is not True
-            or any(positionLimits.get(key, "") not in ("", None) for key in ("nextCursor", "nextPageToken"))
             or type(positionLimits.get("limitsLoadingInProgress", False)) is not bool
             or not all(isinstance(positionLimits.get(key, []), list) for key in ("securities", "futures"))
             or any(
@@ -3530,58 +3758,71 @@ class TinkoffBrokerServer:
             code: nanos / NANOS_PER_UNIT for code, nanos in blocked_nanos.items() if nanos
         }
 
-        # how many volumes of instruments (by FIGI) are blocked:
+        # Do not pool custody balances or pending lots across listings with the same FIGI.
         custody_sections = defaultdict(set)
         custody_ids = set()
         missing_balances = set()
-        portfolio_rows = Counter(row.get("figi", "") for row in portfolioResponse["positions"])
+        portfolio_listings = [
+            row if index in cash_instruments else self._PortfolioListing(row)
+            for index, row in enumerate(portfolioResponse["positions"])
+        ]
+        # Unidentified cash can be displayed but must never contribute to a tradable balance.
+        exposure_keys = [
+            "" if index in cash_instruments and cash_instruments[index][0]["nominal"]["currency"] == UNKNOWN_CURRENCY
+            else self._ExposureKey(row)
+            for index, row in enumerate(portfolio_listings)
+        ]
+        portfolio_rows = Counter(exposure_keys)
         single_complete_limit = {}
         tradable_reservations = defaultdict(int)
         freeBalances = defaultdict(int)
 
         for section in ("securities", "futures"):
             for item in positionLimits.get(section, []):
-                figi, balance, blocked = _CustodyCounts(item, self.accountId)
+                item = self._PortfolioListing(item)
+                _, balance, blocked = _CustodyCounts(item, self.accountId)
+                key = self._ExposureKey(item)
 
                 if "instrumentUid" in item:
-                    custody_ids.add((figi, item["instrumentUid"]))
+                    custody_ids.add((key, item["instrumentUid"]))
 
                 if balance is not None or blocked:
-                    custody_sections[figi].add(section)
+                    custody_sections[key].add(section)
 
                 if balance is None and not item.get("exchangeBlocked"):
-                    missing_balances.add(figi)
+                    missing_balances.add(key)
 
-                single_complete_limit[figi] = (
-                    figi not in single_complete_limit and "blocked" in item and "balance" in item
+                single_complete_limit[key] = (
+                    key not in single_complete_limit and "blocked" in item and "balance" in item
                     and not item.get("exchangeBlocked")
                 )
 
                 if blocked:
                     reservations = view["stat"]["blockedInstruments"]
-                    reservations[figi] = reservations.get(figi, 0) + blocked
+                    reservations[key] = reservations.get(key, 0) + blocked
 
                     if not item.get("exchangeBlocked"):
-                        tradable_reservations[figi] += blocked
+                        tradable_reservations[key] += blocked
 
                 if item.get("exchangeBlocked") or balance is not None:
-                    freeBalances[figi] += 0 if item.get("exchangeBlocked") else balance
+                    freeBalances[key] += 0 if item.get("exchangeBlocked") else balance
 
         pendingLots = defaultdict(int)
         uncertain_orders = set()
         pending_orders = []
 
         for order in view["raw"]["orders"]:
-            row, remaining = _PendingReservation(order)
+            row, remaining = _PendingReservation(self._PortfolioListing(order))
             pending_orders.append(row)
 
             # A legacy blocked-only observation can constrain a holding, but cannot
             # certify the remainder when another order already claims that instrument.
-            if remaining is None or row["figi"] in missing_balances:
-                uncertain_orders.add(row["figi"])
+            key = self._ExposureKey(row)
+            if remaining is None or key in missing_balances:
+                uncertain_orders.add(key)
 
             else:
-                pendingLots[(row["figi"], row["direction"])] += remaining
+                pendingLots[(key, row["direction"])] += remaining
 
         view["stat"]["blockedRUB"] = view["stat"]["blockedCurrencies"].get("rub", 0.)
 
@@ -3629,14 +3870,14 @@ class TinkoffBrokerServer:
         view["stat"]["portfolioCostRUB"] = float(nav)
         cash_costs = defaultdict(Fraction)
         held_uids = defaultdict(set)
-        held_figis = defaultdict(set)
+        held_keys = defaultdict(set)
         folded_figis = set()
 
-        for figi, uid in custody_ids:
-            held_uids[figi].add(uid)
-            held_figis[uid].add(figi)
+        for key, uid in custody_ids:
+            held_uids[key].add(uid)
+            held_keys[uid].add(key)
 
-        for index, item in enumerate(portfolioResponse["positions"]):
+        for index, item in enumerate(portfolio_listings):
             is_cash = index in cash_instruments
             kind = "currency" if is_cash else item.get("instrumentType")
             figi = item.get("figi", "")
@@ -3648,22 +3889,34 @@ class TinkoffBrokerServer:
                 if kind not in ("share", "etf", "bond", "futures"):
                     continue
 
-                self._figi = figi
+                self._UseFIGI(figi)
+                self._uid = item.get("instrumentUid") or item.get("uid") or ""
 
-                if not figi and item.get("ticker"):
+                if not (figi or self._uid) and item.get("ticker"):
                     self._ticker = item["ticker"]
                     self._figi = self.SearchByTicker().get("figi", "")
 
-                instrument = self.SearchByFIGI(requestPrice=False)
+                try:
+                    instrument = self.SearchByFIGI(requestPrice=False)
 
+                except ValueError as error:
+                    raise UnresolvedOrder("Conflicting portfolio instrument records.") from error
+
+                if instrument and not _OrderInstrumentMatches(item, instrument):
+                    raise UnresolvedOrder("Conflicting portfolio instrument identity.")
+
+                if instrument and not figi:
+                    figi = instrument["figi"]
+
+            key = exposure_keys[index] if is_cash else exposure_keys[index] or figi
             # Index both sources. A foreign FIGI can still carry the UID of a holding.
             if (pending_orders or custody_ids) and isinstance(figi, str) and figi:
                 folded_figis.add(figi.casefold())
 
                 for uid in (item.get("instrumentUid"), (instrument or {}).get("uid")):
                     if uid:
-                        held_uids[figi].add(uid)
-                        held_figis[uid].add(figi)
+                        held_uids[key].add(uid)
+                        held_keys[uid].add(key)
 
             if instrument:
                 currency = (instrument["currency"] if kind in ("share", "etf", "futures") else instrument["nominal"]["currency"]).lower()
@@ -3673,26 +3926,27 @@ class TinkoffBrokerServer:
                         blocked = view["stat"]["blockedCurrencies"].get(currency, 0)
 
                 else:
-                    blocked = view["stat"]["blockedInstruments"].get(figi, 0)
+                    blocked = view["stat"]["blockedInstruments"].get(key, 0)
 
                 volume = NanoToFloat(item["quantity"]["units"], item["quantity"]["nano"])  # available volume of instrument
                 reported_lots = _OptionalQuotation(item, "quantityLots")
-                lots = volume / instrument["lot"]
+                lotSize = instrument.get("lot")
+                if type(lotSize) is not int or lotSize <= 0:
+                    lotSize = None
 
-                if item.get("instrumentType", "") in ("", "currency") and reported_lots is not None:
+                lots = volume / lotSize if lotSize is not None else None
+                # Preserve a broker count for uncatalogued cash. A known zero lot cannot confirm that count.
+                if (is_cash and reported_lots is not None and currency not in disputed_cash
+                        and (lotSize is not None or not instrument["metadataResolved"])):
                     lots = reported_lots
 
-                # Contradictory lot evidence must not reverse the observed currency holding.
-                if is_cash and currency in disputed_cash:
-                    lots = volume / instrument["lot"]
+                # Native units determine direction even when a lot count cannot be derived.
+                direction = "Long" if volume >= 0 else "Short"
+                balance = freeBalances.get(key)
+                exitDirection = "ORDER_DIRECTION_SELL" if direction == "Long" else "ORDER_DIRECTION_BUY"
+                pending = pendingLots[(key, exitDirection)]
 
-                direction = "Long" if lots >= 0 else "Short"  # direction of an instrument's position: short or long
-                lotSize = instrument["lot"]
-                balance = freeBalances.get(figi)
-                exitDirection = "ORDER_DIRECTION_SELL" if lots >= 0 else "ORDER_DIRECTION_BUY"
-                pending = pendingLots[(figi, exitDirection)]
-
-                if figi in uncertain_orders or item.get("blocked") or positionLimits.get("limitsLoadingInProgress"):
+                if lotSize is None or key in uncertain_orders or item.get("blocked") or positionLimits.get("limitsLoadingInProgress"):
                     availableLots = 0
 
                 elif is_cash:
@@ -3708,13 +3962,13 @@ class TinkoffBrokerServer:
                         if balance is not None:
                             availableLots = min(availableLots, max(0, balance if lots >= 0 else -balance) // lotSize)
 
-                elif custody_sections[figi] != {"futures" if kind == "futures" else "securities"}:
+                elif custody_sections[key] != {"futures" if kind == "futures" else "securities"}:
                     availableLots = 0
 
                 else:
                     availableLots = _PositionLotLimit(
-                        item, lotSize, balance, tradable_reservations[figi], pending,
-                        single_position=portfolio_rows[figi] == 1 and bool(single_complete_limit.get(figi)),
+                        item, lotSize, balance, tradable_reservations[key], pending,
+                        single_position=portfolio_rows[key] == 1 and bool(single_complete_limit.get(key)),
                     )
 
                 if is_cash:
@@ -3751,6 +4005,7 @@ class TinkoffBrokerServer:
                 statData = {
                     "source": sources[index],
                     "countryCode": country_code,
+                    **_PortfolioIdentity(instrument),
                     "figi": figi,  # FIGI from REST API "GetPortfolio" method
                     "ticker": instrument["ticker"],  # ticker by FIGI
                     "currency": currency,  # currency name rub, usd, eur etc. for instrument price
@@ -3778,7 +4033,6 @@ class TinkoffBrokerServer:
                 # saving statistics for every instrument:
                 if is_cash:
                     statData["metadataResolved"] = instrument["metadataResolved"]
-                    statData["lotSize"] = instrument["lot"] if instrument["lotSizeKnown"] else None
                     view["stat"]["Currencies"].append(statData)
 
                     if currency != UNKNOWN_CURRENCY:
@@ -3797,7 +4051,7 @@ class TinkoffBrokerServer:
                 elif kind == "futures":
                     view["stat"]["Futures"].append(statData)
 
-        if any(held_uids[figi] != {uid} or held_figis[uid] != {figi} for figi, uid in custody_ids):
+        if any(held_uids[key] != {uid} or held_keys[uid] != {key} for key, uid in custody_ids):
             raise UnresolvedOrder("Conflicting custody instrument. Refresh reservations before closing.")
 
         # Deduct one aggregate reservation before projecting to legacy float fields.
@@ -3842,22 +4096,18 @@ class TinkoffBrokerServer:
         order_instruments = {}
 
         for item in pending_orders:
-            self._figi = item["figi"]
-
-            if self._figi not in order_instruments:
-                order_instruments[item["figi"]] = self._OrderQuote()
+            key, instrument = self._PortfolioOrderQuote(item, order_instruments)
 
             figi = item["figi"]
-            instrument = order_instruments[figi]
             uid = instrument.get("uid") if instrument else None
 
             # Never normalize an identifier to make it match. An unlisted FIGI
             # alone can be unrelated, but an unresolved second identity cannot.
             if (
                 not _OrderInstrumentMatches(item, instrument or {"figi": figi})
-                or (not instrument and figi not in portfolio_rows and figi.casefold() in folded_figis)
-                or (uid and figi in held_uids and held_uids[figi] != {uid})
-                or (uid and uid in held_figis and held_figis[uid] != {figi})
+                or (not instrument and key not in portfolio_rows and figi.casefold() in folded_figis)
+                or (uid and key in held_uids and held_uids[key] != {uid})
+                or (uid and uid in held_keys and held_keys[uid] != {key})
             ):
                 raise UnresolvedOrder("Conflicting active order instrument. Refresh reservations before closing.")
 
@@ -3887,6 +4137,7 @@ class TinkoffBrokerServer:
 
                 view["stat"]["orders"].append({
                     "orderID": item["orderId"],  # orderId number parameter of current order
+                    **_PortfolioIdentity(instrument),
                     "figi": item["figi"],  # FIGI identification
                     "ticker": instrument["ticker"],  # ticker name by FIGI
                     "lotsRequested": item["lotsRequested"],  # requested lots value
@@ -3905,20 +4156,14 @@ class TinkoffBrokerServer:
                 })
 
         # --- stop orders sector data:
-        uniqueStopOrdersFIGIs = []  # unique FIGIs of stop orders to avoid many times price requests
-        uniqueStopOrders = {}  # unique instruments with FIGIs as dictionary keys
+        stop_instruments = {}
 
         for item in view["raw"]["stopOrders"]:
-            self._figi = item["figi"]
+            item = self._PortfolioListing(item)
+            _, instrument = self._PortfolioOrderQuote(item, stop_instruments)
 
-            if item["figi"] not in uniqueStopOrdersFIGIs:
-                instrument = self._OrderQuote()
-
-                uniqueStopOrdersFIGIs.append(item["figi"])
-                uniqueStopOrders[item["figi"]] = instrument
-
-            else:
-                instrument = uniqueStopOrders[item["figi"]]
+            if instrument and not _OrderInstrumentMatches(item, instrument):
+                raise UnresolvedOrder("Conflicting stop order instrument identity.")
 
             if instrument:
                 action = TKS_STOP_ORDER_DIRECTIONS[item["direction"]]
@@ -3948,6 +4193,7 @@ class TinkoffBrokerServer:
 
                 view["stat"]["stopOrders"].append({
                     "orderID": item["stopOrderId"],  # stopOrderId number parameter of current stop-order
+                    **_PortfolioIdentity(instrument),
                     "figi": item["figi"],  # FIGI identification
                     "ticker": instrument["ticker"],  # ticker name by FIGI
                     "lotsRequested": item["lotsRequested"],  # requested lots value
@@ -4027,7 +4273,7 @@ class TinkoffBrokerServer:
                             data["volume"],
                             data["blocked"],
                         ),
-                        "—" if isCurr else "{:.4f}".format(data["lots"]).rstrip("0").rstrip("."),
+                        "—" if isCurr or data["lots"] is None else "{:.4f}".format(data["lots"]).rstrip("0").rstrip("."),
                         "{:.2f} {}".format(data["currentPrice"], data["baseCurrencyName"]) if data["currentPrice"] and data["currentPrice"] > 0 else "n/a",
                         "{:.2f} {}".format(data["average"], data["baseCurrencyName"]) if data["average"] is not None and data["average"] > 0 else "n/a",
                         "{:.2f} {}".format(data["cost"], data["baseCurrencyName"]) if data["cost"] is not None else "n/a",
@@ -4239,8 +4485,8 @@ class TinkoffBrokerServer:
             if details in ["full", "calendar"]:
                 # -- Show bonds payment calendar section:
                 if view["stat"]["Bonds"]:
-                    bondTickers = [item["ticker"] for item in view["stat"]["Bonds"]]
-                    view["analytics"]["bondsCalendar"] = self.ExtendBondsData(instruments=bondTickers, xlsx=False)
+                    holdings = [_ListingKey(item) for item in view["stat"]["Bonds"]]
+                    view["analytics"]["bondsCalendar"] = self.ExtendBondsData(instruments=holdings, xlsx=False)
                     info.append("\n" + self.ShowBondsCalendar(extBonds=view["analytics"]["bondsCalendar"], show=False))
 
                 else:
@@ -4287,6 +4533,7 @@ class TinkoffBrokerServer:
 
         return view
 
+    @_PreserveSelection
     def Deals(self, start: str = None, end: str = None, show: bool = False, showCancelled: bool = True, onlyFiles=False) -> tuple[list[dict], dict]:
         """
         Returns history operations between two given dates for current `accountId`.
@@ -4547,9 +4794,10 @@ class TinkoffBrokerServer:
                     continue
 
                 else:
-                    self._figi = item["figi"]
+                    self._UseFIGI(item["figi"])
+                    self._uid = item.get("instrumentUid") or ""
                     payment = _PaymentNanos(item["payment"])
-                    instrument = self.SearchByFIGI(requestPrice=False) if self._figi else {}
+                    instrument = self.SearchByFIGI(requestPrice=False) if self._figi or self._uid else {}
 
                     # group of deals during one day:
                     if nextDay and item["date"].split("T")[0] != nextDay:
@@ -4607,7 +4855,7 @@ class TinkoffBrokerServer:
         historyURL = self.server + r"/tinkoff.public.invest.api.contract.v1.MarketDataService/GetCandles"
 
         reqBody = json.dumps({
-            "instrumentId": self._figi,
+            "instrumentId": self._uid or self._figi,
             "from": blockStart.strftime(TKS_DATE_TIME_FORMAT),
             "to": blockEnd.strftime(TKS_DATE_TIME_FORMAT),
             "interval": TKS_CANDLE_INTERVALS[interval][0]
@@ -4617,7 +4865,9 @@ class TinkoffBrokerServer:
             threadName = threading.current_thread().name
             uLogger.debug(f"Started downloading block [{blockStart} — {blockEnd}] in thread [{threadName}]")
 
-        return blockStart, blockEnd, self.SendAPIRequest(historyURL, reqType="POST", methodName="GetCandles", _internalBody=reqBody)
+        return blockStart, blockEnd, self.SendAPIRequest(
+            historyURL, reqType="POST", methodName="GetCandles", _internalBody=reqBody, strict=True,
+        )
 
     def History(self, start: str = None, end: str = None, interval: str = "hour", onlyMissing: bool = False, csvSep: str = ",", show: bool = True) -> pd.DataFrame:
         """
@@ -4661,23 +4911,27 @@ class TinkoffBrokerServer:
         price_columns = ["open", "high", "low", "close"]
         history = None  # empty pandas object for history
 
-        if not (self._ticker or self._figi):
+        if not (self._ticker or self._figi or self._uid):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
-        if self._ticker and not self._figi:
-            instrumentByTicker = self.SearchByTicker(requestPrice=False)
-            self._figi = instrumentByTicker["figi"] if instrumentByTicker else ""
-
-        if self._figi and not self._ticker:
-            instrumentByFIGI = self.SearchByFIGI(requestPrice=False)
-            self._ticker = instrumentByFIGI["ticker"] if instrumentByFIGI else ""
+        expected = self._SelectedInstrument() if getattr(self, "iList", None) or not self._figi else {"figi": self._figi}
+        history_client = _copy(self)
 
         tempOld = None  # pandas object for old history, if --only-missing key present
         lastTime = None  # datetime object of last old candle in file
 
         # If onlyMissing == True and history file exist — load it and get date of the last candle:
-        if onlyMissing and self.historyFile is not None and self.historyFile and os.path.exists(self.historyFile):
+        if onlyMissing and self.historyFile and os.path.exists(self.historyFile):
+            # A headerless OHLCV file carries no evidence of the original listing.
+            if expected.get("ticker") and any(
+                (row.get("ticker", "").upper() == expected["ticker"].upper()
+                 or (expected.get("figi") and row.get("figi") == expected["figi"]))
+                and (row.get("figi", ""), row.get("uid", "")) != (expected.get("figi", ""), expected.get("uid", ""))
+                for entries in self.iList.values() for row in entries.values()
+            ):
+                raise _InvalidHistoryFile("Use a new CSV for each listing of a shared ticker or FIGI.")
+
             try:
                 if show and self.moreDebug:
                     uLogger.debug("--only-missing key present, add only last missing candles...")
@@ -4752,7 +5006,7 @@ class TinkoffBrokerServer:
             length -= blockSize
 
         with ThreadPoolExecutor(max_workers=min(CPU_USAGES, len(blockRanges))) as executor:
-            futures = [executor.submit(self._DownloadHistoryBlock, bStart, bEnd, interval) for bStart, bEnd in blockRanges]
+            futures = [executor.submit(history_client._DownloadHistoryBlock, bStart, bEnd, interval) for bStart, bEnd in blockRanges]
 
             # Newer time windows win overlapping candles regardless of worker completion order.
             for future in reversed(futures):
@@ -4764,6 +5018,13 @@ class TinkoffBrokerServer:
                     responseJSON = None
 
                 rows = _QueryRows(responseJSON, "candles")
+                if _PartialReport(responseJSON):
+                    raise IncompleteQuery("Incomplete candle history.")
+
+                if not self._MatchesListing(responseJSON, expected, allow_omission=True) or any(
+                    not self._MatchesListing(row, expected, allow_omission=True) for row in rows
+                ):
+                    raise IncompleteQuery("History belongs to a different instrument.")
 
                 if start is not None and (start.lower() == "yesterday" or start == end) and interval == "day" and len(rows) > 1:
                     rows = rows[:-1]
@@ -4946,10 +5207,21 @@ class TinkoffBrokerServer:
 
         uLogger.info(f"📊 Rendered candles chart: [{os.path.abspath(self.htmlHistoryFile)}]")
 
+    def _SelectionMatches(self, instrument: dict, native_id: str) -> bool:
+        """Check the final target and all selected aliases immediately before each write."""
+
+        return (
+            (self._ticker, self._figi, self._uid) == (
+                instrument["ticker"], instrument.get("figi", ""), instrument.get("uid", ""),
+            )
+            and native_id == _ListingKey(instrument)
+            and (not self._class_code or self._class_code == instrument.get("classCode"))
+        )
+
     def _DispatchOrder(self, url: str, body: dict, instrument: dict, id_field: str) -> tuple[dict, bool]:
         """Submit once and bar further orders after any uncertain delivery or receipt."""
 
-        if (self._ticker, self._figi) != (instrument["ticker"], body["instrumentId"]):
+        if not self._SelectionMatches(instrument, body["instrumentId"]):
             raise _OrderScopeChanged("Instrument selection changed before order submission.")
 
         self.body = json.dumps(body)
@@ -4960,10 +5232,18 @@ class TinkoffBrokerServer:
         try:
             response = self.SendAPIRequest(url, reqType="POST", _internalBody=body)
 
-            if isinstance(response, dict) and not _OrderInstrumentMatches(response, instrument):
+            if isinstance(response, dict) and _PartialReport(response):
+                raise UnresolvedOrder("Incomplete order acknowledgement. Reconcile before continuing.")
+
+            # A stop receipt need not carry an instrument. Never relax checks on fields it does carry.
+            if isinstance(response, dict) and not self._MatchesListing(
+                response, instrument, allow_omission=id_field == "stopOrderId",
+            ):
                 raise UnresolvedOrder("Order acknowledgement contains a conflicting instrument identity.")
 
-            accepted = self._ObserveOrder(response, id_field, body)
+            # Keep the optional FIGI echo separate from the instrumentId sent on the wire.
+            evidence = dict(body, figi=instrument.get("figi", ""))
+            accepted = self._ObserveOrder(response, id_field, evidence)
 
         except (ArithmeticError, LookupError, OSError, RuntimeError, TypeError, ValueError):
             self._PauseTrade()
@@ -4971,7 +5251,7 @@ class TinkoffBrokerServer:
             raise
 
         if not accepted:
-            refused = _StopDeclined(response) if id_field == "stopOrderId" else _cli_status._Rejected(response, body)
+            refused = _StopDeclined(response) if id_field == "stopOrderId" else _cli_status._Rejected(response, evidence)
 
             if not refused:
                 self._PauseTrade()
@@ -5032,13 +5312,14 @@ class TinkoffBrokerServer:
             return False
 
         identifier = receipt[id_field]
+        figi = request.get("figi", request["instrumentId"])
 
         if (
             not isinstance(identifier, str) or not identifier.strip() or identifier != identifier.strip()
             or ("orderId" if id_field == "stopOrderId" else "stopOrderId") in receipt
             or receipt.get("orderRequestId", request["orderId"]) != request["orderId"]
             or not _OrderRecordMatches(receipt, request["accountId"])
-            or receipt.get("figi", request["instrumentId"]) != request["instrumentId"]
+            or receipt.get("figi", figi) != figi
             or receipt.get("direction", request["direction"]) != request["direction"]
             or (id_field == "orderId" and receipt.get("orderType", request["orderType"]) != request["orderType"])
             or (id_field == "stopOrderId" and receipt.get("stopOrderType", request["stopOrderType"]) != request["stopOrderType"])
@@ -5123,12 +5404,12 @@ class TinkoffBrokerServer:
             or state.get("executionReportStatus") != receipt["executionReportStatus"]
             or not {"lotsRequested", "lotsExecuted"}.issubset(state)
             or "stopOrderType" in state
-            or not _OrderInstrumentMatches(state, instrument)
+            or not self._MatchesListing(state, instrument)
         ):
             return _FillBreakdown.INVALID
 
         try:
-            accepted = self._OrderAccepted(state, "orderId", request)
+            accepted = self._OrderAccepted(state, "orderId", dict(request, figi=instrument.get("figi", "")))
 
         except UnresolvedOrder:
             return _FillBreakdown.INVALID
@@ -5242,7 +5523,7 @@ class TinkoffBrokerServer:
         if needs_protection:
             _StopExpiry(expDate)
 
-        if not (self._ticker or self._figi):
+        if not (self._ticker or self._figi or self._uid):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
@@ -5267,7 +5548,7 @@ class TinkoffBrokerServer:
 
         openTradeURL = server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
         body = {
-            "instrumentId": instrument["figi"],
+            "instrumentId": _ListingKey(instrument),
             "orderId": request_id or str(uuid4()),
             "quantity": str(lots),
             "direction": "ORDER_DIRECTION_BUY" if operation == "Buy" else "ORDER_DIRECTION_SELL",  # see: TKS_ORDER_DIRECTIONS
@@ -5346,11 +5627,12 @@ class TinkoffBrokerServer:
                     if str(self.accountId) != body["accountId"] or self.server != server:
                         raise UnresolvedOrder("Account or endpoint changed while preparing protective orders.")
 
-                    if (self._ticker, self._figi) != (instrument["ticker"], body["instrumentId"]):
+                    if not self._SelectionMatches(instrument, body["instrumentId"]):
                         raise UnresolvedOrder("Instrument selection changed while preparing protective orders.")
 
                     # The same ticker can identify a share and an ETF. Pin protection to the fill.
-                    self._ticker, self._figi = "", body["instrumentId"]
+                    self._UseFIGI(instrument["figi"])
+                    self._uid = instrument.get("uid", "")
                     stop_instrument = self._PrepareOrderInstrument(protection_side, "Stop")
                     fields = (
                         "figi", "uid", "ticker", "classCode", "lot", "currency", "step", "minPriceIncrement",
@@ -5452,9 +5734,26 @@ class TinkoffBrokerServer:
         raw = portfolio.get("raw", {})
 
         if not isinstance(raw, dict) or any(
-            not _OrderRecordMatches(raw.get(field, {}), str(account_id)) for field in ("headers", "positions")
+            not _OrderRecordMatches(raw.get(field, {}), str(account_id))
+            for field in ("headers", "positions")
         ):
             raise _OrderScopeChanged("Portfolio account mismatch. Read a fresh portfolio before closing positions.")
+
+    def _HoldingMatches(self, row: dict, selected: dict) -> bool:
+        """Skip a verified sibling listing. Reject contradictory or insufficient holding data."""
+
+        same_uid = bool(selected.get("uid")) and selected["uid"] in (row.get("instrumentUid"), row.get("uid"))
+        same_figi = bool(selected.get("figi")) and selected["figi"] == row.get("figi")
+        if not (same_uid or same_figi):
+            return False
+
+        if same_figi and not same_uid and self._ExposureKey(row) != self._ExposureKey(selected):
+            return False
+
+        if not _OrderInstrumentMatches(row, selected):
+            raise UnresolvedOrder("Conflicting instrument identity in the portfolio.")
+
+        return True
 
     def CloseTrades(self, instruments: list[str], portfolio: dict = None) -> None:
         """
@@ -5482,14 +5781,21 @@ class TinkoffBrokerServer:
         self._RefreshInstrumentCatalogue()
         explicitClose = self._cli_writes if self._cli_explicit_close else None
 
-        if self._cli_writes is None:
-            uniqueInstruments = self.GetUniqueFIGIs(instruments)
+        self.instrumentIssues = ()
+        if getattr(self, "iList", None):
+            try:
+                uniqueInstruments, missing_targets = self._ResolveTargets(instruments, closing=True, allow_uid=True)
+
+            except ValueError as error:
+                raise UnresolvedOrder("Inconsistent instrument catalogue. Refresh before closing.") from error
+
+            if missing_targets and self._cli_writes is not None:
+                self._cli_writes.preflight_notice = "\n".join(self.instrumentIssues)
+                for _ in range(missing_targets):
+                    self._cli_writes.MissingTarget()
 
         else:
-            uniqueInstruments, missing_targets = self._ResolveUniqueFIGIs(instruments)
-
-            for _ in range(missing_targets):
-                self._cli_writes.MissingTarget()
+            uniqueInstruments = self.GetUniqueFIGIs(instruments)
 
         if uniqueInstruments:
             if portfolio is None or not portfolio:
@@ -5498,141 +5804,170 @@ class TinkoffBrokerServer:
             self._CheckClosePortfolio(portfolio, account_id, server)
             positions = [item for iType in TKS_INSTRUMENTS for item in portfolio["stat"][iType]]
 
-            if self._cli_writes is not None:
-                position_figis = {position["figi"] for position in positions}
+            matched = []
+            for target in uniqueInstruments:
+                if isinstance(target, _ExactUID):
+                    selected = _ResolveInstrument(self.iList, uid=target)
+                    rows = [item for item in positions if self._HoldingMatches(item, selected)]
 
-                for figi in uniqueInstruments:
-                    if figi not in position_figis:
+                else:
+                    rows = [item for item in positions if item["figi"] == target]
+
+                if rows:
+                    matched.append((target, rows))
+
+                elif self._cli_writes is not None:
+                    self._cli_writes.MissingTarget()
+
+            for index, (target, matches) in enumerate(matched):
+                # Depository-blocked and tradable rows can refer to the same listing.
+                # Only legacy rows may omit availableLots. Never promote a fractional close to one lot.
+                if any(type(row.get("availableLots", 0)) is not int or row.get("availableLots", 0) < 0 for row in matches):
+                    uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
+
+                    if self._cli_writes is not None:
+                        self._cli_writes.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
+                    continue
+
+                instrument = max(matches, key=lambda item: item.get("availableLots", 0))
+
+                lots = instrument.get("lots")
+                volume = instrument.get("volume", lots)
+
+                valid_volume = (
+                    (type(volume) is int or (type(volume) is float and np.isfinite(volume)))
+                    and (volume > 0 and instrument.get("direction") == "Long"
+                         or volume < 0 and instrument.get("direction") == "Short")
+                )
+
+                # Overview preserves native holdings when it cannot derive a lot count.
+                if (valid_volume and "lots" in instrument and lots is None
+                        and "lotSize" in instrument and instrument["lotSize"] is None
+                        and instrument.get("availableLots") == 0):
+                    uLogger.warning(_LOT_SIZE_NOTICE)
+
+                    if self._cli_writes is not None:
                         self._cli_writes.MissingTarget()
+                        if not self._cli_writes.preflight_notice:
+                            self._cli_writes.preflight_notice = _LOT_SIZE_NOTICE
 
-                uniqueInstruments = [figi for figi in uniqueInstruments if figi in position_figis]
+                    continue
 
-            for index, figi in enumerate(uniqueInstruments):
-                # The same FIGI can have a separate, depository-blocked portfolio row.
-                matches = [item for item in positions if item["figi"] == figi]
-                if matches:
-                    # Only legacy rows may omit availableLots. Never promote a fractional close to one lot.
-                    if any(type(row.get("availableLots", 0)) is not int or row.get("availableLots", 0) < 0 for row in matches):
-                        uLogger.warning("Invalid available lots. Refresh the portfolio before closing this position.")
+                if (not valid_volume or not (type(lots) is int or (type(lots) is float and np.isfinite(lots)))
+                        or not (lots > 0 and volume > 0 or lots < 0 and volume < 0)
+                        or instrument.get("availableLots", 0) > abs(lots)):
+                    uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
+
+                    if self._cli_writes is not None:
+                        self._cli_writes.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
+                    continue
+
+                figi = instrument["figi"]
+                self._UseFIGI(figi)
+                self._uid = str(target) if isinstance(target, _ExactUID) else instrument.get("instrumentUid", "")
+                self._ticker = instrument["ticker"]
+
+                tradeLots = instrument.get("availableLots")
+
+                if instrument.get("blocked") is None:
+                    uLogger.warning("Unknown reservation. Refresh the portfolio before closing this position.")
+
+                    if self._cli_writes is not None:
+                        self._cli_writes.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
+
+                    continue
+
+                if tradeLots is None:
+                    # Historical caller-supplied snapshots use the original lot-based close contract.
+                    tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
+
+                if tradeLots == 0 and explicitClose is not None:
+                    explicitClose.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
+                    uLogger.debug("No available lots for the requested close. Refresh the portfolio and check pending orders.")
+
+                    continue
+
+                uLogger.debug("📤 Closing trade of instrument: ticker [{}], FIGI[{}], lots [{}]{}. Please wait...".format(
+                    self._ticker,
+                    self._figi,
+                    int(instrument["lots"]),
+                    ", blocked [{}]".format(instrument["blocked"]) if instrument["blocked"] > 0 else "",
+                ))
+
+                if tradeLots > 0:
+                    if self._instrument_cache is not None:
+                        current_terms = self._CatalogueTerms(self.iList, figi=figi, uid=self._uid)
+                        if not _OrderInstrumentMatches(instrument, current_terms):
+                            raise UnresolvedOrder("Position identity changed before close.")
+
+                        self._uid = current_terms.get("uid") or ""
+                        self._class_code = current_terms.get("classCode") or ""
+                        snapshot_lot = instrument.get("lotSize")
+
+                        if snapshot_lot is None and instrument.get("lots") and "volume" in instrument:
+                            snapshot_lot = instrument["volume"] / instrument["lots"]
+
+                        if not current_terms or current_terms["lot"] != snapshot_lot:
+                            raise RuntimeError("Instrument lot size changed. Please read a new portfolio before closing the position")
+
+                    if instrument["blocked"] > 0:
+                        uLogger.info(f"ℹ️ Reservation reported for [{self._ticker}]. Only [{tradeLots}] lots available to close the position.")
+
+                    self._CheckOrderScope(account_id, server)
+                    operation = "Sell" if instrument["direction"] == "Long" else "Buy"
+
+                    if operation == "Buy" and has_prior_fill:
+                        self._PauseTrade()
+                        self._HaltClose()
 
                         if self._cli_writes is not None:
-                            self._cli_writes.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+                            self._cli_writes.steps.append(_ExitCode.CONNECTOR_PARTIAL)
 
-                        continue
+                        uLogger.warning(
+                            "Trading paused before buying to close a short position. "
+                            "Reconcile available and blocked funds against confirmed fills "
+                            "and verify current collateral for futures before continuing."
+                        )
 
-                    instrument = max(matches, key=lambda item: item.get("availableLots", 0))
+                        return
 
-                    lots = instrument.get("lots")
-                    volume = instrument.get("volume", lots)
+                    self._ticker = ""  # Keep the verified native IDs pinned through the closing order.
+                    # A single complete liquidation has no further close steps to authorize.
+                    needs_breakdown = len(matched) > 1 or tradeLots < abs(lots)
+                    close_token = _CLOSE_BATCH_FILL.set((self, has_prior_fill) if needs_breakdown else batch)
 
-                    if (not all(type(value) is int or (type(value) is float and np.isfinite(value)) for value in (lots, volume))
-                            or not (lots > 0 and volume > 0 and instrument.get("direction") == "Long"
-                                    or lots < 0 and volume < 0 and instrument.get("direction") == "Short")
-                            or instrument.get("availableLots", 0) > abs(lots)):
-                        uLogger.warning("Inconsistent position. Refresh the portfolio before closing this position.")
+                    try:
+                        receipt = self.Trade(operation=operation, lots=tradeLots)
 
-                        if self._cli_writes is not None:
-                            self._cli_writes.steps.append(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+                    finally:
+                        _CLOSE_BATCH_FILL.reset(close_token)
 
-                        continue
+                    status = receipt.get("executionReportStatus") if isinstance(receipt, dict) else None
 
-                    self._ticker = instrument["ticker"]
-                    self._figi = instrument["figi"]
+                    if (
+                        self.Paused or _OrderUnconfirmed(receipt, "orderId")
+                        or status != "EXECUTION_REPORT_STATUS_FILL"
+                    ):
+                        self._HaltClose()
 
-                    tradeLots = instrument.get("availableLots")
-
-                    if instrument.get("blocked") is None:
-                        uLogger.warning("Unknown reservation. Refresh the portfolio before closing this position.")
-
-                        if self._cli_writes is not None:
-                            self._cli_writes.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
-
-                        continue
-
-                    if tradeLots is None:
-                        # Historical caller-supplied snapshots use the original lot-based close contract.
-                        tradeLots = int(max(0, abs(instrument["lots"]) - abs(instrument["blocked"])))
-
-                    if tradeLots == 0 and explicitClose is not None:
-                        explicitClose.steps.append(_ExitCode.PLATFORM_CONTEXT_INVALID)
-                        uLogger.debug("No available lots for the requested close. Refresh the portfolio and check pending orders.")
-
-                        continue
-
-                    uLogger.debug("📤 Closing trade of instrument: ticker [{}], FIGI[{}], lots [{}]{}. Please wait...".format(
-                        self._ticker,
-                        self._figi,
-                        int(instrument["lots"]),
-                        ", blocked [{}]".format(instrument["blocked"]) if instrument["blocked"] > 0 else "",
-                    ))
-
-                    if tradeLots > 0:
-                        if self._instrument_cache is not None:
-                            current_terms = self._CatalogueTerms(self.iList, figi=figi)
-                            snapshot_lot = instrument.get("lotSize")
-
-                            if snapshot_lot is None and instrument.get("lots") and "volume" in instrument:
-                                snapshot_lot = instrument["volume"] / instrument["lots"]
-
-                            if not current_terms or current_terms["lot"] != snapshot_lot:
-                                raise RuntimeError("Instrument lot size changed. Please read a new portfolio before closing the position")
-
-                        if instrument["blocked"] > 0:
-                            uLogger.info(f"ℹ️ Reservation reported for [{self._ticker}]. Only [{tradeLots}] lots available to close the position.")
-
-                        self._CheckOrderScope(account_id, server)
-                        operation = "Sell" if instrument["direction"] == "Long" else "Buy"
-
-                        if operation == "Buy" and has_prior_fill:
-                            self._PauseTrade()
-                            self._HaltClose()
-
-                            if self._cli_writes is not None:
-                                self._cli_writes.steps.append(_ExitCode.CONNECTOR_PARTIAL)
-
-                            uLogger.warning(
-                                "Trading paused before buying to close a short position. "
-                                "Reconcile available and blocked funds against confirmed fills "
-                                "and verify current collateral for futures before continuing."
-                            )
-
-                            return
-
-                        self._ticker = ""  # Trade must resolve this exact portfolio FIGI.
-                        # A single complete liquidation has no further close steps to authorize.
-                        needs_breakdown = len(uniqueInstruments) > 1 or tradeLots < abs(lots)
-                        close_token = _CLOSE_BATCH_FILL.set((self, has_prior_fill) if needs_breakdown else batch)
-
-                        try:
-                            receipt = self.Trade(operation=operation, lots=tradeLots)
-
-                        finally:
-                            _CLOSE_BATCH_FILL.reset(close_token)
-
-                        status = receipt.get("executionReportStatus") if isinstance(receipt, dict) else None
-
-                        if (
-                            self.Paused or _OrderUnconfirmed(receipt, "orderId")
-                            or status != "EXECUTION_REPORT_STATUS_FILL"
+                        if self._cli_writes is not None and (
+                            status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" or index + 1 < len(matched)
                         ):
-                            self._HaltClose()
+                            self._cli_writes.IncompleteSequence()
 
-                            if self._cli_writes is not None and (
-                                status == "EXECUTION_REPORT_STATUS_PARTIALLYFILL" or index + 1 < len(uniqueInstruments)
-                            ):
-                                self._cli_writes.IncompleteSequence()
+                        uLogger.warning("Position close incomplete. Reconcile fills and remaining lots before continuing.")
 
-                            uLogger.warning("Position close incomplete. Reconcile fills and remaining lots before continuing.")
+                        return
 
-                            return
+                    has_prior_fill = True
 
-                        has_prior_fill = True
+                    if batch is not None and batch[0] is self:
+                        _CLOSE_BATCH_FILL.set((self, True))
 
-                        if batch is not None and batch[0] is self:
-                            _CLOSE_BATCH_FILL.set((self, True))
-
-                    else:
-                        uLogger.warning(f"⚠️ No available not blocked lots to close position for ticker [{self._ticker}]. All lots may be reserved by pending orders. Try again later or cancel some orders manually.")
+                else:
+                    uLogger.warning(f"⚠️ No available not blocked lots to close position for ticker [{self._ticker}]. All lots may be reserved by pending orders. Try again later or cancel some orders manually.")
 
     def CloseAllTrades(self, iType: str, portfolio: dict = None) -> None:
         """
@@ -5653,7 +5988,7 @@ class TinkoffBrokerServer:
                 portfolio = self.Overview(show=False)
 
             self._CheckClosePortfolio(portfolio, account_id, server)
-            figis = [item["figi"] for item in portfolio["stat"][iType]]
+            figis = [_ListingKey(item) for item in portfolio["stat"][iType]]
             if self.moreDebug:
                 uLogger.debug("Instrument FIGIs with type [{}] that will be closed: {}".format(iType, figis))
 
@@ -5741,7 +6076,7 @@ class TinkoffBrokerServer:
 
         expDateUTC = _StopExpiry(expDate) if orderType == "Stop" else ""
 
-        if not (self._ticker or self._figi):
+        if not (self._ticker or self._figi or self._uid):
             uLogger.error("❌ Either `ticker` or `figi` must be defined!")
             raise Exception("Ticker or FIGI required")
 
@@ -5767,7 +6102,7 @@ class TinkoffBrokerServer:
 
             openOrderURL = server + r"/tinkoff.public.invest.api.contract.v1.OrdersService/PostOrder"
             body = {
-                "instrumentId": instrument["figi"],
+                "instrumentId": _ListingKey(instrument),
                 "orderId": request_id or str(uuid4()),
                 "quantity": str(lots),
                 "price": target_payload,
@@ -5822,7 +6157,7 @@ class TinkoffBrokerServer:
             "SL": "STOP_ORDER_TYPE_STOP_LOSS", "TP": "STOP_ORDER_TYPE_TAKE_PROFIT", "Limit": "STOP_ORDER_TYPE_STOP_LIMIT",
         }[stop_type]
         body = {
-            "instrumentId": instrument["figi"],
+            "instrumentId": _ListingKey(instrument),
             "orderId": str(uuid4()),
             "quantity": str(lots),
             "price": _OrderPrice(limit_price, instrument),
@@ -6163,12 +6498,14 @@ class TinkoffBrokerServer:
             uLogger.error("❌ Variable `ticker` must be defined to use this method!")
             raise Exception("Ticker required")
 
-        self._ticker = self.aliases.get(instrument, instrument)
+        self._UseFIGI("")
+        self._ticker = instrument.upper()
+        self._selection_used = False
         resolved = self.SearchByTicker()
 
         if resolved:
             self._CheckOrderScope(account_id, server)
-            self.CloseAllByFIGI(resolved["figi"])
+            self.CloseAllByFIGI(_ListingKey(resolved))
             self._ticker, self._figi = resolved["ticker"], resolved["figi"]
 
     def CloseAllByFIGI(self, instrument: str) -> None:
@@ -6190,11 +6527,19 @@ class TinkoffBrokerServer:
             raise Exception("FIGI required")
 
         self._close_halted = False
+        if getattr(self, "iList", None):
+            self._RefreshInstrumentCatalogue()
+            selected = (_ResolveInstrument(self.iList, uid=instrument) if isinstance(instrument, _ExactUID)
+                        else _ResolveInstrument(self.iList, figi=instrument))
+            instrument = _ListingKey(selected)
+
+        else:
+            instrument = _ExactFIGI(instrument)
+
         overview = self.Overview(show=False)  # get user portfolio with all open trades info
 
         self._CheckClosePortfolio(overview, account_id, server)
-        self._ticker = ""
-        self._figi = instrument  # try to set instrument as FIGI id
+        self._UseFIGI(instrument)
 
         limitAll = [item["orderID"] for item in overview["stat"]["orders"]]  # list of all pending limit order IDs
         stopAll = [item["orderID"] for item in overview["stat"]["stopOrders"]]  # list of all stop order IDs
@@ -6223,7 +6568,7 @@ class TinkoffBrokerServer:
             self._CheckOrderScope(account_id, server)
             overview = self.Overview(show=False)
             self._CheckClosePortfolio(overview, account_id, server)
-            self._ticker, self._figi = "", instrument
+            self._UseFIGI(instrument)
 
         if self.IsInPortfolio(portfolio=overview):
             if self.moreDebug:
@@ -6232,308 +6577,57 @@ class TinkoffBrokerServer:
             self._CheckOrderScope(account_id, server)
             self.CloseTrades(instruments=[instrument], portfolio=overview)
 
-    def IsInPortfolio(self, portfolio: dict = None) -> bool:
-        """
-        Checks if instrument is in the user's portfolio. Instrument must be defined by `ticker` (highly priority) or `figi`.
+    def _HoldingRows(self, portfolio: dict | None, *sections: str) -> list[dict]:
+        """Resolve before filtering. A position or active order cannot disambiguate a ticker."""
 
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: `True` if portfolio contains open position with given instrument, `False` otherwise.
-        """
-        result = False
+        if not (self._ticker or self._figi or self._uid):
+            return []
 
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened positions list...".format(self._ticker))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["ticker"] == self._ticker:
-                        result = True
-                        break
-
-            if result:
-                uLogger.debug("🧐 Instrument with ticker [{}] is present in open positions".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in open positions".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened positions list...".format(self._figi))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["figi"] == self._figi:
-                        result = True
-                        break
-
-            if result:
-                uLogger.debug("🧐 Instrument with FIGI [{}] is present in open positions".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in open positions".format(self._figi))
+        if getattr(self, "iList", None) or not self._figi:
+            selected = self._SelectedInstrument()
 
         else:
-            uLogger.debug("⚠️ Instrument must be defined using either `ticker` (high priority) or `figi`!")
+            selected = {"figi": self._figi}
 
-        return result
+        stats = (portfolio or self.Overview(show=False))["stat"]
+        matches = []
+
+        for section in sections:
+            for row in stats[section]:
+                if self._HoldingMatches(row, selected):
+                    matches.append(row)
+
+        return matches
+
+    def IsInPortfolio(self, portfolio: dict = None) -> bool:
+        """Check for the uniquely selected trading record in the portfolio."""
+
+        return bool(self._HoldingRows(portfolio, *TKS_INSTRUMENTS))
 
     def GetInstrumentFromPortfolio(self, portfolio: dict = None) -> dict:
-        """
-        Returns instrument from the user's portfolio if it presents there.
-        Instrument must be defined by `ticker` (highly priority) or `figi`.
+        """Return the exact position, or None when that instrument is not held."""
 
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: dict with instrument if portfolio contains open position with this instrument, `None` otherwise.
-        """
-        result = None
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened positions list...".format(self._ticker))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["ticker"] == self._ticker:
-                        result = instrument
-
-                        uLogger.debug("🧐 Instrument with ticker [{}] and FIGI [{}] is present in open positions".format(self._ticker, instrument["figi"]))
-
-                        break
-
-            if not result and self.moreDebug:
-                uLogger.debug("Instrument with ticker [{}] not found in open positions".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened positions list...".format(self._figi))
-
-            for iType in TKS_INSTRUMENTS:
-                for instrument in portfolio["stat"][iType]:
-                    if instrument["figi"] == self._figi:
-                        result = instrument
-
-                        uLogger.debug("🧐 Instrument with ticker [{}] and FIGI [{}] is present in open positions".format(self._ticker, instrument["figi"]))
-
-                        break
-
-            if not result and self.moreDebug:
-                uLogger.debug("Instrument with FIGI [{}] not found in open positions".format(self._figi))
-
-        else:
-            uLogger.debug("⚠️ Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
+        return next(iter(self._HoldingRows(portfolio, *TKS_INSTRUMENTS)), None)
 
     def IsInLimitOrders(self, portfolio: dict = None) -> bool:
-        """
-        Checks if instrument is in the limit orders list. Instrument must be defined by `ticker` (highly priority) or `figi`.
+        """Check for a pending limit order on the selected trading record."""
 
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: `True` if limit orders list contains some limit orders for the instrument, `False` otherwise.
-        """
-        result = False
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened pending limit orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["ticker"] == self._ticker:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("🧐 Instrument with ticker [{}] is present in limit orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in limit orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened pending limit orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["figi"] == self._figi:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("🧐 Instrument with FIGI [{}] is present in limit orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in limit orders list".format(self._figi))
-
-        else:
-            uLogger.debug("⚠️ Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
+        return bool(self._HoldingRows(portfolio, "orders"))
 
     def GetLimitOrderIDs(self, portfolio: dict = None) -> list[str]:
-        """
-        Returns list with all `orderID`s of opened pending limit orders for the instrument.
-        Instrument must be defined by `ticker` (highly priority) or `figi`.
+        """List limit order IDs for this instrument only."""
 
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: list with `orderID`s of limit orders.
-        """
-        result = []
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened pending limit orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["ticker"] == self._ticker:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("🧐 Instrument with ticker [{}] is present in limit orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in limit orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching instrument with FIGI [{}] throw opened pending limit orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["orders"]:
-                if instrument["figi"] == self._figi:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("🧐 Instrument with FIGI [{}] is present in limit orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in limit orders list".format(self._figi))
-
-        else:
-            uLogger.debug("⚠️ Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
+        return [row["orderID"] for row in self._HoldingRows(portfolio, "orders")]
 
     def IsInStopOrders(self, portfolio: dict = None) -> bool:
-        """
-        Checks if instrument is in the stop orders list. Instrument must be defined by `ticker` (highly priority) or `figi`.
+        """Check for a pending stop order on the selected trading record."""
 
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: `True` if stop orders list contains some stop orders for the instrument, `False` otherwise.
-        """
-        result = False
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened stop orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["ticker"] == self._ticker:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("🧐 Instrument with ticker [{}] is present in stop orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in stop orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching FIGI [{}] throw opened stop orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["figi"] == self._figi:
-                    result = True
-                    break
-
-            if result:
-                uLogger.debug("🧐 Instrument with FIGI [{}] is present in stop orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in stop orders list".format(self._figi))
-
-        else:
-            uLogger.debug("⚠️ Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
+        return bool(self._HoldingRows(portfolio, "stopOrders"))
 
     def GetStopOrderIDs(self, portfolio: dict = None) -> list[str]:
-        """
-        Returns list with all `orderID`s of opened stop orders for the instrument.
-        Instrument must be defined by `ticker` (highly priority) or `figi`.
+        """List stop order IDs for this instrument only."""
 
-        See also: `CloseAllByTicker()` and `CloseAllByFIGI()`.
-
-        :param portfolio: dict with user's portfolio data. If `None`, then requests portfolio from `Overview()` method.
-        :return: list with `orderID`s of stop orders.
-        """
-        result = []
-
-        if portfolio is None or not portfolio:
-            portfolio = self.Overview(show=False)
-
-        if self._ticker:
-            if self.moreDebug:
-                uLogger.debug("Searching ticker [{}] throw opened stop orders list...".format(self._ticker))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["ticker"] == self._ticker:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("🧐 Instrument with ticker [{}] is present in stop orders list".format(self._ticker))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with ticker [{}] not found in stop orders list".format(self._ticker))
-
-        elif self._figi:
-            if self.moreDebug:
-                uLogger.debug("Searching FIGI [{}] throw opened stop orders list...".format(self._figi))
-
-            for instrument in portfolio["stat"]["stopOrders"]:
-                if instrument["figi"] == self._figi:
-                    result.append(instrument["orderID"])
-
-            if result:
-                uLogger.debug("🧐 Instrument with FIGI [{}] is present in stop orders list".format(self._figi))
-
-            else:
-                if self.moreDebug:
-                    uLogger.debug("Instrument with FIGI [{}] not found in stop orders list".format(self._figi))
-
-        else:
-            uLogger.debug("⚠️ Instrument must be defined using either `ticker` (high priority) or `figi`!")
-
-        return result
+        return [row["orderID"] for row in self._HoldingRows(portfolio, "stopOrders")]
 
     def RequestLimits(self) -> dict:
         """
@@ -6820,7 +6914,7 @@ class TinkoffBrokerServer:
 
         return rawTariffLimits
 
-    @_PreserveBondContext
+    @_PreserveSelection
     def RequestBondCoupons(self, iJSON: dict) -> dict:
         """
         Requesting bond payment calendar from official placement date to maturity date. If these dates are unknown
@@ -6834,7 +6928,7 @@ class TinkoffBrokerServer:
 
         See also: `ExtendBondsData()`.
 
-        :param iJSON: raw json data of a bond from broker server, example `iJSON = self.iList["Bonds"][self._ticker]`
+        :param iJSON: selected raw bond, for example `self.ResolveInstrument(figi="TCS00A101YV8")`
                       If raw iJSON is not data of bond then server returns an error [400] with message:
                       `{"code": 3, "message": "instrument type is not bond", "description": "30048"}`.
         :return: dictionary with bond payment calendar. Response example
@@ -6855,7 +6949,14 @@ class TinkoffBrokerServer:
                 "ticker: [{}], ".format(iJSON["ticker"]) if "ticker" in iJSON.keys() else "", self._figi, startDate, endDate,
             ))
 
-        self.body = json.dumps({"instrumentId": iJSON["figi"], "from": startDate, "to": endDate})
+        selected = iJSON
+        if getattr(self, "iList", None):
+            selected = _ResolveInstrument(
+                self.iList, figi=iJSON["figi"], uid=iJSON.get("uid", ""), ticker=iJSON.get("ticker", ""),
+                class_code=iJSON.get("classCode", ""),
+            )
+
+        self.body = json.dumps({"instrumentId": _ListingKey(selected), "from": startDate, "to": endDate})
         calendarURL = self.server + r"/tinkoff.public.invest.api.contract.v1.InstrumentsService/GetBondCoupons"
         calendar = self.SendAPIRequest(calendarURL, reqType="POST")
 
@@ -6875,16 +6976,32 @@ class TinkoffBrokerServer:
         """Attach quotes and coupons to exactly the listing whose terms the caller displays."""
 
         CheckBondSource(instrument)
-        self._figi = instrument["figi"]
+        self._UseFIGI(instrument["figi"])
+        self._uid = instrument.get("uid", "")
         as_of = settlement or datetime.now(tzutc()).date()
 
-        return EnrichBond(
-            instrument, self._ReadOrderBook(instrument["figi"]), self.RequestBondCoupons(iJSON=instrument),
-            settlement=as_of, legacy_estimates=legacy_estimates, assume_entitled=assume_entitled,
+        book = self._ReadOrderBook(_ListingKey(instrument))
+        if (_SharedFIGI(getattr(self, "iList", None) or {}, instrument["figi"])
+                and (not isinstance(book, dict) or not self._MatchesListing(book, instrument))):
+            raise IncompleteQuery("The bond order book did not confirm the requested listing.")
+        coupons = self.RequestBondCoupons(iJSON=instrument)
+        row = EnrichBond(
+            instrument, book, coupons, settlement=as_of, legacy_estimates=legacy_estimates,
+            assume_entitled=assume_entitled,
         )
 
+        if instrument.get("uid"):
+            row["uid"] = instrument["uid"]
+
+        # A valuation may lack a future cash-flow horizon even when the response is complete.
+        if (row.get("schedule_reason") in ("invalid_coupon_schedule", "duplicate_coupon")
+                or isinstance(coupons, dict) and _PartialReport(coupons)):
+            self._incomplete_schedules += (instrument["figi"],)
+
+        return row
+
     # noinspection PyTypeChecker
-    @_PreserveBondContext
+    @_PreserveSelection
     def ExtendBondsData(
         self, instruments: list[str] | str | _Projection, xlsx: bool = False, *, settlement: CalendarDate | None = None,
         legacy_estimates: bool = False, assume_entitled: bool = False,
@@ -6892,7 +7009,7 @@ class TinkoffBrokerServer:
         """
         Read one order book and coupon calendar per unique bond. Return one row per listing.
 
-        :param instruments: One ticker or FIGI, a list of identifiers, or a public bond projection for offline replay.
+        :param instruments: A ticker, TICKER:CLASS, FIGI, list of identifiers or a public bond projection for offline replay.
         :param xlsx: Write the same columns to the configured workbook. Decimal metrics use
             numeric cells at 15 significant digits. The returned table keeps full precision.
         :param settlement: Valuation date for the supplied marks and accruals. The default uses
@@ -6934,14 +7051,23 @@ class TinkoffBrokerServer:
         as_of = settlement or observed.date()
         rows = []
 
-        for figi in self.GetUniqueFIGIs([instruments] if isinstance(instruments, str) else instruments):
-            self._figi = figi
+        self._incomplete_schedules = ()
+        targets = [instruments] if isinstance(instruments, str) else instruments
+        if getattr(self, "iList", None):
+            targets, _ = self._ResolveTargets(targets, allow_uid=True)
+
+        else:
+            targets = self.GetUniqueFIGIs(targets)
+
+        for target in targets:
+            self._UseFIGI(target)
             instrument = self.SearchByFIGI(requestPrice=False)
 
-            if not instrument or instrument.get("type") != "Bonds":
+            if not instrument or instrument.get("type") != "Bonds" or not instrument.get("figi"):
+                self.instrumentIssues += (f"No confirmed bond FIGI for [{target}].",)
                 continue
 
-            if instrument.get("figi") != figi:
+            if instrument.get("uid" if isinstance(target, _ExactUID) else "figi") != target:
                 raise ValueError("bond lookup returned a different listing")
 
             row = self._CollectBond(
@@ -6953,9 +7079,10 @@ class TinkoffBrokerServer:
 
         # Keep Decimal and missing integer observations intact in heterogeneous batches.
         bonds = pd.DataFrame(rows, dtype=object, index=[row["ticker"] for row in rows])
+        bonds.attrs["incomplete_schedules"] = self._incomplete_schedules
 
         # Saving bonds from Pandas DataFrame to XLSX sheet:
-        if xlsx and self.bondsXLSXFile:
+        if rows and xlsx and self.bondsXLSXFile:
             with pd.ExcelWriter(
                     path=self.bondsXLSXFile,
                     date_format=TKS_DATE_FORMAT,
@@ -6996,13 +7123,13 @@ class TinkoffBrokerServer:
         :return: Pandas DataFrame with only bond payments calendar data. Fields mean: https://tinkoff.github.io/investAPI/instruments/#coupon
         """
         if extBonds is None:
-            extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=False)
+            extBonds = self.ExtendBondsData(instruments=[_ListingKey(self._SelectedInstrument())], xlsx=False)
 
         if self.moreDebug:
             uLogger.debug("Generating bond payments calendar data. Please wait...")
 
-        colNames = ["Due (date only)", "Payment date", "FIGI", "Ticker", "Name", "No.", "Value", "Currency", "Coupon type", "Period", "End registry date", "Coupon start date", "Coupon end date"]
-        colID = ["paid", "couponDate", "figi", "ticker", "name", "couponNumber", "payOneBond", "payCurrency", "couponType", "couponPeriod", "fixDate", "couponStartDate", "couponEndDate"]
+        colNames = ["Due (date only)", "Payment date", "FIGI", "Ticker", "Name", "No.", "Value", "Currency", "Coupon type", "Period", "End registry date", "Coupon start date", "Coupon end date", "Class", "UID"]
+        colID = ["paid", "couponDate", "figi", "ticker", "name", "couponNumber", "payOneBond", "payCurrency", "couponType", "couponPeriod", "fixDate", "couponStartDate", "couponEndDate", "classCode", "uid"]
         # Historical column "paid" is a date flag only. No execution evidence is available here.
         calendar = None
         observed = datetime.now(tzutc())
@@ -7023,6 +7150,8 @@ class TinkoffBrokerServer:
                     "fixDate": item["fixDate"],
                     "couponStartDate": item["couponStartDate"],
                     "couponEndDate": item["couponEndDate"],
+                    "classCode": bond[1].get("classCode", ""),
+                    "uid": bond[1].get("uid", ""),
                 }
 
                 if calendar is None:
@@ -7084,30 +7213,32 @@ class TinkoffBrokerServer:
         :return: multilines text in Markdown format with bonds payment calendar as a table.
         """
         if extBonds is None:
-            extBonds = self.ExtendBondsData(instruments=[self._figi, self._ticker], xlsx=show or onlyFiles)
+            extBonds = self.ExtendBondsData(instruments=[_ListingKey(self._SelectedInstrument())], xlsx=show or onlyFiles)
 
         infoText = "# 📅 Bond payments calendar\n\n"
+        if isinstance(extBonds, pd.DataFrame) and extBonds.attrs.get("incomplete_schedules"):
+            infoText += "**Incomplete coupon schedule** for " + ", ".join(extBonds.attrs["incomplete_schedules"]) + ".\n\n"
 
         calendar = self.CreateBondsCalendar(extBonds, xlsx=onlyFiles)  # generate Pandas DataFrame with full calendar data
 
         if not (calendar is None or calendar.empty):
-            splitLine = "|       |                 |              |              |     |               |           |        |                   |\n"
+            splitLine = "|       |                 |              |              |     |               |           |        |                   |       |     |\n"
 
             info = [
                 "* **Actual on date:** [{} UTC]\n\n".format(datetime.now(tzutc()).strftime(TKS_PRINT_DATE_TIME_FORMAT)),
                 "Due marks a scheduled date that has arrived. Payment is unverified.\n\n",
-                "| Due   | Payment date    | FIGI         | Ticker       | No. | Value         | Type      | Period | End registry date |\n",
-                "|-------|-----------------|--------------|--------------|-----|---------------|-----------|--------|-------------------|\n",
+                "| Due   | Payment date    | FIGI         | Ticker       | No. | Value         | Type      | Period | End registry date | Class | UID |\n",
+                "|-------|-----------------|--------------|--------------|-----|---------------|-----------|--------|-------------------|-------|-----|\n",
             ]
 
             newMonth = False
-            notOneBond = calendar["figi"].nunique() > 1
+            notOneBond = len(calendar[["uid", "figi"]].drop_duplicates()) > 1
             for i, bond in enumerate(calendar.iterrows()):
                 if newMonth and notOneBond:
                     info.append(splitLine)
 
                 info.append(
-                    "| {:<5} | {:<15} | {:<12} | {:<12} | {:<3} | {:<13} | {:<9} | {:<6} | {:<17} |\n".format(
+                    "| {:<5} | {:<15} | {:<12} | {:<12} | {:<3} | {:<13} | {:<9} | {:<6} | {:<17} | {} | {} |\n".format(
                         "  √" if bond[1]["paid"] else "  —",
                         bond[1]["couponDate"].split("T")[0],
                         bond[1]["figi"],
@@ -7119,7 +7250,7 @@ class TinkoffBrokerServer:
                         ),
                         bond[1]["couponType"],
                         bond[1]["couponPeriod"],
-                        bond[1]["fixDate"].split("T")[0],
+                        bond[1]["fixDate"].split("T")[0], bond[1]["classCode"], bond[1]["uid"],
                     )
                 )
 
@@ -7150,7 +7281,7 @@ class TinkoffBrokerServer:
                     uLogger.info(f"🌐 The bond payment calendar was also saved as an HTML file: [{os.path.abspath(htmlFilePath)}]")
 
         else:
-            infoText += "No data\n"
+            infoText += "No data. No calendar file was written. Any existing file is unchanged.\n"
 
             if show and not onlyFiles:
                 uLogger.info(infoText)
@@ -7554,12 +7685,18 @@ def _CheckAccountReportRecord(payload: object, account_id: str) -> None:
     if any(payload.get(field, account_id) != account_id for field in ("accountId", "brokerAccountId")):
         raise IncompleteQuery("The broker report belongs to another account")
 
-    if (
+    if _PartialReport(payload):
+        raise IncompleteQuery("The broker returned an incomplete account report")
+
+
+def _PartialReport(payload: dict) -> bool:
+    """Reject partial snapshots before they can prove existence or uniqueness."""
+
+    return (
         payload.get("isPartial", False) is not False or payload.get("partial", False) is not False
         or payload.get("isConsistent", True) is not True or payload.get("hasNext", False) is not False
         or payload.get("nextPageToken", "") not in ("", None) or payload.get("nextCursor", "") not in ("", None)
-    ):
-        raise IncompleteQuery("The broker returned an incomplete account report")
+    )
 
 
 def _HistoryAutoUpdaterWrapper(task: dict, *, credential: _TInvestToken | None = None) -> str:
@@ -7574,7 +7711,9 @@ def _HistoryAutoUpdaterWrapper(task: dict, *, credential: _TInvestToken | None =
         use_cache = options.pop("useCache", True)
         sandbox = options.pop("sandbox", False)
         directory = Path(options.pop("outputDir", None) or "./history")
-        path = directory / f"{ticker}_{options['interval']}.csv"
+        # ':' denotes a data stream on Windows. Escape '%' too so distinct selectors stay distinct.
+        filename = ticker.replace("%", "%25").replace(":", "%3A")
+        path = directory / f"{filename}_{options['interval']}.csv"
         client = TinkoffBrokerServer(token, account_id, use_cache, sandbox=sandbox, environ=environ)
         client.ticker = ticker
         client.historyFile = str(path)
@@ -7649,11 +7788,12 @@ def HistoryAutoUpdater(
     Periodically updates history for a list of tickers using cron expression and multithreading.
     The `--history-auto-updater` command runs this loop until interrupted.
 
-    Each ticker writes `TICKER_INTERVAL.csv` in the output directory. The updater runs `History()` with `show=False`.
+    Each ticker writes `TICKER_INTERVAL.csv` in the output directory. For example, `T:TQBR` at
+    the hourly interval writes `T%3ATQBR_hour.csv`. The updater runs `History()` with `show=False`.
 
     Example:
         HistoryAutoUpdater(
-            tickersList=["GAZP", "SBER"],
+            tickersList=["GAZP:TQBR", "SBER:TQBR"],
             crontabExpr="*/2 10-18,19-23 * * 0-6",
             waitAfterIteration=300,
             interval="hour",
@@ -8083,8 +8223,10 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--token", type=str, help="Override the token for this invocation. Defaults to TKS_SANDBOX_TOKEN with --sandbox or TKS_API_TOKEN in live mode.")
     parser.add_argument("--account-id", action=_AccountSelector, type=str, default=None, help="Use this account ID before TKS_ACCOUNT_ID. With neither set, account reports require one accessible open account. Use --accounts to list IDs.")
 
-    parser.add_argument("--ticker", "-t", type=str, help="Option: instrument's ticker, e.g. `IBM`, `YNDX`, `GOOGL` etc. Use alias for `USD000UTSTOM` simple as `USD`, `EUR_RUB__TOM` as `EUR`.")
-    parser.add_argument("--figi", "-f", type=str, help="Option: instrument's FIGI, e.g. `BBG006L8G4H1` (for `YNDX`).")
+    parser.add_argument("--ticker", "-t", action=_SingleArgument, type=str, help="Ticker or TICKER:CLASS, e.g. SBER:TQBR, TMON@ or T:TQBR. USD and EUR are currency aliases.")
+    parser.add_argument("--uid", action=_SingleArgument, help="Exact instrument UID, not a position UID.")
+    parser.add_argument("--class-code", action=_SingleArgument, help="Trading class to narrow the selection, e.g. --ticker T --class-code TQBR.")
+    parser.add_argument("--figi", "-f", action=_SingleArgument, type=str, help="Filter by FIGI. If several listings match, specify the instrument UID with --uid.")
 
     parser.add_argument("--depth", type=int, default=1, help="Option: Depth of Market (DOM) can be >=1, 1 by default.")
     parser.add_argument("--no-cancelled", "--no-canceled", action="store_true", default=False, help="Option: remove information about cancelled operations from the deals report by the `--deals` key. `False` by default.")
@@ -8121,15 +8263,15 @@ def ParseArgs() -> Namespace:
     parser.add_argument("--bonds-xlsx", "-b", type=str, nargs="*", help="Action: get all available bonds if only key present or list of bonds with FIGIs or tickers and transform it to the wider Pandas DataFrame with more information about bonds: main info, current prices, bonds payment calendar, coupon data and effective yields where supported. And then export data to XLSX-file, default: `ext-bonds.xlsx` or you can change it with `--output` key. WARNING! This is too long operation if a lot of bonds requested from broker server.")
     parser.add_argument("--search", "-s", type=str, nargs=1, help="Search ticker, FIGI or name with a case-insensitive regular expression. Use --search-literal for literal text. Use --output to set the report path (default search-results.md).")
     parser.add_argument("--search-literal", metavar="TEXT", help="Search ticker, FIGI or name for a case-insensitive literal substring. Choose one search option per command. Use --output to set the report path (default search-results.md).")
-    parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. `--ticker` key or `--figi` key must be defined!")
+    parser.add_argument("--info", "-i", action="store_true", help="Action: get information from broker server about instrument by it's ticker or FIGI. Supply --ticker, --figi or --uid.")
     parser.add_argument(
         "--calendar", "-c", type=str, nargs="*",
         help="Show scheduled payments for bond tickers or FIGIs. Without a list, request all bonds, which may take a long time. "
              "Save a nonempty calendar as Markdown in calendar.md or the file selected with --output. "
              "For Excel, use CreateBondsCalendar(..., xlsx=True) in Python.",
     )
-    parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. `--ticker` key or `--figi` key must be defined!")
-    parser.add_argument("--prices", "-p", type=str, nargs="+", help="Action: get and print current prices for list of given instruments (by it's tickers or by FIGIs). WARNING! This is too long operation if you request a lot of instruments! Also, you can define `--output` key to save list of prices to file, default: `prices.md`.")
+    parser.add_argument("--price", action="store_true", help="Action: show actual price list for current instrument. Also, you can use `--depth` key. Supply --ticker, --figi or --uid.")
+    parser.add_argument("--prices", "-p", type=str, nargs="+", help="Show prices by ticker, TICKER:CLASS, FIGI or UID. Example: --prices SBER:TQBR GAZP:TQBR T:TQBR T:SPBXM. Save with --output (default: prices.md).")
 
     parser.add_argument("--overview", "-o", action="store_true", help="Action: shows all open positions, orders and some statistics. Also, you can define `--output` key to save this information to file, default: `overview.md`.")
     parser.add_argument("--overview-digest", action="store_true", help="Action: shows a short digest of the portfolio status. Also, you can define `--output` key to save this information to file, default: `overview-digest.md`.")
@@ -8145,7 +8287,7 @@ def ParseArgs() -> Namespace:
     parser.add_argument(
         "--history-auto-updater", "-hu", action=_SingleArgument, type=str, nargs="*", metavar="TICKER",
         help="Download history for one or more tickers on a cron schedule. "
-             "Example: `--history-auto-updater GAZP SBER YDEX --date-start -1`. "
+             "Example: `--history-auto-updater GAZP:TQBR SBER:TQBR YDEX --date-start -1`. "
              "Use `--output` to choose a directory for TICKER_INTERVAL.csv files (default current directory). "
              "Supports `--interval`, `--only-missing` and `--csv-sep`. "
              "Set the schedule with `--crontab`, `--wait-after-iteration` and `--wait-next`.",
@@ -8163,7 +8305,7 @@ def ParseArgs() -> Namespace:
 
     parser.add_argument("--close-order", "--cancel-order", action=_SingleArgument, type=str, nargs=1, help="Action: close only one order by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
     parser.add_argument("--close-orders", "--cancel-orders", action=_SingleArgument, type=str, nargs="+", help="Action: close one or list of orders by it's `orderId` or `stopOrderId`. You can find out the meaning of these IDs using the key `--overview`.")
-    parser.add_argument("--close-trade", "--cancel-trade", action=_SingleArgument, nargs=0, default=False, help="Action: close only one position for instrument defined by `--ticker` (high priority) or `--figi` keys, including for currencies tickers.")
+    parser.add_argument("--close-trade", "--cancel-trade", action=_SingleArgument, nargs=0, default=False, help="Action: close only one position for instrument defined by matching `--ticker`, `--figi` or `--uid` keys, including for currencies tickers.")
     parser.add_argument("--close-trades", "--cancel-trades", action=_SingleArgument, type=str, nargs="+", help="Action: close positions for list of tickers or FIGIs, including for currencies tickers or FIGIs.")
     parser.add_argument("--close-all", "--cancel-all", action=_SingleArgument, type=str, nargs="*", help="Action: close all available (not blocked) opened trades and orders, excluding for currencies. Also you can select one or more keywords case insensitive to specify trades type: `orders`, `shares`, `bonds`, `etfs` and `futures`, but not `currencies`. Currency positions you must closes manually using `--buy`, `--sell`, `--close-trade` or `--close-trades` operations. If the `--close-all` key present with the `--ticker` or `--figi` keys, then positions and all open limit and stop orders for the specified instrument are closed.")
 
@@ -8347,11 +8489,11 @@ def DebugWrapper(args: Args | Namespace) -> int:
             with _cli_status.COMMAND_WRITES.set(writes):
                 exit_code = _ExitCode(_RunLegacyCommand(args))
 
-            if not writes.steps:
+            if writes.preflight_notice:
                 notice = writes.preflight_notice
 
-            elif exit_code != _ExitCode.OK and writes.steps and writes.steps != [exit_code]:
-                notice = writes.Describe()
+            if exit_code != _ExitCode.OK and writes.steps and writes.steps != [exit_code]:
+                notice = ("\n" if "\n" in notice else " ").join(filter(None, (notice, writes.Describe())))
 
             if exit_code == _ExitCode.BROKER_ACCESS_DENIED:
                 uLogger.debug("Authentication token or permission denied.")
@@ -8458,6 +8600,19 @@ def _OverviewCommand(args: Args | Namespace) -> tuple[str, str] | None:
 def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
     """Check selected command arguments before the client downloads its first catalogue."""
 
+    selectors = (args.ticker, args.figi, args.uid, args.class_code)
+    if any(value is not None and (not isinstance(value, str) or not value.strip() or value != value.strip())
+           for value in selectors):
+        raise ValueError("Instrument identifiers must not be blank or padded.")
+
+    if args.class_code and not (args.ticker or args.figi or args.uid):
+        raise ValueError("A trading class alone cannot identify an instrument.")
+
+    if any(selectors) and any(value is not None for value in (
+        args.prices, args.bonds_xlsx, args.calendar, args.close_trades, args.history_auto_updater,
+    )):
+        raise ValueError("Supply each target in the command list without separate instrument selectors.")
+
     if isinstance(args, Namespace) and args.depth < 1:
         raise ValueError("Supply a market depth of at least one.")
 
@@ -8468,8 +8623,8 @@ def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
         return
 
     if args.info or (args.calendar is None and args.price):
-        if not (args.ticker or args.figi):
-            raise ValueError("Supply --ticker or --figi.")
+        if not (args.ticker or args.figi or args.uid):
+            raise ValueError("Supply --ticker, --figi or --uid.")
 
         return
 
@@ -8495,18 +8650,18 @@ def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
         except (ValueError, OverflowError):
             raise ValueError("Invalid date range or interval.") from None
 
-        if args.deals is None and isinstance(args, Namespace) and not (args.ticker or args.figi):
-            raise ValueError("Supply --ticker or --figi.")
+        if args.deals is None and isinstance(args, Namespace) and not (args.ticker or args.figi or args.uid):
+            raise ValueError("Supply --ticker, --figi or --uid.")
 
         return
 
     if not isinstance(args, Namespace):
         return
 
-    if not (args.ticker or args.figi) and (args.close_trade or any(
+    if not (args.ticker or args.figi or args.uid) and (args.close_trade or any(
         getattr(args, action) is not None for action in ("trade", "buy", "sell", "order", "buy_limit", "sell_limit", "buy_stop", "sell_stop")
     )):
-        raise ValueError("Supply --ticker or --figi.")
+        raise ValueError("Supply --ticker, --figi or --uid.")
 
     if not any((args.account, args.user_info, args.limits, args.close_trade)) and all(
         getattr(args, action) is None for action in (
@@ -8515,6 +8670,28 @@ def _ValidateReportInput(args: Args | Namespace, search: object) -> None:
         )
     ):
         raise ValueError("Specify a command.")
+
+
+def _BatchStatus(trader: TinkoffBrokerServer, writes: _cli_status.WriteEvidence, rows: list | pd.DataFrame) -> int:
+    """Preserve valid partial reports and report each unresolved input to the caller."""
+
+    issues = getattr(trader, "instrumentIssues", ())
+    if isinstance(rows, pd.DataFrame) and trader._incomplete_schedules:
+        writes.preflight_notice = "\n".join((
+            "Incomplete coupon schedule for " + ", ".join(trader._incomplete_schedules), *issues,
+        ))
+
+        return writes.Result(_ExitCode.CONNECTOR_PARTIAL)
+
+    if isinstance(issues, tuple) and issues:
+        writes.preflight_notice = "\n".join(issues)
+
+        if isinstance(rows, list) and trader._invalid_books:
+            return writes.Result(_ExitCode.CONNECTOR_PARTIAL if rows else _ExitCode.CONNECTOR_INVALID_RESPONSE)
+
+        return writes.Result(_ExitCode.PLATFORM_PARTIAL if len(rows) else _ExitCode.PLATFORM_INVALID_DATA)
+
+    return writes.Result()
 
 
 def _RunLegacyCommand(args: Args | Namespace) -> int:
@@ -8552,6 +8729,7 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
         return _ExitCode.PLATFORM_USAGE
 
+    trader = None
     try:
         if args.version:
             version_line = f"TKSBrokerAPI Platform by Fuzzy Technologies, v{buildVersion}"
@@ -8612,16 +8790,16 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader.useHTMLReports = True
 
             if args.ticker:
-                ticker = str(args.ticker).upper()  # Tickers may be upper case only
-
-                if ticker in trader.aliasesKeys:
-                    trader.ticker = trader.aliases[ticker]  # Replace some tickers with its aliases
-
-                else:
-                    trader.ticker = ticker
+                trader.ticker = str(args.ticker).upper()
 
             if args.figi:
                 trader.figi = str(args.figi)  # FIGIs are case-sensitive — do not convert case.
+
+            if args.uid:
+                trader.uid = args.uid
+
+            if args.class_code:
+                trader.classCode = args.class_code
 
             if args.depth is not None:
                 trader.depth = args.depth
@@ -8654,11 +8832,13 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 if args.output is not None:
                     trader.bondsXLSXFile = args.output
 
-                if len(args.bonds_xlsx) == 0:
-                    trader.ExtendBondsData(instruments=trader.iList["Bonds"].keys(), xlsx=True)  # request bonds with all available tickers
+                targets = args.bonds_xlsx or [_ListingKey(row) for row in trader.iList["Bonds"].values()]
+                if not targets:
+                    raise InstrumentSelectionError("NotFound")
 
-                else:
-                    trader.ExtendBondsData(instruments=args.bonds_xlsx, xlsx=True)  # request list of given bonds
+                bonds = trader.ExtendBondsData(instruments=targets, xlsx=True)
+
+                return _BatchStatus(trader, writes, bonds)
 
             elif search_pattern is not None:
                 if args.output is not None:
@@ -8667,41 +8847,56 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader.SearchInstruments(pattern=search_pattern, show=True)
 
             elif args.info:
-                if not (args.ticker or args.figi):
+                if not (args.ticker or args.figi or args.uid):
                     return _ExitCode.PLATFORM_USAGE
 
                 if args.output is not None:
                     trader.infoFile = args.output
 
                 if args.ticker:
-                    trader.SearchByTicker(requestPrice=True, show=True)  # show info and current prices by ticker name
+                    result = trader.SearchByTicker(requestPrice=True, show=True)
 
                 else:
-                    trader.SearchByFIGI(requestPrice=True, show=True)  # show info and current prices by FIGI id
+                    result = trader.SearchByFIGI(requestPrice=True, show=True)
+
+                if not result:
+                    raise InstrumentSelectionError("NotFound")
+
+                if isinstance(trader._incomplete_schedules, tuple) and trader._incomplete_schedules:
+                    writes.preflight_notice = "Incomplete coupon schedule for " + ", ".join(trader._incomplete_schedules)
+                    return writes.Result(_ExitCode.CONNECTOR_PARTIAL)
 
             elif args.calendar is not None:
                 if args.output is not None:
                     trader.calendarFile = args.output
 
-                if len(args.calendar) == 0:
-                    bondsData = trader.ExtendBondsData(instruments=trader.iList["Bonds"].keys(), xlsx=False)  # request bonds with all available tickers
+                targets = args.calendar or [_ListingKey(row) for row in trader.iList["Bonds"].values()]
+                if not targets:
+                    raise InstrumentSelectionError("NotFound")
 
-                else:
-                    bondsData = trader.ExtendBondsData(instruments=args.calendar, xlsx=False)  # request list of given bonds
+                bondsData = trader.ExtendBondsData(instruments=targets, xlsx=False)
 
-                if (
-                    isinstance(bondsData, pd.DataFrame) and not any(bondsData.get("calendar", ()))
-                    and any(
-                        reason in ("invalid_coupon_schedule", "duplicate_coupon", "incomplete_coupon_schedule")
-                        for reason in bondsData.get("schedule_reason", ())
-                    )
-                ):
-                    raise IncompleteQuery("The broker did not return a valid coupon calendar")
+                if isinstance(bondsData, pd.DataFrame) and bondsData.empty:
+                    return _BatchStatus(trader, writes, bondsData)
 
-                trader.ShowBondsCalendar(extBonds=bondsData, show=True, onlyFiles=False)  # shows bonds payment calendar only
+                if isinstance(bondsData, pd.DataFrame):
+                    failed = trader._incomplete_schedules
+                    if failed:
+                        writes.preflight_notice = "Incomplete coupon schedule for " + ", ".join(failed)
+                        if not any(bondsData.get("calendar", ())):
+                            return writes.Result(_ExitCode.CONNECTOR_INVALID_RESPONSE)
+
+                        trader.ShowBondsCalendar(extBonds=bondsData, show=True, onlyFiles=False)
+                        writes.preflight_notice = "\n".join((writes.preflight_notice, *trader.instrumentIssues))
+
+                        return writes.Result(_ExitCode.CONNECTOR_PARTIAL)
+
+                trader.ShowBondsCalendar(extBonds=bondsData, show=True, onlyFiles=False)
+
+                return _BatchStatus(trader, writes, bondsData)
 
             elif args.price:
-                if not (args.ticker or args.figi):
+                if not (args.ticker or args.figi or args.uid):
                     uLogger.error("❌ Either `--ticker` key or `--figi` key must be defined for this operation!")
                     return _ExitCode.PLATFORM_USAGE
 
@@ -8711,7 +8906,9 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 if args.output is not None:
                     trader.pricesFile = args.output
 
-                trader.GetListOfPrices(instruments=args.prices, show=True)  # WARNING: too long wait for a lot of instruments prices
+                prices = trader.GetListOfPrices(instruments=args.prices, show=True)
+
+                return _BatchStatus(trader, writes, prices)
 
             elif (overview := _OverviewCommand(args)) is not None:
                 details, filename = overview
@@ -8851,24 +9048,22 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
                 trader.CloseOrders(args.close_orders)  # close list of orders
 
             elif args.close_trade:
-                if not (args.ticker or args.figi):
+                if not (args.ticker or args.figi or args.uid):
                     return _ExitCode.PLATFORM_USAGE
 
-                if args.ticker:
-                    trader.CloseTrades([str(args.ticker).upper()])  # close only one trade by ticker (priority)
-
-                else:
-                    trader.CloseTrades([str(args.figi)])  # FIGIs are case-sensitive — must be used as-is
+                trader.CloseTrades([_ListingKey(trader._SelectedInstrument())])
 
             elif args.close_trades is not None:
                 trader.CloseTrades(args.close_trades)  # close trades for list of tickers
 
             elif args.close_all is not None:
-                if args.ticker:
-                    trader.CloseAllByTicker(instrument=str(args.ticker).upper())
+                if args.ticker or args.figi or args.uid:
+                    selected = trader._SelectedInstrument()
+                    if not selected.get("figi"):
+                        writes.preflight_notice = "The classic close operation requires a verified FIGI."
+                        return writes.Result(_ExitCode.PLATFORM_INVALID_DATA)
 
-                elif args.figi:
-                    trader.CloseAllByFIGI(instrument=str(args.figi))  # Preserve FIGI case (do not modify).
+                    trader.CloseAllByFIGI(instrument=_ListingKey(selected))
 
                 else:
                     trader.CloseAll(*args.close_all)
@@ -8912,6 +9107,22 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
 
         return writes.Result(_ExitCode.PLATFORM_USAGE)
 
+    except InstrumentSelectionError as error:
+        keys = [key for key in (args.ticker, args.figi, args.uid, args.class_code) if key]
+        writes.preflight_notice = _InstrumentNotice(
+            keys[0] if keys else "instrument", error, sandbox=args.sandbox,
+            catalogue=getattr(trader, "iList", None), aliases=getattr(trader, "aliases", None),
+        )
+        for key in keys[1:]:
+            writes.preflight_notice += "\n" + _InstrumentNotice(key, InstrumentSelectionError(error.reason))
+
+        return writes.Result(_ExitCode.PLATFORM_INVALID_DATA)
+
+    except _UnavailableLot:
+        writes.preflight_notice = _LOT_SIZE_NOTICE
+
+        return writes.Result(_ExitCode.PLATFORM_CONTEXT_INVALID)
+
     except _OrderUnavailable as error:
         writes.preflight_notice = f"Check {error.side} availability for this instrument and order type, including protection."
 
@@ -8926,7 +9137,10 @@ def _RunLegacyCommand(args: Args | Namespace) -> int:
     except InvalidDateRange:
         return writes.Result(_ExitCode.PLATFORM_USAGE)
 
-    except _InvalidHistoryFile:
+    except _InvalidHistoryFile as error:
+        if error.args:
+            writes.preflight_notice = "Cannot resume an unlabelled CSV for a shared ticker or FIGI. Use a new file per listing."
+
         return writes.Result(_ExitCode.PLATFORM_INVALID_DATA)
 
     except Exception as error:

@@ -9,11 +9,12 @@ import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from shutil import copyfile
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+
+from instrument_cache_fixtures import WriteCatalogueCache
 
 from tksbrokerapi import TKSBrokerAPI
 
@@ -69,11 +70,8 @@ class TestTKSBrokerAPIMethods:
         caplog.set_level(logging.CRITICAL, logger=TKSBrokerAPI.uLogger.name)
         cache = tmp_path / CATALOG_SOURCE.name
 
-        if request.node.get_closest_marker("full_catalog"):
-            copyfile(CATALOG_SOURCE, cache)
-
-        else:
-            cache.write_bytes(CompactCatalog)
+        source = CATALOG_SOURCE.read_bytes() if request.node.get_closest_marker("full_catalog") else CompactCatalog
+        WriteCatalogueCache(cache, json.loads(source), sandbox=False)
 
         timestamp = CATALOG_TIME.timestamp()
         os.utime(cache, (timestamp, timestamp))
@@ -147,16 +145,16 @@ class TestTKSBrokerAPIMethods:
             )
 
     def test_SendAPIRequestPositive(self):
-        self.server.body = {"instrumentStatus": "INSTRUMENT_STATUS_UNSPECIFIED"}
+        self.server.body = {"instrumentStatus": "INSTRUMENT_STATUS_ALL"}
 
         # Create a fake successful response object:
-        fake_response = MagicMock()
+        fake_response = requests.Response()
         fake_response.status_code = 200
         fake_response.reason = "OK"
-        fake_response.text = '{"success": true}'
+        fake_response._content = b'{"instruments": []}'
         fake_response.headers = {}
 
-        expected_result = {"success": True}
+        expected_result = {"instruments": []}
 
         with patch("requests.get", return_value=fake_response), patch("requests.post", return_value=fake_response):
             result = self.server.SendAPIRequest(
@@ -346,17 +344,19 @@ class TestTKSBrokerAPIMethods:
             assert isinstance(result["raw"], dict), "Raw must be dict"
 
     def test_ListingCheckType(self):
-        with patch.object(self.server, "_IWrapper", return_value=("Shares", [])):
+        with patch.object(self.server, "_IWrapper", side_effect=lambda params: (params["iType"], [])):
             result = self.server.Listing()
 
             assert isinstance(result, dict), "Not dict type returned!"
 
     def test_ListingPositive(self):
-        with patch.object(self.server, "_IWrapper", side_effect=lambda params: (
-                "Shares", [{"ticker": "AAPL", "minPriceIncrement": {"units": 0, "nano": 10000000}}]
-        ) if params["iType"] == "Shares" else (
-                "Bonds", [{"ticker": "BND", "minPriceIncrement": {"units": 0, "nano": 1000000}}]
-        )):
+        rows = {
+            "Shares": [{"ticker": "AAPL", "figi": "DEMO-AAPL", "lot": 10,
+                        "minPriceIncrement": {"units": 0, "nano": 10_000_000}}],
+            "Bonds": [{"ticker": "BND", "figi": "DEMO-BND", "lot": 1,
+                       "minPriceIncrement": {"units": 0, "nano": 1_000_000}}],
+        }
+        with patch.object(self.server, "_IWrapper", side_effect=lambda params: (params["iType"], rows.get(params["iType"], []))):
             result = self.server.Listing()
 
             assert isinstance(result, dict), "Result should be a dict!"
@@ -368,13 +368,9 @@ class TestTKSBrokerAPIMethods:
             assert result["Bonds"]["BND"]["step"] == 0.001, "Incorrect step calculated!"
 
     def test_ListingNegative(self):
-        # Mock _IWrapper to return incorrect/empty structures
         with patch.object(self.server, "_IWrapper", return_value=("Unknown", [])):
-            result = self.server.Listing()
-
-            assert isinstance(result, dict), "Result should be a dict even on error!"
-            assert "Unknown" in result, "Expected 'Unknown' key not found!"
-            assert result["Unknown"] == {}, "Expected empty dict for Unknown instruments!"
+            with pytest.raises(ValueError, match="Invalid instrument catalogue section"):
+                self.server.Listing()
 
     def test_ShowInstrumentInfoCheckType(self):
         assert isinstance(self.server.ShowInstrumentInfo(iJSON={}, show=False), str), "Not str type returned!"

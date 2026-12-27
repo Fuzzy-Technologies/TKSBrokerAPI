@@ -42,6 +42,7 @@ READS = {
     "StopOrdersService/GetStopOrders", "SandboxService/GetSandboxPositions", "SandboxService/GetSandboxPortfolio",
 }
 CATALOGUE = {"InstrumentsService/" + key for key in ("Shares", "Bonds", "Currencies", "Etfs", "Futures")}
+DEMO_INSTRUMENT = {"ticker": "DEMO", "figi": "SYNTHETIC-DEMO", "lot": 1}
 FIRST = Decimal("100000.00")
 SECOND = Decimal("2500.50")
 TOTAL = Decimal("102500.50")
@@ -445,7 +446,7 @@ class Scope:
 
         if route in CATALOGUE:
             # A cache refresh can fall on either side of midnight UTC.
-            instruments = [{"ticker": "DEMO"}] if route == "InstrumentsService/Shares" else []
+            instruments = [dict(DEMO_INSTRUMENT)] if route == "InstrumentsService/Shares" else []
             return {"instruments": instruments}
 
         if route == LIST:
@@ -1167,12 +1168,17 @@ def Main(mode: str, scope: Scope) -> str:
         redirect_stdout(sink), redirect_stderr(sink), scope.Transport(),
     ):
         if scope.fixture is not None and mode != "--reverse":
-            catalogue = Path("dump.sandbox.json")
-            catalogue.write_text('{"Shares":{"DEMO":{}}}', encoding="utf-8")
+            from tksbrokerapi.instrument_cache import InstrumentCache
+            from tksbrokerapi.TKSEnums import TKS_INSTRUMENTS, TKS_SANDBOX_REST_URL
+
+            catalogue = {section: {} for section in TKS_INSTRUMENTS}
+            catalogue["Shares"][DEMO_INSTRUMENT["ticker"]] = dict(DEMO_INSTRUMENT)
+            path = Path("dump.sandbox.json")
+            path.write_text(InstrumentCache(path, scope=TKS_SANDBOX_REST_URL).Serialize(catalogue), encoding="utf-8")
 
             if mode == "--mismatch":
                 # Exercise a stale UTC snapshot as well as a cold start in --reverse.
-                os.utime(catalogue, (0, 0))
+                os.utime(path, (0, 0))
 
         client = Installed(scope)
 

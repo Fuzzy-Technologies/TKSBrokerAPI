@@ -23,14 +23,15 @@ from tksbrokerapi.connectors.contract import (
     PortfolioSnapshot,
     SessionConfig,
 )
+from tksbrokerapi.connectors.tinvest.mapping import _Identifiers
 from tksbrokerapi.connectors.tinvest.preview import ReadOrderPrice
+from tksbrokerapi.connectors.tinvest.reads import _Record
 from tksbrokerapi.cost_evidence import (
     PREVIEW_ORDER_COST,
     OrderPricePreview,
     PreviewRequest,
 )
 from tksbrokerapi.TKSEnums import TKS_PRODUCTION_REST_URL, TKS_SANDBOX_REST_URL
-from tksbrokerapi.connectors.tinvest.reads import _Record
 
 _PROVIDER = "t-invest"
 _OFFICIAL_ENDPOINTS = {
@@ -123,14 +124,7 @@ def _NormalizePosition(config: SessionConfig, payload: object) -> PortfolioPosit
 
     _CheckPortfolioScope(config, payload, "quantity", "quantityLots")
 
-    identifiers = tuple(
-        NativeIdentifier(namespace, value)
-        for field, namespace in (("instrumentUid", "instrument_uid"), ("figi", "figi"))
-        if isinstance(value := payload.get(field), str) and value
-    )
-
-    if not identifiers:
-        raise ValueError("T-Invest position requires an instrument UID or FIGI")
+    identifiers = tuple(NativeIdentifier(*item) for item in _Identifiers(payload))
 
     source_kind = payload.get("instrumentType")
     kind = InstrumentKind.UNKNOWN

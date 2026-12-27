@@ -12,6 +12,7 @@ from decimal import Decimal
 from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
 from tksbrokerapi.connectors.tinvest.mapping import _Count, _Identifiers, _Required
 from tksbrokerapi.connectors.tinvest.quotations import EncodeQuotation
+from tksbrokerapi.connectors.tinvest.reads import CheckInstrumentAliases, ResolveReadingInstrument
 from tksbrokerapi.cost_evidence import (
     DecodeTInvestOrderPreview,
     EvidenceScope,
@@ -134,18 +135,19 @@ def _CheckRecord(record: Mapping[str, object], expected: Mapping[str, object]) -
 
 
 def _BondLimit(
-    prefix: str, request: PreviewRequest, scope: Mapping[str, object], post: _Post,
-) -> tuple[Quotation, Money, int]:
+    prefix: str, request: PreviewRequest, scope: Mapping[str, object], post: _Post, *,
+    instrument_id: str, uid: str | None, figi: str | None,
+) -> tuple[Quotation, Money, int, str | None, str | None]:
     """Resolve current terms on the same transport before encoding a bond limit."""
 
     selection = getattr(request, "_bond_selection", None)
-    namespace = "instrument_uid" if len(request.instrument_id) == 36 else "figi"
+    namespace = "instrument_uid" if uid else "figi"
 
-    if selection is not None:
-        namespace = selection[0]
+    if uid is None and selection is None and len(instrument_id) == 36:
+        namespace = "instrument_uid"
 
     payload = _SnapshotResponse(post(prefix + "InstrumentsService/BondBy", {
-        "idType": _BOND_ID_TYPES[namespace], "id": request.instrument_id,
+        "idType": _BOND_ID_TYPES[namespace], "id": instrument_id,
     }))
     instrument = payload.get("instrument")
 
@@ -158,8 +160,12 @@ def _BondLimit(
         if "code" in record or "error" in record:
             raise RuntimeError("T-Invest returned a bond terms error")
 
-    if dict(_Identifiers(instrument)).get(namespace) != request.instrument_id:
+    identifiers = dict(_Identifiers(instrument))
+
+    if identifiers.get(namespace) != instrument_id:
         raise ValueError("T-Invest BondBy differs from the requested instrument")
+
+    CheckInstrumentAliases((payload, instrument), uid=uid, figi=figi, instrument_id=instrument_id)
 
     kind = instrument.get("instrumentKind", "INSTRUMENT_TYPE_BOND")
 
@@ -183,7 +189,10 @@ def _BondLimit(
 
     units = request.lots * lot
     per_bond = CleanBondValue(request.limit_price, nominal)
-    return Quotation(per_bond.amount, currency), CleanBondValue(request.limit_price, nominal, units=units), units
+    return (
+        Quotation(per_bond.amount, currency), CleanBondValue(request.limit_price, nominal, units=units), units,
+        identifiers.get("instrument_uid", uid), identifiers.get("figi", figi),
+    )
 
 
 def ReadOrderPrice(
@@ -203,15 +212,28 @@ def ReadOrderPrice(
     route = _ROUTES[account.environment]
     direction = "ORDER_DIRECTION_BUY" if request.side is TradeSide.BUY else "ORDER_DIRECTION_SELL"
     prefix = f"{config.endpoint.rstrip('/')}/tinkoff.public.invest.api.contract.v1."
+    selection = getattr(request, "_bond_selection", None)
+
+    if selection is not None and selection[0] == "instrument_uid":
+        instrument_id, uid, figi = request.instrument_id, request.instrument_id, None
+
+    else:
+        instrument_id, uid, figi = ResolveReadingInstrument(config, post, request.instrument_id)
+
     expected = {
         "provider": account.provider, "environment": account.environment,
         "accountId": account.account_id, "brokerAccountId": account.account_id,
-        "instrumentId": request.instrument_id, "nextCursor": "", "nextPageToken": "",
+        "instrumentId": instrument_id, "nextCursor": "", "nextPageToken": "",
     }
-    terms = _BondLimit(prefix, request, expected, post) if price.unit == "percent" else None
-    wire_price = terms[0] if terms is not None else price
+    terms = None
+    wire_price = price
+
+    if price.unit == "percent":
+        terms = _BondLimit(prefix, request, expected, post, instrument_id=instrument_id, uid=uid, figi=figi)
+        wire_price, _, _, uid, figi = terms
+
     payload = _SnapshotResponse(post(prefix + route, {
-        "accountId": account.account_id, "instrumentId": request.instrument_id,
+        "accountId": account.account_id, "instrumentId": instrument_id,
         "quantity": str(request.lots), "direction": direction, "price": EncodeQuotation(wire_price),
     }))
     scope = EvidenceScope(account, route, datetime.now(UTC))
@@ -236,6 +258,8 @@ def ReadOrderPrice(
     if isinstance(bond, Mapping):
         records.extend(value for value in bond.values() if isinstance(value, Mapping))
 
+    CheckInstrumentAliases(records, uid=uid, figi=figi, instrument_id=instrument_id)
+
     for record in records:
         _CheckRecord(record, expected)
 
@@ -252,7 +276,7 @@ def ReadOrderPrice(
     )
 
     if terms is not None:
-        _, clean_amount, units = terms
+        _, clean_amount, units, _, _ = terms
 
         if result.clean_amount != clean_amount:
             raise ValueError("T-Invest bond preview clean amount differs from the requested limit and units")

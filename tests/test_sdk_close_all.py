@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from instrument_cache_fixtures import WriteCatalogueCache
 from tksbrokerapi import TKSBrokerAPI as broker
 
 _ACCOUNT = "fixture-account"
@@ -38,14 +39,17 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         for kind, tickers in _TICKERS.items()
     }
     cache = tmp_path / "catalog.json"
-    cache.write_text(json.dumps(catalogue), encoding="utf-8")
+    WriteCatalogueCache(cache, catalogue)
     events = []
     replies = {
         _PENDING: {"orders": [{"orderId": "LIMIT-A"}]},
         _STOPS: {"stopOrders": [{"stopOrderId": "STOP-A"}]},
         _CANCEL_PENDING: {"time": "2026-01-01T10:00:00Z"},
         _CANCEL_STOP: {"time": "2026-01-01T10:00:00Z"},
-        _BOOK: {"asks": [], "bids": [], "lastPrice": {"units": "100", "nano": 0}},
+        _BOOK: {
+            f"TEST-{ticker}": {"figi": f"TEST-{ticker}", "asks": [], "bids": [], "lastPrice": {"units": "100", "nano": 0}}
+            for tickers in _TICKERS.values() for ticker in tickers
+        },
     }
 
     def Send(adapter, request: requests.PreparedRequest, **kwargs: object) -> requests.Response:
@@ -64,7 +68,7 @@ def CloseBroker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         response.status_code = 200
         response.request = request
         response.url = request.url
-        reply = replies[route][payload["instrumentId"]] if route == _MARKET else replies[route]
+        reply = replies[route][payload["instrumentId"]] if route in (_MARKET, _BOOK) else replies[route]
         response._content = json.dumps(reply).encode()
         response._content_consumed = True
 

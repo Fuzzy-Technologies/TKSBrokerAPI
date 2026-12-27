@@ -1,5 +1,6 @@
 """Collect selected T-Invest bond observations once. Project and export without a transport."""
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import asdict
@@ -99,12 +100,13 @@ def _Terms(terms: BondTerms, private: bool) -> dict[str, Any]:
     return row
 
 
-def _CheckedBook(row: dict[str, Any], book: dict[str, Any]) -> dict[str, Any]:
+def _CheckedBook(row: dict[str, Any], book: dict[str, Any], *, require_uid: bool) -> dict[str, Any]:
     """Require a matching native identity. A conflicting alias disqualifies the entire book."""
 
     uid, figi = _Uid(book), book.get("figi")
     if (
         not _ValidMessage(book) or not _ValidBookTime(book, "orderbookTs")
+        or (require_uid and uid != row["uid"])
         or not ((uid and uid == row["uid"]) or (figi and figi == row["figi"]))
         or (uid and row["uid"] and uid != row["uid"]) or (figi and row["figi"] and figi != row["figi"])
     ):
@@ -261,51 +263,55 @@ def ReadBondReport(
         listings_with_ids = []
         seen: dict[tuple[str, str], BondTerms] = {}
         conflicts: set[tuple[str, str]] = set()
+        figi_owners: defaultdict[str, set[tuple[str, str]]] = defaultdict(set)
 
-        # A later conflicting alias also invalidates the first listing carrying it.
+        # A later contradictory record invalidates every row with that primary ID.
         for index, terms in zip(indexes, catalogue.rows, strict=True):
             ids = _Ids(terms)
-            listings_with_ids.append((index, terms, ids))
+            namespace = "instrument_uid" if "instrument_uid" in ids else "figi"
+            primary = namespace, ids[namespace]
+            listings_with_ids.append((index, terms, ids, primary))
 
-            for alias in ids.items():
-                if seen.setdefault(alias, terms) != terms:
-                    conflicts.add(alias)
+            if seen.setdefault(primary, terms) != terms:
+                conflicts.add(primary)
+
+            if figi := ids.get("figi"):
+                figi_owners[figi].add(primary)
 
         chosen = []
         retained: set[tuple[str, str]] = set()
 
-        for index, terms, ids in listings_with_ids:
-            aliases = ids.items()
+        for index, terms, ids, primary in listings_with_ids:
+            namespace, key = primary
 
-            if not conflicts.isdisjoint(aliases):
+            if primary in conflicts or (namespace == "figi" and len(figi_owners[key]) > 1):
                 issues[index] = "conflicting_listing_aliases"
                 continue
 
-            if not retained.isdisjoint(aliases):
+            if primary in retained:
                 continue
 
-            retained.update(aliases)
+            retained.add(primary)
 
             if selected is not None and not selected.intersection((*ids.values(), terms.ticker, terms.isin)):
                 continue
 
             if predicate is None or predicate(terms):
-                chosen.append(terms)
+                chosen.append((terms, primary))
 
         if chosen and groups and transport_factory is None:
             raise ValueError("selected bond data requires a transport")
-        for terms in chosen:
+        for terms, (namespace, key) in chosen:
             ref = terms.instrument
-            key = ref.primary.value
             row = _Terms(terms, client_scope is not None)
             row["observed_at"] = catalogue.observed_at
             row["instrument_id"] = key
-            row["namespace"] = ref.primary.namespace
+            row["namespace"] = namespace
             errors: dict[str, str] = {}
 
             if "detail" in groups:
                 try:
-                    raw = Read(_DETAIL, {"idType": _ID_TYPES[ref.primary.namespace], "id": key})
+                    raw = Read(_DETAIL, {"idType": _ID_TYPES[namespace], "id": key})
                     detail = DecodeBonds(config, ref, raw, observed_at=datetime.now(UTC))
                     terms = detail.rows[0]
                     row.update(_Terms(terms, client_scope is not None))
@@ -330,7 +336,8 @@ def ReadBondReport(
             schedule: dict[str, Any] = {}
             if "market" in groups or "pricing" in groups:
                 try:
-                    book = _CheckedBook(row, Read(_BOOK, {"instrumentId": key, "depth": 1}))
+                    shared_figi = len(figi_owners.get(row["figi"], ())) > 1
+                    book = _CheckedBook(row, Read(_BOOK, {"instrumentId": key, "depth": 1}), require_uid=shared_figi)
                     row["market_observed_at"] = datetime.now(UTC)
                 except _FAILURES:
                     errors["market"] = "unavailable_market"

@@ -4,7 +4,7 @@
 
 Capture the integer immediately after the command. A failure diagnostic on stderr starts with the number and symbol shown here. Only `0` means success. Local errors use `1–59`, integrations use `60–119`. Only the entries below are assigned. Keep `120–255` available for the runtime, shell and container launcher. Handle unknown statuses separately.
 
-Before dispatch, an off-grid price returns `2`. Check the tick in the request units. Bond limits use clean money per bond. Bond stops and futures prices use points. A disabled side or order type returns `6`. Check BUY or SELL availability for the primary and protective orders. An unresolved write still returns `64`. Never replay it.
+Before dispatch, an off-grid price returns `2`. Check the tick in the request units. Bond limits use clean money per bond. Bond stops and futures prices use points. A disabled side, a disabled order type or an unavailable lot size returns `6`. Check BUY or SELL availability for the primary and protective orders. An unresolved write still returns `64`. Never replay it.
 
 A logging error alone cannot tell you whether the broker received an order. If an earlier build printed `UnicodeEncodeError` on Windows, check the original order, position and active stops before taking further action. Redirected CP1251 output now keeps confirmation text and IDs even when it cannot display the icons.
 
@@ -38,6 +38,10 @@ For a classic `--buy`, `--sell` or `--trade` without TP or SL, a matching `FILL`
 With TP or SL, the client can read the original exchange order through `GetOrderState` to check the fills before sending protection. On `64` or `70`, stop the sequence. Check that order, the position and active stops in the same account and environment. Never repeat the original entry based on its exit code. See [protection rules](order-prices.md#choose-how-to-handle-missing-fill-details).
 
 A reply that reuses a broker order ID already associated with another submission on the same client is unresolved (`64`), including a reply that reports rejection. A full-fill reply without `lotsExecuted` leaves execution evidence incomplete (`70`). A partial-fill reply without the count leaves the write unresolved (`64`). Both missing-count replies pause the client before any protection can be sent.
+
+For an ambiguous ticker or FIGI, check the candidates and quote examples on stderr. Verify the class and currency, then use `--uid` with the instrument UID. Use the exit status for automation. The CLI never waits for keyboard input.
+
+For instrument reports, `8` means no target could be selected. With `10`, the report contains the resolved targets and stderr names the omissions. An invalid provider response can give `68` or, for a partial report, `70`. A known instrument with no quotes or coupon events can still return `0` with an explicit empty result. A previous file can remain in place. Its existence alone never confirms a refresh.
 
 ## Update a 1.6 wrapper
 

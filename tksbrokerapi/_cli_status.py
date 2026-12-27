@@ -64,7 +64,15 @@ def Report(code: ExitCode, notice: str = "") -> int:
     """Emit only reviewed diagnostics. A failed error stream cannot change a write outcome."""
 
     if code != ExitCode.OK:
-        diagnostic = f"{int(code)} {code.name} {notice} {_ACTIONS[code]}" if notice else f"{int(code)} {code.name} {_ACTIONS[code]}"
+        status = f"{int(code)} {code.name}"
+        if "\n" in notice:
+            diagnostic = f"{status} {_ACTIONS[code]}\n{notice}"
+            encoding = getattr(sys.stderr, "encoding", None)
+            if encoding:
+                diagnostic = diagnostic.encode(encoding, errors="replace").decode(encoding)
+
+        else:
+            diagnostic = f"{status} {notice} {_ACTIONS[code]}" if notice else f"{status} {_ACTIONS[code]}"
 
         try:
             print(diagnostic, file=sys.stderr)
@@ -180,7 +188,7 @@ def _Rejected(receipt: object, request: Mapping[str, object]) -> bool:
 
     identity = {
         "orderRequestId": request["orderId"], "accountId": request["accountId"], "brokerAccountId": request["accountId"],
-        "figi": request["instrumentId"], "direction": request["direction"], "orderType": request["orderType"],
+        "figi": request.get("figi", request["instrumentId"]), "direction": request["direction"], "orderType": request["orderType"],
     }
 
     return all(receipt.get(key, expected) == expected for key, expected in identity.items())
