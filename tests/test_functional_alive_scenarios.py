@@ -18,6 +18,8 @@ from test_functional_alive_guard import NEW_ACCOUNT
 
 from tksbrokerapi import TKSBrokerAPI as api
 from tksbrokerapi._version import __version__
+from tksbrokerapi.connectors.tinvest import bonds as bond_decoder
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney
 from tksbrokerapi.presentation.serialization import DeserializeProjection
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".github/scripts"
@@ -51,6 +53,7 @@ PLACEMENT_STOCK = {
     "minPriceIncrement": {"units": "0", "nano": 10_000_000},
 }
 EMPTY_PLACEMENT = {"currency": "", "units": "0", "nano": 0}
+UNLABELLED_PLACEMENT = {"currency": "", "units": PRIVATE_PLACEMENT_UNITS, "nano": 0}
 BOND_PLACEMENT = datetime.now(UTC).date() - timedelta(days=30)
 COUPON_DATES = tuple(BOND_PLACEMENT + timedelta(days=182 * period) for period in range(4))
 SELECTED_BOND = {
@@ -437,13 +440,16 @@ def test_OnlyDocumentedPreconditionsMaySkipTrading(
 
 
 @pytest.mark.parametrize("alias_collision", [False, True], ids=["all-only-uid", "sibling-alias-matches-uid"])
+@pytest.mark.parametrize("placement", [{}, {"placementPrice": EMPTY_PLACEMENT}], ids=["missing-placement", "empty-placement"])
 def test_BondProjectionUsesFullCatalogueAndKeepsTheExactClassicListing(
     scenarios: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, alias_collision: bool,
+    placement: dict[str, object],
 ) -> None:
     """Replay the saved CLI from the same uniquely selected UID even when BASE has its sibling."""
 
     monkeypatch.chdir(tmp_path)
     scope = _BondScope()
+    scope.catalogue["instruments"][0].update(placement)
 
     if alias_collision:
         scope.catalogue["instruments"][1]["ticker"] = SELECTED_BOND["uid"]
@@ -455,6 +461,7 @@ def test_BondProjectionUsesFullCatalogueAndKeepsTheExactClassicListing(
     row, = data["rows"]
     assert row["instrument_id"] == row["uid"] == SELECTED_BOND["uid"]
     assert row["figi"] == SELECTED_BOND["figi"] and row["classCode"] == SELECTED_BOND["classCode"]
+    assert row["placementPrice"] is None and row["placementPriceCurrency"] is None
     assert data["include_all"] is True and row["schedule_reason"] is None and not row["errors"]
     assert [coupon["couponNumber"] for coupon in row["calendar"]] == [1, 2, 3]
     assert {coupon["payOneBond"] for coupon in row["calendar"]} == {Decimal("42.123")}
@@ -542,9 +549,8 @@ def test_BondProjectionRejectsIncompleteEvidenceWithoutFallbackOrRetry(
 
 
 @pytest.mark.parametrize(("placement", "reason", "market_open"), [
-    pytest.param(EMPTY_PLACEMENT, "placement-empty", False, id="zero-with-empty-currency-closed-session"),
-    pytest.param({"currency": "", "units": PRIVATE_PLACEMENT_UNITS, "nano": 0}, "placement-currency", True,
-                 id="nonzero-with-empty-currency-open-session"),
+    pytest.param(EMPTY_PLACEMENT, "placement-empty", False, id="legacy-zero-with-empty-currency-closed-session"),
+    pytest.param(UNLABELLED_PLACEMENT, "placement-currency", True, id="nonzero-with-empty-currency-open-session"),
     pytest.param({"currency": "rub", "units": PRIVATE_BOND_DIAGNOSTIC, "nano": 0}, "placement-invalid", False,
                  id="malformed-placement-closed-session"),
 ])
@@ -553,6 +559,19 @@ def test_OnlyPlacementPriceFailureAllowsIndependentChecksToContinue(
     placement: dict, reason: str, market_open: bool,
 ) -> None:
     """Keep the failing bond result red while the real saved overview and stock session run independently."""
+
+    current_bond = bond_decoder._Bond
+
+    def LegacyBond(listing: dict[str, Any]) -> Any:
+        """Reproduce the installed 2.0.391 MoneyValue rejection for this exact legacy fixture."""
+
+        if listing.get("placementPrice") == EMPTY_PLACEMENT:
+            DecodeMoney(listing["placementPrice"])
+
+        return current_bond(listing)
+
+    if reason == "placement-empty":
+        monkeypatch.setattr(bond_decoder, "_Bond", LegacyBond)
 
     monkeypatch.chdir(tmp_path)
     scope = _PlacementScope(market_open=market_open)
@@ -608,7 +627,7 @@ def test_AdditionalFailuresCannotContinueToTradingSession(
     listing = scope.catalogue["instruments"][0]
 
     if fault != "only-another-field":
-        listing["placementPrice"] = EMPTY_PLACEMENT
+        listing["placementPrice"] = UNLABELLED_PLACEMENT if fault in {"guard", "deadline"} else EMPTY_PLACEMENT
 
     if fault == "identity":
         listing["figi"] = "fixture-bond-other-identity"

@@ -21,7 +21,7 @@ from tksbrokerapi.connectors.tinvest.mapping import (
     _Timestamp,
 )
 from tksbrokerapi.connectors.tinvest.portfolio import TInvestPortfolioTransport, _ValidateEndpoint
-from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation, _DecodeAmount
 from tksbrokerapi.connectors.tinvest.reads import CatalogueInstrumentUID, CheckInstrumentAliases, ReadInstrumentCatalogue
 from tksbrokerapi.domain.bonds import AgencyRating, BondAsset, BondTerms, Brand, BrokerRisk, MarginTerms, RiskQuality
 from tksbrokerapi.domain.money import Money, Quotation, _CurrencyCode
@@ -124,6 +124,25 @@ def _Cash(row: Row, key: str) -> Money | None:
     return None if value is None else DecodeMoney(_Object(value))
 
 
+def _PlacementPrice(row: Row) -> Money | None:
+    """Treat the broker's all-default placement price as unavailable."""
+
+    value = row.get("placementPrice")
+
+    if value is None:
+        return None
+
+    payload = _Object(value)
+
+    if (
+        payload.keys() == {"currency", "units", "nano"} and payload["currency"] == ""
+        and _DecodeAmount(payload).is_zero()
+    ):
+        return None
+
+    return DecodeMoney(payload)
+
+
 def _Quote(row: Row, key: str, unit: str) -> Quotation | None:
     """Decode a quotation in the unit of its specific source field."""
 
@@ -217,7 +236,7 @@ def _Bond(row: Row) -> BondTerms:
         issue_kind=_String(row, "issueKind"),
         registration_date=_Timestamp(_Text(row, "stateRegDate")),
         placement_date=_Timestamp(_Text(row, "placementDate")),
-        placement_price=_Cash(row, "placementPrice"),
+        placement_price=_PlacementPrice(row),
         issue_size=_Count(row, "issueSize"),
         planned_issue_size=_Count(row, "issueSizePlan"),
         maturity_date=_Timestamp(_Text(row, "maturityDate")),
