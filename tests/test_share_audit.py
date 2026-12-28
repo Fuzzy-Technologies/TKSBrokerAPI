@@ -20,7 +20,11 @@ from tksbrokerapi.presentation.serialization import (
     DeserializeProjection,
     SerializeProjection,
 )
-from tksbrokerapi.share_audit import QueryShareAudit, ShareAuditInput
+from tksbrokerapi.share_audit import (
+    QueryShareAudit,
+    QueryShareAuditTable,
+    ShareAuditInput,
+)
 
 START = datetime(2026, 1, 5, tzinfo=UTC)
 ACCOUNT = AccountRef("sample", Environment.SANDBOX, "0001")
@@ -92,6 +96,58 @@ def test_HandCheckedLedgerAndExport(format: str) -> None:
     assert sorted(indices) == list(range(13)) and len(events) == 13, "evidence was omitted or counted twice"
     assert events[0]["source_ids"] == ["A-buy-1", "revision"], "the revised source trail was lost"
     assert events[first["event_indices"][-1]]["order_key"] == "A", "late fee escaped its opening order"
+
+
+@pytest.mark.parametrize("format", ("json", "csv", "yaml", "xml"))
+def test_PerInstrumentAuditTableKeepsCurrenciesAndIncompleteCyclesSeparate(format: str) -> None:
+    """Aggregate accepted audits without recomputing or pooling their money."""
+
+    closed = tuple(replace(row, instrument_id="figi:closed") for row in ROUND_TRIP)
+    opened = (
+        replace(BUY, order_key="O", instrument_id="figi:open", currency="USD", operation_id="open-buy"),
+        replace(ZERO, order_key="O", instrument_id="figi:open", currency="USD", operation_id="open-fee"),
+    )
+    incomplete = (
+        replace(BUY, order_key="I", instrument_id="figi:incomplete", operation_id="incomplete-buy"),
+        replace(SELL, order_key="J", instrument_id="figi:incomplete", operation_id="incomplete-sell"),
+        replace(ZERO, order_key="J", instrument_id="figi:incomplete", operation_id="incomplete-fee"),
+    )
+    requests = (
+        replace(REQUEST, instrument_id="figi:open", currency="USD", expected_units=4),
+        replace(REQUEST, instrument_id="figi:incomplete"),
+        replace(REQUEST, instrument_id="figi:closed"),
+    )
+    report = QueryShareAuditTable(ReconcileLedger("0001", (*opened, *incomplete, *closed)), requests)
+    restored = DeserializeProjection(SerializeProjection(report.name, report.data, format=format), format=format)
+
+    assert restored["name"] == "share.audit.table" and restored["data"]["schema_version"] == 1
+    rows = restored["data"]["rows"]
+    assert [(row["currency"], row["instrument_id"]) for row in rows] == [
+        ("RUB", "figi:closed"), ("RUB", "figi:incomplete"), ("USD", "figi:open"),
+    ]
+    closed_row, incomplete_row, open_row = rows
+    assert closed_row["closed_count"] == 1 and closed_row["total_profit"] == 0
+    assert closed_row["open_count"] == closed_row["incomplete_count"] == 0
+    assert incomplete_row["closed_count"] == 1 and incomplete_row["incomplete_count"] == 1
+    assert incomplete_row["rule"] == "missing_posted_fee" and incomplete_row["total_profit"] is None
+    assert open_row["closed_count"] == 0 and open_row["open_count"] == 1
+    assert open_row["total_profit"] is None and open_row["currency"] == "USD"
+
+
+def test_AuditTableRejectsDuplicateAndMixedScopes() -> None:
+    """A table is one observation and contains one row per native money scope."""
+
+    ledger = ReconcileLedger("0001", ROUND_TRIP)
+
+    with pytest.raises(UnresolvedHistory, match="unique"):
+        QueryShareAuditTable(ledger, (REQUEST, REQUEST))
+
+    other_scope = replace(SCOPE, revision="other")
+    with pytest.raises(UnresolvedHistory, match="one evidence scope"):
+        QueryShareAuditTable(ledger, (REQUEST, replace(REQUEST, instrument_id="other", scope=other_scope)))
+
+    with pytest.raises(TypeError, match="nonempty"):
+        QueryShareAuditTable(ledger, ())
 
 
 def test_MissingChargeWithholdsProfitOnly() -> None:

@@ -16,7 +16,7 @@ leave 4.75 RUB of profit on a position held for two hours.
 >>> from tksbrokerapi.connectors.contract import AccountRef, Environment
 >>> from tksbrokerapi.cost_evidence import EvidenceScope
 >>> from tksbrokerapi.ledger import Posting, PostingKind, ReconcileLedger
->>> from tksbrokerapi.share_audit import QueryShareAudit, ShareAuditInput
+>>> from tksbrokerapi.share_audit import QueryShareAudit, QueryShareAuditTable, ShareAuditInput
 >>> account = AccountRef("sample", Environment.SANDBOX, "001")
 >>> start = datetime(2026, 1, 5, 9, tzinfo=UTC)
 >>> end = start + timedelta(hours=2)
@@ -34,6 +34,9 @@ leave 4.75 RUB of profit on a position held for two hours.
 (1, Decimal('7200'), Decimal('4.75'))
 >>> report.data["trades"][0]["event_indices"]
 (0, 1, 2, 3)
+>>> table = QueryShareAuditTable(ledger, (request,))
+>>> table.name, table.data["rows"][0]["mean_profit"]
+('share.audit.table', Decimal('4.75'))
 
 ```
 
@@ -55,6 +58,22 @@ Distinct fee events require independent sources, including their revisions.
 No currency conversion, marks, taxes, dividends,
 corporate actions, transfers, shorts or investment recommendations enter the
 calculation. The caller must establish that posted charges are final.
+
+## Per-instrument table
+
+`QueryShareAuditTable(ledger, requests)` consumes one or more same-scope
+`ShareAuditInput` values and copies their accepted summaries into
+`share.audit.table` v1. Rows are ordered by currency and instrument identity.
+Each row retains closed, open and incomplete counts, the rule, exact duration
+and profit statistics, rounded final money and the source event count.
+
+The table rejects duplicate instrument requests or mixed provider,
+environment, account, observation, source and revision scopes. It never adds
+different currencies together. An unpartitionable audit is one incomplete row;
+an explicit incomplete closed cycle is counted once. Empty execution history
+for a requested instrument remains a row with zero closed cycles and unknown
+duration and profit. Rendering consumes this projection and owns no financial
+calculation.
 
 ## Result and rules
 
