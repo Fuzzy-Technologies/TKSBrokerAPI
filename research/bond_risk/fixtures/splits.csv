@@ -1,0 +1,9 @@
+security_id,issuer_id,as_of,fold,stratum,pair
+S01,I01,2022-01-03T12:00Z,train,RUB-corporate-1to3y,A
+S02,I06,2022-01-03T12:00Z,train,RUB-corporate-1to3y,A
+S01,I01,2022-06-01T12:00Z,train,RUB-corporate-1to3y,B
+S03,I03,2022-06-01T12:00Z,train,RUB-corporate-1to3y,B
+S04,I04,2023-01-03T12:00Z,validation,RUB-corporate-1to3y,C
+S05,I09,2023-01-03T12:00Z,validation,RUB-corporate-1to3y,C
+S06,I02,2024-01-03T12:00Z,test,RUB-corporate-0to1y,D
+S07,I08,2024-01-03T12:00Z,test,RUB-corporate-0to1y,D

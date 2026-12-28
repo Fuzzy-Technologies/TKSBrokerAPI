@@ -1,0 +1,13 @@
+{
+  "vintage": "synthetic-v1",
+  "rights": "Original synthetic fixture. OFZ controls reproduce public issue examples. No third-party data feeds.",
+  "timezone": "Offset timestamps normalized to UTC. The settlement exercise uses a Moscow date.",
+  "source": "Synthetic tape, issue-level agency decisions, coupon registry and broker observations. Outcome times are simulated.",
+  "sha256": {
+    "splits.csv": "7f422c1b8bd5432e33102f32cff3303b30b0b12abd6c1e92ed9b63085c0a4504",
+    "observations.csv": "861f92d90ef111480cdcba5cd9ff35fa48580b6b400b00cfad7593b59339fff4",
+    "outcomes.csv": "8f2fa5912c91b034337c2edd0e34cee11c2556ad09b08c2ced145af06ed759e5",
+    "ofz.json": "25c8cbb7fb3eb516f3096a9d431117c3df770f18b85c5aa962207b5101e63cca",
+    "snapshots.json": "55d731bf4ee3a47314bc739cbcad7df45968112c2219e9706ef27db0190005a0"
+  }
+}
