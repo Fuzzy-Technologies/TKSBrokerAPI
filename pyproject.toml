@@ -34,7 +34,7 @@ include = ["tksbrokerapi", "tksbrokerapi.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-tksbrokerapi = ["certs/russian-trusted-root-ca.pem"]
+tksbrokerapi = ["certs/russian-trusted-root-ca.pem", "data/bond-source-register-v1.json", "data/bond-source-register-v1.schema.json"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
