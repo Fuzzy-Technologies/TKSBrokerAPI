@@ -871,6 +871,7 @@ def Sandbox(report: Reporter) -> Iterator[Scope]:
 
     _Require(current_thread() is main_thread())
     scope = Scope()
+    boundary = sys._getframe().f_code
     alarm = getattr(signal, "SIGALRM", None)
     timer: Timer | None = None
     armed = False
@@ -902,7 +903,7 @@ def Sandbox(report: Reporter) -> Iterator[Scope]:
             worker.start()
             timer = worker
 
-    def Interrupt(signum: int, _frame: FrameType | None) -> None:
+    def Interrupt(signum: int, frame: FrameType | None) -> None:
         """Preserve the cleanup window when termination interrupts a CLI command or SDK call."""
 
         nonlocal armed, terminated
@@ -914,7 +915,8 @@ def Sandbox(report: Reporter) -> Iterator[Scope]:
         if not cleaning:
             scope._interrupted = True
 
-        if armed and (not cleaning or expired):
+        # A handler that raises on entry to the generator's finally suite can skip that suite entirely.
+        if armed and (frame is None or frame.f_code is not boundary) and (not cleaning or expired):
             armed = False
 
             raise _Interrupted

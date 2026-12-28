@@ -2,13 +2,14 @@
 
 import json
 import signal
+import sys
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
-from types import ModuleType
+from types import FrameType, ModuleType
 from typing import Any
 from unittest.mock import Mock, call
 
@@ -712,6 +713,53 @@ def test_PortableWatchdogsSeparateApplicationAndCleanupDeadlines(
     else:
         assert "sdk.cleanup" in report.passed
         assert broker.calls[-1][:2] == (LIST, {"status": "ACCOUNT_STATUS_ALL"})
+
+
+def test_TerminationAtTheScenarioBoundaryStillClosesTheFreshAccount(
+    sandbox: tuple[ModuleType, _Broker, _Report, Mock],
+) -> None:
+    """Deliver termination in the real context generator immediately after its final scenario check."""
+
+    guard, broker, report, _ = sandbox
+    existing = broker.accounts.copy()
+    context = guard.Sandbox(report)
+    boundary = context.gen.gi_frame
+    prior_trace = sys.gettrace()
+    checked = interrupted = False
+
+    def Trace(frame: FrameType, event: str, _value: object) -> Callable | None:
+        """Select the control-flow edge after the checkpoint returns without fixed source lines."""
+
+        nonlocal checked, interrupted
+
+        if frame is boundary:
+            if event == "line" and checked and not interrupted:
+                interrupted = True
+                handler = signal.getsignal(signal.SIGTERM)
+                assert callable(handler), "No cancellation handler at the scenario boundary"
+                handler(signal.SIGTERM, frame)
+
+            return Trace
+
+        if frame.f_back is boundary and frame.f_code is checkpoint:
+            checked = checked or event == "return"
+
+            return Trace
+
+        return None
+
+    try:
+        with pytest.raises(guard.DeadlineExceeded), context as scope:
+            checkpoint = scope._Check.__func__.__code__
+            sys.settrace(Trace)
+
+    finally:
+        sys.settrace(prior_trace)
+
+    assert interrupted, "The test did not interrupt the transition to cleanup"
+    assert broker.Writes() == [OPEN, FUND, CLOSE] and broker.accounts == existing
+    assert broker.calls[-1][:2] == (LIST, {"status": "ACCOUNT_STATUS_ALL"})
+    assert "sdk.cleanup" in report.passed
 
 
 @pytest.mark.parametrize("lost_cancel", [False, True])
