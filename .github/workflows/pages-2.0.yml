@@ -66,6 +66,15 @@ jobs:
           python -m pip install -r requirements.txt -c requirements-tools.txt pdoc markdown-it-py
           python -m pip check
           python -B tools/BuildDocsPreview.py --pages "$RUNNER_TEMP/TKSBrokerAPI"
+      - name: Link the architecture guide to the complete examples directory
+        run: |
+          set -euo pipefail
+          # Pages cannot list a directory without an index. GitHub lists the scripts and notebooks.
+          page="$RUNNER_TEMP/TKSBrokerAPI/docs/architecture.html"
+          examples="https://github.com/$GITHUB_REPOSITORY/tree/$SOURCE_SHA/docs/examples"
+          grep -Fq 'href="examples"' "$page"
+          sed -i "s|href=\"examples\"|href=\"$examples\"|g" "$page"
+          grep -Fq "href=\"$examples\"" "$page"
       - name: Apply the historical URL tests to the generated files
         run: |
           set -euo pipefail
