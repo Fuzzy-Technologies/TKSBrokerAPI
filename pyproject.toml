@@ -40,5 +40,6 @@ tksbrokerapi = ["certs/russian-trusted-root-ca.pem"]
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.dynamic.optional-dependencies]
+terminal = {file = ["requirements-terminal.txt"]}
 test = {file = ["requirements-test.txt"]}
 dev = {file = ["requirements-test.txt", "requirements-tools.txt"]}
