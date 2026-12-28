@@ -1,0 +1,110 @@
+name: Sandbox functional acceptance
+
+on:
+  schedule:
+    - cron: '37 8 * * *' # 11:37 Moscow time, including non-trading days
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Installed distribution to verify
+        type: choice
+        options: [stable, develop]
+        default: stable
+        required: true
+      develop_sha:
+        description: Full reviewed develop SHA for the develop option only
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  functional:
+    if: >-
+      github.repository == 'Fuzzy-Technologies/TKSBrokerAPI' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      github.run_attempt == 1 &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: sandbox-lifecycle
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    env:
+      SOURCE: ${{ inputs.source || 'stable' }}
+      DEVELOP_SHA: ${{ inputs.develop_sha || '' }}
+      SCRIPT: .github/scripts/functional/daily.py
+    steps:
+      - name: Require a stable check or a reviewed protected develop revision
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$SOURCE" == stable ]]; then
+            test -z "$DEVELOP_SHA"
+          else
+            [[ "$SOURCE" == develop && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+            [[ "$DEVELOP_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$DEVELOP_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/branches/develop" --jq 'select(.protected) | .commit.sha')"
+          fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        if: env.SOURCE == 'develop'
+        with:
+          ref: ${{ env.DEVELOP_SHA }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14'
+      - name: Install the latest stable PyPI wheel or the exact develop candidate
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -I -m venv "$RUNNER_TEMP/installed"
+          py="$RUNNER_TEMP/installed/bin/python"
+          pip=("$py" -I -m pip --isolated install --disable-pip-version-check --index-url https://pypi.org/simple --report "$RUNNER_TEMP/install.json")
+          if [[ "$SOURCE" == stable ]]; then
+            "${pip[@]}" --only-binary=tksbrokerapi tksbrokerapi
+          else
+            test "$(git -C candidate rev-parse HEAD)" = "$DEVELOP_SHA"
+            GITHUB_REF=refs/heads/develop TKS_SOURCE_REVISION="$DEVELOP_SHA" "${pip[@]}" ./candidate
+          fi
+          "$py" -I -m pip check
+      - name: Reject a stale develop candidate before opening the sandbox
+        if: env.SOURCE == 'develop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$DEVELOP_SHA" = "$(gh api "repos/$GITHUB_REPOSITORY/branches/develop" --jq 'select(.protected) | .commit.sha')"
+      - name: Test the installed client and confirm temporary account cleanup
+        id: checks
+        env:
+          TKS_SANDBOX_TOKEN: ${{ secrets.TKS_SANDBOX_TOKEN }}
+          FUNCTIONAL_RUN: sandbox
+        run: |
+          set -euo pipefail
+          unset GITHUB_ENV GITHUB_OUTPUT GITHUB_PATH GITHUB_STEP_SUMMARY
+          timeout --kill-after=110s 490s "$RUNNER_TEMP/installed/bin/python" -I -B "$GITHUB_WORKSPACE/$SCRIPT" run >/dev/null 2>&1
+      - name: Summarize checks and synchronize regression issues
+        if: always() && steps.target.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_OUTCOME: ${{ steps.checks.outcome }}
+        run: timeout 55s python3 -I -S "$GITHUB_WORKSPACE/$SCRIPT" publish
+      - name: Upload the standalone HTML checklist
+        if: always() && steps.target.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: sandbox-checklist-${{ github.run_id }}
+          path: ${{ runner.temp }}/sandbox.html
+          if-no-files-found: error
+          retention-days: 30
