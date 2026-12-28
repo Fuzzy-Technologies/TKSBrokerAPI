@@ -23,6 +23,9 @@ MESSAGES = {
     "cleanup": "Closure unconfirmed. Reconcile privately before running again.",
     "setup": "Installation or harness failed. Check the Actions steps.",
     "scope": "Sandbox guard rejected the request or evidence",
+    "placement-empty": "Rejected placementPrice (zero amount with empty currency)",
+    "placement-currency": "Rejected placementPrice (nonzero amount with empty currency)",
+    "placement-invalid": "Rejected placementPrice (malformed MoneyValue)",
     "coverage": "Installed parser or command coverage changed", "": "",
 }
 
@@ -33,7 +36,8 @@ def _Reason(error: BaseException) -> str:
     return {
         "TransportFailure": "transport", "CleanupFailure": "cleanup", "GuardError": "scope",
         "DeadlineExceeded": "deadline", "_Interrupted": "deadline", "TimeoutError": "deadline",
-        "_UnexpectedLog": "error-log",
+        "_UnexpectedLog": "error-log", "_EmptyPlacement": "placement-empty",
+        "_UnlabelledPlacement": "placement-currency", "_PlacementRejected": "placement-invalid",
     }.get(type(error).__name__, "contract")
 
 
@@ -45,6 +49,10 @@ def _Location(error: BaseException) -> str:
     """Keep only the last trusted check site. Never use exception text, paths or variable values."""
 
     frame = error.__traceback__
+
+    if _Reason(error).startswith("placement-") and error.__cause__ is not None:
+        frame = error.__cause__.__traceback__
+
     location = ""
 
     while frame:

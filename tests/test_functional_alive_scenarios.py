@@ -42,6 +42,15 @@ BONDS = "InstrumentsService/Bonds"
 BOOK = "MarketDataService/GetOrderBook"
 COUPONS = "InstrumentsService/GetBondCoupons"
 PRIVATE_BOND_DIAGNOSTIC = "fixture-provider-private-bond-error"
+PRIVATE_PLACEMENT_UNITS = "987654321012345"
+PRIVATE_SANDBOX_TOKEN = "fixture-private-sandbox-token"
+OVERVIEW_READS = ("SandboxService/GetSandboxPortfolio", "OperationsService/GetPositions", "OrdersService/GetOrders")
+PLACEMENT_CASH = {"currency": "rub", "units": "713492", "nano": 123_456_789}
+PLACEMENT_STOCK = {
+    "figi": "BBG004730N88", "uid": "fixture-placement-stock", "lot": 10,
+    "minPriceIncrement": {"units": "0", "nano": 10_000_000},
+}
+EMPTY_PLACEMENT = {"currency": "", "units": "0", "nano": 0}
 BOND_PLACEMENT = datetime.now(UTC).date() - timedelta(days=30)
 COUPON_DATES = tuple(BOND_PLACEMENT + timedelta(days=182 * period) for period in range(4))
 SELECTED_BOND = {
@@ -129,6 +138,73 @@ class _BondCases:
         """Invoke the actual installed saved-bonds CLI without a token."""
 
         return self.scenarios.CLI(self.scope, "bonds", *args)
+
+
+class _PlacementScope(_BondScope):
+    """Provide independent account, market and bond responses for the scenario entry point."""
+
+    def __init__(self, *, market_open: bool) -> None:
+        """Expose the sandbox identity expected by the real scenario and session checks."""
+
+        super().__init__()
+        self.trading = True
+        self.client = Mock(accountId=self.account, server="https://sandbox-invest-public-api.tbank.ru/rest")
+        self.client.RequestTradingStatus.return_value = TRADING_STATUS | {
+            "figi": PLACEMENT_STOCK["figi"], "instrumentUid": PLACEMENT_STOCK["uid"],
+            "tradingStatus": "SECURITY_TRADING_STATUS_NORMAL_TRADING" if market_open
+            else "SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING",
+        }
+        self._Check = Mock()
+        self.transport_failure: BaseException | None = None
+
+    def rpc(self, method: str, **body: object) -> dict:
+        """Serve the real saved overview projection and the exact stock used by the session check."""
+
+        if method == BONDS and self.transport_failure is not None:
+            self.requests.append((method, body))
+            raise self.transport_failure
+
+        if method in OVERVIEW_READS:
+            assert body == {"accountId": self.account}, "Overview inspected a different account"
+            responses = {
+                OVERVIEW_READS[0]: {"accountId": self.account, "totalAmountPortfolio": PLACEMENT_CASH, "positions": []},
+                OVERVIEW_READS[1]: {"accountId": self.account, "money": [PLACEMENT_CASH], "blocked": [],
+                                    "limitsLoadingInProgress": False},
+                OVERVIEW_READS[2]: {"orders": []},
+            }
+            reply = deepcopy(responses[method])
+
+        elif method == BOOK and body.get("instrumentId") == PLACEMENT_STOCK["uid"]:
+            assert body == {"instrumentId": PLACEMENT_STOCK["uid"], "depth": 1}
+            reply = {
+                "figi": PLACEMENT_STOCK["figi"], "instrumentUid": PLACEMENT_STOCK["uid"],
+                "bids": [{"price": {"units": "100", "nano": 0}, "quantity": "2"}],
+                "asks": [{"price": {"units": "102", "nano": 0}, "quantity": "2"}],
+            }
+
+        else:
+            return super().rpc(method, **body)
+
+        self.requests.append((method, body))
+        self.calls.append((method.rsplit("/", 1)[-1], 200, reply))
+
+        return reply
+
+
+def _PlacementExercise(scenarios: ModuleType, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Mock]]:
+    """Replace unrelated scenario groups while running the production orchestrator, projection and parser."""
+
+    reporting = import_module("functional.reporting")
+    report = reporting.Report(scenarios.Planned(), "2.0.391", "stable")
+    phases = {name: Mock(name=name) for name in ("_Local", "_Reports", "_Market", "_History", "_Accounts", "_Trade")}
+
+    for name, run in phases.items():
+        monkeypatch.setattr(scenarios, name, run)
+
+    monkeypatch.setattr(scenarios, "_Select", lambda scope: (PLACEMENT_STOCK.copy(), SELECTED_BOND.copy()))
+    monkeypatch.setenv("TKS_SANDBOX_TOKEN", PRIVATE_SANDBOX_TOKEN)
+
+    return report, phases
 
 
 @pytest.fixture(name="scenarios")
@@ -360,3 +436,119 @@ def test_BondProjectionRejectsIncompleteEvidenceWithoutFallbackOrRetry(
 
     output = capsys.readouterr()
     assert PRIVATE_BOND_DIAGNOSTIC not in str(caught.value) + str(result) + markdown + html + output.out + output.err
+
+
+@pytest.mark.parametrize(("placement", "reason", "market_open"), [
+    pytest.param(EMPTY_PLACEMENT, "placement-empty", False, id="zero-with-empty-currency-closed-session"),
+    pytest.param({"currency": "", "units": PRIVATE_PLACEMENT_UNITS, "nano": 0}, "placement-currency", True,
+                 id="nonzero-with-empty-currency-open-session"),
+    pytest.param({"currency": "rub", "units": PRIVATE_BOND_DIAGNOSTIC, "nano": 0}, "placement-invalid", False,
+                 id="malformed-placement-closed-session"),
+])
+def test_OnlyPlacementPriceFailureAllowsIndependentChecksToContinue(
+    scenarios: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture,
+    placement: dict, reason: str, market_open: bool,
+) -> None:
+    """Keep the failing bond result red while the real saved overview and stock session run independently."""
+
+    monkeypatch.chdir(tmp_path)
+    scope = _PlacementScope(market_open=market_open)
+    scope.catalogue["instruments"][0]["placementPrice"] = placement
+    report, phases = _PlacementExercise(scenarios, monkeypatch)
+    scenarios.Exercise(scope, report)
+    phases["_Accounts"].assert_called_once()
+    scope._Check.assert_called()
+    scope.client.RequestTradingStatus.assert_called_once_with()
+    scope.client.ResolveInstrument.assert_called_once_with(uid=PLACEMENT_STOCK["uid"])
+    result = report.Finish()
+    rows = {row["key"]: row for row in result["rows"]}
+    assert (rows["sdk.bond-report"]["status"], rows["sdk.bond-report"]["reason"]) == ("FAIL", reason)
+    assert (rows["cli.saved-bonds"]["status"], rows["cli.saved-bonds"]["reason"]) == ("SKIP", "blocked")
+    assert rows["sdk.snapshot"]["status"] == rows["cli.saved-overview"]["status"] == rows["sdk.trading-status"]["status"] == "PASS"
+    assert not (tmp_path / "bonds.json").exists(), "A failed bond projection was saved"
+    overview = DeserializeProjection((tmp_path / "view.json").read_text(encoding="utf-8"))
+    assert overview["name"] == "overview" and overview["data"]["totals"]["nav"] == Decimal("713492.123456789")
+    expected = [*OVERVIEW_READS, BONDS]
+
+    if market_open:
+        expected.append(BOOK)
+        phases["_Trade"].assert_called_once()
+        _, _, stock, low, high = phases["_Trade"].call_args.args
+        assert stock == PLACEMENT_STOCK and (low, high) == (Decimal(98), Decimal("104.05"))
+
+    else:
+        phases["_Trade"].assert_not_called()
+        assert (rows["cli.buy"]["status"], rows["cli.buy"]["reason"]) == ("SKIP", "market-closed")
+
+    assert [route for route, _ in scope.requests] == expected, "Placement failure retried or reached bond enrichment"
+    markdown, html = import_module("functional.reporting").Render(result)
+    assert "placementPrice" in markdown and "placementPrice" in html
+    captured = capsys.readouterr()
+    public = str(result) + markdown + html + captured.out + captured.err
+    assert all(value not in public for value in (
+        PRIVATE_BOND_DIAGNOSTIC, PRIVATE_PLACEMENT_UNITS, PRIVATE_SANDBOX_TOKEN, NEW_ACCOUNT,
+        SELECTED_BOND["uid"], SELECTED_BOND["figi"], PLACEMENT_CASH["units"], PLACEMENT_STOCK["uid"],
+    ))
+
+
+@pytest.mark.parametrize("fault", [
+    "identity", "duplicate", "another-field", "only-another-field", "placement-account", "placement-error",
+    "placement-pagination", "nested-placement", "transport", "guard", "deadline",
+])
+def test_AdditionalFailuresCannotContinueToTradingSession(
+    scenarios: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str,
+) -> None:
+    """Refuse to treat unrelated contract, transport or guard failures as isolated placement errors."""
+
+    monkeypatch.chdir(tmp_path)
+    scope = _PlacementScope(market_open=True)
+    listing = scope.catalogue["instruments"][0]
+
+    if fault != "only-another-field":
+        listing["placementPrice"] = EMPTY_PLACEMENT
+
+    if fault == "identity":
+        listing["figi"] = "fixture-bond-other-identity"
+
+    elif fault == "duplicate":
+        scope.catalogue["instruments"].append(listing.copy())
+
+    elif fault in {"another-field", "only-another-field"}:
+        listing["issueSize"] = PRIVATE_BOND_DIAGNOSTIC
+
+    elif fault == "placement-account":
+        listing["placementPrice"] = EMPTY_PLACEMENT | {"accountId": PRIVATE_BOND_DIAGNOSTIC}
+
+    elif fault == "placement-error":
+        listing["placementPrice"] = EMPTY_PLACEMENT | {"code": 3, "message": PRIVATE_BOND_DIAGNOSTIC}
+
+    elif fault == "placement-pagination":
+        listing["placementPrice"] = EMPTY_PLACEMENT | {"hasNext": True, "nextPageToken": PRIVATE_BOND_DIAGNOSTIC}
+
+    elif fault == "nested-placement":
+        listing["placementPrice"] = EMPTY_PLACEMENT | {"currency": {"accountId": PRIVATE_BOND_DIAGNOSTIC}}
+
+    elif fault == "transport":
+        scope.transport_failure = import_module("functional.guard").TransportFailure()
+
+    elif fault in {"guard", "deadline"}:
+        guard = import_module("functional.guard")
+        scope._Check.side_effect = guard.GuardError() if fault == "guard" else guard.DeadlineExceeded()
+
+    report, phases = _PlacementExercise(scenarios, monkeypatch)
+
+    with pytest.raises((RuntimeError, ValueError, TypeError)):
+        scenarios.Exercise(scope, report)
+
+    phases["_Accounts"].assert_called_once()
+    phases["_Trade"].assert_not_called()
+    scope.client.RequestTradingStatus.assert_not_called()
+    result = report.Finish()
+    rows = {row["key"]: row for row in result["rows"]}
+    assert rows["sdk.bond-report"]["status"] == "FAIL"
+    assert rows["cli.saved-overview"]["status"] == "PASS"
+    assert rows["cli.saved-bonds"]["status"] == rows["sdk.trading-status"]["status"] == "SKIP"
+    assert [route for route, _ in scope.requests] == [*OVERVIEW_READS, BONDS]
+    assert not (tmp_path / "bonds.json").exists()
+    markdown, html = import_module("functional.reporting").Render(result)
+    assert PRIVATE_BOND_DIAGNOSTIC not in str(result) + markdown + html

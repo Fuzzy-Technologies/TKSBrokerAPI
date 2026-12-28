@@ -29,7 +29,7 @@ from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionCon
 from tksbrokerapi.connectors.tinvest.bond_report import ReadBondReport
 from tksbrokerapi.connectors.tinvest.bonds import DecodeBonds
 from tksbrokerapi.connectors.tinvest.overview import ReadTInvestOverviewSnapshot
-from tksbrokerapi.connectors.tinvest.quotations import DecodeQuotation
+from tksbrokerapi.connectors.tinvest.quotations import DecodeMoney, DecodeQuotation
 from tksbrokerapi.connectors.tinvest.reads import (
     CursorRequest,
     MaxLotsRequest,
@@ -513,6 +513,46 @@ def _Market(scope: Any, report: _Cases, stock: dict, bond: dict) -> None:
     report.Run("sdk.coupons", Coupons)
 
 
+class _PlacementRejected(RuntimeError):
+    """The selected bond failed solely on its placement price. Keep the report failed."""
+
+
+class _EmptyPlacement(_PlacementRejected):
+    """The provider returned an explicit zero amount with an empty currency."""
+
+
+class _UnlabelledPlacement(_PlacementRejected):
+    """A nonzero price was returned without a usable currency."""
+
+
+def _PlacementFailure(value: object) -> type[_PlacementRejected] | None:
+    """Classify an already rejected value locally. Never infer a denomination or a replacement."""
+
+    # Scope, pagination or error evidence must never disappear with a rejected MoneyValue.
+    if not isinstance(value, dict) or not value.keys() <= {"currency", "units", "nano"}:
+        return None
+
+    if any(isinstance(item, (dict, list)) for item in value.values()):
+        return None
+
+    try:
+        DecodeMoney(value)
+    except (TypeError, ValueError, ArithmeticError):
+        if value.get("currency") == "":
+            if value == {"units": "0", "nano": 0, "currency": ""} and type(value["nano"]) is int:
+                return _EmptyPlacement
+
+            try:
+                if DecodeQuotation(value, unit="placement_price").value:
+                    return _UnlabelledPlacement
+            except (TypeError, ValueError, ArithmeticError):
+                return _PlacementRejected
+
+        return _PlacementRejected
+
+    return None
+
+
 class _ReadTransport:
     """Route public projection adapters through the same sandbox guard as the CLI."""
 
@@ -590,20 +630,32 @@ def _Snapshots(scope: Any, report: _Cases, bond: dict) -> None:
             instruments=[bond["uid"]], predicate=Exact, groups=("pricing",),
         )
         listings = Selected()
-        Require(listings)
+        Require(len(listings) == 1)
+        listing, = listings.values()
+        Require(all(listing.get(key) == value for key, value in identity.items()))
+        Require(projection.name == "bond_report" and projection.data["include_all"] is True)
         issues = [item for item in projection.data["issues"] if item["index"] in listings]
 
-        for issue in issues:
-            if issue["reason"] == "invalid_listing":
-                # Surface the installed decoder's failure site without another broker read.
-                DecodeBonds(
-                    config, selection, {"instruments": [listings[issue["index"]]]},
-                    observed_at=projection.data["observed_at"],
-                )
+        if len(issues) == 1 and issues[0]["reason"] == "invalid_listing":
+            observed = projection.data["observed_at"]
+
+            try:
+                DecodeBonds(config, selection, {"instruments": [listing]}, observed_at=observed)
+            except (ValueError, TypeError, ArithmeticError) as error:
+                failure = _PlacementFailure(listing.get("placementPrice"))
+
+                if failure is None:
+                    raise
+
+                Require(not projection.data["rows"] and len(scope.calls) == start + 1)
+                # Offline negative control only. Discard its result and never alter the original evidence.
+                other = {key: value for key, value in listing.items() if key != "placementPrice"}
+                DecodeBonds(config, selection, {"instruments": [other]}, observed_at=observed)
+
+                raise failure from error
 
         Require(all(item["reason"] != "conflicting_listing_aliases" for item in issues))
         Require(not issues)
-        Require(projection.name == "bond_report" and projection.data["include_all"] is True)
         row, = projection.data["rows"]
         Require(row["namespace"] == "instrument_uid" and row["instrument_id"] == bond["uid"])
         Require(all(row[key] == value for key, value in identity.items()))
@@ -641,10 +693,13 @@ def _Snapshots(scope: Any, report: _Cases, bond: dict) -> None:
         Require(len(scope.calls) == start)
 
     nav = report.Run("sdk.snapshot", Snapshot)
-    report.Run("sdk.bond-report", Bonds)
 
     with patch.dict(os.environ, {"TKS_SANDBOX_TOKEN": ""}):
         report.Run("cli.saved-overview", OverviewCLI)
+
+    report.Run("sdk.bond-report", Bonds)
+
+    with patch.dict(os.environ, {"TKS_SANDBOX_TOKEN": ""}):
         report.Run("cli.saved-bonds", BondCLI)
 
 
@@ -1009,7 +1064,7 @@ def _Trade(scope: Any, report: _Cases, stock: dict, low: Decimal, high: Decimal)
 
 
 def Exercise(scope: Any, report: Any) -> None:
-    """Exercise all positive commands in the private sandbox work directory. Stop on first failure."""
+    """Stop on uncertain evidence. A failed placement price does not invalidate the stock session."""
 
     Require(scope.account and scope.client.accountId == scope.account and scope.client.server == TKS_SANDBOX_REST_URL)
     cases = _Cases(scope, report)
@@ -1019,7 +1074,12 @@ def Exercise(scope: Any, report: Any) -> None:
     _Market(scope, cases, stock, bond)
     _History(scope, cases, stock)
     _Accounts(scope, cases)
-    _Snapshots(scope, cases, bond)
+    try:
+        _Snapshots(scope, cases, bond)
+    except _PlacementRejected:
+        # Report.Run already recorded FAIL. Its dependent saved bond command stays blocked.
+        scope._Check()
+
     reason, low, high = cases.Run("sdk.trading-status", lambda: _Session(scope, stock))
 
     if reason:

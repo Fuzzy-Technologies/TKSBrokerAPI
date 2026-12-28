@@ -90,7 +90,8 @@ def Run(root: Path, mode: str) -> None:
                 scenarios.Exercise(scope, report)
 
         except BaseException as error:  # noqa: BLE001 - never emit private client exceptions.
-            if not any(row["status"] == "FAIL" for row in report.rows.values()):
+            if not any(row["status"] == "FAIL" and not row["reason"].startswith("placement-")
+                       for row in report.rows.values()):
                 report.Interrupted(error)
 
         data = report.Finish()
