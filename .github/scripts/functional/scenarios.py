@@ -573,7 +573,10 @@ def _Snapshots(scope: Any, report: _Cases, bond: dict) -> None:
             """Reject aliases and contradictory raw evidence before any enrichment read."""
 
             ref = terms.instrument.primary
-            Require(ref.namespace == "instrument_uid" and ref.value == bond["uid"])
+
+            if ref.namespace != "instrument_uid" or ref.value != bond["uid"]:
+                return False
+
             listing, = Selected().values()
             Require(all(listing.get(key) == value for key, value in identity.items()))
 
