@@ -75,6 +75,10 @@ jobs:
           grep -Fq 'href="examples"' "$page"
           sed -i "s|href=\"examples\"|href=\"$examples\"|g" "$page"
           grep -Fq "href=\"$examples\"" "$page"
+          markdown="$RUNNER_TEMP/TKSBrokerAPI/docs/architecture.md"
+          grep -Fq '](examples)' "$markdown"
+          sed -i "s|](examples)|]($examples)|g" "$markdown"
+          grep -Fq "]($examples)" "$markdown"
       - name: Apply the historical URL tests to the generated files
         run: |
           set -euo pipefail
