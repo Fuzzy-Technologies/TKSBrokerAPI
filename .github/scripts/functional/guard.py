@@ -251,6 +251,7 @@ class Scope:
         self.client: broker.TinkoffBrokerServer
         self.single_account = False
         self.calls: list[tuple[str, int, dict]] = []
+        self.attempts: list[str] = []
 
     @property
     def account(self) -> str:
@@ -614,7 +615,14 @@ class Scope:
 
             return True
 
-        return _Exchange(send, adapter, request, options, read, self._deadline, Accept, lambda: self._Throttle(method))
+        def Attempt(*args, **kwargs) -> requests.Response:
+            """Record the adapter boundary independently of authorization and accepted evidence."""
+
+            self.attempts.append(method)
+
+            return send(*args, **kwargs)
+
+        return _Exchange(Attempt, adapter, request, options, read, self._deadline, Accept, lambda: self._Throttle(method))
 
     def _Throttle(self, method: str) -> None:
         """Share a rolling minute across CLI instances, SDK clients, sandbox aliases and retries."""
@@ -911,3 +919,4 @@ def Sandbox(report: Reporter) -> Iterator[Scope]:
             signal.signal(sig, prior)
 
         scope.calls.clear()
+        scope.attempts.clear()

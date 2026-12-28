@@ -10,6 +10,28 @@ from html import escape
 
 REPOSITORY = "Fuzzy-Technologies/TKSBrokerAPI"
 WORKFLOW = "sandbox-functional-alive.yml"
+EXIT_REASONS = {
+    code: f"exit-{code}" for code in (0, 1, 2, 5, 6, 8, 9, 10, 60, 61, 63, 64, 65, 67, 68, 69, 70, 71)
+}
+SUBMIT_STAGES = {
+    "before": "Before submit attempt",
+    "instrument": "Before submit · instrument lookup",
+    "eligibility": "Before submit · missing or nonempty requiredTests",
+    "status": "Before submit · trading status",
+    "limits": "Before submit · lot limits",
+    "attempt": "Submit attempted without verified receipt",
+    "schema": "Unexpected receipt fields",
+    "intent": "Empty or conflicting trade intent",
+    "status-code": "Unexpected receipt status",
+    "receipt": "Receipt observed without state lookup",
+    "lookup": "State lookup attempted without verified response",
+    "lots": "State lacks executed lots",
+    "price": "State lacks initial security price",
+    "currency": "Initial security price lacks currency",
+    "execution": "Executed order price lacks currency",
+    "limit": "State differs from submitted limit",
+    "state": "Receipt and state observed",
+}
 SKIPS = {
     "market-closed": "Outside the trading session",
     "multiple-accounts": "Would inspect other accounts",
@@ -17,6 +39,8 @@ SKIPS = {
     "sandbox-unsupported": "Operation unsupported in this sandbox",
 }
 MESSAGES = {
+    **{reason: f"Unexpected CLI exit {code}" for code, reason in EXIT_REASONS.items()},
+    "exit-unknown": "Unrecognized CLI exit",
     **SKIPS, "blocked": "Earlier failure prevented execution", "missing": "Scenario was never executed",
     "error-log": "Unexpected ERROR log", "contract": "Unexpected result or provider response",
     "transport": "Request failed or read retries exhausted", "deadline": "Deadline or termination signal",
@@ -30,8 +54,22 @@ MESSAGES = {
 }
 
 
+class CliExit(RuntimeError):
+    """Keep only a reviewed exit code and an optional fixed submit checkpoint."""
+
+    def __init__(self, code: object, stage: str = "") -> None:
+        """Discard nonstandard values, including booleans and private CLI diagnostics."""
+
+        super().__init__()
+        self.reason = EXIT_REASONS.get(code, "exit-unknown") if type(code) is int else "exit-unknown"
+        self.stage = SUBMIT_STAGES.get(stage, "")
+
+
 def _Reason(error: BaseException) -> str:
     """Map private exceptions to a small public vocabulary."""
+
+    if isinstance(error, CliExit):
+        return error.reason
 
     return {
         "TransportFailure": "transport", "CleanupFailure": "cleanup", "GuardError": "scope",
@@ -47,6 +85,9 @@ class _UnexpectedLog(RuntimeError):
 
 def _Location(error: BaseException) -> str:
     """Keep only the last trusted check site. Never use exception text, paths or variable values."""
+
+    if isinstance(error, CliExit) and error.stage:
+        return error.stage
 
     frame = error.__traceback__
 
@@ -81,7 +122,9 @@ def _Row(key: str, status: str, reason: str = "", elapsed: float = 0, location: 
     if status not in ("PASS", "FAIL", "SKIP") or reason not in MESSAGES or not 0 <= elapsed <= 900:
         raise ValueError("Invalid check result")
 
-    if location and (status != "FAIL" or not re.fullmatch(r"(?:scenarios|guard|bonds)\.py:[1-9][0-9]{0,4}", location)):
+    stage = key == "cli.orders.submit" and reason.startswith("exit-") and location in SUBMIT_STAGES.values()
+
+    if location and (status != "FAIL" or not (stage or re.fullmatch(r"(?:scenarios|guard|bonds)\.py:[1-9][0-9]{0,4}", location))):
         raise ValueError("Invalid check location")
 
     return {"key": key, "status": status, "reason": reason, "elapsed": round(elapsed, 3), "location": location}

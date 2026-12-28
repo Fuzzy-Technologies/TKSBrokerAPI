@@ -45,6 +45,8 @@ from tksbrokerapi.presentation.serialization import (
 )
 from tksbrokerapi.TKSEnums import TKS_SANDBOX_REST_URL, TKS_TRADING_STATUSES
 
+from .reporting import CliExit
+
 FIGI = "BBG004730N88"
 LIFECYCLE = ("open-account", "pay-in", "close-account")
 ACTIONS = (
@@ -179,6 +181,78 @@ def CheckCoverage() -> None:
     Require(len(set(Planned())) == len(Planned()))
 
 
+def _SubmitStage(attempts: list[str], calls: list[tuple[str, int, dict]], args: tuple[str, ...]) -> str:
+    """Classify a failed submit from this invocation only. Never issue a diagnostic RPC."""
+
+    replies = {method: row for method, status, row in calls if status == 200}
+    submit, lookup = "PostSandboxOrderAsync", "GetSandboxOrderState"
+
+    if submit not in attempts:
+        if "GetSandboxMaxLots" in attempts:
+            return "limits"
+
+        if "GetTradingStatus" in attempts:
+            return "status"
+
+        if "GetInstrumentBy" in attempts:
+            instrument = replies.get("GetInstrumentBy", {}).get("instrument")
+
+            return "eligibility" if isinstance(instrument, dict) and instrument.get("requiredTests") != [] else "instrument"
+
+        return "before"
+
+    if submit not in replies:
+        return "attempt"
+
+    receipt = replies[submit]
+    state = replies.get(lookup)
+
+    if not receipt.keys() <= {"orderRequestId", "tradeIntentId", "executionReportStatus"}:
+        return "schema"
+
+    intent = receipt.get("tradeIntentId")
+
+    if "tradeIntentId" in receipt and (
+        not isinstance(intent, str) or not intent.strip() or intent == receipt.get("orderRequestId")
+        or state is not None and intent == state.get("orderId")
+    ):
+        return "intent"
+
+    if receipt.get("executionReportStatus") not in tuple(
+        "EXECUTION_REPORT_STATUS_" + suffix for suffix in ("NEW", "PARTIALLYFILL", "FILL", "REJECTED", "CANCELLED")
+    ):
+        return "status-code"
+
+    if state is None:
+        return "lookup" if lookup in attempts else "receipt"
+
+    if "lotsExecuted" not in state:
+        return "lots"
+
+    price = state.get("initialSecurityPrice")
+
+    if not isinstance(price, dict):
+        return "price"
+
+    if not price.get("currency"):
+        return "currency"
+
+    executed = state.get("executedOrderPrice")
+
+    if isinstance(executed, dict) and not executed.get("currency"):
+        return "execution"
+
+    if "--limit" in args:
+        try:
+            if DecodeMoney(price).amount != Decimal(args[args.index("--limit") + 1]):
+                return "limit"
+
+        except (ValueError, TypeError, ArithmeticError, IndexError):
+            return "state"
+
+    return "state"
+
+
 def CLI(scope: Any, *args: str, expected: int = 0) -> str:
     """Run the installed console entry in-process so the same transport guard covers every request."""
 
@@ -191,6 +265,11 @@ def CLI(scope: Any, *args: str, expected: int = 0) -> str:
     elif args[0] in ("bonds", "overview"):
         argv = list(args)
 
+    submit = args[:2] == ("orders", "submit")
+
+    if submit:
+        attempted, accepted = len(scope.attempts), len(scope.calls)
+
     output, errors = io.StringIO(), io.StringIO()
 
     with (
@@ -202,7 +281,12 @@ def CLI(scope: Any, *args: str, expected: int = 0) -> str:
             api.Main()
 
         except SystemExit as result:
-            Require(isinstance(result.code, int) and not isinstance(result.code, bool) and result.code == expected)
+            code = int(result.code) if isinstance(result.code, ExitCode) else result.code
+
+            if type(code) is not int or code != expected:
+                stage = _SubmitStage(scope.attempts[attempted:], scope.calls[accepted:], args) if submit else ""
+
+                raise CliExit(code, stage) from None
 
         else:
             raise RuntimeError("CLI did not exit")

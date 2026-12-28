@@ -304,6 +304,109 @@ def test_UnexpectedCliStderrIsAFailureWithoutLeakingOutput(scenarios: ModuleType
     assert "fixture-private-cli-message" not in str(failure.value)
 
 
+ASYNC_POST = "PostSandboxOrderAsync"
+ASYNC_STATE = "GetSandboxOrderState"
+ASYNC_REQUEST = "70232c66-d570-4bf8-ac09-00aa7f753c39"
+ASYNC_RECEIPT = {"orderRequestId": ASYNC_REQUEST, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW"}
+ASYNC_ORDER = ASYNC_RECEIPT | {"orderId": "fixture-private-exchange-id", "lotsRequested": "1", "lotsExecuted": "0"}
+ASYNC_SECRET = "fixture-provider-private-order-data"
+
+
+def _AsyncCliResult(
+    scenarios: ModuleType, monkeypatch: pytest.MonkeyPatch, code: object, *,
+    attempts: tuple[str, ...] = (), calls: tuple[tuple[str, int, dict], ...] = (),
+) -> dict:
+    """Exercise the CI CLI wrapper with one simulated installed entry-point invocation."""
+
+    key = "cli.orders.submit"
+    old_attempts = [ASYNC_POST, ASYNC_STATE]
+    old_calls = [(ASYNC_POST, 200, ASYNC_RECEIPT), (ASYNC_STATE, 200, ASYNC_ORDER)]
+    scope = SimpleNamespace(account=NEW_ACCOUNT, attempts=list(old_attempts), calls=list(old_calls))
+    uid = "fixture-private-order-instrument"
+    command = ("orders", "submit", ASYNC_REQUEST, "Buy", uid, "1", "--limit", "123.45")
+    report_module = import_module("functional.reporting")
+    report = report_module.Report((key,), "2.0.391", "stable")
+
+    def Main() -> None:
+        """Publish the current invocation's transport evidence, then exit as the CLI would."""
+
+        assert sys.argv == ["tksbrokerapi", "orders", "--sandbox", "--account-id", NEW_ACCOUNT, *command[1:]]
+        scope.attempts.extend(attempts)
+        scope.calls.extend(calls)
+        print("1 NEW 0/1 lots" if type(code) is int and code == 0 else ASYNC_SECRET)
+
+        if type(code) is not int or code != 0:
+            print(ASYNC_SECRET, file=sys.stderr)
+
+        raise SystemExit(code)
+
+    entry = Mock(side_effect=Main)
+    monkeypatch.setattr(api, "Main", entry)
+
+    def Run() -> str:
+        """Record the ordinary CI case result while invoking the real wrapper."""
+
+        return report.Run(key, lambda: scenarios.CLI(scope, *command))
+
+    if type(code) is int and code == 0:
+        assert Run() == "1 NEW 0/1 lots\n"
+
+    else:
+        with pytest.raises(RuntimeError) as error:
+            Run()
+
+        assert ASYNC_SECRET not in str(error.value)
+
+    entry.assert_called_once_with()
+    assert scope.attempts == [*old_attempts, *attempts] and scope.calls == [*old_calls, *calls], "Wrapper replayed or rewrote evidence"
+    data = report.Finish()
+    markdown, html = report_module.Render(data)
+    public = str(data) + markdown + html
+    assert all(value not in public for value in (ASYNC_SECRET, NEW_ACCOUNT, ASYNC_REQUEST, uid, ASYNC_ORDER["orderId"], "123.45"))
+    location = data["rows"][0]["location"]
+    assert location in markdown and location in html
+
+    return data
+
+
+@pytest.mark.parametrize("code", [0, 1, 63, 64, 68, 127, -64, False, True, 64.0, "64", pytest.param(ASYNC_SECRET, id="arbitrary-string"), None])
+def test_AsyncCliRecordsOnlyAssignedExitCodes(
+    scenarios: ModuleType, monkeypatch: pytest.MonkeyPatch, code: object,
+) -> None:
+    """Emit a static exit classification instead of reflecting unknown runtime values."""
+
+    row, = _AsyncCliResult(scenarios, monkeypatch, code)["rows"]
+
+    if type(code) is int and code == 0:
+        assert row["status"] == "PASS" and not row["reason"] and not row["location"]
+
+    else:
+        assert row["status"] == "FAIL"
+        assert row["reason"] == (f"exit-{code}" if type(code) is int and code in (1, 63, 64, 68) else "exit-unknown")
+
+
+def test_AsyncCliFailurePhaseUsesOnlyCurrentTransportEvidence(scenarios: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Distinguish five points in the order lifecycle even when they share the same exit code."""
+
+    accepted = (ASYNC_POST, 200, ASYNC_RECEIPT)
+    cases = (
+        (("GetInstrumentBy",), ()),
+        (("GetInstrumentBy", ASYNC_POST), ()),
+        ((ASYNC_POST, ASYNC_STATE), (accepted,)),
+        ((ASYNC_POST,), ((ASYNC_POST, 200, {"orderRequestId": ASYNC_REQUEST, "message": ASYNC_SECRET}),)),
+        ((ASYNC_POST, ASYNC_STATE), (accepted, (ASYNC_STATE, 200, ASYNC_ORDER | {"orderRequestId": ASYNC_SECRET}))),
+    )
+    reports = [_AsyncCliResult(scenarios, monkeypatch, 64, attempts=attempts, calls=calls) for attempts, calls in cases]
+    rows = [data["rows"][0] for data in reports]
+    assert all(row["status"] == "FAIL" and row["reason"] == "exit-64" and row["location"] for row in rows)
+    assert len({row["location"] for row in rows}) == len(cases), "Different observed phases produced the same diagnostic"
+    assert all(phase in row["location"].lower() for phase, row in zip(("instrument", "attempt", "state", "receipt", "state"), rows, strict=True))
+    reports[0]["rows"][0]["location"] += " unrecognized phase"
+
+    with pytest.raises(ValueError):
+        import_module("functional.reporting").Render(reports[0])
+
+
 @pytest.mark.parametrize(("amended", "expected"), [
     ({}, ""),
     ({"tradingStatus": "SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING"}, "market-closed"),
