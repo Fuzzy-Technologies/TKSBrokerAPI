@@ -48,6 +48,8 @@ def StageTests(work: Path) -> None:
     """Copy the offline suite without manual broker scripts or checkout caches."""
 
     tests = work / "tests"
+    scripts = Path(".github/scripts/functional")
+    shutil.copytree(ROOT / scripts, work / scripts, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(
         ROOT / "tests",
         tests,
