@@ -242,6 +242,10 @@ def Render(data: dict) -> tuple[str, str]:
 
     version, mode, elapsed = data["version"], data["mode"], data["elapsed"]
     command = Reproduce(mode)
+    runner = os.environ.get("RUNNER_OS", "")
+
+    if runner not in ("", "Linux", "Windows"):
+        raise ValueError("Unexpected runner operating system")
 
     if not re.fullmatch(r"(?:unknown|\d+\.\d+\.(?:dev)?\d+)", version) or not 0 <= elapsed <= 900:
         raise ValueError("Invalid report metadata")
@@ -253,6 +257,10 @@ def Render(data: dict) -> tuple[str, str]:
 
     totals = {s: sum(r["status"] == s for r in rows) for s in ("PASS", "FAIL", "SKIP")}
     heading = f"TKSBrokerAPI {version} · {mode} · {elapsed:.1f} s"
+
+    if runner:
+        heading += f" · {runner}"
+
     state = "FAIL" if totals["FAIL"] else "SKIP" if totals["SKIP"] else "PASS"
     intro = {"FAIL": "Action required", "SKIP": "Partial coverage", "PASS": "All checks passed"}[state]
     summary = " · ".join(f"{key} {count}" for key, count in totals.items())
@@ -295,7 +303,7 @@ def Render(data: dict) -> tuple[str, str]:
         markdown.append("")
         sections.append("</tbody></table>")
 
-    markdown += ["Download the **sandbox-checklist** artifact on the run page and open `sandbox.html`.",
+    markdown += [f"Download the **sandbox-checklist** artifact for {runner or 'this job'} and open `sandbox.html`.",
                  "", "### Reproduce", "", "~~~sh", command, "~~~", ""]
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

@@ -49,8 +49,6 @@ ORDER_RECEIPT = {
     "orderType": ORDER_BODY["orderType"],
 }
 
-pytestmark = pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="The sandbox guard runs on Linux")
-
 
 def _Rub(units: int) -> dict[str, object]:
     """Encode signed money units in the provider's JSON representation."""
@@ -576,24 +574,144 @@ def test_ScenarioFailureStillClosesTheFreshAccount(sandbox: tuple[ModuleType, _B
     assert broker.Routes()[-1] == LIST
 
 
-def test_TerminationRetainsCleanupBudget(
+@pytest.mark.parametrize("unix_alarm", [True, False] if hasattr(signal, "SIGALRM") else [False])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_TerminationCancelsAnOwnedOrderAndRetainsCleanupBudget(
     sandbox: tuple[ModuleType, _Broker, _Report, Mock], monkeypatch: pytest.MonkeyPatch,
+    unix_alarm: bool, signum: signal.Signals,
 ) -> None:
-    """Simulate termination without touching the Python process outside the guard."""
+    """Exercise the installed handlers with and without a Unix alarm, including repeated cancellation."""
 
     guard, broker, report, _ = sandbox
-    previous = signal.getsignal(signal.SIGTERM)
+    existing = broker.accounts.copy()
     alarm = Mock()
-    monkeypatch.setattr(signal, "alarm", alarm)
+    monkeypatch.setattr(signal, "alarm", alarm, raising=False)
+    signals = [signal.SIGINT, signal.SIGTERM]
 
-    with pytest.raises(guard.DeadlineExceeded), guard.Sandbox(report):
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler), "The guard did not install its cleanup-aware signal handler"
-        handler(signal.SIGTERM, None)
+    if unix_alarm:
+        signals.append(signal.SIGALRM)
 
-    assert broker.Writes() == [OPEN, FUND, CLOSE]
-    assert alarm.call_args_list == [call(480), call(100), call(0)]
-    assert signal.getsignal(signal.SIGTERM) == previous, "The guard leaked a signal handler"
+    else:
+        monkeypatch.delattr(signal, "SIGALRM", raising=False)
+
+    previous = {sig: signal.getsignal(sig) for sig in signals}
+    reply = broker.Reply
+
+    def Interrupt() -> None:
+        """Deliver a cancellation to the actual handler without signaling the test runner."""
+
+        handler = signal.getsignal(signum)
+        assert callable(handler) and handler is not previous[signum], "No cleanup-aware handler was installed"
+        handler(signum, None)
+
+    def Reply(method: str, body: dict[str, Any]) -> object:
+        """Send another cancellation after the closure was dispatched."""
+
+        if method == CLOSE:
+            Interrupt()
+
+        return reply(method, body)
+
+    monkeypatch.setattr(broker, "Reply", Reply)
+
+    try:
+        with pytest.raises(guard.DeadlineExceeded), guard.Sandbox(report) as scope:
+            instrument = {"uid": ORDER_BODY["instrumentId"], "figi": ORDER_RECEIPT["figi"]}
+
+            with scope.Write("PostOrder", instrument):
+                assert scope.rpc(POST_ORDER, **ORDER_BODY) == ORDER_RECEIPT
+
+            Interrupt()
+            pytest.fail("Cancellation returned to the scenario")
+
+        assert all(signal.getsignal(sig) == prior for sig, prior in previous.items()), "The guard leaked a signal handler"
+
+    finally:
+        for sig, prior in previous.items():
+            signal.signal(sig, prior)
+
+    writes = LIFECYCLE_WRITES | {POST_ORDER, CANCEL_ORDER}
+    assert [route for route in broker.Routes() if route in writes] == [OPEN, FUND, POST_ORDER, CANCEL_ORDER, CLOSE]
+    assert broker.order is None and broker.accounts == existing, "Cancellation changed the original account inventory"
+    assert broker.calls[-1][:2] == (LIST, {"status": "ACCOUNT_STATUS_ALL"}), "No independent closure readback after cancellation"
+    assert "sdk.cleanup" in report.passed and not report.failed
+
+    if unix_alarm:
+        assert alarm.call_args_list == [call(480), call(100), call(0)]
+
+    else:
+        alarm.assert_not_called()
+
+
+@pytest.mark.parametrize("cleanup_expires", [False, True])
+def test_PortableWatchdogsSeparateApplicationAndCleanupDeadlines(
+    sandbox: tuple[ModuleType, _Broker, _Report, Mock], monkeypatch: pytest.MonkeyPatch, cleanup_expires: bool,
+) -> None:
+    """Advance portable watchdogs explicitly to test expiration without wall-clock sleeps."""
+
+    guard, broker, report, _ = sandbox
+    existing = broker.accounts.copy()
+    previous = signal.getsignal(signal.SIGINT)
+    monkeypatch.delattr(signal, "SIGALRM", raising=False)
+    clock = Mock(return_value=1000.0)
+    monkeypatch.setattr(time, "monotonic", clock)
+    watchdogs: list[tuple[float, Callable[[], None], Mock]] = []
+
+    def Timer(interval: float, callback: Callable[[], None]) -> Mock:
+        """Hold the scheduled callback until the scenario explicitly advances the clock."""
+
+        timer = Mock()
+        watchdogs.append((interval, callback, timer))
+
+        return timer
+
+    monkeypatch.setattr(guard, "Timer", Timer, raising=False)
+    reply = broker.Reply
+
+    def Reply(method: str, body: dict[str, Any]) -> object:
+        """Expire cleanup after closure was accepted but before independent evidence returns."""
+
+        response = reply(method, body)
+
+        if cleanup_expires and method == CLOSE:
+            clock.return_value += 100
+            watchdogs[1][1]()
+            pytest.fail("Cleanup resumed after its deadline")
+
+        return response
+
+    monkeypatch.setattr(broker, "Reply", Reply)
+    failure = guard.CleanupFailure if cleanup_expires else guard.DeadlineExceeded
+
+    try:
+        with pytest.raises(failure), guard.Sandbox(report):
+            handler = signal.getsignal(signal.SIGINT)
+            assert callable(handler) and handler is not previous, "The portable watchdog cannot interrupt the private worker"
+            assert len(watchdogs) == 1, "There must be only one watchdog before cleanup"
+            clock.return_value += 480
+            watchdogs[0][1]()
+            pytest.fail("The application resumed after its deadline")
+
+        assert signal.getsignal(signal.SIGINT) == previous, "The watchdog leaked its signal handler"
+
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+    assert [interval for interval, _, _ in watchdogs] == [480, 100], "Cleanup did not receive an independent time budget"
+
+    for _, _, timer in watchdogs:
+        timer.start.assert_called_once()
+        timer.cancel.assert_called_once()
+
+    assert broker.Writes() == [OPEN, FUND, CLOSE] and broker.accounts == existing
+
+    if cleanup_expires:
+        assert "sdk.cleanup" in report.failed and "sdk.cleanup" not in report.passed
+        assert broker.Routes()[-1] == CLOSE, "Expired cleanup attempted an extra broker operation"
+
+    else:
+        assert "sdk.cleanup" in report.passed
+        assert broker.calls[-1][:2] == (LIST, {"status": "ACCOUNT_STATUS_ALL"})
 
 
 @pytest.mark.parametrize("lost_cancel", [False, True])

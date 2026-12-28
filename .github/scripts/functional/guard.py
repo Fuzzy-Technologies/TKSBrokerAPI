@@ -5,12 +5,13 @@ import re
 import signal
 import sys
 import time
+from _thread import interrupt_main
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import UTC, datetime
 from io import StringIO
-from threading import Lock, current_thread, main_thread
+from threading import Lock, Timer, current_thread, main_thread
 from types import FrameType
 from typing import Protocol
 from unittest.mock import patch
@@ -233,6 +234,7 @@ class Scope:
         self._bearer = "Bearer " + token
         self._name = "tks-" + uuid4().hex[:24]
         self._deadline = time.monotonic() + APPLICATION_SECONDS
+        self._interrupted = False
         self._failed: type[GuardError] | None = None
         self._permit: tuple[str, str] | None = None
         self._initial: dict[str, dict] | None = None
@@ -672,7 +674,7 @@ class Scope:
         if self._failed is not None:
             raise self._failed
 
-        if time.monotonic() >= self._deadline:
+        if self._interrupted or time.monotonic() >= self._deadline:
             raise DeadlineExceeded
 
     @contextmanager
@@ -865,41 +867,99 @@ class Scope:
 
 @contextmanager
 def Sandbox(report: Reporter) -> Iterator[Scope]:
-    """Run in the isolated Linux worker with an eight-minute budget and 100 seconds reserved for cleanup."""
+    """Run with an eight-minute application budget and 100 seconds reserved for cleanup."""
 
-    _Require(hasattr(signal, "SIGALRM") and current_thread() is main_thread())
+    _Require(current_thread() is main_thread())
     scope = Scope()
+    alarm = getattr(signal, "SIGALRM", None)
+    timer: Timer | None = None
+    armed = False
     cleaning = False
     terminated = False
 
-    def Interrupt(signum: int, frame: FrameType | None) -> None:
+    def StopTimer() -> None:
+        """Join any in-flight watchdog callback while its signal handler is still installed."""
+
+        nonlocal timer
+
+        if timer is not None:
+            timer.cancel()
+            timer.join()
+            timer = None
+
+    def Arm(seconds: int) -> None:
+        """Set both the transport cutoff and the platform watchdog for this phase."""
+
+        nonlocal timer
+        scope._deadline = time.monotonic() + seconds
+
+        if alarm is not None:
+            signal.alarm(seconds)
+
+        else:
+            worker = Timer(seconds, interrupt_main)
+            worker.daemon = True
+            worker.start()
+            timer = worker
+
+    def Interrupt(signum: int, _frame: FrameType | None) -> None:
         """Preserve the cleanup window when termination interrupts a CLI command or SDK call."""
 
-        nonlocal terminated
+        nonlocal armed, terminated
         terminated = True
+        expired = signum == alarm or (
+            alarm is None and signum == signal.SIGINT and time.monotonic() >= scope._deadline
+        )
 
-        if not cleaning or signum == signal.SIGALRM:
+        if not cleaning:
+            scope._interrupted = True
+
+        if armed and (not cleaning or expired):
+            armed = False
+
             raise _Interrupted
 
-    previous = {sig: signal.signal(sig, Interrupt) for sig in (signal.SIGTERM, signal.SIGALRM)}
+    def Cleanup() -> bool:
+        """Keep the final deadline check inside the recorded cleanup outcome."""
+
+        nonlocal armed
+
+        try:
+            armed = True
+            acknowledged = scope.Cleanup(report)
+            scope._Check()
+
+            return acknowledged
+
+        finally:
+            armed = False
+
+    watched = (signal.SIGINT, signal.SIGTERM) if alarm is None else (signal.SIGINT, signal.SIGTERM, alarm)
+    previous = {}
 
     try:
-        signal.alarm(APPLICATION_SECONDS)
+        for sig in watched:
+            previous[sig] = signal.signal(sig, Interrupt)
 
         with scope.Transport():
             try:
+                Arm(APPLICATION_SECONDS)
+                armed = True
+                scope._Check()
                 scope.Start(report)
                 yield scope
                 scope._Check()
 
             finally:
+                armed = False
                 cleaning = True
-                signal.alarm(CLEANUP_SECONDS)
-                scope._deadline = time.monotonic() + CLEANUP_SECONDS
+                StopTimer()
+                scope._interrupted = False
+                Arm(CLEANUP_SECONDS)
 
                 if "OpenSandboxAccount" in scope._lifecycle:
                     try:
-                        acknowledged = report.Run("sdk.cleanup", lambda: scope.Cleanup(report))
+                        acknowledged = report.Run("sdk.cleanup", Cleanup)
 
                     except BaseException:  # noqa: BLE001 - cleanup must always be recorded as unresolved on interruption.
                         raise CleanupFailure from None
@@ -913,7 +973,10 @@ def Sandbox(report: Reporter) -> Iterator[Scope]:
         raise DeadlineExceeded from None
 
     finally:
-        signal.alarm(0)
+        StopTimer()
+
+        if alarm is not None:
+            signal.alarm(0)
 
         for sig, prior in previous.items():
             signal.signal(sig, prior)

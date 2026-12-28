@@ -130,6 +130,11 @@ def Publish(root: Path, mode: str) -> int:
 def Main() -> int:
     """Do not give the package the issue token or expose a sandbox token to reporting."""
 
+    platform = {"linux": "Linux", "win32": "Windows"}.get(sys.platform)
+
+    if not platform or os.environ.get("RUNNER_OS", platform) != platform:
+        return 2
+
     mode = os.environ["SOURCE"]
     root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
 

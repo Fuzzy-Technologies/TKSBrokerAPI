@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -174,25 +175,55 @@ def _Result(version: str, mode: str = "stable", status: str = "FAIL") -> dict:
     }
 
 
-def test_OneIssuePerRegressionAcrossVersionsAndReruns(reporting: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The same failing case updates its own issue across releases and ignores a PASS."""
+@pytest.mark.parametrize("runner_os", ["Linux", "Windows"])
+def test_ReportsIdentifyTheRunnerPlatform(
+    reporting: ModuleType, monkeypatch: pytest.MonkeyPatch, runner_os: str,
+) -> None:
+    """Use the trusted platform to identify both public reports."""
+
+    monkeypatch.setenv("RUNNER_OS", runner_os)
+    markdown, html = reporting.Render(_Result(VERSION))
+    assert runner_os in markdown and runner_os in html, "Platform missing from a public checklist"
+
+
+def test_ReportRejectsAnUntrustedRunnerIdentifier(reporting: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject arbitrary runner values before rendering or reflecting them in diagnostics."""
+
+    monkeypatch.setenv("RUNNER_OS", f"<script>{PRIVATE}</script>")
+
+    with pytest.raises(ValueError) as observed:
+        reporting.Render(_Result(VERSION))
+
+    assert PRIVATE not in str(observed.value)
+
+
+def test_OneIssuePerRegressionAcrossPlatformsVersionsAndReruns(
+    reporting: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both runners update the same failing case across releases and ignore a PASS."""
 
     module = import_module("functional.issues")
     fake = _Issues()
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
     monkeypatch.setenv("GITHUB_SHA", "1" * 40)
+    monkeypatch.setenv("RUNNER_OS", "Linux")
     module.Sync(_Result(VERSION), fake.Request)
     assert [method for method, _, _ in fake.operations] == ["POST"]
     assert "<!-- sandbox-functional:stable:cli.price -->" in fake.items[0]["body"]
     assert f"https://github.com/{REPO}/actions/runs/123" in fake.items[0]["body"]
+    monkeypatch.setenv("RUNNER_OS", "Windows")
+    module.Sync(_Result(VERSION), fake.Request)
+    assert len(fake.items) == 1, "A regression present on both runners created duplicate issues"
+    operations = len(fake.operations)
     monkeypatch.setenv("GITHUB_RUN_ID", "456")
     monkeypatch.setenv("GITHUB_SHA", "2" * 40)
     module.Sync(_Result(NEXT_VERSION), fake.Request)
-    assert [method for method, _, _ in fake.operations] == ["POST", "PATCH"]
+    assert [method for method, _, _ in fake.operations[operations:]] == ["PATCH"]
     assert len(fake.items) == 1 and NEXT_VERSION in fake.items[0]["body"]
     module.Sync(_Result(NEXT_VERSION), fake.Request)
     module.Sync(_Result(NEXT_VERSION, status="PASS"), fake.Request)
+    assert len(fake.operations) == operations + 1, "A rerun mutated an unchanged issue"
     assert len(fake.items) == 1 and fake.items[0]["state"] == "open"
     assert not any(body.get("state") == "closed" for _, _, body in fake.operations)
 
@@ -233,6 +264,33 @@ def test_RunnerRejectsCredentialsFromTheOtherPhase(
     publish.assert_not_called()
 
 
+@pytest.mark.parametrize("invocation", ["run", "publish"])
+@pytest.mark.parametrize(("platform", "runner_os"), [("linux", "Windows"), ("win32", "Linux"), ("darwin", "macOS")])
+def test_RunnerRejectsMismatchedOrUnsupportedPlatforms(
+    reporting: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    invocation: str, platform: str, runner_os: str,
+) -> None:
+    """Do not invoke either phase when the hosted OS is unsupported or mismatches Python."""
+
+    daily = import_module("functional.daily")
+    run, publish = Mock(), Mock()
+    monkeypatch.setattr(daily, "Run", run)
+    monkeypatch.setattr(daily, "Publish", publish)
+    monkeypatch.setenv("SOURCE", "stable")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("RUNNER_OS", runner_os)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("TKS_SANDBOX_TOKEN", raising=False)
+    monkeypatch.setattr(sys, "argv", ["daily.py", invocation])
+
+    with monkeypatch.context() as native:
+        native.setattr(sys, "platform", platform)
+        assert daily.Main() == 2
+
+    run.assert_not_called()
+    publish.assert_not_called()
+
+
 def test_PrivateRunnerDiscardsCommandOutputAndFiles(
     reporting: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture,
 ) -> None:
@@ -243,6 +301,7 @@ def test_PrivateRunnerDiscardsCommandOutputAndFiles(
     monkeypatch.setattr(daily, "Installed", lambda root, mode: VERSION)
     umask = Mock()
     monkeypatch.setattr(daily.os, "umask", umask)
+    monkeypatch.delenv("RUNNER_OS", raising=False)
     monkeypatch.setenv("FUNCTIONAL_RUN", "sandbox")
     monkeypatch.setenv("TKS_SANDBOX_TOKEN", PRIVATE)
 
@@ -279,12 +338,21 @@ def test_StandalonePublishReportsInstallationFailureWithoutPackageOrCredentials(
     """Use the production isolated entry point with no installed client and no issue authentication."""
 
     summary = tmp_path / "summary.md"
+    env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR") if name in os.environ}
+    env.update(SOURCE="stable", RUNNER_TEMP=str(tmp_path), GITHUB_STEP_SUMMARY=str(summary), CHECK_OUTCOME="failure")
+    runner_os = {"linux": "Linux", "win32": "Windows"}.get(sys.platform)
+
+    if runner_os:
+        env["RUNNER_OS"] = runner_os
+
     result = subprocess.run(
-        [sys.executable, "-I", "-S", str(SCRIPTS / "functional/daily.py"), "publish"],
-        env={"SOURCE": "stable", "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": str(summary), "CHECK_OUTCOME": "failure"},
+        [sys.executable, "-I", "-X", "utf8", "-S", str(SCRIPTS / "functional/daily.py"), "publish"], env=env,
         check=False, capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 1 and result.stdout == result.stderr == ""
     markdown = summary.read_text(encoding="utf-8")
     html = (tmp_path / "sandbox.html").read_text(encoding="utf-8")
     assert all("ci.setup" in artifact and "FAIL" in artifact for artifact in (markdown, html))
+
+    if runner_os:
+        assert runner_os in markdown and runner_os in html

@@ -49,12 +49,19 @@ def StageTests(work: Path) -> None:
 
     tests = work / "tests"
     scripts = Path(".github/scripts/functional")
-    shutil.copytree(ROOT / scripts, work / scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    excluded = ["sandbox_*.py", "live_*.py", "test_owner_overview.py", "__pycache__", ".pytest_cache"]
+
+    if sys.platform in {"linux", "win32"}:
+        shutil.copytree(ROOT / scripts, work / scripts, ignore=shutil.ignore_patterns("__pycache__"))
+
+    else:
+        excluded.append("test_functional_alive_*.py")
+
     shutil.copytree(
         ROOT / "tests",
         tests,
         # Source quality runs test_owner_overview.py with the live_readonly.py helper it imports.
-        ignore=shutil.ignore_patterns("sandbox_*.py", "live_*.py", "test_owner_overview.py", "__pycache__", ".pytest_cache"),
+        ignore=shutil.ignore_patterns(*excluded),
     )
 
     for guide in ("docs/exit-codes.md", "docs/ru/exit-codes.md"):
