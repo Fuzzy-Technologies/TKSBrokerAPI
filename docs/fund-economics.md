@@ -54,6 +54,50 @@ The example shows the outcome at three endpoints. A positive final result
 does not identify the first eligible exit date. An earlier untested date
 could already cover the costs.
 
+## Search an explicit exit calendar
+
+Use `FundBreakEvenPlan` and `EstimateFundBreakEvenDays` from
+`tksbrokerapi.fund_break_even` only after declaring the complete eligible
+exit calendar. Each `FundExitWindow` contains one exit date and its explicit
+settlement date. Settlement dates may coincide but must never move backward,
+even for an exit without a projection. The adapter matches the independent
+`FundProjection` endpoints by UTC calendar date. It never creates an
+intermediate endpoint, market calendar or settlement delay.
+
+An eligible date without a matching result remains a gap and blocks a later
+profit from being described as the first crossing. A `FundReason` marks an
+unavailable point. For complete results, add posted income, forecast cash
+distributions and returned principal to net sale proceeds, then subtract
+the acquisition outlay. Count each amount once and keep returned principal
+separate from income. The adapter checks this sum against the fund holding
+profit without reading a provider or placing an order.
+
+## Query exact exit dates
+
+Extend the example above with a lower bid on day three. The first crossing
+on day two still stands. Query by calendar date or by days from valuation,
+including zero. A missing point leaves other requested dates intact.
+
+```pycon
+>>> from tksbrokerapi.break_even import EstimateBreakEvenDays, EstimateExitAt, EstimateExitHorizons
+>>> from tksbrokerapi.fund_break_even import AdaptFundBreakEven, FundBreakEvenPlan, FundExitWindow
+>>> later = replace(spot, at=at + 3 * day, source="lower bid scenario")
+>>> projection = EstimateFundPath(replace(scenario, points=(*scenario.points, later)))
+>>> windows = tuple(FundExitWindow((at + n * day).date(), (at + (n + 1) * day).date()) for n in range(4))
+>>> path = AdaptFundBreakEven(FundBreakEvenPlan(
+...     projection=projection, name="four exits", horizon_end=later.at.date(),
+...     settlement_assumption="synthetic T+1", source="fixture", eligible_exits=windows,
+... ))
+>>> EstimateBreakEvenDays(path).elapsed_calendar_days
+2
+>>> exits = EstimateExitHorizons(path, (0, 2, later.at.date()))
+>>> [row.net_result.amount > 0 for row in exits]
+[False, True, False]
+>>> EstimateExitAt(path, 3).net_result
+Money(amount=Decimal('-0.01'), currency='RUB')
+
+```
+
 ## Supply the evidence
 
 Bind the allocated [exit basis](exit-profit.md) to the account, fund and
