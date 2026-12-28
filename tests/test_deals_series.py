@@ -16,6 +16,7 @@ from tksbrokerapi.connectors.contract import (
     InstrumentRef,
     NativeIdentifier,
 )
+from tksbrokerapi.cost_basis import BasisMethod
 from tksbrokerapi.cost_evidence import Evidence, EvidenceScope, EvidenceStatus
 from tksbrokerapi.deals_series import (
     DealInterval,
@@ -302,7 +303,8 @@ def test_UnknownProfitRetainsEvidence(
 
 @pytest.mark.parametrize("changes", [
     {"scope": None}, {"history_complete": 1}, {"expected_units": True}, {"expected_units": -1},
-    {"currency": "rub"}, {"bars": []}, {"bar_source": None}, {"bars": (BARS[0], BARS[0])},
+    {"currency": "rub"}, {"basis_method": "fifo"}, {"bars": []}, {"bar_source": None},
+    {"bars": (BARS[0], BARS[0])},
     {"bars": tuple(reversed(BARS))}, {"instrument": replace(FUND, provider="other")},
 ])
 def test_InvalidSeriesContract(changes: dict[str, Any]) -> None:
@@ -380,3 +382,67 @@ def test_RealizedProfitAcrossBars():
     report = QueryDealsSeries(ReconcileLedger("0001", reversed(rows)), FLAT).data
     assert report["summary"]["current_profit_loss"] == Decimal("0.702")
     assert str(report["rounded"]["values"]["current_profit_loss"]) == "0.70"
+
+
+def test_RealizedAndUnrealizedProfitUseOneExactPartialSaleBasis() -> None:
+    """Split the fixed #110 ledger without rounding posted entry costs early."""
+
+    opening = _Fill("A", "1", 0, 20, "-2000")
+    sale = _Fill("B", "1", 60, -10, "1030")
+    rows = (opening, _Fee(opening, "-2"), sale, _Fee(sale, "-1"))
+    mark = Evidence(
+        EvidenceStatus.OBSERVED, SCOPE, DealsMark(FUND, 10, Money("1020", "RUB")), confidence=Decimal(1),
+    )
+    request = replace(REQUEST, expected_units=10, mark=mark, bars=(), bar_source=None)
+    report = _Data(rows, request)
+    summary = report["summary"]
+
+    assert summary["cost_basis_method"] == "fifo"
+    assert summary["cost_basis_status"] == "ok" and not summary["cost_basis_reasons"]
+    assert summary["realized_basis"] == Decimal(1001)
+    assert summary["remaining_basis"] == Decimal(1001)
+    assert summary["realized_profit_loss"] == Decimal(28)
+    assert summary["unrealized_profit_loss"] == Decimal(19)
+    assert summary["current_profit_loss"] == Decimal(47)
+    assert report["rounded"]["values"]["current_profit_loss"] == Decimal("47.00")
+
+
+def test_ProfitSplitRetainsNanounitsUntilTheFinalCurrencyResult() -> None:
+    """Keep the acquisition remainder exact when one cent spans three units."""
+
+    opening = _Fill("A", "1", 0, 3, "-1.00")
+    sale = _Fill("B", "1", 60, -1, "0.34")
+    rows = (opening, _Fee(opening, "-0.01"), sale, _Fee(sale, "0"))
+    mark = Evidence(EvidenceStatus.OBSERVED, SCOPE, DealsMark(FUND, 2, Money("0.68", "RUB")))
+    report = _Data(rows, replace(REQUEST, expected_units=2, mark=mark, bars=(), bar_source=None))
+    summary = report["summary"]
+
+    assert summary["realized_basis"] == Decimal("0.336666666")
+    assert summary["remaining_basis"] == Decimal("0.673333334")
+    assert summary["realized_profit_loss"] == Decimal("0.003333334")
+    assert summary["unrealized_profit_loss"] == Decimal("0.006666666")
+    assert summary["current_profit_loss"] == Decimal("0.010000000")
+    assert report["rounded"]["values"]["realized_profit_loss"] == Decimal("0.00")
+    assert report["rounded"]["values"]["unrealized_profit_loss"] == Decimal("0.01")
+    assert report["rounded"]["values"]["current_profit_loss"] == Decimal("0.01")
+
+
+def test_MissingMarkRetainsRealizedProfitAndBasisPolicy() -> None:
+    """A missing open-position price cannot erase an independently proved exit."""
+
+    first = _Fill("A", "1", 0, 1, "-100")
+    second = _Fill("B", "1", 10, 1, "-200")
+    sale = _Fill("C", "1", 60, -1, "150")
+    rows = (first, _Fee(first, "0"), second, _Fee(second, "0"), sale, _Fee(sale, "0"))
+    request = replace(REQUEST, expected_units=1, mark=None, bars=(), bar_source=None)
+
+    fifo = _Data(rows, request)["summary"]
+    average = _Data(rows, replace(request, basis_method=BasisMethod.AVERAGE))["summary"]
+
+    assert fifo["status"] == "incomplete" and fifo["reasons"] == ("missing_current_value",)
+    assert fifo["cost_basis_status"] == "partial"
+    assert fifo["realized_profit_loss"] == Decimal(50)
+    assert fifo["remaining_basis"] == Decimal(200)
+    assert fifo["unrealized_profit_loss"] is None and fifo["current_profit_loss"] is None
+    assert average["realized_profit_loss"] == Decimal(0)
+    assert average["remaining_basis"] == Decimal(150)
