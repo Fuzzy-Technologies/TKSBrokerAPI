@@ -50,6 +50,10 @@ def _Location(error: BaseException) -> str:
     while frame:
         module = frame.tb_frame.f_globals.get("__name__")
 
+        if module == "tksbrokerapi.connectors.tinvest.bonds" and frame.tb_frame.f_code.co_name == "_Bond":
+            # The installed decoder's field access identifies the rejected term without revealing any values.
+            return f"bonds.py:{frame.tb_lineno}"
+
         if module in {"functional.scenarios", "functional.guard"} and frame.tb_frame.f_code.co_name not in {
             "Require", "_Require", "_Check", "Bound",
         }:
@@ -69,7 +73,7 @@ def _Row(key: str, status: str, reason: str = "", elapsed: float = 0, location: 
     if status not in ("PASS", "FAIL", "SKIP") or reason not in MESSAGES or not 0 <= elapsed <= 900:
         raise ValueError("Invalid check result")
 
-    if location and (status != "FAIL" or not re.fullmatch(r"(?:scenarios|guard)\.py:[1-9][0-9]{0,4}", location)):
+    if location and (status != "FAIL" or not re.fullmatch(r"(?:scenarios|guard|bonds)\.py:[1-9][0-9]{0,4}", location)):
         raise ValueError("Invalid check location")
 
     return {"key": key, "status": status, "reason": reason, "elapsed": round(elapsed, 3), "location": location}

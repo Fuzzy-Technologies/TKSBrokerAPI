@@ -24,8 +24,10 @@ from openpyxl import load_workbook
 from tksbrokerapi import TKSBrokerAPI as api
 from tksbrokerapi import UniLogger
 from tksbrokerapi._cli_status import ExitCode
+from tksbrokerapi.connectors.bonds import BondCatalogue
 from tksbrokerapi.connectors.contract import AccountRef, Environment, SessionConfig
 from tksbrokerapi.connectors.tinvest.bond_report import ReadBondReport
+from tksbrokerapi.connectors.tinvest.bonds import DecodeBonds
 from tksbrokerapi.connectors.tinvest.overview import ReadTInvestOverviewSnapshot
 from tksbrokerapi.connectors.tinvest.quotations import DecodeQuotation
 from tksbrokerapi.connectors.tinvest.reads import (
@@ -34,6 +36,7 @@ from tksbrokerapi.connectors.tinvest.reads import (
     OperationsRequest,
 )
 from tksbrokerapi.cost_evidence import PreviewRequest, TradeSide
+from tksbrokerapi.domain.bonds import BondTerms
 from tksbrokerapi.domain.money import Quotation
 from tksbrokerapi.overview import ReadOverview
 from tksbrokerapi.presentation.serialization import (
@@ -552,11 +555,68 @@ def _Snapshots(scope: Any, report: _Cases, bond: dict) -> None:
     def Bonds() -> None:
         """Serialize one public bond projection, including its pricing and coupon enrichment."""
 
+        start = len(scope.calls)
+        identity = {key: bond[key] for key in ("uid", "figi", "ticker", "classCode")}
+
+        if bond.get("isin"):
+            identity["isin"] = bond["isin"]
+
+        def Selected() -> dict[int, dict]:
+            """Keep raw catalogue positions so omitted listings can be matched to decoder issues."""
+
+            return {
+                index: listing for index, listing in enumerate(_One(scope, start, "Bonds")["instruments"])
+                if isinstance(listing, dict) and listing.get("uid") == bond["uid"]
+            }
+
+        def Exact(terms: BondTerms) -> bool:
+            """Reject aliases and contradictory raw evidence before any enrichment read."""
+
+            ref = terms.instrument.primary
+            Require(ref.namespace == "instrument_uid" and ref.value == bond["uid"])
+            listing, = Selected().values()
+            Require(all(listing.get(key) == value for key, value in identity.items()))
+
+            return True
+
+        Require(all(isinstance(value, str) and value and value.strip() == value for value in identity.values()))
+        # Match the classic client's full catalogue. The SDK defaults to the narrower BASE scope.
+        selection = BondCatalogue(include_all=True)
         projection = ReadBondReport(
-            config, lambda _: _ReadTransport(scope), instruments=[bond["uid"]], groups=("pricing",),
+            config, lambda _: _ReadTransport(scope), selection=selection,
+            instruments=[bond["uid"]], predicate=Exact, groups=("pricing",),
         )
+        listings = Selected()
+        Require(listings)
+        issues = [item for item in projection.data["issues"] if item["index"] in listings]
+
+        for issue in issues:
+            if issue["reason"] == "invalid_listing":
+                # Surface the installed decoder's failure site without another broker read.
+                DecodeBonds(
+                    config, selection, {"instruments": [listings[issue["index"]]]},
+                    observed_at=projection.data["observed_at"],
+                )
+
+        Require(all(item["reason"] != "conflicting_listing_aliases" for item in issues))
+        Require(not issues)
+        Require(projection.name == "bond_report" and projection.data["include_all"] is True)
         row, = projection.data["rows"]
-        Require(row["instrument_id"] == bond["uid"] and row["calendar"] and not row["errors"])
+        Require(row["namespace"] == "instrument_uid" and row["instrument_id"] == bond["uid"])
+        Require(all(row[key] == value for key, value in identity.items()))
+        Require(not row["errors"])
+        page = _One(scope, start, "GetBondCoupons")
+        Require(
+            page.get("hasNext", False) is False and page.get("partial", False) is False
+            and page.get("isPartial", False) is False and page.get("isConsistent", True) is True
+            and page.get("nextPageToken", "") == "" and page.get("nextCursor", "") == ""
+        )
+        numbers = {int(event["couponNumber"]) for event in page["events"]}
+        Require(len(page["events"]) == len(numbers) == len(row["calendar"]) > 0)
+        # A gap among historical coupons can leave the future cash flows and maturity intact.
+        Require(max(numbers) - min(numbers) + 1 == len(numbers))
+        Require(numbers == {item["couponNumber"] for item in row["calendar"]})
+        Require(row["schedule_reason"] in (None, "unconfirmed_entitlement", "coupon_record_date_passed"))
         wire = SerializeProjection(projection.name, projection.data)
         Path("bonds.json").write_text(wire, encoding="utf-8")
 
