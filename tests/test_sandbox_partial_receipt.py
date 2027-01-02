@@ -3,7 +3,7 @@
 import sys
 
 import pytest
-from test_sandbox_orders import ACCOUNT, ASYNC_ACK, DIRECTORY, KEY, PREFLIGHT, UID, _Record, _Row
+from test_sandbox_orders import ACCOUNT, ASYNC_ACK, DIRECTORY, KEY, PREFLIGHT, UID, _Record, _Route, _Row
 
 from tksbrokerapi import TKSBrokerAPI as broker
 
@@ -45,3 +45,39 @@ def test_SandboxAsyncPartialFillKeepsReadback(
     assert output.out == "1 PARTIALLYFILL 1/3 lots\n"
     assert ("64 CONNECTOR_WRITE_UNRESOLVED" in output.err) is (exit_code == 64)
     assert all(value not in output.out + output.err for value in (ACCOUNT, KEY, state["orderId"]))
+
+
+@pytest.mark.parametrize(("sandbox", "accepted"), [
+    pytest.param(True, True, id="mock-sandbox"),
+    pytest.param(False, False, id="mock-live"),
+])
+def test_AsyncMarketEmptyIntentRespectsEnvironment(
+    monkeypatch: pytest.MonkeyPatch, sandbox: bool, accepted: bool,
+) -> None:
+    """Keep verified NEW evidence in both environments. Only Sandbox accepts the empty intent."""
+
+    receipt = ASYNC_ACK | {"tradeIntentId": ""}
+    state = _Row(0, orderRequestId=KEY, orderType="ORDER_TYPE_MARKET")
+    calls = _Record(monkeypatch, sandbox, DIRECTORY, *PREFLIGHT, receipt, state)
+
+    with broker.TInvest(token="fixture", sandbox=sandbox, accountId=ACCOUNT) as client:
+        result = client.PostOrderAsync(request_id=KEY, instrument_id=UID, direction="Buy", lots=3)
+
+    assert [route for route, _ in calls[:4]] == [
+        "UsersService/GetAccounts", "InstrumentsService/GetInstrumentBy", "MarketDataService/GetTradingStatus",
+        "SandboxService/GetSandboxMaxLots" if sandbox else "OrdersService/GetMaxLots",
+    ]
+    assert calls[4:] == [
+        (_Route(sandbox, "PostOrderAsync"), {
+            "accountId": ACCOUNT, "instrumentId": UID, "orderId": KEY, "quantity": "3",
+            "direction": "ORDER_DIRECTION_BUY", "orderType": "ORDER_TYPE_MARKET",
+        }),
+        (_Route(sandbox, "GetOrderState"), {
+            "accountId": ACCOUNT, "orderId": KEY, "orderIdType": "ORDER_ID_TYPE_REQUEST",
+        }),
+    ]
+    observed, = result.states
+    assert observed is not None
+    assert (observed.request_id, observed.instrument_uid, observed.exchange_id) == (KEY, UID, "ex-0")
+    assert (observed.status, observed.requested, observed.executed) == ("NEW", 3, 0)
+    assert result.acknowledged is accepted
