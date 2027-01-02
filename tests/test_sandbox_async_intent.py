@@ -115,7 +115,7 @@ def test_AsyncLiveReceiptStillRejectsEmptyIntent(monkeypatch: pytest.MonkeyPatch
 
     calls = _Record(monkeypatch, False, DIRECTORY, *PREFLIGHT, ASYNC_ACK | {"tradeIntentId": ""}, _STATE)
 
-    with broker.TInvest(token="fixture", accountId=ACCOUNT) as client:
+    with broker.TInvest(token="fixture", sandbox=False, accountId=ACCOUNT) as client:
         result = client.PostOrderAsync(
             request_id=KEY, instrument_id=UID, direction="Buy", lots=3, limit_price=Decimal("10.000000001"),
         )
