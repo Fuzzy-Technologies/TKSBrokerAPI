@@ -1057,7 +1057,6 @@ def test_PreserveWriteAfterLocalFailure(
     ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL"}, False),
     ({"orderRequestId": KEY, "executionReportStatus": "UNKNOWN"}, False),
     ({"orderRequestId": KEY, "executionReportStatus": True}, False),
-    ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "tradeIntentId": ""}, False),
     ({"orderRequestId": KEY, "executionReportStatus": "EXECUTION_REPORT_STATUS_NEW", "tradeIntentId": KEY}, False),
 ])
 def test_IndependentAsyncReceipts(

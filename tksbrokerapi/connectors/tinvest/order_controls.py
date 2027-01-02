@@ -507,7 +507,14 @@ def _Async(config: SessionConfig, post: Post, submit: str, lookup: str, body: Pa
 
     try:
         receipt = post(submit, body)
-        intent = _Identifier(receipt["tradeIntentId"]) if "tradeIntentId" in receipt else None
+
+        if "tradeIntentId" in receipt:
+            raw_intent = receipt["tradeIntentId"]
+
+            # Sandbox can encode the optional protobuf string with its empty default.
+            if not (config.account.environment is Environment.SANDBOX and type(raw_intent) is str and raw_intent == ""):
+                intent = _Identifier(raw_intent)
+
         reported = _Identifier(receipt.get("executionReportStatus"))
         acknowledged = (
             set(receipt) <= {"orderRequestId", "tradeIntentId", "executionReportStatus"}
